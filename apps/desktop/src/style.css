@@ -3095,6 +3095,10 @@ button:disabled {
   overflow-y: auto;
 }
 
+.evidence-inspector .ev-body > * {
+  flex: none;
+}
+
 .evidence-inspector .ev-note {
   margin: 0;
   padding: var(--space-3);
@@ -3273,7 +3277,13 @@ button:disabled {
   flex: none;
   min-height: 0;
   padding: 2px 4px;
+  color: var(--muted);
   font-size: var(--font-small);
+}
+
+.evidence-inspector .ev-map-cta:hover:not(:disabled) {
+  color: var(--primary);
+  background: var(--accent);
 }
 
 .evidence-inspector .ev-evidences {

@@ -166,7 +166,7 @@ const groups = computed<Group[]>(() => {
         <section v-for="group in groups" :key="group.key" class="ev-group">
           <div class="ev-group-head">
             <h3>{{ group.title }}</h3>
-            <span v-if="group.kind === 'evidence'" class="ev-group-count">{{ group.items.length }}</span>
+            <span v-if="group.kind === 'evidence' && group.items.length > 1" class="ev-group-count">{{ group.items.length }}</span>
           </div>
 
           <div v-if="group.kind === 'code'" class="ev-code">{{ group.text }}</div>
