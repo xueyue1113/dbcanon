@@ -58,6 +58,19 @@ pub fn has_comment(comment: Option<&str>) -> bool {
         .unwrap_or(false)
 }
 
+pub fn column_comment_confirmed(column: &ColumnMeta) -> bool {
+    if !has_comment(column.comment.as_deref()) {
+        return false;
+    }
+    !matches!(
+        column
+            .comment_source
+            .as_deref()
+            .and_then(AnnotationSource::from_code),
+        Some(AnnotationSource::Ai)
+    )
+}
+
 pub fn knowledge_counts(catalog: &Catalog) -> KnowledgeCounts {
     let mut counts = KnowledgeCounts {
         objects: catalog.tables.len(),
@@ -77,7 +90,7 @@ pub fn knowledge_counts(catalog: &Catalog) -> KnowledgeCounts {
         }
         for column in &table.columns {
             counts.fields += 1;
-            if has_comment(column.comment.as_deref()) {
+            if column_comment_confirmed(column) {
                 counts.commented_fields += 1;
             } else {
                 counts.missing_field_comments += 1;
