@@ -1,0 +1,11 @@
+[package]
+name = "dbcanon-sql"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SQL parsing and safety boundary for dbcanon"
+
+[dependencies]
+dbcanon-types.workspace = true
+sqlparser.workspace = true
+serde.workspace = true

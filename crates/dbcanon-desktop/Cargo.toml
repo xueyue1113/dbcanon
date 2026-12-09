@@ -1,0 +1,37 @@
+[package]
+name = "dbcanon-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tauri desktop shell for dbcanon"
+build = "build.rs"
+
+[features]
+default = ["sqlite"]
+sqlite = ["dbcanon-drivers/sqlite", "dep:dbcanon-driver-sqlite"]
+mysql = ["dbcanon-drivers/mysql", "dep:dbcanon-driver-mysql"]
+postgres = ["dbcanon-drivers/postgres", "dep:dbcanon-driver-postgres"]
+doris = ["dbcanon-drivers/doris", "dep:dbcanon-driver-doris"]
+
+[dependencies]
+aes-gcm = "0.10"
+rusqlite = { version = "0.31", features = ["bundled"] }
+async-trait.workspace = true
+base64 = "0.22"
+dbcanon-core.workspace = true
+dbcanon-driver.workspace = true
+dbcanon-driver-doris = { workspace = true, optional = true }
+dbcanon-driver-mysql = { workspace = true, optional = true }
+dbcanon-driver-postgres = { workspace = true, optional = true }
+dbcanon-driver-sqlite = { workspace = true, optional = true }
+dbcanon-drivers.workspace = true
+dbcanon-export.workspace = true
+dbcanon-types.workspace = true
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native", "windows-native", "crypto-rust"] }
+serde.workspace = true
+serde_json.workspace = true
+tauri.workspace = true
+tauri-plugin-updater = "2"
+
+[build-dependencies]
+tauri-build.workspace = true

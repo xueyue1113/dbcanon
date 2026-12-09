@@ -2,9 +2,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::{build_test_database, database_path, open_readonly, SqliteDriver, TestDatabaseGuard};
-use gov_driver::QueryExecutionContext;
-use gov_types::{
-    Catalog, CellValue, ColumnMeta, ColumnProfile, ConnectionConfig, DriverKind, GovError,
+use dbcanon_driver::QueryExecutionContext;
+use dbcanon_types::{
+    Catalog, CellValue, ColumnMeta, ColumnProfile, ConnectionConfig, DriverKind, DbCanonError,
     ProfileRequest, QueryColumn, QueryLimits, TableProfile, TruncationReason,
 };
 
@@ -491,7 +491,7 @@ fn a_cancel_request_interrupts_the_running_statement() {
         .unwrap();
     assert_eq!(runtime.block_on(context.request_cancel()), Some(true));
     let error = running.join().unwrap().unwrap_err();
-    assert!(matches!(error, GovError::Cancelled(_)), "{error}");
+    assert!(matches!(error, DbCanonError::Cancelled(_)), "{error}");
 }
 
 #[test]

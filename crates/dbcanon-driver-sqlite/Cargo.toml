@@ -1,0 +1,21 @@
+[package]
+name = "dbcanon-driver-sqlite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "sqlite driver for dbcanon"
+
+[dependencies]
+dbcanon-driver.workspace = true
+dbcanon-types.workspace = true
+
+async-trait.workspace = true
+dbcanon-sql.workspace = true
+rusqlite = { version = "0.31", features = ["bundled", "column_decltype"] }
+
+[features]
+test-fixture-builders = []
+
+[dev-dependencies]
+rusqlite = { version = "0.31", features = ["bundled"] }
+tokio = { version = "1.38", features = ["macros", "rt-multi-thread", "time"] }

@@ -1,21 +1,22 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/gov-types",
-    "crates/gov-sql",
-    "crates/gov-driver",
-    "crates/gov-driver-sqlite",
-    "crates/gov-driver-mysql",
-    "crates/gov-driver-doris",
-    "crates/gov-drivers",
-    "crates/gov-query",
-    "crates/gov-core",
-    "crates/gov-ai",
-    "crates/gov-export",
-    "crates/gov-cli",
-    "crates/gov-desktop",
+    "crates/dbcanon-types",
+    "crates/dbcanon-sql",
+    "crates/dbcanon-driver",
+    "crates/dbcanon-driver-sqlite",
+    "crates/dbcanon-driver-mysql",
+    "crates/dbcanon-driver-postgres",
+    "crates/dbcanon-driver-doris",
+    "crates/dbcanon-drivers",
+    "crates/dbcanon-query",
+    "crates/dbcanon-core",
+    "crates/dbcanon-ai",
+    "crates/dbcanon-export",
+    "crates/dbcanon-cli",
+    "crates/dbcanon-desktop",
 ]
-default-members = ["crates/gov-cli"]
+default-members = ["crates/dbcanon-cli"]
 
 [workspace.package]
 version = "0.0.1"
@@ -23,16 +24,17 @@ edition = "2021"
 license = "MIT"
 
 [workspace.dependencies]
-gov-types = { path = "crates/gov-types" }
-gov-sql = { path = "crates/gov-sql" }
-gov-driver = { path = "crates/gov-driver" }
-gov-driver-sqlite = { path = "crates/gov-driver-sqlite" }
-gov-driver-doris = { path = "crates/gov-driver-doris" }
-gov-query = { path = "crates/gov-query" }
-gov-drivers = { path = "crates/gov-drivers", default-features = false }
-gov-core = { path = "crates/gov-core" }
-gov-ai = { path = "crates/gov-ai" }
-gov-export = { path = "crates/gov-export" }
+dbcanon-types = { path = "crates/dbcanon-types" }
+dbcanon-sql = { path = "crates/dbcanon-sql" }
+dbcanon-driver = { path = "crates/dbcanon-driver" }
+dbcanon-driver-sqlite = { path = "crates/dbcanon-driver-sqlite" }
+dbcanon-driver-mysql = { path = "crates/dbcanon-driver-mysql" }
+dbcanon-driver-postgres = { path = "crates/dbcanon-driver-postgres" }
+dbcanon-driver-doris = { path = "crates/dbcanon-driver-doris" }
+dbcanon-drivers = { path = "crates/dbcanon-drivers", default-features = false }
+dbcanon-core = { path = "crates/dbcanon-core" }
+dbcanon-ai = { path = "crates/dbcanon-ai" }
+dbcanon-export = { path = "crates/dbcanon-export" }
 async-trait = "0.1"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }

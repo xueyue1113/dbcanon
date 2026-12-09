@@ -1,0 +1,422 @@
+mod assets_cmd;
+mod connection_args;
+mod diff_cmd;
+#[cfg(feature = "ai")]
+mod eval;
+mod mcp_cmd;
+mod scan_cmd;
+
+use clap::{Parser, Subcommand};
+
+use assets_cmd::AssetsCommand;
+use connection_args::{print_drivers, AskConnectionArgs, ScanConnectionArgs};
+use diff_cmd::DiffArgs;
+use mcp_cmd::McpArgs;
+
+pub type CliResult = Result<(), Box<dyn std::error::Error>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum OutputFormat {
+    Json,
+    Text,
+}
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "dbcanon",
+    version,
+    about = "Read-only database governance and Git-native AI semantic context layer"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    #[command(about = "List drivers with real implementations available in this binary.")]
+    Drivers,
+    #[command(about = "Read a database and print a raw metadata snapshot.")]
+    Scan {
+        #[arg(long, value_name = "URL", help = "Database connection URL.")]
+        url: Option<String>,
+        #[arg(
+            long,
+            value_name = "DRIVER",
+            help = "Explicit database type: sqlite, mysql, postgres or doris. Required unless --url or a legacy positional SQLite path is given."
+        )]
+        driver: Option<String>,
+        #[arg(
+            value_name = "PROJECT",
+            help = "Local SQLite file path (legacy positional project argument)."
+        )]
+        project: Option<String>,
+        #[arg(
+            long,
+            help = "Database name or local database path; defaults to the positional argument."
+        )]
+        database: Option<String>,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Json, help = "Output format.")]
+        format: OutputFormat,
+        #[arg(
+            long,
+            requires = "with_profile",
+            help = "Include every column in aggregate profiles; requires --with-profile."
+        )]
+        all_columns: bool,
+        #[arg(
+            long,
+            help = "Run per-table aggregate profiles (count, distinct, min, max); off by default so a scan reads catalog metadata only and never business rows."
+        )]
+        with_profile: bool,
+        #[arg(long, help = "Remote host; required for network database targets.")]
+        host: Option<String>,
+        #[arg(long, help = "Remote port.")]
+        port: Option<u16>,
+        #[arg(
+            long,
+            help = "Remote user name; password comes from --url or the driver environment variable."
+        )]
+        username: Option<String>,
+        #[arg(
+            long,
+            help = "Connection name handed to the driver factory; defaults to cli-scan."
+        )]
+        name: Option<String>,
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "Project directory that receives the real scan snapshot, the SQL documents \
+                    and the driver dialect, then the registry built by the application service."
+        )]
+        project_dir: Option<String>,
+        #[arg(
+            long,
+            value_name = "DIR",
+            requires = "project_dir",
+            help = "Read every .sql file in this directory as a SQL file source; \
+                    requires --project-dir."
+        )]
+        sql_dir: Option<String>,
+        #[arg(long, value_name = "LANG", help = "Export language: en (default) or zh.")]
+        lang: Option<String>,
+        #[arg(
+            long = "for",
+            value_name = "TARGETS",
+            help = "Generate AI coding agent integration files: claude,cursor,agents."
+        )]
+        for_targets: Option<String>,
+        #[arg(
+            long,
+            help = "Compare the updated scan against the previous snapshot and print the diff."
+        )]
+        diff: bool,
+    },
+    #[command(
+        about = "Rebuild the delivery bundle of a saved project: registry, issues, dict.html, \
+                 fixes and coverage."
+    )]
+    Report {
+        #[arg(
+            value_name = "PROJECT_DIR",
+            help = "Project directory written by scan --project-dir."
+        )]
+        project: String,
+        #[arg(long, value_name = "LANG", help = "Export language: en (default) or zh.")]
+        lang: Option<String>,
+        #[arg(
+            long = "for",
+            value_name = "TARGETS",
+            help = "Generate AI coding agent integration files: claude,cursor,agents."
+        )]
+        for_targets: Option<String>,
+    },
+    #[command(
+        about = "List the concepts of the project registry with status, evidence and source."
+    )]
+    Concepts {
+        #[arg(
+            value_name = "PROJECT_DIR",
+            help = "Project directory holding registry.yaml or registry.json."
+        )]
+        project: String,
+    },
+    #[command(
+        about = "List the issues of the project registry with severity, evidence and source."
+    )]
+    Issues {
+        #[arg(
+            value_name = "PROJECT_DIR",
+            help = "Project directory holding registry.yaml or registry.json."
+        )]
+        project: String,
+    },
+    #[command(
+        about = "Ask one read-only question against the project registry and print the SQL, the \
+                 concepts, metrics, sources and the execution result."
+    )]
+    Ask {
+        #[arg(
+            value_name = "PROJECT_DIR",
+            help = "Project directory written by scan --project-dir."
+        )]
+        project: String,
+        #[arg(
+            value_name = "QUESTION",
+            help = "Business question translated into one read-only query."
+        )]
+        question: String,
+        #[arg(
+            long,
+            value_name = "DRIVER",
+            help = "Override the recorded database type: sqlite, mysql, postgres or doris."
+        )]
+        driver: Option<String>,
+        #[arg(
+            long,
+            help = "Override the recorded database name or local SQLite path."
+        )]
+        database: Option<String>,
+        #[arg(
+            long,
+            help = "Override the recorded remote host."
+        )]
+        host: Option<String>,
+        #[arg(long, help = "Override the recorded remote port.")]
+        port: Option<u16>,
+        #[arg(
+            long,
+            help = "Override the recorded remote user; password comes from the driver environment variable."
+        )]
+        username: Option<String>,
+    },
+    #[command(
+        about = "Run an evaluation case file and report valid cases, passes, failures and accuracy."
+    )]
+    Eval {
+        #[arg(
+            value_name = "PROJECT_DIR",
+            help = "Project directory holding registry.yaml or registry.json."
+        )]
+        project: String,
+        #[arg(
+            value_name = "CASES_FILE",
+            help = "JSON or YAML file with an evaluation case list."
+        )]
+        cases: String,
+    },
+    #[command(
+        about = "Confirm a field-to-concept mapping by hand and save it in the project registry."
+    )]
+    Confirm {
+        #[arg(
+            value_name = "PROJECT_DIR",
+            help = "Project directory holding registry.yaml or registry.json."
+        )]
+        project: String,
+        #[arg(
+            long,
+            value_name = "TABLE",
+            help = "Table name of the field to confirm."
+        )]
+        table: String,
+        #[arg(
+            long,
+            value_name = "COLUMN",
+            help = "Column name of the field to confirm."
+        )]
+        column: String,
+        #[arg(
+            long = "concept-id",
+            value_name = "CONCEPT_ID",
+            help = "Concept id the field maps to; list ids with dbcanon concepts."
+        )]
+        concept_id: String,
+        #[arg(
+            long,
+            value_name = "NOTE",
+            help = "Optional note stored as manual confirmation evidence."
+        )]
+        note: Option<String>,
+    },
+    #[command(
+        about = "Generate the digital asset package: registry, field inventory, gaps, manifest and the Markdown knowledge base."
+    )]
+    Assets {
+        #[command(subcommand)]
+        command: AssetsCommand,
+    },
+    #[command(
+        about = "Run a stdio read-only MCP server over generated local context files."
+    )]
+    Mcp(McpArgs),
+    #[command(
+        about = "Compare a project's previous and current snapshots or two snapshot/registry files."
+    )]
+    Diff(DiffArgs),
+}
+
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("dbcanon: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+pub(crate) fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+}
+
+fn run() -> CliResult {
+    let cli = Cli::parse();
+    let runtime = build_runtime()?;
+    match cli.command {
+        None => println!("dbcanon: use --help to list commands"),
+        Some(Command::Drivers) => print_drivers(),
+        Some(Command::Scan {
+            url,
+            driver,
+            project,
+            database,
+            format,
+            all_columns,
+            with_profile,
+            host,
+            port,
+            username,
+            name,
+            project_dir,
+            sql_dir,
+            lang,
+            for_targets,
+            diff,
+        }) => {
+            let (target, password) = ScanConnectionArgs {
+                url,
+                driver,
+                project,
+                database,
+                host,
+                port,
+                username,
+                name,
+            }
+            .into_target_and_password()?;
+            scan_cmd::run_scan(
+                &runtime,
+                target,
+                password,
+                format,
+                all_columns,
+                with_profile,
+                project_dir,
+                sql_dir,
+                lang,
+                for_targets,
+                diff,
+            )?;
+        }
+        Some(Command::Report {
+            project,
+            lang,
+            for_targets,
+        }) => scan_cmd::report_command(&project, lang, for_targets)?,
+        Some(Command::Concepts { project }) => scan_cmd::concepts_command(&project)?,
+        Some(Command::Issues { project }) => scan_cmd::issues_command(&project)?,
+        Some(Command::Ask {
+            driver,
+            project,
+            question,
+            database,
+            host,
+            port,
+            username,
+        }) => scan_cmd::ask_entry(
+            &runtime,
+            &project,
+            &question,
+            AskConnectionArgs {
+                driver,
+                database,
+                host,
+                port,
+                username,
+            },
+        )?,
+        Some(Command::Eval { project, cases }) => scan_cmd::eval_entry(&runtime, &project, &cases)?,
+        Some(Command::Confirm {
+            project,
+            table,
+            column,
+            concept_id,
+            note,
+        }) => scan_cmd::confirm_command(&project, &table, &column, &concept_id, note.as_deref())?,
+        Some(Command::Assets { command }) => assets_cmd::run_assets(&runtime, command)?,
+        Some(Command::Mcp(args)) => mcp_cmd::run_mcp(&runtime, args)?,
+        Some(Command::Diff(args)) => diff_cmd::run_diff(args)?,
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_enables_the_io_driver_for_network_drivers() {
+        let runtime = build_runtime().unwrap();
+        let reachable = runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            tokio::net::TcpStream::connect(address).await.is_ok()
+        });
+        assert!(reachable);
+    }
+
+    #[test]
+    fn cli_parses_pinned_flags_for_scan_report_assets_mcp_and_diff() {
+        let scan = Cli::try_parse_from([
+            "dbcanon",
+            "scan",
+            "--url",
+            "sqlite:///tmp/demo.db",
+            "--project-dir",
+            "out",
+            "--lang",
+            "en",
+            "--for",
+            "claude,cursor",
+            "--diff",
+        ])
+        .unwrap();
+        assert!(matches!(scan.command, Some(Command::Scan { diff: true, .. })));
+
+        let mcp = Cli::try_parse_from([
+            "dbcanon",
+            "mcp",
+            "ctx",
+            "--allow-readonly-query",
+            "--url",
+            "postgres://u@localhost/db",
+        ])
+        .unwrap();
+        assert!(matches!(mcp.command, Some(Command::Mcp(_))));
+
+        let diff = Cli::try_parse_from([
+            "dbcanon",
+            "diff",
+            "proj",
+            "--format",
+            "json",
+            "--lang",
+            "zh",
+        ])
+        .unwrap();
+        assert!(matches!(diff.command, Some(Command::Diff(_))));
+    }
+}

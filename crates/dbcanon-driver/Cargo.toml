@@ -1,0 +1,14 @@
+[package]
+name = "dbcanon-driver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Database driver contracts for dbcanon"
+
+[dependencies]
+async-trait.workspace = true
+dbcanon-types.workspace = true
+tokio = { version = "1.38", features = ["sync"] }
+
+[dev-dependencies]
+tokio = { version = "1.38", features = ["macros", "rt", "time", "sync"] }

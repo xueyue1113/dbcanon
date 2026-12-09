@@ -1,0 +1,19 @@
+[package]
+name = "dbcanon-query"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Read-only query execution, cancellation, history and saved SQL for dbcanon"
+
+[dependencies]
+async-trait.workspace = true
+dbcanon-driver.workspace = true
+dbcanon-sql.workspace = true
+dbcanon-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1.38", features = ["macros", "sync", "time"] }
+
+[dev-dependencies]
+dbcanon-driver-sqlite = { workspace = true, features = ["test-fixture-builders"] }
+tokio = { version = "1.38", features = ["macros", "rt-multi-thread", "sync", "time"] }

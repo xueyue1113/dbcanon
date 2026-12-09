@@ -1,0 +1,28 @@
+[package]
+name = "dbcanon-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Application orchestration for dbcanon"
+
+[features]
+default = []
+ai = ["dep:dbcanon-ai"]
+
+[dependencies]
+dbcanon-driver.workspace = true
+dbcanon-sql.workspace = true
+dbcanon-types.workspace = true
+dbcanon-export.workspace = true
+dbcanon-ai = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+tokio = { version = "1.38", features = ["macros", "rt"] }
+
+[dev-dependencies.dbcanon-driver-sqlite]
+path = "../dbcanon-driver-sqlite"
+features = ["test-fixture-builders"]

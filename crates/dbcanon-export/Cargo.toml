@@ -1,0 +1,12 @@
+[package]
+name = "dbcanon-export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Offline exports for dbcanon"
+
+[dependencies]
+dbcanon-types.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+serde_yaml.workspace = true

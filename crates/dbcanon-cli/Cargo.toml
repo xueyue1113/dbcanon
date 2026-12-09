@@ -1,0 +1,36 @@
+[package]
+name = "dbcanon-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command line interface for dbcanon"
+
+[[bin]]
+name = "dbcanon"
+path = "src/main.rs"
+
+[features]
+default = ["sqlite"]
+ai = ["dbcanon-core/ai"]
+sqlite = ["dbcanon-drivers/sqlite"]
+mysql = ["dbcanon-drivers/mysql"]
+postgres = ["dbcanon-drivers/postgres"]
+doris = ["dbcanon-drivers/doris"]
+
+[dependencies]
+async-trait.workspace = true
+clap.workspace = true
+dbcanon-core.workspace = true
+dbcanon-driver.workspace = true
+dbcanon-drivers.workspace = true
+dbcanon-export.workspace = true
+dbcanon-sql.workspace = true
+dbcanon-types.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+serde_yaml.workspace = true
+tokio = { version = "1.38", features = ["rt-multi-thread", "time", "net"] }
+
+[dev-dependencies]
+dbcanon-driver-doris.workspace = true
+dbcanon-driver-sqlite = { workspace = true, features = ["test-fixture-builders"] }
