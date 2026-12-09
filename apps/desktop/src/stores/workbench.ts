@@ -37,7 +37,7 @@ import {
 
 const SETTINGS_KEY = "gov.desktop.settings";
 const LEGACY_CONNECTION_KEY = "gov.desktop.connection";
-const SEMANTIC_TABS: WorkbenchTab[] = ["overview", "concepts", "mappings", "metrics", "issues"];
+const SEMANTIC_TABS: WorkbenchTab[] = ["triage", "overview", "concepts", "mappings", "metrics", "issues"];
 
 function readStorage(key: string): string | null {
   try {
@@ -305,6 +305,7 @@ export function createWorkbenchStore() {
     if (profile) {
       activeConnectionId.value = profile.id;
       Object.assign(form, profile.form);
+      loadDeferred();
       persistActive();
     } else {
       activeConnectionId.value = null;
@@ -448,6 +449,7 @@ export function createWorkbenchStore() {
     if (!profile) return;
     activeConnectionId.value = profile.id;
     Object.assign(form, profile.form);
+    loadDeferred();
     persistActive(profile.lastStatus);
     error.value = "";
     resetWorkspace();
@@ -565,6 +567,54 @@ export function createWorkbenchStore() {
     }
   }
 
+  const deferred = ref<Set<string>>(new Set());
+
+  function deferKey(kind: string, key: string): string {
+    return `${kind}:${key}`;
+  }
+
+  function deferredStorageKey(): string {
+    return `gov.desktop.deferred:${form.project_root}`;
+  }
+
+  function loadDeferred(): void {
+    try {
+      const raw = localStorage.getItem(deferredStorageKey());
+      deferred.value = new Set(raw ? (JSON.parse(raw) as string[]) : []);
+    } catch {
+      deferred.value = new Set();
+    }
+  }
+
+  function isDeferred(kind: string, key: string): boolean {
+    return deferred.value.has(deferKey(kind, key));
+  }
+
+  function toggleDefer(kind: string, key: string): void {
+    const id = deferKey(kind, key);
+    const next = new Set(deferred.value);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    deferred.value = next;
+    try {
+      localStorage.setItem(deferredStorageKey(), JSON.stringify([...next]));
+    } catch {
+      return;
+    }
+  }
+
+  async function confirmMapping(table: string, column: string, conceptId: string, note: string | null): Promise<void> {
+    busy.value = "confirm";
+    error.value = "";
+    try {
+      registry.value = await api.confirmConcept(form.project_root, table, column, conceptId, note);
+    } catch (reason) {
+      error.value = describeError(reason);
+    } finally {
+      busy.value = null;
+    }
+  }
+
   async function runExport(): Promise<void> {
     busy.value = "export";
     error.value = "";
@@ -651,6 +701,10 @@ export function createWorkbenchStore() {
     runLoad,
     runConfirm,
     runExport,
+    confirmMapping,
+    isDeferred,
+    toggleDefer,
+    loadDeferred,
   };
 }
 

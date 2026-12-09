@@ -94,7 +94,7 @@ export type BusyTask = "scan" | "load" | "confirm" | "export" | null;
 
 export type ThemeMode = "light" | "dark" | "system";
 
-export type WorkbenchTab = "overview" | "assets" | "concepts" | "mappings" | "metrics" | "issues" | "settings" | "drivers" | "export" | "query";
+export type WorkbenchTab = "triage" | "overview" | "assets" | "concepts" | "mappings" | "metrics" | "issues" | "settings" | "drivers" | "export" | "query";
 
 export type WorkbenchMode = "query" | "assets" | "semantic" | "settings";
 

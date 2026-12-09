@@ -144,8 +144,9 @@ const groups = computed<Group[]>(() => {
             <h3>人工确认</h3>
             <span class="ev-confirm-target mono">{{ confirmTarget.table }}.{{ confirmTarget.column }} → {{ confirmTarget.conceptId ?? "未映射" }}</span>
           </div>
+          <p class="ev-confirm-hint muted">给这个字段选一个正确的业务名词（系统当前猜的是右边那个）。</p>
           <div class="field">
-            <label for="confirm-concept">选择概念</label>
+            <label for="confirm-concept">这个字段属于哪个业务名词</label>
             <select
               id="confirm-concept"
               class="input"

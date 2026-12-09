@@ -20,6 +20,7 @@ const modes: { id: WorkbenchMode; label: string }[] = [
 ];
 
 const semanticTabs: { id: WorkbenchTab; label: string }[] = [
+  { id: "triage", label: "治理" },
   { id: "overview", label: "概览" },
   { id: "concepts", label: "概念" },
   { id: "mappings", label: "字段映射" },

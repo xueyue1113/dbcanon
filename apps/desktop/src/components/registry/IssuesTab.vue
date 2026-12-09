@@ -28,7 +28,7 @@ const columns = [
 
 <template>
   <div class="card tight">
-    <div class="card-head"><h3>问题清单</h3><span class="muted">按严重度与证据浏览</span></div>
+    <div class="card-head"><h3>问题清单</h3><span class="muted">系统发现的口径冲突等问题，严重的排在前面</span></div>
     <FilterBar
       :model-value="term"
       placeholder="搜索问题、严重度或证据"

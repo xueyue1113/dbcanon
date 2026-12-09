@@ -17,6 +17,7 @@ import EvidenceInspector from "./components/evidence/EvidenceInspector.vue";
 import QueryWorkbench from "./components/query/QueryWorkbench.vue";
 import AssetsTab from "./components/assets/AssetsTab.vue";
 import AiPanel from "./components/ai/AiPanel.vue";
+import SemanticWorkbench from "./components/registry/SemanticWorkbench.vue";
 import { connectionTarget } from "./ipc";
 import type { ConnectionSaveOutcome, ConnectionSavePayload } from "./stores/workbench";
 import type { ActionableIssue } from "./lib/issues";
@@ -35,6 +36,7 @@ const tabCounts = computed(() => ({
   metrics: workbench.metrics.value.length,
   issues: workbench.issues.value.length,
 }));
+
 
 const selectedConceptId = computed(() =>
   workbench.selection.value?.type === "concept" ? workbench.selection.value.id : null,
@@ -136,9 +138,14 @@ onUnmounted(() => {
         <button type="button" class="btn link" @click="workbench.error.value = ''">关闭</button>
       </div>
 
+
       <div class="workarea" :class="{ compact: workbench.settings.value.density === 'compact' }">
+        <SemanticWorkbench
+          v-if="workbench.activeTab.value === 'triage'"
+          :workbench="workbench"
+        />
         <OverviewTab
-          v-if="workbench.activeTab.value === 'overview'"
+          v-else-if="workbench.activeTab.value === 'overview'"
           :registry="workbench.registry.value"
           :snapshot="workbench.snapshot.value"
           :notes="workbench.notes.value"

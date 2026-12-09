@@ -34,7 +34,7 @@ function confidence(value: number | null): string {
 
 <template>
   <div class="card tight">
-    <div class="card-head"><h3>概念清单</h3><span class="muted">语义层实体</span></div>
+    <div class="card-head"><h3>概念清单</h3><span class="muted">系统归纳出的业务名词，每个代表一类业务含义</span></div>
     <FilterBar
       :model-value="term"
       placeholder="搜索名称、ID、类型或实体"

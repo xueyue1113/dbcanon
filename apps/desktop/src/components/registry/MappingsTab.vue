@@ -37,7 +37,7 @@ function confidence(value: number | null): string {
 
 <template>
   <div class="card tight">
-    <div class="card-head"><h3>字段映射</h3><span class="muted">人工确认在右侧证据区完成</span></div>
+    <div class="card-head"><h3>字段映射</h3><span class="muted">每个字段属于哪个业务名词；点一行，在右侧核对并改成对的</span></div>
     <FilterBar
       :model-value="term"
       placeholder="搜索表、字段、概念或证据"

@@ -46,8 +46,8 @@ function verifyLabel(issue: ActionableIssue): string {
     <section class="overview-hero">
       <div>
         <span class="eyebrow">待处理工作台</span>
-        <h2>今天先处理这些指标问题</h2>
-        <p class="muted">按严重度和证据数量排序。其他信息默认折叠，不混入主清单。</p>
+        <h2>今天先处理这些</h2>
+        <p class="muted">按严重度和证据多少排序；下面每条都是要你定夺的口径问题，其余信息折叠在下方。</p>
       </div>
       <button type="button" class="btn" :disabled="busy" @click="emit('scan')">重新读取</button>
     </section>

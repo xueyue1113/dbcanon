@@ -33,7 +33,7 @@ function confidence(value: number | null): string {
 
 <template>
   <div class="card tight">
-    <div class="card-head"><h3>指标</h3><span class="muted">无证据数组时展示表达式与来源</span></div>
+    <div class="card-head"><h3>指标</h3><span class="muted">系统识别出的指标口径（怎么算、来自哪张表）</span></div>
     <FilterBar
       :model-value="term"
       placeholder="搜索名称、表达式或来源"
