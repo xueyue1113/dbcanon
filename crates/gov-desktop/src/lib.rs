@@ -21,6 +21,7 @@ use gov_types::{
 use serde::Deserialize;
 use serde::Serialize;
 use tauri::State;
+use tauri_plugin_updater::UpdaterExt;
 
 use crate::connections::{app_data_dir, ConnectionStore, PASSWORD_KEY};
 use crate::secrets::{KeyringKeyProvider, SecretCodec};
@@ -69,6 +70,48 @@ pub struct ConfirmConceptInput {
 #[derive(Debug, Clone, Deserialize)]
 pub struct ExportReportInput {
     pub project_root: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ConfirmItem {
+    pub table: String,
+    pub column: String,
+    pub concept_id: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ConfirmMappingsBatchInput {
+    pub project_root: String,
+    pub confirmations: Vec<ConfirmItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ResolveIssueInput {
+    pub project_root: String,
+    pub issue_id: String,
+    pub choice: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PublishResult {
+    pub directory: String,
+    pub files: Vec<String>,
+    pub confirmed_fields: usize,
+    pub resolved_issues: usize,
+    pub open_issues: usize,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ScanChangesResult {
+    pub changes: gov_types::changeset::ChangeSet,
+    pub suppressed: usize,
+    pub has_previous: bool,
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -205,6 +248,7 @@ fn scan(input: ConnectionInput, state: State<'_, DesktopState>) -> Result<ScanRe
             documents: documents.clone(),
             failures: Vec::new(),
         };
+        paths.archive_snapshot()?;
         paths.save_scan_inputs(&meta, &snapshot, &stored)?;
         paths.save_connection(&ProjectConnection::new(target.config.clone()))?;
         paths.save_registry_replace(&output.registry)?;
@@ -309,6 +353,157 @@ fn confirm_concept(
         ProjectPaths::new(&active.root).save_registry_replace(&registry)?;
         active.registry = registry.clone();
         Ok(registry)
+    })
+}
+
+#[tauri::command]
+fn confirm_mappings_batch(
+    input: ConfirmMappingsBatchInput,
+    state: State<'_, DesktopState>,
+) -> Result<RegistryDocument, String> {
+    command_result(|| {
+        let mut active = state.active.lock().map_err(lock_error)?;
+        let active = active.as_mut().ok_or_else(|| {
+            GovError::InvalidInput("scan or load a project before confirming concepts".to_string())
+        })?;
+        if active.root != PathBuf::from(require_text(Some(&input.project_root), "project root")?) {
+            return Err(GovError::InvalidInput(
+                "project root does not match the active workspace".to_string(),
+            ));
+        }
+        let service = ApplicationService::new();
+        let mut report = service.confirmed_report_from_registry(&active.registry);
+        let mut confirmations: Vec<ManualConfirmation> = Vec::new();
+        for item in &input.confirmations {
+            confirmations.push(ManualConfirmation {
+                field: ColumnRef {
+                    table: require_text(Some(&item.table), "table")?,
+                    column: require_text(Some(&item.column), "column")?,
+                },
+                concept_id: require_text(Some(&item.concept_id), "concept id")?,
+                note: item.note.clone(),
+            });
+        }
+        gov_core::concept::apply_manual_confirmations_atomic(&mut report, &confirmations)?;
+        let mut registry = active.registry.clone();
+        registry.concepts = report.concepts;
+        registry.field_mappings = report.field_mappings;
+        registry.issues = report.issues;
+        registry.validate()?;
+        ProjectPaths::new(&active.root).save_registry_replace(&registry)?;
+        active.registry = registry.clone();
+        Ok(registry)
+    })
+}
+
+#[tauri::command]
+fn resolve_issue(
+    input: ResolveIssueInput,
+    state: State<'_, DesktopState>,
+) -> Result<RegistryDocument, String> {
+    command_result(|| {
+        let mut active = state.active.lock().map_err(lock_error)?;
+        let active = active.as_mut().ok_or_else(|| {
+            GovError::InvalidInput("scan or load a project before resolving an issue".to_string())
+        })?;
+        if active.root != PathBuf::from(require_text(Some(&input.project_root), "project root")?) {
+            return Err(GovError::InvalidInput(
+                "project root does not match the active workspace".to_string(),
+            ));
+        }
+        let choice = gov_core::issue::IssueChoice::parse(&input.choice).ok_or_else(|| {
+            GovError::InvalidInput(format!("unknown resolution choice: {}", input.choice))
+        })?;
+        gov_core::issue::resolve_issue(
+            &mut active.registry,
+            &require_text(Some(&input.issue_id), "issue id")?,
+            choice,
+            input.note.as_deref(),
+        )?;
+        active.registry.validate()?;
+        ProjectPaths::new(&active.root).save_registry_replace(&active.registry)?;
+        Ok(active.registry.clone())
+    })
+}
+
+#[tauri::command]
+fn publish_dictionary(
+    input: ExportReportInput,
+    state: State<'_, DesktopState>,
+) -> Result<PublishResult, String> {
+    command_result(|| {
+        let active = state.active.lock().map_err(lock_error)?;
+        let active = active.as_ref().ok_or_else(|| {
+            GovError::InvalidInput("scan or load a project before publishing".to_string())
+        })?;
+        if active.root != PathBuf::from(require_text(Some(&input.project_root), "project root")?) {
+            return Err(GovError::InvalidInput(
+                "project root does not match the active workspace".to_string(),
+            ));
+        }
+        let paths = ProjectPaths::new(&active.root);
+        let snapshot = paths.load_snapshot()?;
+        let label = paths.snapshot_path().to_string_lossy().into_owned();
+        let outcome = gov_core::publish::publish_knowledge(
+            &active.root,
+            &snapshot,
+            &active.registry,
+            &label,
+            false,
+        )?;
+        Ok(PublishResult {
+            directory: outcome.directory.to_string_lossy().into_owned(),
+            files: outcome
+                .files
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+            confirmed_fields: outcome.confirmed_fields,
+            resolved_issues: outcome.resolved_issues,
+            open_issues: outcome.open_issues,
+            notes: outcome.notes,
+        })
+    })
+}
+
+#[tauri::command]
+fn scan_changes(
+    input: ExportReportInput,
+    state: State<'_, DesktopState>,
+) -> Result<ScanChangesResult, String> {
+    command_result(|| {
+        let active = state.active.lock().map_err(lock_error)?;
+        let active = active.as_ref().ok_or_else(|| {
+            GovError::InvalidInput("scan or load a project before reviewing changes".to_string())
+        })?;
+        if active.root != PathBuf::from(require_text(Some(&input.project_root), "project root")?) {
+            return Err(GovError::InvalidInput(
+                "project root does not match the active workspace".to_string(),
+            ));
+        }
+        let paths = ProjectPaths::new(&active.root);
+        let Some(previous) = paths.load_previous_snapshot()? else {
+            return Ok(ScanChangesResult {
+                changes: gov_types::changeset::ChangeSet::empty("当前快照", "当前快照"),
+                suppressed: 0,
+                has_previous: false,
+                notes: vec!["还没有上一次扫描的快照，先扫描一次后再看变更".to_string()],
+            });
+        };
+        let current = paths.load_snapshot()?;
+        let (changes, suppressed) = gov_core::changeset::review_changes(
+            &previous,
+            &current,
+            &active.registry,
+            "上一次扫描",
+            "本次扫描",
+        );
+        Ok(ScanChangesResult {
+            changes,
+            suppressed,
+            has_previous: true,
+            notes: Vec::new(),
+        })
     })
 }
 
@@ -829,14 +1024,97 @@ fn spawn_open(path: &Path) -> Result<(), GovError> {
     }
 }
 
+fn describe_update_error(error: tauri_plugin_updater::Error) -> String {
+    use tauri_plugin_updater::Error;
+    match error {
+        Error::ReleaseNotFound => "更新源里还没有可用版本（尚未发布或地址不对）。".to_string(),
+        Error::TargetNotFound(target) => format!("更新源没有列出当前平台的安装包（{target}）。"),
+        Error::EmptyEndpoints => "没有配置更新源地址。".to_string(),
+        Error::Network(_) | Error::Reqwest(_) => "连不上更新源，检查网络后重试。".to_string(),
+        Error::Minisign(_) => "安装包签名校验没通过，已中止安装。".to_string(),
+        other => format!("更新失败：{other}"),
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AppVersionInfo {
+    pub version: String,
+    pub identifier: String,
+    pub target: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UpdateCheck {
+    pub current: String,
+    pub latest: Option<String>,
+    pub notes: Option<String>,
+    pub published: Option<String>,
+    pub available: bool,
+}
+
+#[tauri::command]
+fn app_version(app: tauri::AppHandle) -> AppVersionInfo {
+    let package = app.package_info();
+    AppVersionInfo {
+        version: package.version.to_string(),
+        identifier: app.config().identifier.clone(),
+        target: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+    }
+}
+
+#[tauri::command]
+async fn update_check(app: tauri::AppHandle) -> Result<UpdateCheck, String> {
+    let current = app.package_info().version.to_string();
+    let updater = app.updater().map_err(describe_update_error)?;
+    let pending = updater.check().await.map_err(describe_update_error)?;
+    Ok(match pending {
+        Some(update) => UpdateCheck {
+            current: update.current_version.clone(),
+            latest: Some(update.version.clone()),
+            notes: update.body.clone(),
+            published: update
+                .raw_json
+                .get("pub_date")
+                .and_then(|value| value.as_str())
+                .map(|value| value.to_string()),
+            available: true,
+        },
+        None => UpdateCheck {
+            current,
+            latest: None,
+            notes: None,
+            published: None,
+            available: false,
+        },
+    })
+}
+
+#[tauri::command]
+async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
+    let updater = app.updater().map_err(describe_update_error)?;
+    let pending = updater.check().await.map_err(describe_update_error)?;
+    let Some(update) = pending else {
+        return Ok(());
+    };
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(describe_update_error)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(DesktopState::default())
         .invoke_handler(tauri::generate_handler![
             scan,
             load_registry,
             confirm_concept,
+            confirm_mappings_batch,
+            resolve_issue,
+            publish_dictionary,
+            scan_changes,
             export_report,
             assets_generate,
             assets_import_kb,
@@ -847,7 +1125,10 @@ pub fn run() {
             connection_test,
             connection_import_legacy,
             assets_load,
-            open_path
+            open_path,
+            app_version,
+            update_check,
+            update_install
         ])
         .run(tauri::generate_context!())
         .expect("error while running gov desktop");

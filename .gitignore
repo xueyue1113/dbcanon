@@ -59,3 +59,6 @@ registry.json
 connection.json
 connections.json
 .gov/
+/dist-release/
+*.nsis.zip
+*.nsis.zip.sig

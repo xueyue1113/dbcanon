@@ -22,6 +22,7 @@ pub const SQL_DOCUMENTS_FILE: &str = "sql_documents.json";
 pub const PROJECT_META_FILE: &str = "project.json";
 pub const CONNECTION_FILE: &str = "connection.json";
 pub const ANNOTATIONS_FILE: &str = "annotations.yaml";
+pub const PREVIOUS_SNAPSHOT_FILE: &str = "snapshot.previous.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectMeta {
@@ -211,6 +212,29 @@ impl ProjectPaths {
 
     pub fn snapshot_path(&self) -> PathBuf {
         self.root.join(SNAPSHOT_FILE)
+    }
+
+    pub fn previous_snapshot_path(&self) -> PathBuf {
+        self.root.join(PREVIOUS_SNAPSHOT_FILE)
+    }
+
+    pub fn archive_snapshot(&self) -> Result<bool, GovError> {
+        let current = self.snapshot_path();
+        if !current.is_file() {
+            return Ok(false);
+        }
+        self.ensure_layout()?;
+        fs::copy(&current, self.previous_snapshot_path())
+            .map_err(|error| GovError::Io(error.to_string()))?;
+        Ok(true)
+    }
+
+    pub fn load_previous_snapshot(&self) -> Result<Option<ScanSnapshot>, GovError> {
+        let path = self.previous_snapshot_path();
+        if !path.is_file() {
+            return Ok(None);
+        }
+        read_json_file(&path).map(Some)
     }
 
     pub fn sql_documents_path(&self) -> PathBuf {

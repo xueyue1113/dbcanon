@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import type { WorkbenchSettings } from "../../lib/settings";
 import type { ThemeMode } from "../../types";
 import { driverLabel, endpointLabel, type ConnectionProfile } from "../../lib/connections";
+import UpdatePanel from "./UpdatePanel.vue";
 
 const props = defineProps<{
   settings: WorkbenchSettings;
@@ -25,6 +26,7 @@ const groups: { id: string; label: string }[] = [
   { id: "appearance", label: "外观" },
   { id: "data", label: "数据目录" },
   { id: "advanced", label: "高级" },
+  { id: "about", label: "关于" },
 ];
 
 const activeGroup = ref("appearance");
@@ -175,11 +177,13 @@ const currentProfile = computed(() => props.profiles.find((item) => item.id === 
             <span class="settings-label">执行限额</span>
             <div class="settings-note">默认 200 行 / 30 秒 / 1 MB，可在查询工作台的工具栏调整。</div>
           </div>
-          <div class="settings-row">
-            <span class="settings-label">版本</span>
-            <div class="settings-note">gov 0.1.0 · 只读治理工作台</div>
-          </div>
         </div>
+      </section>
+
+      <section v-show="activeGroup === 'about'" class="settings-section">
+        <h2>关于</h2>
+        <p>gov 是只读数据治理工作台：连接数据库、读取结构、生成可交付的资产与知识库。</p>
+        <UpdatePanel />
       </section>
     </div>
   </div>

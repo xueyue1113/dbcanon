@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use gov_types::{
-    AssetStatus, Catalog, ColumnProfile, ColumnRef, Concept, Evidence, FieldMapping, Issue,
-    TableProfile,
+    AssetStatus, Catalog, ColumnProfile, ColumnRef, Concept, Evidence, FieldMapping, GovError,
+    Issue, TableProfile,
 };
 use serde::{Deserialize, Serialize};
 
@@ -440,6 +440,71 @@ pub fn apply_manual_confirmations(
     }
     applied
 }
+
+pub fn apply_manual_confirmations_atomic(
+    report: &mut ConceptAnalysisReport,
+    confirmations: &[ManualConfirmation],
+) -> Result<Vec<String>, GovError> {
+    if confirmations.is_empty() {
+        return Err(GovError::InvalidInput(
+            "no confirmations given".to_string(),
+        ));
+    }
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut missing: Vec<String> = Vec::new();
+    let mut unknown_concept: Vec<String> = Vec::new();
+    for confirmation in confirmations {
+        let table = confirmation.field.table.trim();
+        let column = confirmation.field.column.trim();
+        if table.is_empty() || column.is_empty() {
+            return Err(GovError::InvalidInput(
+                "confirmation field is empty".to_string(),
+            ));
+        }
+        if confirmation.concept_id.trim().is_empty() {
+            return Err(GovError::InvalidInput(format!(
+                "confirmation concept id is empty for {}.{}",
+                table, column
+            )));
+        }
+        if !seen.insert((table.to_string(), column.to_string())) {
+            return Err(GovError::InvalidInput(format!(
+                "duplicate confirmation for {}.{}",
+                table, column
+            )));
+        }
+        if !report
+            .field_mappings
+            .iter()
+            .any(|mapping| mapping.field.table == table && mapping.field.column == column)
+        {
+            missing.push(format!("{}.{}", table, column));
+        }
+        if !report
+            .concepts
+            .iter()
+            .any(|concept| concept.id == confirmation.concept_id.trim())
+        {
+            unknown_concept.push(confirmation.concept_id.trim().to_string());
+        }
+    }
+    if !missing.is_empty() {
+        return Err(GovError::InvalidInput(format!(
+            "field mapping not found: {}",
+            missing.join(", ")
+        )));
+    }
+    if !unknown_concept.is_empty() {
+        unknown_concept.sort();
+        unknown_concept.dedup();
+        return Err(GovError::InvalidInput(format!(
+            "concept not found: {}",
+            unknown_concept.join(", ")
+        )));
+    }
+    Ok(apply_manual_confirmations(report, confirmations))
+}
+
 
 pub fn merge_preserving_confirmed(
     report: &mut ConceptAnalysisReport,
@@ -1095,6 +1160,107 @@ mod tests {
     }
 
     #[test]
+    fn batch_confirm_applies_every_mapping_in_one_call() {
+        let report = analyze_concepts(&messy_catalog(), &messy_profiles(), &AnnotationMap::new());
+        let concept = report
+            .concepts
+            .iter()
+            .find(|c| c.name == "客户编号")
+            .expect("concept exists")
+            .id
+            .clone();
+        let confirmations = vec![
+            ManualConfirmation {
+                field: ColumnRef {
+                    table: "customers".to_string(),
+                    column: "cust_id".to_string(),
+                },
+                concept_id: concept.clone(),
+                note: Some("批量确认".to_string()),
+            },
+            ManualConfirmation {
+                field: ColumnRef {
+                    table: "orders".to_string(),
+                    column: "customer_no".to_string(),
+                },
+                concept_id: concept.clone(),
+                note: Some("批量确认".to_string()),
+            },
+        ];
+        let mut confirmed = report.clone();
+        let applied = apply_manual_confirmations_atomic(&mut confirmed, &confirmations).unwrap();
+        assert_eq!(applied.len(), 2);
+        assert_eq!(
+            find_mapping(&confirmed, "customers", "cust_id").status,
+            AssetStatus::Confirmed
+        );
+        assert_eq!(
+            find_mapping(&confirmed, "orders", "customer_no").status,
+            AssetStatus::Confirmed
+        );
+    }
+
+    #[test]
+    fn batch_confirm_rejects_the_whole_batch_when_any_field_is_missing() {
+        let report = analyze_concepts(&messy_catalog(), &messy_profiles(), &AnnotationMap::new());
+        let concept = report.concepts[0].id.clone();
+        let confirmations = vec![
+            ManualConfirmation {
+                field: ColumnRef {
+                    table: "customers".to_string(),
+                    column: "cust_id".to_string(),
+                },
+                concept_id: concept.clone(),
+                note: None,
+            },
+            ManualConfirmation {
+                field: ColumnRef {
+                    table: "ghost".to_string(),
+                    column: "missing".to_string(),
+                },
+                concept_id: concept,
+                note: None,
+            },
+        ];
+        let mut untouched = report.clone();
+        let error = apply_manual_confirmations_atomic(&mut untouched, &confirmations).unwrap_err();
+        assert!(format!("{error}").contains("ghost.missing"));
+        assert_eq!(
+            find_mapping(&untouched, "customers", "cust_id").status,
+            find_mapping(&report, "customers", "cust_id").status
+        );
+    }
+
+    #[test]
+    fn batch_confirm_rejects_unknown_concepts_and_duplicates() {
+        let report = analyze_concepts(&messy_catalog(), &messy_profiles(), &AnnotationMap::new());
+        let field = ColumnRef {
+            table: "customers".to_string(),
+            column: "cust_id".to_string(),
+        };
+        let unknown = vec![ManualConfirmation {
+            field: field.clone(),
+            concept_id: "concept_missing".to_string(),
+            note: None,
+        }];
+        let mut untouched = report.clone();
+        assert!(apply_manual_confirmations_atomic(&mut untouched, &unknown).is_err());
+        let duplicated = vec![
+            ManualConfirmation {
+                field: field.clone(),
+                concept_id: report.concepts[0].id.clone(),
+                note: None,
+            },
+            ManualConfirmation {
+                field: field,
+                concept_id: report.concepts[0].id.clone(),
+                note: None,
+            },
+        ];
+        assert!(apply_manual_confirmations_atomic(&mut untouched, &duplicated).is_err());
+        assert!(apply_manual_confirmations_atomic(&mut untouched, &[]).is_err());
+    }
+
     fn manual_confirmation_survives_rescan_merge() {
         let first = analyze_concepts(&messy_catalog(), &messy_profiles(), &AnnotationMap::new());
         let concept = first

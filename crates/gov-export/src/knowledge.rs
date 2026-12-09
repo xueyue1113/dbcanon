@@ -22,6 +22,8 @@ pub const TABLES_DIR: &str = "tables";
 const MAX_DOCUMENT_STEM_BYTES: usize = 200;
 const MAX_REPORTED_PROBLEMS: usize = 20;
 const DICTIONARY_COMMENT_LIMIT: usize = 3;
+const SEMANTIC_EMPTY: &str = "∅";
+const SEMANTIC_COLUMN_TITLE: &str = "已确认口径";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct KnowledgeCounts {
@@ -51,6 +53,16 @@ pub struct ParsedKnowledge {
     pub unrepresentable: Vec<UnrepresentableItem>,
     pub notes: Vec<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FieldSemantic {
+    pub concept: Option<String>,
+    pub concept_id: Option<String>,
+    pub note: Option<String>,
+}
+
+pub type SemanticMap = BTreeMap<(String, String), FieldSemantic>;
+
 
 pub fn has_comment(comment: Option<&str>) -> bool {
     comment
@@ -274,6 +286,7 @@ fn render_table_document(
     document: &str,
     same_name_tables: &BTreeMap<String, usize>,
     table_occurrences: usize,
+    semantics: &SemanticMap,
 ) -> String {
     let mut out = String::new();
     out.push_str(&format!("# {}\n\n", escape_cell(&table.name)));
@@ -317,9 +330,10 @@ fn render_table_document(
         "同名表数".to_string(),
         "键".to_string(),
         "注释来源".to_string(),
+        "已确认口径".to_string(),
     ]));
     out.push('\n');
-    out.push_str(&render_separator(8));
+    out.push_str(&render_separator(9));
     out.push('\n');
     for (index, column) in table.columns.iter().enumerate() {
         let same_name = same_name_tables
@@ -336,6 +350,7 @@ fn render_table_document(
             same_name,
             column_key_text(column),
             escape_cell(&comment_source_label(column)),
+            semantic_cell(semantics.get(&(table.name.clone(), column.name.clone()))),
         ]));
         out.push('\n');
     }
@@ -471,6 +486,55 @@ fn dictionary_comment_text(values: &[String]) -> String {
         values.join("；")
     }
 }
+fn semantic_cell(entry: Option<&FieldSemantic>) -> String {
+    let Some(entry) = entry else {
+        return escape_cell(SEMANTIC_EMPTY);
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(concept) = entry.concept.as_deref() {
+        if !concept.trim().is_empty() {
+            parts.push(concept.to_string());
+        }
+    }
+    if let Some(note) = entry.note.as_deref() {
+        if !note.trim().is_empty() {
+            parts.push(format!("备注：{}", note));
+        }
+    }
+    if parts.is_empty() {
+        return escape_cell(SEMANTIC_EMPTY);
+    }
+    encode_cell(Some(parts.join("；").as_str()))
+}
+
+fn dictionary_semantic_text(entry: &SameNameField, semantics: &SemanticMap) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for table in &entry.tables {
+        let Some(semantic) = semantics.get(&(table.clone(), entry.column.clone())) else {
+            continue;
+        };
+        let Some(concept) = semantic.concept.as_deref() else {
+            continue;
+        };
+        if concept.trim().is_empty() {
+            continue;
+        }
+        parts.push(format!("{}:{}", table, concept));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    if parts.len() > DICTIONARY_COMMENT_LIMIT {
+        Some(format!(
+            "{} …等{}处",
+            parts[..DICTIONARY_COMMENT_LIMIT].join("；"),
+            parts.len()
+        ))
+    } else {
+        Some(parts.join("；"))
+    }
+}
+
 
 pub fn render_dictionary_csv(entries: &[SameNameField]) -> String {
     let header = ["字段名", "出现表数", "数据类型", "注释", "涉及表"];
@@ -489,8 +553,9 @@ pub fn render_dictionary_csv(entries: &[SameNameField]) -> String {
     crate::csv::render_csv(&header, &cells)
 }
 
-fn render_dictionary(catalog: &Catalog, counts: &KnowledgeCounts) -> String {
+fn render_dictionary(catalog: &Catalog, counts: &KnowledgeCounts, semantics: &SemanticMap) -> String {
     let entries = same_name_fields(catalog);
+    let with_semantics = !semantics.is_empty();
     let mut out = String::from("# 字段字典\n\n");
     out.push_str(&render_field_line("字段总数", &counts.fields.to_string()));
     out.push('\n');
@@ -504,19 +569,23 @@ fn render_dictionary(catalog: &Catalog, counts: &KnowledgeCounts) -> String {
         &counts.cross_table_field_names.to_string(),
     ));
     out.push_str("\n\n出现表数大于 1 的行即同名跨表字段；字段名按大小写敏感比较。\n\n");
-    out.push_str(&render_row(&[
+    let mut header = vec![
         "字段名".to_string(),
         "出现表数".to_string(),
         "数据类型".to_string(),
         "注释".to_string(),
         "涉及表".to_string(),
-    ]));
+    ];
+    if with_semantics {
+        header.push(SEMANTIC_COLUMN_TITLE.to_string());
+    }
+    out.push_str(&render_row(&header));
     out.push('\n');
-    out.push_str(&render_separator(5));
+    out.push_str(&render_separator(header.len()));
     out.push('\n');
     for entry in &entries {
         let comment_text = dictionary_comment_text(&entry.comments);
-        out.push_str(&render_row(&[
+        let mut cells = vec![
             escape_cell(&entry.column),
             entry.table_count.to_string(),
             escape_cell(&entry.data_types.join(", ")),
@@ -526,7 +595,11 @@ fn render_dictionary(catalog: &Catalog, counts: &KnowledgeCounts) -> String {
                 Some(comment_text.as_str())
             }),
             escape_cell(&entry.tables.join(", ")),
-        ]));
+        ];
+        if with_semantics {
+            cells.push(encode_cell(dictionary_semantic_text(entry, semantics).as_deref()));
+        }
+        out.push_str(&render_row(&cells));
         out.push('\n');
     }
     out
@@ -537,6 +610,7 @@ fn render_readme(
     source_label: &str,
     generated_at: &str,
     unrepresentable: &[UnrepresentableItem],
+    with_semantics: bool,
 ) -> String {
     let mut out = String::from("# 数字资产知识库\n\n");
     out.push_str("本目录是 gov 一键生成的 Markdown 知识库，供人和 AI 直接阅读、检索与导入。\n\n");
@@ -580,6 +654,11 @@ fn render_readme(
     );
     out.push_str("- `tables/*.md` 是字段真相；`dictionary.md` 与 `NAVIGATION.md` 的计数由同一份数据生成，导入时会校验。\n");
     out.push_str("- 视图 SQL、存储过程与列画像不在本知识库内，导入后需要重新扫描。\n");
+    if with_semantics {
+        out.push_str(
+            "- `dictionary.md` 与 `tables/*.md` 的「已确认口径」列来自语义治理结果，未确认的字段显示 ∅。\n",
+        );
+    }
     if !unrepresentable.is_empty() {
         out.push_str("\n## 未能写入知识库的对象\n\n");
         for item in unrepresentable {
@@ -600,6 +679,22 @@ pub fn render_knowledge(
     source_label: &str,
     generated_at: &str,
 ) -> KnowledgeBundle {
+    render_knowledge_with_semantics(
+        catalog,
+        gaps_markdown,
+        source_label,
+        generated_at,
+        &SemanticMap::new(),
+    )
+}
+
+pub fn render_knowledge_with_semantics(
+    catalog: &Catalog,
+    gaps_markdown: &str,
+    source_label: &str,
+    generated_at: &str,
+    semantics: &SemanticMap,
+) -> KnowledgeBundle {
     let counts = knowledge_counts(catalog);
     let (documents, unrepresentable) = assign_documents(catalog);
     let same_name_tables: BTreeMap<String, usize> = field_name_index(catalog)
@@ -610,7 +705,13 @@ pub fn render_knowledge(
     let mut files: Vec<(String, String)> = Vec::new();
     files.push((
         README_FILE.to_string(),
-        render_readme(&counts, source_label, generated_at, &unrepresentable),
+        render_readme(
+            &counts,
+            source_label,
+            generated_at,
+            &unrepresentable,
+            !semantics.is_empty(),
+        ),
     ));
     files.push((
         NAVIGATION_FILE.to_string(),
@@ -618,7 +719,7 @@ pub fn render_knowledge(
     ));
     files.push((
         DICTIONARY_FILE.to_string(),
-        render_dictionary(catalog, &counts),
+        render_dictionary(catalog, &counts, semantics),
     ));
     files.push((GAPS_FILE.to_string(), gaps_markdown.to_string()));
     for (index, table) in sorted_tables(catalog).into_iter().enumerate() {
@@ -632,6 +733,7 @@ pub fn render_knowledge(
                 document,
                 &same_name_tables,
                 table_occurrences.get(&table.name).copied().unwrap_or(1),
+                semantics,
             ),
         ));
     }
@@ -640,6 +742,12 @@ pub fn render_knowledge(
         notes.push(format!(
             "{} 个对象未能写入知识库，已记入 manifest.unrepresentable",
             unrepresentable.len()
+        ));
+    }
+    if !semantics.is_empty() {
+        notes.push(format!(
+            "{} 个字段带上已确认口径",
+            semantics.len()
         ));
     }
     KnowledgeBundle {

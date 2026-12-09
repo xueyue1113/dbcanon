@@ -7,6 +7,7 @@ pub mod changeset;
 pub mod concept;
 pub mod issue;
 pub mod project;
+pub mod publish;
 pub mod scan;
 pub mod snapshot;
 

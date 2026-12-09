@@ -207,6 +207,60 @@ pub fn compare_snapshots(
     compare_catalogs(&from.catalog, &to.catalog, from_label, to_label)
 }
 
+fn confirmed_fields(registry: &RegistryDocument) -> BTreeSet<(String, String)> {
+    registry
+        .field_mappings
+        .iter()
+        .filter(|mapping| mapping.status == gov_types::AssetStatus::Confirmed)
+        .map(|mapping| (mapping.field.table.clone(), mapping.field.column.clone()))
+        .collect()
+}
+
+fn review_field(subject: &str) -> Option<(String, String)> {
+    let (table, column) = subject.split_once('.')?;
+    let table = table.trim();
+    let column = column.trim();
+    if table.is_empty() || column.is_empty() {
+        return None;
+    }
+    Some((table.to_string(), column.to_string()))
+}
+
+pub fn suppress_confirmed_review(set: &mut ChangeSet, registry: &RegistryDocument) -> usize {
+    let confirmed = confirmed_fields(registry);
+    if confirmed.is_empty() {
+        return 0;
+    }
+    let before = set.review.len() + set.comment_changes.len();
+    set.comment_changes.retain(|change| {
+        !confirmed.contains(&(change.table.clone(), change.column.clone()))
+    });
+    set.review.retain(|item| {
+        if item.kind != "comment_changed" {
+            return true;
+        }
+        match review_field(&item.subject) {
+            Some(field) => !confirmed.contains(&field),
+            None => true,
+        }
+    });
+    set.recompute_summary();
+    before - (set.review.len() + set.comment_changes.len())
+}
+
+pub fn review_changes(
+    from: &ScanSnapshot,
+    to: &ScanSnapshot,
+    registry: &RegistryDocument,
+    from_label: &str,
+    to_label: &str,
+) -> (ChangeSet, usize) {
+    let mut set = compare_snapshots(from, to, from_label, to_label);
+    let suppressed = suppress_confirmed_review(&mut set, registry);
+    (set, suppressed)
+}
+
+
 pub fn compare_registries(
     from: &RegistryDocument,
     to: &RegistryDocument,
@@ -413,6 +467,78 @@ mod tests {
             .any(|c| c.table == "orders" && c.after == vec!["amount".to_string()]));
         assert!(changes.review.iter().all(|item| item.requires_confirmation));
         assert_eq!(changes.summary.total, changes.review.len());
+    }
+
+    fn snapshot_of(catalog: Catalog) -> ScanSnapshot {
+        ScanSnapshot {
+            catalog,
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        }
+    }
+
+    fn registry_with_confirmed_note() -> RegistryDocument {
+        let mut registry = RegistryDocument::new();
+        registry.field_mappings.push(gov_types::FieldMapping {
+            field: gov_types::ColumnRef {
+                table: "orders".to_string(),
+                column: "note".to_string(),
+            },
+            concept_id: Some("concept_note".to_string()),
+            status: gov_types::AssetStatus::Confirmed,
+            confidence: None,
+            evidence: Vec::new(),
+        });
+        registry
+    }
+
+    #[test]
+    fn confirmed_fields_no_longer_raise_comment_change_review() {
+        let from = snapshot_of(from_catalog());
+        let to = snapshot_of(to_catalog());
+        let (mut set, suppressed) =
+            review_changes(&from, &to, &RegistryDocument::new(), "from", "to");
+        assert_eq!(suppressed, 0);
+        assert!(set
+            .comment_changes
+            .iter()
+            .any(|change| change.column == "note"));
+        assert!(set
+            .review
+            .iter()
+            .any(|item| item.kind == "comment_changed" && item.subject == "orders.note"));
+        let removed = suppress_confirmed_review(&mut set, &registry_with_confirmed_note());
+        assert_eq!(removed, 2);
+        assert!(!set
+            .comment_changes
+            .iter()
+            .any(|change| change.column == "note"));
+        assert!(!set
+            .review
+            .iter()
+            .any(|item| item.kind == "comment_changed" && item.subject == "orders.note"));
+        assert!(set
+            .type_changes
+            .iter()
+            .any(|change| change.column == "amount"));
+        assert!(set
+            .review
+            .iter()
+            .any(|item| item.kind == "type_changed"));
+        assert_eq!(set.summary.total, set.review.len());
+    }
+
+    #[test]
+    fn review_without_any_confirmation_keeps_every_change() {
+        let from = snapshot_of(from_catalog());
+        let to = snapshot_of(to_catalog());
+        let (set, suppressed) =
+            review_changes(&from, &to, &RegistryDocument::new(), "from", "to");
+        assert_eq!(suppressed, 0);
+        assert!(set
+            .comment_changes
+            .iter()
+            .any(|change| change.column == "note"));
     }
 
     #[test]
