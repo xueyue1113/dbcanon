@@ -324,8 +324,10 @@ export interface GapSummary {
 
 export interface GapReport {
   schema_version: string;
+  headline: number;
   summary: GapSummary;
-  entries: GapEntry[];
+  actionable: GapEntry[];
+  review: GapEntry[];
 }
 
 export interface AssetsGenerateResult {

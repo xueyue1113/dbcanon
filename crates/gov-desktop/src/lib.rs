@@ -105,6 +105,8 @@ pub struct AssetsGenerateResult {
     pub out_dir: String,
     pub manifest: gov_types::assets::AssetManifest,
     pub files: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gaps: Option<gov_types::assets::GapReport>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -417,6 +419,7 @@ fn assets_generate(input: AssetsGenerateInput) -> Result<AssetsGenerateResult, S
                 .iter()
                 .map(|path| path.to_string_lossy().into_owned())
                 .collect(),
+            gaps: Some(generation.gaps),
         })
     })
 }
@@ -725,6 +728,107 @@ fn connection_import_legacy(input: ConnectionImportInput) -> Result<usize, Strin
     command_result(|| connections::import_legacy(&app_data_dir(), &input.profiles))
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct AssetsLoadInput {
+    pub out_dir: String,
+}
+
+#[tauri::command]
+fn assets_load(input: AssetsLoadInput) -> Result<AssetsGenerateResult, String> {
+    command_result(|| {
+        let out_dir = PathBuf::from(require_text(Some(&input.out_dir), "output directory")?);
+        let manifest_path = out_dir.join(gov_core::assets::MANIFEST_FILE);
+        if !manifest_path.is_file() {
+            return Err(GovError::InvalidInput(format!(
+                "no generated assets found under: {}",
+                out_dir.display()
+            )));
+        }
+        let manifest_text =
+            fs::read_to_string(&manifest_path).map_err(|error| GovError::Io(error.to_string()))?;
+        let manifest: gov_types::assets::AssetManifest = serde_json::from_str(&manifest_text)
+            .map_err(|error| GovError::Parse(format!("manifest.json is not valid: {error}")))?;
+        let gaps_path = out_dir.join(gov_core::assets::GAPS_JSON_FILE);
+        let gaps = if gaps_path.is_file() {
+            let text =
+                fs::read_to_string(&gaps_path).map_err(|error| GovError::Io(error.to_string()))?;
+            Some(
+                serde_json::from_str::<gov_types::assets::GapReport>(&text).map_err(|error| {
+                    GovError::Parse(format!("gaps.json is not valid: {error}"))
+                })?,
+            )
+        } else {
+            None
+        };
+        let files = manifest
+            .files
+            .iter()
+            .map(|file| out_dir.join(&file.path).to_string_lossy().into_owned())
+            .collect();
+        Ok(AssetsGenerateResult {
+            out_dir: out_dir.to_string_lossy().into_owned(),
+            manifest,
+            files,
+            gaps,
+        })
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct OpenPathInput {
+    pub path: String,
+}
+
+#[tauri::command]
+fn open_path(input: OpenPathInput) -> Result<(), String> {
+    command_result(|| {
+        let path = PathBuf::from(require_text(Some(&input.path), "path")?);
+        if !path.exists() {
+            return Err(GovError::InvalidInput(format!(
+                "path not found: {}",
+                path.display()
+            )));
+        }
+        spawn_open(&path)?;
+        Ok(())
+    })
+}
+
+fn spawn_open(path: &Path) -> Result<(), GovError> {
+    #[cfg(target_os = "windows")]
+    {
+        if path.is_dir() {
+            std::process::Command::new("explorer")
+                .arg(path)
+                .spawn()
+                .map_err(|error| GovError::Io(error.to_string()))?;
+            return Ok(());
+        }
+        std::process::Command::new("cmd")
+            .args(["/C", "start", ""])
+            .arg(path)
+            .spawn()
+            .map_err(|error| GovError::Io(error.to_string()))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(path)
+            .spawn()
+            .map_err(|error| GovError::Io(error.to_string()))?;
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map_err(|error| GovError::Io(error.to_string()))?;
+        Ok(())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -741,7 +845,9 @@ pub fn run() {
             connection_save,
             connection_delete,
             connection_test,
-            connection_import_legacy
+            connection_import_legacy,
+            assets_load,
+            open_path
         ])
         .run(tauri::generate_context!())
         .expect("error while running gov desktop");

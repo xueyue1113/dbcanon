@@ -60,6 +60,14 @@ export async function assetsImportKb(
   );
 }
 
+export async function assetsLoad(outDir: string): Promise<AssetsGenerateResult> {
+  return invoke<AssetsGenerateResult>(commands.assetsLoad, { input: { out_dir: outDir } });
+}
+
+export async function openPath(path: string): Promise<void> {
+  return invoke<void>(commands.openPath, { input: { path } });
+}
+
 export async function connectionCatalog(): Promise<ConnectionTypeDescriptor[]> {
   return invoke<ConnectionTypeDescriptor[]>(commands.connectionCatalog);
 }

@@ -18,11 +18,7 @@ fi
 ( cd apps/desktop && npm run build )
 
 build() {
-  CARGO_PROFILE_RELEASE_LTO=false \
-  CARGO_PROFILE_RELEASE_OPT_LEVEL=0 \
-  CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256 \
-  CARGO_PROFILE_RELEASE_STRIP=false \
-  cargo build -p gov-desktop --release --features "doris tauri/custom-protocol" "$@"
+  cargo build -p gov-desktop --features "doris tauri/custom-protocol" "$@"
 }
 
 if ! build; then
@@ -31,4 +27,4 @@ if ! build; then
   build
 fi
 
-echo "构建完成: target/release/gov-desktop.exe"
+echo "构建完成: target/debug/gov-desktop.exe"

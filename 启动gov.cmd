@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-set "EXE=target\release\gov-desktop.exe"
+set "EXE=target\debug\gov-desktop.exe"
 if not exist "%EXE%" (
   echo 未找到已构建的应用，开始构建（首次可能需要几分钟）...
   where bash >nul 2>nul

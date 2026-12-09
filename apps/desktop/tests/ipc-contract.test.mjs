@@ -65,6 +65,8 @@ test("command names match the rust handlers", () => {
     exportReport: "export_report",
     assetsGenerate: "assets_generate",
     assetsImportKb: "assets_import_kb",
+    assetsLoad: "assets_load",
+    openPath: "open_path",
     connectionCatalog: "connection_catalog",
     connectionList: "connection_list",
     connectionSave: "connection_save",

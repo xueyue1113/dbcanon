@@ -157,6 +157,8 @@ impl DorisConnectSettings {
             .password(self.password.as_str())
             .database(self.database.as_str())
             .ssl_mode(self.ssl_mode.to_sqlx())
+            .pipes_as_concat(false)
+            .no_engine_substitution(false)
     }
 }
 

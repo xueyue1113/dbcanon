@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import EmptyState from "../ui/EmptyState.vue";
-import { filterTableDocs, formatBytes, gapKindLabel, gapsCopyText, manifestGapBrief, severityLabel } from "../../lib/assets";
+import { filterTableDocs, formatBytes, gapKindLabel, gapsCopyText, humanAssetFiles, manifestGapBrief, severityLabel } from "../../lib/assets";
 import type { AssetsStore } from "../../stores/assets";
+import * as api from "../../api";
 
 const props = defineProps<{ assets: AssetsStore; hasProject: boolean }>();
 
@@ -16,8 +17,11 @@ const brief = computed(() => (props.assets.result ? manifestGapBrief(props.asset
 const filteredTables = computed(() =>
   props.assets.tree ? filterTableDocs(props.assets.tree.tables, fieldTerm.value) : [],
 );
+const humanFiles = computed(() =>
+  props.assets.result ? humanAssetFiles(props.assets.result.manifest.files) : [],
+);
 const rootFiles = computed(() =>
-  props.assets.result ? props.assets.result.manifest.files.filter((file) => !file.path.replace(/\\/g, "/").startsWith("knowledge/")) : [],
+  humanFiles.value.filter((file) => !file.path.replace(/\\/g, "/").startsWith("knowledge/")),
 );
 
 function elapsedSeconds(): string {
@@ -51,6 +55,20 @@ async function copyActionable(): Promise<void> {
     copied.value = false;
   }
 }
+
+async function openDir(): Promise<void> {
+  const out = props.assets.result?.out_dir;
+  if (out) await api.openPath(out);
+}
+
+async function openKnowledge(): Promise<void> {
+  const out = props.assets.result?.out_dir;
+  if (out) await api.openPath(`${out}/knowledge/README.md`);
+}
+
+onMounted(() => {
+  void props.assets.restore();
+});
 </script>
 
 <template>
@@ -121,15 +139,18 @@ async function copyActionable(): Promise<void> {
             <button type="button" class="btn" @click="assets.show('fields')">查看字段梳理</button>
             <button type="button" class="btn" @click="assets.show('gaps')">查看缺口</button>
             <button type="button" class="btn" @click="assets.show('knowledge')">查看知识库</button>
+            <button type="button" class="btn primary" @click="openDir()">打开产物目录</button>
+            <button type="button" class="btn" @click="openKnowledge()">打开知识库(README)</button>
           </div>
         </div>
         <div class="card">
-          <div class="section-head"><h3>生成文件清单</h3><span>相对输出目录</span></div>
+          <div class="section-head"><h3>可读产物</h3><span>给你和 AI 看的文件；json/yaml 为程序内部文件，已隐藏</span></div>
           <ul class="file-list asset-file-scroll">
-            <li v-for="file in assets.result.manifest.files" :key="file.path" :title="file.path">
+            <li v-for="file in humanFiles" :key="file.path" :title="file.path">
               {{ file.path }}<span class="muted mono">{{ formatBytes(file.bytes) }}</span>
             </li>
           </ul>
+          <p class="asset-note">知识库正文在 knowledge/（README 总览、dictionary 字段字典、gaps 缺口清单、tables/ 每表一页）；dictionary.csv 与 field-inventory.csv 可直接用 Excel 打开筛选。</p>
         </div>
       </template>
 
@@ -264,7 +285,7 @@ async function copyActionable(): Promise<void> {
           </ul>
         </div>
         <div class="card">
-          <div class="section-head"><h3>其他生成物</h3><span>输出目录根</span></div>
+          <div class="section-head"><h3>可用 Excel / 文本打开</h3><span>CSV 与 Markdown</span></div>
           <ul class="file-list">
             <li v-for="file in rootFiles" :key="file.path" :title="file.path">
               {{ file.path }}<span class="muted mono">{{ formatBytes(file.bytes) }}</span>

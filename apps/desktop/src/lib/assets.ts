@@ -124,21 +124,21 @@ export function filterTableDocs(docs: TableDoc[], term: string): TableDoc[] {
 }
 
 export function splitGaps(report: GapReport | null | undefined): GapGroups {
-  const entries = report?.entries ?? [];
-  const sorted = [...entries].sort(
-    (left, right) =>
-      severityRank(right.severity) - severityRank(left.severity)
-      || left.kind.localeCompare(right.kind)
-      || left.subject.localeCompare(right.subject),
-  );
-  const actionable = sorted.filter((entry) => entry.actionability !== "review");
-  const review = sorted.filter((entry) => entry.actionability === "review");
+  const sortEntries = (list: GapEntry[]): GapEntry[] =>
+    [...list].sort(
+      (left, right) =>
+        severityRank(right.severity) - severityRank(left.severity)
+        || left.kind.localeCompare(right.kind)
+        || left.subject.localeCompare(right.subject),
+    );
+  const actionable = sortEntries(report?.actionable ?? []);
+  const review = sortEntries(report?.review ?? []);
   return {
     actionable,
     review,
     actionableCount: actionable.length,
     reviewCount: review.length,
-    total: entries.length,
+    total: actionable.length + review.length,
   };
 }
 
@@ -186,4 +186,16 @@ export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
       },
     );
   });
+}
+
+
+export function isHumanAssetFile(path: string): boolean {
+  const normalized = path.replace(/\\/g, "/").toLowerCase();
+  if (normalized.startsWith("knowledge/")) return true;
+  if (normalized.endsWith(".csv")) return true;
+  return normalized === "gaps.md" || normalized === "field-inventory.md";
+}
+
+export function humanAssetFiles(files: AssetFile[]): AssetFile[] {
+  return files.filter((file) => isHumanAssetFile(file.path));
 }

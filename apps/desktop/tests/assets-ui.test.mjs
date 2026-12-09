@@ -43,10 +43,12 @@ const gapReport = {
     semantic_issues: 0,
     total: 6,
   },
-  entries: [
+  actionable: [
     { id: "gap_missing_table_comment_1", kind: "missing_table_comment", severity: "high", actionability: "immediate", subject: "orders", detail: "对象缺少注释", count: 1, related: [] },
     { id: "gap_missing_column_comment_1", kind: "missing_column_comment", severity: "medium", actionability: "batch", subject: "orders.amount", detail: "字段缺少注释（序号 1）", count: 1, related: ["orders"] },
     { id: "gap_sql_parse_failure_1", kind: "sql_parse_failure", severity: "high", actionability: "immediate", subject: "queries/a.sql", detail: "解析失败", count: 1, related: ["issue_a"] },
+  ],
+  review: [
     { id: "gap_cross_table_field_name_1", kind: "cross_table_field_name", severity: "low", actionability: "review", subject: "amount", detail: "字段名出现在 2 张表中，口径需要确认", count: 2, related: ["orders", "customers"] },
   ],
 };

@@ -169,6 +169,27 @@ async function runImport(): Promise<void> {
   }
 }
 
+  const restoring = ref(false);
+
+  async function restore(): Promise<void> {
+    if (result.value || restoring.value) return;
+    const target = effectiveOutDir.value.trim();
+    if (!target) return;
+    restoring.value = true;
+    try {
+      const value = await api.assetsLoad(target);
+      if (!result.value) {
+        result.value = value;
+        status.value = "success";
+        section.value = "generate";
+      }
+    } catch {
+      restoring.value = false;
+      return;
+    }
+    restoring.value = false;
+  }
+
   function show(next: AssetsSection): void {
     section.value = next;
   }
@@ -195,6 +216,8 @@ async function runImport(): Promise<void> {
     gapGroups,
     coverage,
     tree,
+    restore,
+    restoring,
     run,
     cancel,
     reset,
