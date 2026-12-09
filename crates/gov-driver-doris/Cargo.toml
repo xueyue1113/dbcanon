@@ -1,0 +1,19 @@
+[package]
+name = "gov-driver-doris"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Apache Doris driver for gov"
+
+[dependencies]
+gov-driver.workspace = true
+gov-types.workspace = true
+gov-sql.workspace = true
+
+async-trait.workspace = true
+futures-util = "0.3"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "mysql", "tls-rustls-ring"] }
+tokio = { version = "1.38", features = ["macros", "time", "sync", "rt"] }
+
+[dev-dependencies]
+tokio = { version = "1.38", features = ["rt-multi-thread", "time", "net", "macros"] }

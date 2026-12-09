@@ -1,0 +1,32 @@
+[package]
+name = "gov-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tauri desktop shell for gov"
+build = "build.rs"
+
+[features]
+default = ["sqlite"]
+sqlite = ["gov-drivers/sqlite", "dep:gov-driver-sqlite"]
+doris = ["gov-drivers/doris", "dep:gov-driver-doris"]
+
+[dependencies]
+aes-gcm = "0.10"
+rusqlite = { version = "0.31", features = ["bundled"] }
+async-trait.workspace = true
+base64 = "0.22"
+gov-core.workspace = true
+gov-driver.workspace = true
+gov-driver-doris = { workspace = true, optional = true }
+gov-driver-sqlite = { workspace = true, optional = true }
+gov-drivers.workspace = true
+gov-export.workspace = true
+gov-types.workspace = true
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native", "windows-native", "crypto-rust"] }
+serde.workspace = true
+serde_json.workspace = true
+tauri.workspace = true
+
+[build-dependencies]
+tauri-build.workspace = true

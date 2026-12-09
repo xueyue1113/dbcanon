@@ -1,0 +1,382 @@
+pub mod csv;
+pub mod fixes;
+pub mod html;
+pub mod knowledge;
+pub mod markdown;
+pub mod registry;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use gov_types::GovError;
+
+use fixes::{fixes_for_registry, FixDialect, FixOptions};
+use registry::{
+    parse_registry_json, parse_registry_yaml, write_json_with_policy, write_yaml_with_policy,
+    CoverageDocument, IssueDocument, RegistryDocument, WritePolicy,
+};
+
+static UNIQUE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+pub fn unique_suffix() -> String {
+    let counter = UNIQUE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("{}-{nanos}-{counter}", std::process::id())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundleResult {
+    pub directory: PathBuf,
+    pub files: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BundleOptions {
+    pub fix_dialect: FixDialect,
+    pub fix_options: FixOptions,
+}
+
+impl Default for BundleOptions {
+    fn default() -> Self {
+        Self {
+            fix_dialect: FixDialect::Sqlite,
+            fix_options: FixOptions::default(),
+        }
+    }
+}
+
+pub fn export_bundle(
+    directory: impl AsRef<Path>,
+    registry: &RegistryDocument,
+    options: BundleOptions,
+) -> Result<BundleResult, GovError> {
+    registry.validate()?;
+    let root = directory.as_ref();
+    let issue_document = IssueDocument::new(registry.issues.clone());
+    let coverage_document =
+        CoverageDocument::new(registry.coverage.clone(), registry.sources.clone());
+    let fix_report = fixes_for_registry(registry, options.fix_dialect, options.fix_options)?;
+    let registry_yaml = registry::to_yaml(registry)?;
+    let registry_json = registry::to_json(registry)?;
+    let issues_json = registry::to_json(&issue_document)?;
+    let coverage_json = registry::to_json(&coverage_document)?;
+    let dict_html = html::render_registry_html(registry);
+    let issues_html = html::render_issues_html(&issue_document);
+    let coverage_html = html::render_coverage_html(&coverage_document);
+    let fixes_sql = fix_report.sql.clone();
+    let fixes_md = fixes::render_fixes_markdown(&fix_report);
+
+    let files: Vec<(&str, &str)> = vec![
+        ("registry.yaml", &registry_yaml),
+        ("registry.json", &registry_json),
+        ("issues.json", &issues_json),
+        ("issues.html", &issues_html),
+        ("dict.html", &dict_html),
+        ("fixes.sql", &fixes_sql),
+        ("fixes.md", &fixes_md),
+        ("coverage.json", &coverage_json),
+        ("coverage.html", &coverage_html),
+    ];
+
+    write_directory_atomically(root, &files)
+}
+
+pub fn write_directory_atomically(
+    root: &Path,
+    files: &[(&str, &str)],
+) -> Result<BundleResult, GovError> {
+    for (name, _) in files {
+        let candidate = Path::new(name);
+        if candidate.is_absolute() || name.split('/').any(|part| part == "..") {
+            return Err(GovError::InvalidInput(format!(
+                "refusing to write an unsafe relative path: {name}"
+            )));
+        }
+    }
+    if root.exists() {
+        if !root.is_dir() {
+            return Err(GovError::Io(format!(
+                "bundle target exists and is not a directory: {}",
+                root.display()
+            )));
+        }
+        let mut existing: Vec<String> = fs::read_dir(root)
+            .map_err(io_error)?
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        if !existing.is_empty() {
+            existing.sort();
+            existing.truncate(10);
+            return Err(GovError::Io(format!(
+                "bundle target already contains files: {}",
+                existing.join(", ")
+            )));
+        }
+    }
+
+    let staging = root.with_file_name(format!(
+        "{}.{}.staging",
+        root.file_name().unwrap_or_default().to_string_lossy(),
+        unique_suffix()
+    ));
+    if staging.exists() {
+        return Err(GovError::Io(format!(
+            "staging path already exists: {}",
+            staging.display()
+        )));
+    }
+    fs::create_dir_all(&staging).map_err(io_error)?;
+    let result = (|| -> Result<(), GovError> {
+        for (name, content) in files {
+            let path = staging.join(name);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(io_error)?;
+            }
+            fs::write(&path, content).map_err(io_error)?;
+        }
+        if root.exists() {
+            fs::remove_dir(root).map_err(io_error)?;
+        }
+        fs::rename(&staging, root).map_err(io_error)?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+    Ok(BundleResult {
+        directory: root.to_path_buf(),
+        files: files.iter().map(|(name, _)| root.join(name)).collect(),
+    })
+}
+
+pub fn write_text_atomic(path: &Path, content: &str) -> Result<(), GovError> {
+    let parent = path
+        .parent()
+        .filter(|value| !value.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !parent.is_dir() {
+        return Err(GovError::Io(format!(
+            "missing parent directory: {}",
+            parent.display()
+        )));
+    }
+    let file_name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+    let temp = path.with_file_name(format!("{file_name}.{}.tmp", unique_suffix()));
+    if let Err(error) = fs::write(&temp, content) {
+        let _ = fs::remove_file(&temp);
+        return Err(io_error(error));
+    }
+    if let Err(error) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(io_error(error));
+    }
+    Ok(())
+}
+
+fn io_error(error: std::io::Error) -> GovError {
+    GovError::Io(error.to_string())
+}
+
+pub fn read_registry_yaml(path: impl AsRef<Path>) -> Result<RegistryDocument, GovError> {
+    let text = fs::read_to_string(path).map_err(io_error)?;
+    parse_registry_yaml(&text)
+}
+
+pub fn read_registry_json(path: impl AsRef<Path>) -> Result<RegistryDocument, GovError> {
+    let text = fs::read_to_string(path).map_err(io_error)?;
+    parse_registry_json(&text)
+}
+
+pub fn write_registry_yaml(
+    path: impl AsRef<Path>,
+    registry: &RegistryDocument,
+) -> Result<(), GovError> {
+    write_yaml_with_policy(path, registry, WritePolicy::default())
+}
+
+pub fn write_registry_json(
+    path: impl AsRef<Path>,
+    registry: &RegistryDocument,
+) -> Result<(), GovError> {
+    write_json_with_policy(path, registry, WritePolicy::default())
+}
+
+pub use fixes::{
+    fixes_for_coverage, fixes_for_issue, fixes_for_issues_document, fixes_for_metric, render_sql,
+    FixReport, FixStatement,
+};
+pub use html::{escape_html, render_registry_html};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gov_types::{
+        AssetStatus, ColumnRef, Concept, Evidence, FieldMapping, Issue, Metric, SourceKind,
+        SqlDocument,
+    };
+    use registry::{CoverageEntry, CoverageInfo, RegistrySource, SOURCE_COVERED};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn sample_registry() -> RegistryDocument {
+        RegistryDocument {
+            schema_version: registry::SCHEMA_VERSION.to_string(),
+            concepts: vec![Concept {
+                id: "c1".to_string(),
+                name: "成交金额".to_string(),
+                kind: "度量".to_string(),
+                entity: Some("订单".to_string()),
+                definition: Some("实际支付金额".to_string()),
+                aliases: vec!["交易额".to_string()],
+                status: AssetStatus::Confirmed,
+                confidence: Some(0.95),
+            }],
+            field_mappings: vec![FieldMapping {
+                field: ColumnRef {
+                    table: "orders".to_string(),
+                    column: "amount".to_string(),
+                },
+                concept_id: Some("c1".to_string()),
+                status: AssetStatus::Inferred,
+                confidence: Some(0.8),
+                evidence: vec![Evidence {
+                    kind: "comment".to_string(),
+                    summary: "客户金额".to_string(),
+                    source: Some("orders.amount".to_string()),
+                    score: Some(0.9),
+                    data_verified: false,
+                }],
+            }],
+            metrics: vec![Metric {
+                id: "m1".to_string(),
+                name: "销售额".to_string(),
+                definition: Some("金额汇总".to_string()),
+                expression: "SUM(amount)".to_string(),
+                sources: vec!["monthly_report".to_string()],
+                status: AssetStatus::Pending,
+                confidence: None,
+            }],
+            issues: vec![Issue {
+                id: "i1".to_string(),
+                kind: "metric_conflict".to_string(),
+                severity: "high".to_string(),
+                evidence: Vec::new(),
+                status: AssetStatus::Conflict,
+                source: Some("monthly_report".to_string()),
+            }],
+            sources: vec![RegistrySource::from_document(
+                &SqlDocument {
+                    source_kind: SourceKind::SqlFile,
+                    source_name: "monthly_report".to_string(),
+                    relative_path: Some("queries/monthly_report.sql".to_string()),
+                    dialect: "sqlite".to_string(),
+                    text: String::new(),
+                },
+                SOURCE_COVERED,
+                None,
+            )],
+            coverage: CoverageInfo {
+                covered_tables: vec!["orders".to_string()],
+                uncovered: vec![CoverageEntry::new("refunds", "无元数据", None)],
+                failures: Vec::new(),
+            },
+        }
+    }
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("gov-export-{label}-{}-{nanos}", std::process::id()));
+        assert!(!path.exists());
+        path
+    }
+
+    #[test]
+    fn bundle_writes_all_files_with_expected_content() {
+        let dir = temp_dir("bundle");
+        let registry = sample_registry();
+        let result = export_bundle(&dir, &registry, BundleOptions::default()).unwrap();
+        assert_eq!(result.files.len(), 9);
+        for name in [
+            "registry.yaml",
+            "registry.json",
+            "issues.json",
+            "issues.html",
+            "dict.html",
+            "fixes.sql",
+            "fixes.md",
+            "coverage.json",
+            "coverage.html",
+        ] {
+            let path = dir.join(name);
+            assert!(path.is_file(), "missing {name}");
+            assert!(fs::metadata(&path).unwrap().len() > 0, "empty {name}");
+        }
+        let dict = fs::read_to_string(dir.join("dict.html")).unwrap();
+        assert!(dict.contains("成交金额"));
+        assert!(dict.contains("销售额"));
+        assert!(dict.contains("暂无证据"));
+        let fixes = fs::read_to_string(dir.join("fixes.sql")).unwrap();
+        assert!(!fixes.contains("--"));
+        assert!(!fixes.contains("/*"));
+        let roundtrip = read_registry_json(dir.join("registry.json")).unwrap();
+        assert_eq!(roundtrip, registry);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn bundle_refuses_existing_or_partial_target() {
+        let dir = temp_dir("bundle-exists");
+        let registry = sample_registry();
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("registry.yaml"), "manual").unwrap();
+        assert!(export_bundle(&dir, &registry, BundleOptions::default()).is_err());
+        assert_eq!(
+            fs::read_to_string(dir.join("registry.yaml")).unwrap(),
+            "manual"
+        );
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn bundle_cleans_staging_on_invalid_registry() {
+        let dir = temp_dir("bundle-invalid");
+        let mut registry = sample_registry();
+        registry.schema_version = "unknown".to_string();
+        assert!(export_bundle(&dir, &registry, BundleOptions::default()).is_err());
+        assert!(!dir.exists());
+        let parent = dir.parent().unwrap();
+        assert!(!fs::read_dir(parent)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .any(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .contains(&format!("{}.", dir.file_name().unwrap().to_string_lossy()))));
+    }
+
+    #[test]
+    fn registry_read_write_roundtrip_via_convenience_functions() {
+        let dir = temp_dir("registry-convenience");
+        fs::create_dir(&dir).unwrap();
+        let registry = sample_registry();
+        let path = dir.join("registry.yaml");
+        write_registry_yaml(&path, &registry).unwrap();
+        assert_eq!(read_registry_yaml(&path).unwrap(), registry);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

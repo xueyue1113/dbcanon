@@ -1,0 +1,21 @@
+concepts:
+  - id: cust_no
+    expected_fields:
+      - customers.cust_id
+      - orders.customer_no
+      - order_refunds.kh_id
+      - customer_snapshot.cust_id
+    minimum_status: candidate
+issues:
+  - kind: same_comment_different_data
+    fields:
+      - orders.amount
+      - order_refunds.amount
+  - kind: metric_conflict
+    metric: sales_amount
+    sources:
+      - v_monthly_sales
+      - v_refund_sales
+rules:
+  - generic_comments_must_not_auto_merge: true
+  - unparsed_sql_must_be_reported: true

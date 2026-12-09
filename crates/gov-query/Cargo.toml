@@ -1,0 +1,19 @@
+[package]
+name = "gov-query"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Read-only query execution, cancellation, history and saved SQL for gov"
+
+[dependencies]
+async-trait.workspace = true
+gov-driver.workspace = true
+gov-sql.workspace = true
+gov-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1.38", features = ["macros", "sync", "time"] }
+
+[dev-dependencies]
+gov-driver-sqlite = { workspace = true, features = ["test-fixture-builders"] }
+tokio = { version = "1.38", features = ["macros", "rt-multi-thread", "sync", "time"] }

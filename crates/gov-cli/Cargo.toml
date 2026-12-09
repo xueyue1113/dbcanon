@@ -1,0 +1,29 @@
+[package]
+name = "gov-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command line interface for gov"
+
+[features]
+default = ["sqlite"]
+ai = ["gov-core/ai"]
+sqlite = ["gov-drivers/sqlite"]
+doris = ["gov-drivers/doris"]
+
+[dependencies]
+async-trait.workspace = true
+clap.workspace = true
+gov-core.workspace = true
+gov-driver.workspace = true
+gov-drivers.workspace = true
+gov-export.workspace = true
+gov-types.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+serde_yaml.workspace = true
+tokio = { version = "1.38", features = ["rt-multi-thread", "time", "net"] }
+
+[dev-dependencies]
+gov-driver-doris.workspace = true
+gov-driver-sqlite = { workspace = true, features = ["test-fixture-builders"] }

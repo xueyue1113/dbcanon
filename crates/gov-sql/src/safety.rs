@@ -1,0 +1,501 @@
+use sqlparser::ast::{
+    BinaryOperator, Expr, FunctionArg, FunctionArgExpr, Query, Select, SetExpr, Statement,
+};
+use sqlparser::parser::Parser;
+
+use crate::dialect::SqlDialect;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SafeQuery {
+    pub sql: String,
+    pub statement: Statement,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsafeQueryReason {
+    pub message: String,
+}
+
+impl std::fmt::Display for UnsafeQueryReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for UnsafeQueryReason {}
+
+pub fn check_readonly_sql(sql: &str, dialect: SqlDialect) -> Result<SafeQuery, UnsafeQueryReason> {
+    let parsed =
+        Parser::parse_sql(&*dialect.parser_dialect(), sql).map_err(|e| UnsafeQueryReason {
+            message: format!("SQL parse error: {e}"),
+        })?;
+
+    if parsed.is_empty() {
+        return Err(UnsafeQueryReason {
+            message: "empty SQL statement".to_string(),
+        });
+    }
+    if parsed.len() > 1 {
+        return Err(UnsafeQueryReason {
+            message: "multiple SQL statements are not allowed".to_string(),
+        });
+    }
+
+    let statement = parsed
+        .into_iter()
+        .next()
+        .expect("one statement was checked");
+    let Statement::Query(query) = &statement else {
+        return Err(UnsafeQueryReason {
+            message: format!(
+                "only SELECT is allowed, found {}",
+                statement_kind(&statement)
+            ),
+        });
+    };
+
+    validate_query(query, true)?;
+    Ok(SafeQuery {
+        sql: sql.to_string(),
+        statement,
+    })
+}
+
+pub fn is_readonly_sql(sql: &str, dialect: SqlDialect) -> bool {
+    check_readonly_sql(sql, dialect).is_ok()
+}
+
+fn statement_kind(statement: &Statement) -> &'static str {
+    match statement {
+        Statement::Query(_) => "SELECT",
+        Statement::Insert(_) => "INSERT",
+        Statement::Update { .. } => "UPDATE",
+        Statement::Delete(_) => "DELETE",
+        Statement::Merge { .. } => "MERGE",
+        Statement::Drop { .. } => "DROP",
+        Statement::CreateTable(_) => "CREATE TABLE",
+        Statement::CreateView { .. } => "CREATE VIEW",
+        Statement::CreateIndex(_) => "CREATE INDEX",
+        Statement::CreateSchema { .. } => "CREATE SCHEMA",
+        Statement::CreateDatabase { .. } => "CREATE DATABASE",
+        Statement::CreateFunction(_) => "CREATE FUNCTION",
+        Statement::CreateProcedure { .. } => "CREATE PROCEDURE",
+        Statement::CreateTrigger { .. } => "CREATE TRIGGER",
+        Statement::CreateVirtualTable { .. } => "CREATE VIRTUAL TABLE",
+        Statement::AlterTable { .. } => "ALTER TABLE",
+        Statement::Truncate { .. } => "TRUNCATE",
+        Statement::Pragma { .. } => "PRAGMA",
+        Statement::Copy { .. } => "COPY",
+        Statement::AttachDatabase { .. } => "ATTACH DATABASE",
+        Statement::Call(_) => "CALL",
+        Statement::Execute { .. } => "EXECUTE",
+        Statement::Set(_) => "SET",
+        Statement::StartTransaction { .. } => "START TRANSACTION",
+        Statement::Commit { .. } => "COMMIT",
+        Statement::Rollback { .. } => "ROLLBACK",
+        Statement::Explain { .. } => "EXPLAIN",
+        _ => "non-SELECT statement",
+    }
+}
+
+fn reject(message: impl Into<String>) -> UnsafeQueryReason {
+    UnsafeQueryReason {
+        message: message.into(),
+    }
+}
+
+fn validate_query(query: &Query, top_level: bool) -> Result<(), UnsafeQueryReason> {
+    if !query.locks.is_empty() {
+        return Err(reject("row-locking SELECT is not allowed"));
+    }
+    if query.for_clause.is_some()
+        || query.format_clause.is_some()
+        || !query.pipe_operators.is_empty()
+    {
+        return Err(reject("dangerous SELECT clause is not allowed"));
+    }
+    if !top_level && (query.limit_clause.is_some() || query.fetch.is_some()) {
+        return Err(reject("LIMIT/FETCH inside a subquery is not allowed"));
+    }
+    if let Some(with) = &query.with {
+        for cte in &with.cte_tables {
+            validate_query(&cte.query, false)?;
+        }
+    }
+    validate_set_expr(&query.body)
+}
+
+fn validate_set_expr(body: &SetExpr) -> Result<(), UnsafeQueryReason> {
+    match body {
+        SetExpr::Select(select) => validate_select(select),
+        SetExpr::Query(query) => validate_query(query, false),
+        SetExpr::SetOperation { left, right, .. } => {
+            validate_set_expr(left)?;
+            validate_set_expr(right)
+        }
+        SetExpr::Values(_) => Err(reject("VALUES is not an allowed top-level query")),
+        SetExpr::Insert(_) | SetExpr::Update(_) | SetExpr::Delete(_) | SetExpr::Merge(_) => {
+            Err(reject("write operation inside query is not allowed"))
+        }
+        SetExpr::Table(_) => Err(reject("TABLE statement is not allowed")),
+    }
+}
+
+fn validate_select(select: &Select) -> Result<(), UnsafeQueryReason> {
+    if select.into.is_some() {
+        return Err(reject("SELECT INTO writes data and is not allowed"));
+    }
+    for item in &select.projection {
+        match item {
+            sqlparser::ast::SelectItem::UnnamedExpr(expr)
+            | sqlparser::ast::SelectItem::ExprWithAlias { expr, .. } => validate_expr(expr)?,
+            sqlparser::ast::SelectItem::QualifiedWildcard(_, _)
+            | sqlparser::ast::SelectItem::Wildcard(_) => {}
+        }
+    }
+    for table in &select.from {
+        validate_table_with_joins(table)?;
+    }
+    for expr in [
+        &select.prewhere,
+        &select.selection,
+        &select.having,
+        &select.qualify,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        validate_expr(expr)?;
+    }
+    let group_exprs: Vec<&Expr> = match &select.group_by {
+        sqlparser::ast::GroupByExpr::All(_) => Vec::new(),
+        sqlparser::ast::GroupByExpr::Expressions(exprs, _) => exprs.iter().collect(),
+    };
+    for expr in group_exprs
+        .into_iter()
+        .chain(select.cluster_by.iter())
+        .chain(select.distribute_by.iter())
+        .chain(select.sort_by.iter().map(|item| &item.expr))
+    {
+        validate_expr(expr)?;
+    }
+    Ok(())
+}
+
+fn validate_table_with_joins(
+    table: &sqlparser::ast::TableWithJoins,
+) -> Result<(), UnsafeQueryReason> {
+    validate_table_factor(&table.relation)?;
+    for join in &table.joins {
+        validate_table_factor(&join.relation)?;
+        validate_join_operator(&join.join_operator)?;
+    }
+    Ok(())
+}
+
+fn validate_join_operator(
+    operator: &sqlparser::ast::JoinOperator,
+) -> Result<(), UnsafeQueryReason> {
+    use sqlparser::ast::JoinOperator;
+
+    match operator {
+        JoinOperator::Join(constraint)
+        | JoinOperator::Inner(constraint)
+        | JoinOperator::Left(constraint)
+        | JoinOperator::LeftOuter(constraint)
+        | JoinOperator::Right(constraint)
+        | JoinOperator::RightOuter(constraint)
+        | JoinOperator::FullOuter(constraint)
+        | JoinOperator::CrossJoin(constraint)
+        | JoinOperator::Semi(constraint)
+        | JoinOperator::LeftSemi(constraint)
+        | JoinOperator::RightSemi(constraint)
+        | JoinOperator::Anti(constraint)
+        | JoinOperator::LeftAnti(constraint)
+        | JoinOperator::RightAnti(constraint)
+        | JoinOperator::StraightJoin(constraint) => validate_join_constraint(constraint),
+        JoinOperator::AsOf {
+            match_condition,
+            constraint,
+        } => {
+            validate_expr(match_condition)?;
+            validate_join_constraint(constraint)
+        }
+        JoinOperator::CrossApply | JoinOperator::OuterApply => Ok(()),
+    }
+}
+
+fn validate_join_constraint(
+    constraint: &sqlparser::ast::JoinConstraint,
+) -> Result<(), UnsafeQueryReason> {
+    match constraint {
+        sqlparser::ast::JoinConstraint::On(expr) => validate_expr(expr),
+        sqlparser::ast::JoinConstraint::Using(_)
+        | sqlparser::ast::JoinConstraint::Natural
+        | sqlparser::ast::JoinConstraint::None => Ok(()),
+    }
+}
+
+fn validate_table_factor(factor: &sqlparser::ast::TableFactor) -> Result<(), UnsafeQueryReason> {
+    use sqlparser::ast::TableFactor;
+
+    match factor {
+        TableFactor::Table {
+            name,
+            args: Some(_),
+            ..
+        } => Err(reject(format!(
+            "table-valued function {name} is not allowed"
+        ))),
+        TableFactor::Table { .. } => Ok(()),
+        TableFactor::Derived { subquery, .. } => validate_query(subquery, false),
+        TableFactor::TableFunction { expr, .. } => {
+            validate_expr(expr)?;
+            Err(reject("table functions are not allowed"))
+        }
+        TableFactor::Function { name, args, .. } => {
+            check_function_name(name)?;
+            for arg in args {
+                validate_function_arg(arg)?;
+            }
+            Ok(())
+        }
+        TableFactor::UNNEST { array_exprs, .. } => {
+            for expr in array_exprs {
+                validate_expr(expr)?;
+            }
+            Ok(())
+        }
+        _ => Err(reject("unsupported table construct is not allowed")),
+    }
+}
+
+fn check_function_name(name: &sqlparser::ast::ObjectName) -> Result<(), UnsafeQueryReason> {
+    let lowered = name.to_string().to_ascii_lowercase();
+    let last = lowered.rsplit('.').next().unwrap_or(&lowered);
+    match last {
+        "readfile" | "writefile" | "load_extension" | "edit" | "shell" | "system" | "sys_exec"
+        | "pg_read_file" | "pg_write_file" | "lo_import" | "lo_export" | "copyfrom" | "copyto" => {
+            Err(reject(format!("dangerous function {last}")))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate_function_arg(arg: &FunctionArg) -> Result<(), UnsafeQueryReason> {
+    match arg {
+        FunctionArg::Named { arg, .. } | FunctionArg::Unnamed(arg) => {
+            validate_function_arg_expr(arg)
+        }
+        FunctionArg::ExprNamed { name, arg, .. } => {
+            validate_expr(name)?;
+            validate_function_arg_expr(arg)
+        }
+    }
+}
+
+fn validate_function_arg_expr(arg: &FunctionArgExpr) -> Result<(), UnsafeQueryReason> {
+    match arg {
+        FunctionArgExpr::Expr(expr) => validate_expr(expr),
+        FunctionArgExpr::QualifiedWildcard(_) | FunctionArgExpr::Wildcard => Ok(()),
+    }
+}
+
+fn validate_function_arguments(
+    args: &sqlparser::ast::FunctionArguments,
+) -> Result<(), UnsafeQueryReason> {
+    use sqlparser::ast::FunctionArguments;
+
+    match args {
+        FunctionArguments::None => Ok(()),
+        FunctionArguments::Subquery(query) => validate_query(query, false),
+        FunctionArguments::List(list) => list.args.iter().try_for_each(validate_function_arg),
+    }
+}
+
+fn validate_expr(expr: &Expr) -> Result<(), UnsafeQueryReason> {
+    match expr {
+        Expr::Function(function) => {
+            check_function_name(&function.name)?;
+            validate_function_arguments(&function.parameters)?;
+            validate_function_arguments(&function.args)?;
+            function.filter.as_deref().map(validate_expr).transpose()?;
+            Ok(())
+        }
+        Expr::BinaryOp { left, op, right } => {
+            if matches!(
+                op,
+                BinaryOperator::PGRegexMatch
+                    | BinaryOperator::PGRegexIMatch
+                    | BinaryOperator::PGRegexNotMatch
+                    | BinaryOperator::PGRegexNotIMatch
+            ) {
+                return Err(reject("regex operator is not allowed"));
+            }
+            validate_expr(left)?;
+            validate_expr(right)
+        }
+        Expr::Subquery(query)
+        | Expr::Exists {
+            subquery: query, ..
+        } => validate_query(query, false),
+        Expr::InSubquery { subquery, .. } => validate_query(subquery, false),
+        Expr::AnyOp { right, .. } => validate_expr(right),
+        Expr::IsDistinctFrom(left, right) | Expr::IsNotDistinctFrom(left, right) => {
+            validate_expr(left)?;
+            validate_expr(right)
+        }
+        Expr::IsFalse(expr)
+        | Expr::IsNotFalse(expr)
+        | Expr::IsTrue(expr)
+        | Expr::IsNotTrue(expr)
+        | Expr::IsNull(expr)
+        | Expr::IsNotNull(expr)
+        | Expr::IsUnknown(expr)
+        | Expr::IsNotUnknown(expr)
+        | Expr::UnaryOp { expr, .. }
+        | Expr::Cast { expr, .. }
+        | Expr::AtTimeZone {
+            timestamp: expr, ..
+        }
+        | Expr::Collate { expr, .. }
+        | Expr::Nested(expr)
+        | Expr::OuterJoin(expr)
+        | Expr::Prior(expr) => validate_expr(expr),
+        Expr::InList { expr, list, .. } => {
+            validate_expr(expr)?;
+            list.iter().try_for_each(validate_expr)
+        }
+        Expr::Between {
+            expr, low, high, ..
+        } => {
+            validate_expr(expr)?;
+            validate_expr(low)?;
+            validate_expr(high)
+        }
+        Expr::Case {
+            operand,
+            conditions,
+            else_result,
+            ..
+        } => {
+            operand.as_deref().map(validate_expr).transpose()?;
+            for case_when in conditions {
+                validate_expr(&case_when.condition)?;
+                validate_expr(&case_when.result)?;
+            }
+            match else_result.as_deref() {
+                Some(expr) => validate_expr(expr),
+                None => Ok(()),
+            }
+        }
+        Expr::Tuple(exprs) | Expr::Array(sqlparser::ast::Array { elem: exprs, .. }) => {
+            for expr in exprs {
+                validate_expr(expr)?;
+            }
+            Ok(())
+        }
+        Expr::GroupingSets(groups) | Expr::Cube(groups) | Expr::Rollup(groups) => {
+            for group in groups {
+                for expr in group {
+                    validate_expr(expr)?;
+                }
+            }
+            Ok(())
+        }
+        Expr::CompoundIdentifier(_)
+        | Expr::Identifier(_)
+        | Expr::Value(_)
+        | Expr::Wildcard(_)
+        | Expr::QualifiedWildcard(_, _) => Ok(()),
+        _ => Err(reject(format!(
+            "unsupported expression: {}",
+            expr_name(expr)
+        ))),
+    }
+}
+
+fn expr_name(expr: &Expr) -> &'static str {
+    match expr {
+        Expr::Identifier(_) => "identifier",
+        Expr::CompoundIdentifier(_) => "qualified identifier",
+        Expr::Value(_) => "literal",
+        Expr::Function(_) => "function",
+        Expr::Subquery(_) => "subquery",
+        _ => "complex expression",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn accepted(sql: &str) -> bool {
+        is_readonly_sql(sql, SqlDialect::Sqlite)
+    }
+
+    #[test]
+    fn accepts_single_select_and_cte() {
+        assert!(accepted(
+            "SELECT cust_id, cust_name FROM customers WHERE status = 'active'"
+        ));
+        assert!(accepted(
+            "WITH recent AS (SELECT cust_id FROM orders WHERE created_at >= '2026-01-01') \
+             SELECT cust_id, COUNT(*) AS n FROM recent GROUP BY cust_id ORDER BY n DESC LIMIT 10"
+        ));
+        assert!(accepted("SELECT 1 + 2 AS total"));
+        assert!(accepted(
+            "SELECT * FROM customers AS c JOIN orders AS o ON c.cust_id = o.customer_no"
+        ));
+        assert!(accepted(
+            "SELECT cust_id FROM customers UNION ALL SELECT customer_no FROM orders"
+        ));
+    }
+
+    #[test]
+    fn rejects_write_statements() {
+        for sql in [
+            "INSERT INTO customers VALUES (3, 'x', 'active', '2026-01-01')",
+            "UPDATE customers SET status = 'closed' WHERE cust_id = 1",
+            "DELETE FROM customers WHERE cust_id = 1",
+            "CREATE TABLE bad (id INTEGER)",
+            "DROP TABLE customers",
+            "ALTER TABLE customers ADD COLUMN secret TEXT",
+            "TRUNCATE TABLE customers",
+        ] {
+            assert!(!accepted(sql), "expected rejection: {sql}");
+        }
+    }
+
+    #[test]
+    fn rejects_multiple_statements_and_dangerous_selects() {
+        for sql in [
+            "SELECT 1; SELECT 2",
+            "SELECT 1; DROP TABLE customers",
+            "SELECT readfile('/etc/passwd')",
+            "SELECT writefile('/tmp/x', 'y')",
+            "SELECT load_extension('evil')",
+            "SELECT * FROM readfile('/etc/passwd')",
+            "SELECT * INTO copy_table FROM customers",
+            "PRAGMA writable_schema = ON",
+            "ATTACH DATABASE '/tmp/x.db' AS other",
+            "EXPLAIN SELECT * FROM customers",
+            "CALL refresh_all()",
+        ] {
+            assert!(!accepted(sql), "expected rejection: {sql}");
+        }
+    }
+
+    #[test]
+    fn rejects_cte_containing_write() {
+        assert!(!accepted(
+            "WITH x AS (DELETE FROM customers RETURNING cust_id) SELECT * FROM x"
+        ));
+    }
+
+    #[test]
+    fn keeps_reason_for_rejected_query() {
+        let err = check_readonly_sql("DELETE FROM customers", SqlDialect::Sqlite).unwrap_err();
+        assert!(err.message.contains("only SELECT is allowed"));
+    }
+}

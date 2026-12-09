@@ -1,0 +1,61 @@
+flowchart TD
+    subgraph shell["入口壳层 · 零业务"]
+        desktop["gov-desktop<br/>Tauri 2 薄壳 + Vue 3 工作台"]
+        cli["gov-cli<br/>Clap"]
+    end
+
+    subgraph app["应用服务层 · 双主线"]
+        query["gov-query 查询工作台<br/>执行/取消/超时/审计<br/>（待合龙）"]
+        core["gov-core 语义治理编排<br/>扫描→概念/指标/问题→人工确认"]
+    end
+
+    subgraph domain["领域与支撑层"]
+        sql["gov-sql<br/>AST 只读闸门 · 方言 · 指标抽取"]
+        store["gov-store（新增）<br/>四层配置 · 凭据引用 · 迁移 · 原子写"]
+        export["gov-export<br/>纯渲染：HTML/YAML/fixes.sql"]
+        ai["gov-ai（可选 feature）<br/>OpenAI 兼容 · 允许清单 · 脱敏"]
+    end
+
+    subgraph drivers["驱动层 · 按需编译"]
+        registry["gov-drivers 注册表<br/>feature 门 · 默认仅 SQLite"]
+        contract["gov-driver 契约<br/>Driver trait · 取消上下文 · 会话组≤4"]
+        sqlite["SQLite 驱动"]
+        doris["Doris 驱动"]
+        mysql["MySQL（后续）"]
+        registry --> contract
+        contract --> sqlite
+        contract --> doris
+        contract -.-> mysql
+    end
+
+    types["gov-types · 稳定 DTO + 类型化错误目录 + schema_version"]
+
+    keyring[("OS 凭据库<br/>密码/密钥绝不落盘")]
+    files[("本地文件<br/>项目目录 + 用户目录")]
+    db[("目标数据库 · 只读")]
+
+    desktop --> query
+    desktop --> core
+    cli --> query
+    cli --> core
+    desktop --> export
+    cli --> export
+
+    query --> sql
+    query --> store
+    query --> registry
+    core --> sql
+    core --> store
+    core --> registry
+    core -.-> ai
+
+    store --> keyring
+    store --> files
+    sqlite --> db
+    doris --> db
+
+    sql --> types
+    store --> types
+    export --> types
+    ai --> types
+    contract --> types

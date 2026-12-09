@@ -1,0 +1,24 @@
+tables:
+  customers:
+    columns:
+      cust_id: { comment: "客户编号" }
+      cust_name: { comment: "客户名称" }
+      status: { comment: "状态" }
+      created_at: { comment: "创建时间" }
+  orders:
+    columns:
+      customer_no: { comment: "客户ID" }
+      amount: { comment: "金额" }
+      status: { comment: "状态" }
+      created_at: { comment: "创建时间" }
+  order_refunds:
+    columns:
+      kh_id: { comment: "会员编号" }
+      amount: { comment: "金额" }
+      status: { comment: "状态" }
+      created_at: { comment: "创建时间" }
+  customer_snapshot:
+    columns:
+      cust_id: { comment: "客户编号" }
+      amount: { comment: "金额" }
+      remark: { comment: "备注" }

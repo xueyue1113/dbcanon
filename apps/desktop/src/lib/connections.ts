@@ -1,0 +1,177 @@
+import type { ConnectionForm, ConnectionRecord, ConnectionTypeDescriptor, ConnectionFieldSpec } from "../ipc";
+
+export type { ConnectionForm };
+
+export type ConnectionStatus = "尚未读取" | "已加载" | "读取失败" | "打开失败";
+
+export interface ConnectionProfile {
+  id: string;
+  name: string;
+  form: ConnectionForm;
+  hasPassword: boolean;
+  lastStatus: ConnectionStatus;
+  updatedAt: string;
+}
+
+export const CONNECTIONS_KEY = "gov.desktop.connections";
+export const ACTIVE_CONNECTION_KEY = "gov.desktop.activeConnection";
+
+export const defaultConnectionForm: ConnectionForm = {
+  project_root: "",
+  driver: "sqlite",
+  sqlite_path: "",
+  host: "",
+  port: 9030,
+  database: "",
+  username: "",
+  sql_directory: "",
+  with_profile: false,
+};
+
+const DRIVER_LABELS: Record<string, string> = {
+  sqlite: "SQLite",
+  mysql: "MySQL",
+  doris: "Apache Doris",
+  postgres: "PostgreSQL",
+};
+
+export function driverLabel(driver: string): string {
+  const key = driver.trim().toLowerCase();
+  return DRIVER_LABELS[key] ?? (key || "未知类型");
+}
+
+export function defaultProfileName(form: ConnectionForm): string {
+  const driver = form.driver.trim().toLowerCase();
+  const label = driver === "sqlite"
+    ? form.sqlite_path.trim().split(/[\\/]/).pop() ?? ""
+    : form.database.trim() || form.host.trim();
+  return label || driverLabel(driver);
+}
+
+function readText(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+export function normalizeForm(value: unknown): ConnectionForm {
+  const source = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  const driver = readText(source.driver).toLowerCase() || "sqlite";
+  const port = typeof source.port === "number" || typeof source.port === "string"
+    ? source.port
+    : defaultConnectionForm.port;
+  return {
+    project_root: readText(source.project_root),
+    driver,
+    sqlite_path: readText(source.sqlite_path),
+    host: readText(source.host),
+    port,
+    database: readText(source.database),
+    username: readText(source.username),
+    sql_directory: readText(source.sql_directory),
+    with_profile: Boolean(source.with_profile),
+  };
+}
+
+export function sanitizeProfileDraft(value: ConnectionForm): ConnectionForm {
+  const form = normalizeForm(value);
+  const sqlite = form.driver.trim().toLowerCase() === "sqlite";
+  return {
+    ...form,
+    host: sqlite ? "" : form.host,
+    port: sqlite ? defaultConnectionForm.port : form.port,
+    database: sqlite ? "" : form.database,
+    username: sqlite ? "" : form.username,
+    sqlite_path: sqlite ? form.sqlite_path : "",
+  };
+}
+
+export function endpointLabel(form: ConnectionForm): string {
+  const driver = form.driver.trim().toLowerCase();
+  if (driver === "sqlite") {
+    return form.sqlite_path.trim() || "未选择 SQLite 文件";
+  }
+  const host = form.host.trim();
+  const port = String(form.port).trim();
+  const address = host ? (port ? `${host}:${port}` : host) : "未填写主机";
+  return `${address} / ${form.database.trim() || "未填写库"}`;
+}
+
+export function profileStatusText(profile: ConnectionProfile, activeId: string | null): string {
+  return profile.id === activeId ? "当前使用" : profile.lastStatus;
+}
+
+export function recordToForm(record: ConnectionRecord): ConnectionForm {
+  return {
+    project_root: record.project_root,
+    driver: record.type_key,
+    sqlite_path: record.sqlite_path ?? "",
+    host: record.host ?? "",
+    port: record.port ?? defaultConnectionForm.port,
+    database: record.database ?? "",
+    username: record.username ?? "",
+    sql_directory: record.sql_directory ?? "",
+    with_profile: false,
+  };
+}
+
+export function recordToProfile(record: ConnectionRecord): ConnectionProfile {
+  return {
+    id: record.id,
+    name: record.name,
+    form: recordToForm(record),
+    hasPassword: record.has_password,
+    lastStatus: "尚未读取",
+    updatedAt: record.updated_at,
+  };
+}
+
+function netField(key: string, label: string, kind: ConnectionFieldSpec["kind"], required: boolean, def: string | null, secret: boolean): ConnectionFieldSpec {
+  return { key, label, kind, required, default: def, secret, placeholder: null };
+}
+
+function netFields(port: number): ConnectionFieldSpec[] {
+  return [
+    netField("host", "主机", "text", true, null, false),
+    netField("port", "端口", "number", true, String(port), false),
+    netField("database", "数据库", "text", false, null, false),
+    netField("username", "用户名", "text", true, null, false),
+    netField("password", "密码", "password", true, null, true),
+  ];
+}
+
+export function fallbackConnectionCatalog(): ConnectionTypeDescriptor[] {
+  const network = (key: string, label: string, port: number, enabled: boolean): ConnectionTypeDescriptor => ({
+    key,
+    label,
+    default_port: port,
+    form_kind: "standard",
+    runtime_mode: "native",
+    support_level: "operate",
+    local_file: false,
+    required_fields: ["host", "port", "username"],
+    fields: netFields(port),
+    capabilities: [],
+    enabled,
+    note: enabled ? null : "驱动尚未启用，可保存配置但暂不能读取或测试",
+  });
+  return [
+    {
+      key: "sqlite",
+      label: "SQLite",
+      default_port: null,
+      form_kind: "file",
+      runtime_mode: "file",
+      support_level: "operate",
+      local_file: true,
+      required_fields: [],
+      fields: [
+        netField("sqlite_path", "SQLite 文件", "path", false, null, false),
+        netField("sql_directory", "SQL 来源目录（可选）", "text", false, null, false),
+      ],
+      capabilities: [],
+      enabled: true,
+      note: null,
+    },
+    network("mysql", "MySQL", 3306, false),
+    network("doris", "Apache Doris", 9030, true),
+  ];
+}

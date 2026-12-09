@@ -1,0 +1,51 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/gov-types",
+    "crates/gov-sql",
+    "crates/gov-driver",
+    "crates/gov-driver-sqlite",
+    "crates/gov-driver-mysql",
+    "crates/gov-driver-doris",
+    "crates/gov-drivers",
+    "crates/gov-query",
+    "crates/gov-core",
+    "crates/gov-ai",
+    "crates/gov-export",
+    "crates/gov-cli",
+    "crates/gov-desktop",
+]
+default-members = ["crates/gov-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+gov-types = { path = "crates/gov-types" }
+gov-sql = { path = "crates/gov-sql" }
+gov-driver = { path = "crates/gov-driver" }
+gov-driver-sqlite = { path = "crates/gov-driver-sqlite" }
+gov-driver-doris = { path = "crates/gov-driver-doris" }
+gov-query = { path = "crates/gov-query" }
+gov-drivers = { path = "crates/gov-drivers", default-features = false }
+gov-core = { path = "crates/gov-core" }
+gov-ai = { path = "crates/gov-ai" }
+gov-export = { path = "crates/gov-export" }
+async-trait = "0.1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+sqlparser = "0.59"
+tauri = "2"
+tauri-build = "2"
+thiserror = "2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

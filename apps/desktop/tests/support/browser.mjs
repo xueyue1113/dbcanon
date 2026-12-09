@@ -1,0 +1,87 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "vite";
+import { Window } from "happy-dom";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const output = path.join(root, `.test-client-${process.pid}`);
+const testWindow = new Window({ url: "http://localhost/" });
+globalThis.window = testWindow;
+globalThis.document = testWindow.document;
+globalThis.SVGElement = testWindow.SVGElement;
+globalThis.Element = testWindow.Element;
+globalThis.localStorage = testWindow.localStorage;
+const vue = await import("vue");
+
+export async function mountApp(invoke) {
+  await build({
+    configFile: path.join(root, "vite.config.ts"),
+    root,
+    logLevel: "silent",
+    build: {
+      outDir: output,
+      emptyOutDir: true,
+      lib: {
+        entry: {
+          App: path.join(root, "src/App.vue"),
+          store: path.join(root, "src/stores/workbench.ts"),
+        },
+        formats: ["es"],
+        fileName: (_format, name) => name,
+      },
+      rollupOptions: { external: ["vue"] },
+    },
+  });
+
+  const window = testWindow;
+  window.__TAURI_INTERNALS__ = { invoke };
+  const globals = {
+    HTMLElement: window.HTMLElement,
+    HTMLInputElement: window.HTMLInputElement,
+    HTMLSelectElement: window.HTMLSelectElement,
+    Node: window.Node,
+    Event: window.Event,
+    KeyboardEvent: window.KeyboardEvent,
+    MouseEvent: window.MouseEvent,
+    requestAnimationFrame: (callback) => setTimeout(callback, 0),
+    cancelAnimationFrame: (id) => clearTimeout(id),
+  };
+  const previous = new Map();
+  for (const [key, value] of Object.entries(globals)) {
+    previous.set(key, globalThis[key]);
+    globalThis[key] = value;
+  }
+  const stamp = Date.now();
+  const appModule = await import(`${pathToFileURL(path.join(output, "App")).href}?v=${stamp}`);
+  const storeModule = await import(`${pathToFileURL(path.join(output, "store")).href}?v=${stamp}`);
+  const host = window.document.createElement("div");
+  window.document.body.appendChild(host);
+  const app = vue.createApp(appModule.default);
+  app.mount(host);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  return {
+    window,
+    host,
+    store: storeModule.workbench,
+    text: () => host.textContent.replace(/\s+/g, " "),
+    html: () => host.innerHTML,
+    clickLabel(label) {
+      const buttons = [...host.querySelectorAll("button")];
+      const exact = buttons.find((item) => item.textContent.trim() === label);
+      const button = exact ?? buttons.find((item) => item.textContent.trim().includes(label));
+      if (!button) throw new Error(`button not found: ${label}`);
+      button.click();
+      return new Promise((resolve) => setTimeout(resolve, 20));
+    },
+    async cleanup() {
+      app.unmount();
+      for (const [key, value] of previous) {
+        if (value === undefined) delete globalThis[key];
+        else globalThis[key] = value;
+      }
+      window.happyDOM.close();
+      await fs.promises.rm(output, { recursive: true, force: true });
+    },
+  };
+}

@@ -1,0 +1,657 @@
+import { computed, reactive, ref } from "vue";
+import * as api from "../api";
+import { describeError } from "../api";
+import { createQuerySession } from "./query-session";
+import { createAssetsStore } from "./assets";
+import { buildInspector } from "../lib/evidence";
+import {
+  defaultSettings,
+  parseSettings,
+  resolvedTheme,
+  serializeSettings,
+  type WorkbenchSettings,
+} from "../lib/settings";
+import type {
+  BusyTask,
+  ExportResult,
+  Registry,
+  ScanResult,
+  Selection,
+  SnapshotSummary,
+  WorkbenchMode,
+  WorkbenchTab,
+} from "../types";
+import type { ConnectionTestResult, ConnectionTypeDescriptor } from "../ipc";
+import {
+  ACTIVE_CONNECTION_KEY,
+  CONNECTIONS_KEY,
+  defaultConnectionForm,
+  defaultProfileName,
+  fallbackConnectionCatalog,
+  normalizeForm,
+  recordToProfile,
+  sanitizeProfileDraft,
+  type ConnectionForm,
+  type ConnectionProfile,
+} from "../lib/connections";
+
+const SETTINGS_KEY = "gov.desktop.settings";
+const LEGACY_CONNECTION_KEY = "gov.desktop.connection";
+const SEMANTIC_TABS: WorkbenchTab[] = ["overview", "concepts", "mappings", "metrics", "issues"];
+
+function readStorage(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    return;
+  }
+}
+
+function removeStorage(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    return;
+  }
+}
+
+function readConnection(): ConnectionForm {
+  const raw = readStorage(LEGACY_CONNECTION_KEY);
+  if (!raw) return { ...defaultConnectionForm };
+  try {
+    const value = JSON.parse(raw) as Partial<ConnectionForm>;
+    return sanitizeProfileDraft({ ...defaultConnectionForm, ...value });
+  } catch {
+    return { ...defaultConnectionForm };
+  }
+}
+
+function makeProfileId(): string {
+  return `conn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function parseLegacyProfiles(): ConnectionProfile[] {
+  const raw = readStorage(CONNECTIONS_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const profiles: ConnectionProfile[] = [];
+    for (const value of parsed) {
+      if (!value || typeof value !== "object") continue;
+      const source = value as Record<string, unknown>;
+      const form = normalizeForm(source.form ?? source);
+      if (!form.project_root) continue;
+      profiles.push({
+        id: readStorage("gov.desktop.tmp") === null ? String(source.id ?? `conn-${profiles.length + 1}`) : String(source.id ?? `conn-${profiles.length + 1}`),
+        name: String(source.name ?? defaultProfileName(form)),
+        form,
+        hasPassword: false,
+        lastStatus: "尚未读取",
+        updatedAt: String(source.updatedAt ?? ""),
+      });
+    }
+    return profiles;
+  } catch {
+    return [];
+  }
+}
+
+function legacyImportPayload(): unknown[] {
+  const raw = readStorage(CONNECTIONS_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((value): value is Record<string, unknown> => Boolean(value) && typeof value === "object")
+      .map((value) => {
+        const form = (value.form ?? {}) as Record<string, unknown>;
+        return {
+          id: value.id,
+          name: value.name,
+          form: {
+            driver: form.driver,
+            project_root: form.project_root,
+            sqlite_path: form.sqlite_path,
+            host: form.host,
+            port: typeof form.port === "number" ? form.port : null,
+            database: form.database,
+            username: form.username,
+            sql_directory: form.sql_directory,
+            credential_env: value.credentialEnv,
+          },
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
+export interface ConnectionSavePayload {
+  id: string | null;
+  name: string;
+  form: ConnectionForm;
+  password: string | null;
+}
+
+export interface ConnectionSaveOutcome {
+  ok: boolean;
+  id?: string;
+  error?: string;
+}
+
+export function createWorkbenchStore() {
+  const form = reactive<ConnectionForm>(readConnection());
+  const registry = ref<Registry | null>(null);
+  const snapshot = ref<SnapshotSummary | null>(null);
+  const availableDrivers = ref<string[]>([]);
+  const notes = ref<string[]>([]);
+  const exportResult = ref<ExportResult | null>(null);
+  const busy = ref<BusyTask>(null);
+  const error = ref("");
+  const selection = ref<Selection>(null);
+  const activeTab = ref<WorkbenchTab>("overview");
+  const conceptFilter = ref("");
+  const mappingFilter = ref("");
+  const metricFilter = ref("");
+  const issueFilter = ref("");
+  const connectionProfiles = ref<ConnectionProfile[]>([]);
+  const connectionCatalog = ref<ConnectionTypeDescriptor[]>([]);
+  const backendReady = ref(false);
+  const activeConnectionId = ref<string | null>(readStorage(ACTIVE_CONNECTION_KEY) || null);
+  const connectionEditId = ref<string | null>(null);
+  const settings = ref<WorkbenchSettings>(parseSettings(readStorage(SETTINGS_KEY)));
+  const systemDark = ref(false);
+  const connectionDialogOpen = ref(false);
+  const aiPanelOpen = ref(false);
+  const confirmDraft = ref("");
+  const confirmTarget = ref<{ table: string; column: string; conceptId: string | null } | null>(null);
+  const querySession = createQuerySession();
+  const assets = createAssetsStore(() => form, () => activeConnectionId.value);
+  const media = typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia("(prefers-color-scheme: dark)")
+    : null;
+
+  const isLive = computed(() => registry.value !== null);
+  const concepts = computed(() => registry.value?.concepts ?? []);
+  const mappings = computed(() => registry.value?.field_mappings ?? []);
+  const metrics = computed(() => registry.value?.metrics ?? []);
+  const issues = computed(() => registry.value?.issues ?? []);
+  const inspector = computed(() =>
+    buildInspector(selection.value, concepts.value, metrics.value, issues.value, mappings.value),
+  );
+  const theme = computed(() => resolvedTheme(settings.value.theme, systemDark.value));
+  const statusText = computed(() => {
+    if (busy.value) return "正在处理";
+    if (error.value) return "操作失败";
+    if (isLive.value) return "已连接";
+    return "尚未读取";
+  });
+  const projectLabel = computed(() => form.project_root.trim() || "未选择项目");
+  const activeMode = computed<WorkbenchMode>(() => {
+    if (activeTab.value === "query") return "query";
+    if (activeTab.value === "assets" || activeTab.value === "export") return "assets";
+    if (activeTab.value === "settings" || activeTab.value === "drivers") return "settings";
+    return "semantic";
+  });
+
+  function syncTheme(): void {
+    if (typeof document === "undefined") return;
+    document.documentElement.dataset.theme = theme.value;
+    document.documentElement.dataset.density = settings.value.density;
+    document.documentElement.dataset.wrap = settings.value.wrapLongText ? "true" : "false";
+  }
+
+  function applySystemTheme(dark: boolean): void {
+    systemDark.value = dark;
+    syncTheme();
+  }
+
+  function persistSettings(): void {
+    writeStorage(SETTINGS_KEY, serializeSettings(settings.value));
+    syncTheme();
+  }
+
+  function updateSettings(patch: Partial<WorkbenchSettings>): void {
+    settings.value = { ...settings.value, ...patch };
+    persistSettings();
+  }
+
+  function resetSettings(): void {
+    settings.value = { ...defaultSettings };
+    persistSettings();
+  }
+
+  function persistActive(status?: ConnectionProfile["lastStatus"]): void {
+    const id = activeConnectionId.value;
+    if (id) {
+      const profile = connectionProfiles.value.find((item) => item.id === id);
+      if (profile) {
+        profile.form = { ...form };
+        if (status) profile.lastStatus = status;
+        profile.updatedAt = new Date().toISOString();
+      }
+    }
+    writeStorage(ACTIVE_CONNECTION_KEY, activeConnectionId.value ?? "");
+  }
+
+  function resetWorkspace(): void {
+    registry.value = null;
+    snapshot.value = null;
+    notes.value = [];
+    assets.reset();
+  }
+
+  async function refreshProfiles(): Promise<void> {
+    const records = await api.connectionList();
+    connectionProfiles.value = records.map(recordToProfile);
+  }
+
+  async function migrateLegacy(): Promise<boolean> {
+    const payload = legacyImportPayload();
+    if (!payload.length) return false;
+    try {
+      const imported = await api.connectionImportLegacy(payload);
+      if (imported > 0) {
+        removeStorage(CONNECTIONS_KEY);
+        removeStorage(LEGACY_CONNECTION_KEY);
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  async function hydrate(): Promise<void> {
+    try {
+      const catalog = await api.connectionCatalog();
+      if (Array.isArray(catalog) && catalog.length > 0) {
+        connectionCatalog.value = catalog;
+        backendReady.value = true;
+      }
+    } catch {
+      connectionCatalog.value = [];
+    }
+    if (connectionCatalog.value.length === 0) {
+      connectionCatalog.value = fallbackConnectionCatalog();
+    }
+    if (backendReady.value) {
+      try {
+        let records = await api.connectionList();
+        if (!records.length) {
+          const migrated = await migrateLegacy();
+          if (migrated) records = await api.connectionList();
+        }
+        connectionProfiles.value = records.map(recordToProfile);
+      } catch {
+        backendReady.value = false;
+      }
+    }
+    if (!backendReady.value) {
+      connectionProfiles.value = parseLegacyProfiles();
+    }
+    const active = activeConnectionId.value;
+    const profile = connectionProfiles.value.find((item) => item.id === active) ?? connectionProfiles.value[0];
+    if (profile) {
+      activeConnectionId.value = profile.id;
+      Object.assign(form, profile.form);
+      persistActive();
+    } else {
+      activeConnectionId.value = null;
+    }
+  }
+
+  function select(next: Selection): void {
+    selection.value = next;
+  }
+
+  function setTab(next: WorkbenchTab): void {
+    activeTab.value = next;
+  }
+
+  function setMode(mode: WorkbenchMode): void {
+    if (mode === "query") {
+      setTab("query");
+      return;
+    }
+    if (mode === "assets") {
+      if (activeTab.value !== "assets" && activeTab.value !== "export") setTab("assets");
+      return;
+    }
+    if (mode === "settings") {
+      if (activeTab.value !== "settings" && activeTab.value !== "drivers") setTab("settings");
+      return;
+    }
+    if (!SEMANTIC_TABS.includes(activeTab.value)) setTab("overview");
+  }
+
+  function toggleAiPanel(): void {
+    aiPanelOpen.value = !aiPanelOpen.value;
+  }
+
+  function openConnectionDialog(profileId?: string): void {
+    connectionEditId.value = profileId ?? null;
+    connectionDialogOpen.value = true;
+  }
+
+  function closeConnectionDialog(): void {
+    connectionDialogOpen.value = false;
+    connectionEditId.value = null;
+  }
+
+  function uniqueProfileName(base: string): string {
+    const names = new Set(connectionProfiles.value.map((item) => item.name));
+    let candidate = `${base} 副本`;
+    let index = 2;
+    while (names.has(candidate)) {
+      candidate = `${base} 副本 ${index}`;
+      index += 1;
+    }
+    return candidate;
+  }
+
+  function uniqueDefaultName(base: string): string {
+    const names = new Set(connectionProfiles.value.map((item) => item.name));
+    if (!names.has(base)) return base;
+    let index = 2;
+    let candidate = `${base} ${index}`;
+    while (names.has(candidate)) {
+      index += 1;
+      candidate = `${base} ${index}`;
+    }
+    return candidate;
+  }
+
+  function applyLocal(payload: ConnectionSavePayload): ConnectionSaveOutcome {
+    const clean = sanitizeProfileDraft(payload.form);
+    const providedName = payload.name.trim();
+    if (providedName) {
+      const clash = connectionProfiles.value.find((item) => item.name === providedName && item.id !== payload.id);
+      if (clash) return { ok: false, error: "连接名称已存在，请换一个名称。" };
+    }
+    let profile = payload.id ? connectionProfiles.value.find((item) => item.id === payload.id) : undefined;
+    if (!profile) {
+      profile = {
+        id: makeProfileId(),
+        name: providedName || uniqueDefaultName(defaultProfileName(clean)),
+        form: { ...clean },
+        hasPassword: Boolean(payload.password && payload.password.trim()),
+        lastStatus: "尚未读取",
+        updatedAt: new Date().toISOString(),
+      };
+      connectionProfiles.value.push(profile);
+    } else {
+      if (providedName) profile.name = providedName;
+      profile.form = { ...clean };
+      if (payload.password && payload.password.trim()) profile.hasPassword = true;
+      profile.lastStatus = "尚未读取";
+      profile.updatedAt = new Date().toISOString();
+    }
+    activeConnectionId.value = profile.id;
+    Object.assign(form, clean);
+    persistActive();
+    resetWorkspace();
+    error.value = "";
+    if (querySession.current.value) querySession.setTarget(querySession.current.value.id, form);
+    return { ok: true, id: profile.id };
+  }
+
+  async function saveConnection(payload: ConnectionSavePayload): Promise<ConnectionSaveOutcome> {
+    const clean = sanitizeProfileDraft(payload.form);
+    if (!clean.project_root.trim()) {
+      return { ok: false, error: "请填写项目目录。" };
+    }
+    if (!backendReady.value) {
+      return applyLocal({ ...payload, form: clean });
+    }
+    const providedName = payload.name.trim();
+    if (providedName) {
+      const clash = connectionProfiles.value.find((item) => item.name === providedName && item.id !== payload.id);
+      if (clash) return { ok: false, error: "连接名称已存在，请换一个名称。" };
+    }
+    try {
+      const name = providedName || defaultProfileName(clean);
+      const saved = await api.connectionSave(clean, name, payload.id, payload.password);
+      await refreshProfiles();
+      activeConnectionId.value = saved.connection.id;
+      Object.assign(form, clean);
+      persistActive();
+      resetWorkspace();
+      error.value = "";
+      if (querySession.current.value) querySession.setTarget(querySession.current.value.id, form);
+      return { ok: true, id: saved.connection.id };
+    } catch (reason) {
+      return { ok: false, error: describeError(reason) };
+    }
+  }
+
+  async function testConnection(profileId: string): Promise<ConnectionTestResult> {
+    try {
+      return await api.connectionTest(profileId);
+    } catch (reason) {
+      return { ok: false, status: "failed", message: describeError(reason) };
+    }
+  }
+
+  function activateConnection(profileId: string): void {
+    const profile = connectionProfiles.value.find((item) => item.id === profileId);
+    if (!profile) return;
+    activeConnectionId.value = profile.id;
+    Object.assign(form, profile.form);
+    persistActive(profile.lastStatus);
+    error.value = "";
+    resetWorkspace();
+    activeTab.value = "overview";
+    if (querySession.current.value) querySession.setTarget(querySession.current.value.id, form);
+    void runLoad(true);
+  }
+
+  function duplicateConnection(profileId: string): void {
+    const source = connectionProfiles.value.find((item) => item.id === profileId);
+    if (!source) return;
+    const copy: ConnectionProfile = {
+      id: makeProfileId(),
+      name: uniqueProfileName(source.name),
+      form: { ...source.form },
+      hasPassword: false,
+      lastStatus: "尚未读取",
+      updatedAt: new Date().toISOString(),
+    };
+    connectionProfiles.value.push(copy);
+    if (backendReady.value) {
+      void api.connectionSave(copy.form, copy.name, null, null).then(() => refreshProfiles()).catch(() => undefined);
+    }
+  }
+
+  function removeConnection(profileId: string): void {
+    connectionProfiles.value = connectionProfiles.value.filter((item) => item.id !== profileId);
+    if (activeConnectionId.value === profileId) {
+      activeConnectionId.value = null;
+      Object.assign(form, defaultConnectionForm);
+      resetWorkspace();
+    }
+    if (connectionEditId.value === profileId) connectionEditId.value = null;
+    persistActive();
+    if (backendReady.value) {
+      void api.connectionDelete(profileId).catch(() => undefined);
+    }
+  }
+
+  function beginConfirm(table: string, column: string, conceptId: string | null): void {
+    confirmTarget.value = { table, column, conceptId };
+    confirmDraft.value = conceptId ?? concepts.value[0]?.id ?? "";
+  }
+
+  function cancelConfirm(): void {
+    confirmTarget.value = null;
+    confirmDraft.value = "";
+  }
+
+  async function runScan(): Promise<void> {
+    busy.value = "scan";
+    error.value = "";
+    exportResult.value = null;
+    try {
+      const result: ScanResult = await api.scan(form, activeConnectionId.value);
+      registry.value = result.registry;
+      snapshot.value = result.snapshot;
+      availableDrivers.value = result.available_drivers;
+      notes.value = result.notes;
+      selection.value = null;
+      persistActive("已加载");
+      activeTab.value = "overview";
+    } catch (reason) {
+      error.value = describeError(reason);
+      persistActive("读取失败");
+    } finally {
+      busy.value = null;
+    }
+  }
+
+  async function runLoad(quiet = false): Promise<void> {
+    busy.value = "load";
+    error.value = "";
+    exportResult.value = null;
+    try {
+      registry.value = await api.loadRegistry(form.project_root);
+      snapshot.value = null;
+      availableDrivers.value = [];
+      notes.value = [];
+      selection.value = null;
+      persistActive("已加载");
+    } catch (reason) {
+      if (!quiet) error.value = describeError(reason);
+      persistActive("打开失败");
+    } finally {
+      busy.value = null;
+    }
+  }
+
+  async function runConfirm(): Promise<void> {
+    if (!confirmTarget.value || !confirmDraft.value.trim()) return;
+    const target = confirmTarget.value;
+    busy.value = "confirm";
+    error.value = "";
+    try {
+      const updated = await api.confirmConcept(
+        form.project_root,
+        target.table,
+        target.column,
+        confirmDraft.value,
+        "工作台人工确认",
+      );
+      registry.value = updated;
+      const confirmed = updated.field_mappings.find(
+        (item) => item.field.table === target.table && item.field.column === target.column,
+      );
+      selection.value = confirmed && confirmed.concept_id
+        ? { type: "concept", id: confirmed.concept_id }
+        : { type: "mapping", table: target.table, column: target.column };
+      cancelConfirm();
+    } catch (reason) {
+      error.value = describeError(reason);
+    } finally {
+      busy.value = null;
+    }
+  }
+
+  async function runExport(): Promise<void> {
+    busy.value = "export";
+    error.value = "";
+    try {
+      exportResult.value = await api.exportReport(form.project_root);
+      activeTab.value = "export";
+    } catch (reason) {
+      error.value = describeError(reason);
+    } finally {
+      busy.value = null;
+    }
+  }
+
+  function mount(): () => void {
+    syncTheme();
+    if (media) {
+      systemDark.value = media.matches;
+      syncTheme();
+      media.addEventListener("change", onMediaChange);
+    }
+    void hydrate();
+    return () => media?.removeEventListener("change", onMediaChange);
+  }
+
+  function onMediaChange(event: MediaQueryListEvent): void {
+    applySystemTheme(event.matches);
+  }
+
+  return {
+    form,
+    registry,
+    snapshot,
+    availableDrivers,
+    notes,
+    exportResult,
+    busy,
+    error,
+    selection,
+    activeTab,
+    querySession,
+    assets,
+    conceptFilter,
+    mappingFilter,
+    metricFilter,
+    issueFilter,
+    settings,
+    theme,
+    statusText,
+    projectLabel,
+    isLive,
+    concepts,
+    mappings,
+    metrics,
+    issues,
+    inspector,
+    connectionProfiles,
+    connectionCatalog,
+    activeConnectionId,
+    connectionEditId,
+    connectionDialogOpen,
+    aiPanelOpen,
+    confirmDraft,
+    confirmTarget,
+    activeMode,
+    mount,
+    hydrate,
+    updateSettings,
+    resetSettings,
+    applySystemTheme,
+    select,
+    setTab,
+    setMode,
+    toggleAiPanel,
+    openConnectionDialog,
+    closeConnectionDialog,
+    saveConnection,
+    testConnection,
+    activateConnection,
+    duplicateConnection,
+    removeConnection,
+    beginConfirm,
+    cancelConfirm,
+    runScan,
+    runLoad,
+    runConfirm,
+    runExport,
+  };
+}
+
+export const workbench = createWorkbenchStore();
