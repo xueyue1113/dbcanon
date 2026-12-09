@@ -59,7 +59,7 @@ pub fn export_bundle(
     let issue_document = IssueDocument::new(registry.issues.clone());
     let coverage_document =
         CoverageDocument::new(registry.coverage.clone(), registry.sources.clone());
-    let fix_report = fixes_for_registry(registry, options.fix_dialect, options.fix_options)?;
+    let fix_report = fixes_for_registry(registry, options.fix_dialect, options.fix_options);
     let registry_yaml = registry::to_yaml(registry)?;
     let registry_json = registry::to_json(registry)?;
     let issues_json = registry::to_json(&issue_document)?;
@@ -67,7 +67,6 @@ pub fn export_bundle(
     let dict_html = html::render_registry_html(registry);
     let issues_html = html::render_issues_html(&issue_document);
     let coverage_html = html::render_coverage_html(&coverage_document);
-    let fixes_sql = fix_report.sql.clone();
     let fixes_md = fixes::render_fixes_markdown(&fix_report);
 
     let files: Vec<(&str, &str)> = vec![
@@ -76,7 +75,6 @@ pub fn export_bundle(
         ("issues.json", &issues_json),
         ("issues.html", &issues_html),
         ("dict.html", &dict_html),
-        ("fixes.sql", &fixes_sql),
         ("fixes.md", &fixes_md),
         ("coverage.json", &coverage_json),
         ("coverage.html", &coverage_html),
@@ -212,8 +210,8 @@ pub fn write_registry_json(
 }
 
 pub use fixes::{
-    fixes_for_coverage, fixes_for_issue, fixes_for_issues_document, fixes_for_metric, render_sql,
-    FixReport, FixStatement,
+    fixes_for_coverage, fixes_for_issue, fixes_for_issues_document, fixes_for_metric, FixReport,
+    FixSuggestion,
 };
 pub use html::{escape_html, render_registry_html};
 
@@ -308,14 +306,13 @@ mod tests {
         let dir = temp_dir("bundle");
         let registry = sample_registry();
         let result = export_bundle(&dir, &registry, BundleOptions::default()).unwrap();
-        assert_eq!(result.files.len(), 9);
+        assert_eq!(result.files.len(), 8);
         for name in [
             "registry.yaml",
             "registry.json",
             "issues.json",
             "issues.html",
             "dict.html",
-            "fixes.sql",
             "fixes.md",
             "coverage.json",
             "coverage.html",
@@ -328,9 +325,16 @@ mod tests {
         assert!(dict.contains("成交金额"));
         assert!(dict.contains("销售额"));
         assert!(dict.contains("暂无证据"));
-        let fixes = fs::read_to_string(dir.join("fixes.sql")).unwrap();
-        assert!(!fixes.contains("--"));
-        assert!(!fixes.contains("/*"));
+        assert!(!dir.join("fixes.sql").exists());
+        let fixes = fs::read_to_string(dir.join("fixes.md")).unwrap();
+        assert!(fixes.contains("纯文本"));
+        let upper = fixes.to_ascii_uppercase();
+        for keyword in [
+            "ALTER ", "COMMENT ON", "CREATE ", "DROP ", "INSERT ", "UPDATE ", "DELETE ",
+            "TRUNCATE ", "GRANT ", "REVOKE ",
+        ] {
+            assert!(!upper.contains(keyword), "fixes.md must not contain write SQL {keyword:?}");
+        }
         let roundtrip = read_registry_json(dir.join("registry.json")).unwrap();
         assert_eq!(roundtrip, registry);
         fs::remove_dir_all(&dir).unwrap();

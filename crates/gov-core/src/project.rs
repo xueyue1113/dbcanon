@@ -21,6 +21,7 @@ pub const SNAPSHOT_FILE: &str = "snapshot.json";
 pub const SQL_DOCUMENTS_FILE: &str = "sql_documents.json";
 pub const PROJECT_META_FILE: &str = "project.json";
 pub const CONNECTION_FILE: &str = "connection.json";
+pub const ANNOTATIONS_FILE: &str = "annotations.yaml";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectMeta {
@@ -222,6 +223,16 @@ impl ProjectPaths {
 
     pub fn connection_path(&self) -> PathBuf {
         self.root.join(CONNECTION_FILE)
+    }
+
+    pub fn annotations_path(&self) -> PathBuf {
+        self.root.join(ANNOTATIONS_FILE)
+    }
+
+    pub fn load_project_annotations(
+        &self,
+    ) -> Result<Vec<gov_types::annotations::AnnotationEntry>, GovError> {
+        crate::annotations::load_annotations_if_present(&self.annotations_path())
     }
 
     pub fn has_connection(&self) -> bool {
@@ -454,7 +465,8 @@ mod tests {
         assert_eq!(result.directory, paths.report_dir());
         assert!(paths.report_dir().join("dict.html").is_file());
         assert!(paths.report_dir().join("registry.yaml").is_file());
-        assert!(paths.report_dir().join("fixes.sql").is_file());
+        assert!(paths.report_dir().join("fixes.md").is_file());
+        assert!(!paths.report_dir().join("fixes.sql").exists());
         fs::remove_dir_all(&paths.root).unwrap();
     }
 

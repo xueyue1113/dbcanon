@@ -261,6 +261,16 @@ pub fn load_annotations(path: &std::path::Path) -> Result<Vec<AnnotationEntry>, 
     parse_annotations(&text)
 }
 
+pub fn load_annotations_if_present(
+    path: &std::path::Path,
+) -> Result<Vec<AnnotationEntry>, GovError> {
+    if path.is_file() {
+        load_annotations(path)
+    } else {
+        Ok(Vec::new())
+    }
+}
+
 
 #[cfg(test)]
 mod tests {

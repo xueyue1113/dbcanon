@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use gov_export::knowledge::{
-    field_name_index, has_comment, knowledge_counts, parse_knowledge, render_knowledge,
-    render_dictionary_csv, same_name_fields, table_name_counts, KnowledgeCounts,
+    column_comment_confirmed, field_name_index, has_comment, knowledge_counts, parse_knowledge,
+    render_knowledge, render_dictionary_csv, same_name_fields, table_name_counts, KnowledgeCounts,
 };
 use gov_export::markdown::{escape_cell, render_field_line, render_row, render_separator};
 use gov_export::registry::{to_json, to_yaml, RegistryDocument};
@@ -27,10 +27,12 @@ use gov_types::assets::{
     SameNameField, ViewInfo, VIEW_DEFINITION_MISSING, VIEW_DEFINITION_PARSEABLE,
     VIEW_DEFINITION_UNPARSEABLE,
 };
-use gov_types::{DriverKind, GovError, ScanSnapshot, SqlDocument};
+use gov_types::annotations::{AnnotationEntry, AnnotationSource};
+use gov_types::{Catalog, DriverKind, GovError, ScanSnapshot, SqlDocument};
 
 use crate::application::ApplicationService;
-use crate::concept::AnnotationMap;
+use crate::annotations::resolve_field;
+use crate::concept::{Annotation, AnnotationMap};
 use crate::issue::{KIND_METRIC_CONFLICT, KIND_PARSE_FAILURE};
 use crate::project::{ProjectMeta, StoredSqlDocuments};
 
@@ -91,7 +93,7 @@ pub fn field_inventory(snapshot: &ScanSnapshot) -> Vec<gov_types::assets::FieldI
                 data_type: column.data_type.clone(),
                 nullable: column.nullable,
                 column_comment: column.comment.clone(),
-                comment_status: if has_comment(column.comment.as_deref()) {
+                comment_status: if column_comment_confirmed(column) {
                     COMMENT_PRESENT.to_string()
                 } else {
                     COMMENT_MISSING.to_string()
@@ -175,7 +177,7 @@ fn table_gap_stats(snapshot: &ScanSnapshot) -> Vec<TableGapStats> {
             missing_fields: table
                 .columns
                 .iter()
-                .filter(|column| !has_comment(column.comment.as_deref()))
+                .filter(|column| !column_comment_confirmed(column))
                 .count(),
             temporary: is_temporary_object(&table.name),
         })
@@ -474,12 +476,34 @@ pub fn analyze_gaps(
     registry: &RegistryDocument,
     include_temporary: bool,
 ) -> GapReport {
+    analyze_gaps_internal(snapshot, registry, include_temporary, None)
+}
+
+pub fn analyze_gaps_with_confirmed_tables(
+    snapshot: &ScanSnapshot,
+    registry: &RegistryDocument,
+    include_temporary: bool,
+    confirmed_tables: &BTreeSet<String>,
+) -> GapReport {
+    analyze_gaps_internal(snapshot, registry, include_temporary, Some(confirmed_tables))
+}
+
+fn analyze_gaps_internal(
+    snapshot: &ScanSnapshot,
+    registry: &RegistryDocument,
+    include_temporary: bool,
+    confirmed_tables: Option<&BTreeSet<String>>,
+) -> GapReport {
     let mut entries: Vec<GapEntry> = Vec::new();
     let mut summary = GapSummary::default();
     let priority_tables = priority_tables(snapshot, include_temporary);
 
     for stats in table_gap_stats(snapshot) {
-        if !has_comment(stats.comment.as_deref()) {
+        let table_confirmed = match confirmed_tables {
+            Some(set) => set.contains(&stats.name),
+            None => has_comment(stats.comment.as_deref()),
+        };
+        if !table_confirmed {
             summary.missing_table_comments += 1;
             let priority = if include_temporary || !stats.temporary {
                 PRIORITY_P1
@@ -510,7 +534,7 @@ pub fn analyze_gaps(
             PRIORITY_P2
         };
         for (index, column) in table.columns.iter().enumerate() {
-            if has_comment(column.comment.as_deref()) {
+            if column_comment_confirmed(column) {
                 continue;
             }
             summary.missing_column_comments += 1;
@@ -1051,16 +1075,91 @@ fn asset_counts(
     }
 }
 
+pub fn build_semantic_annotations(
+    catalog: &Catalog,
+    entries: &[AnnotationEntry],
+) -> AnnotationMap {
+    let mut source_commented: BTreeSet<(String, String)> = BTreeSet::new();
+    for table in &catalog.tables {
+        for column in &table.columns {
+            if has_comment(column.comment.as_deref()) {
+                source_commented.insert((table.name.clone(), column.name.clone()));
+            }
+        }
+    }
+    let mut map = AnnotationMap::new();
+    for entry in entries {
+        let Some(column) = entry.column.as_deref() else {
+            continue;
+        };
+        if entry.source != AnnotationSource::Human || !entry.confirmed {
+            continue;
+        }
+        let Some(comment) = entry.comment.as_deref() else {
+            continue;
+        };
+        if comment.trim().is_empty() {
+            continue;
+        }
+        let key = (entry.table.clone(), column.to_string());
+        if source_commented.contains(&key) {
+            continue;
+        }
+        map.insert(
+            key,
+            Annotation {
+                comment: Some(comment.to_string()),
+                aliases: Vec::new(),
+            },
+        );
+    }
+    map
+}
+
+fn confirmed_table_comments(
+    catalog: &Catalog,
+    entries: &[AnnotationEntry],
+) -> BTreeSet<String> {
+    let mut human_tables: BTreeMap<String, &AnnotationEntry> = BTreeMap::new();
+    let mut ai_tables: BTreeMap<String, &AnnotationEntry> = BTreeMap::new();
+    for entry in entries {
+        if entry.column.is_some() {
+            continue;
+        }
+        match entry.source {
+            AnnotationSource::Human => {
+                human_tables.insert(entry.table.clone(), entry);
+            }
+            AnnotationSource::Ai => {
+                ai_tables.insert(entry.table.clone(), entry);
+            }
+            AnnotationSource::SourceDb => {}
+        }
+    }
+    let mut confirmed: BTreeSet<String> = BTreeSet::new();
+    for table in &catalog.tables {
+        let human = human_tables.get(&table.name).copied();
+        let ai = ai_tables.get(&table.name).copied();
+        let resolved = resolve_field(table.comment.as_deref(), human, ai);
+        if resolved.has_comment() && resolved.confirmed {
+            confirmed.insert(table.name.clone());
+        }
+    }
+    confirmed
+}
+
 pub fn generate_assets(
     request: &AssetRequest<'_>,
     out_dir: &Path,
 ) -> Result<AssetGeneration, GovError> {
     let started = Instant::now();
     let service = ApplicationService::new();
+    let semantic_annotations =
+        build_semantic_annotations(&request.snapshot.catalog, request.annotations);
     let output = service.run_pipeline_with_routine_dialect(
         request.snapshot,
         request.documents,
-        &AnnotationMap::new(),
+        &semantic_annotations,
         None,
         request.routine_dialect,
     )?;
@@ -1070,7 +1169,14 @@ pub fn generate_assets(
         crate::annotations::apply_annotations(&request.snapshot.catalog, request.annotations);
     let enriched = &enriched_snapshot;
     let counts = knowledge_counts(&enriched.catalog);
-    let gaps = analyze_gaps(enriched, &registry, request.include_temporary);
+    let confirmed_tables =
+        confirmed_table_comments(&request.snapshot.catalog, request.annotations);
+    let gaps = analyze_gaps_with_confirmed_tables(
+        enriched,
+        &registry,
+        request.include_temporary,
+        &confirmed_tables,
+    );
     let gaps_markdown = render_gaps_markdown(&gaps, enriched, request.include_temporary);
     let generated_at = now_iso8601();
     let knowledge = render_knowledge(
@@ -1827,6 +1933,119 @@ mod tests {
             .find(|row| row.table == "customers" && row.column == "id")
             .unwrap();
         assert_eq!(ai.comment_source.as_deref(), Some("ai"));
+        std::fs::remove_dir_all(&out).unwrap();
+    }
+
+    fn annotation_fixture() -> ScanSnapshot {
+        ScanSnapshot {
+            catalog: Catalog {
+                tables: vec![table(
+                    "items",
+                    "table",
+                    Some("商品"),
+                    vec![
+                        column("id", "BIGINT", false, Some("主键")),
+                        column("sku", "VARCHAR", true, None),
+                    ],
+                )],
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        }
+    }
+
+    fn run_annotation_generation(
+        snapshot: &ScanSnapshot,
+        annotations: &[AnnotationEntry],
+    ) -> (PathBuf, AssetGeneration) {
+        let out = temp_dir("annotation-behaviour");
+        let request = AssetRequest {
+            snapshot,
+            documents: &[],
+            routine_dialect: "sqlite",
+            source_kind: gov_types::assets::SOURCE_SNAPSHOT_FILE,
+            source_label: "snapshot.json",
+            notes: Vec::new(),
+            include_temporary: false,
+            annotations,
+        };
+        let generation = generate_assets(&request, &out).unwrap();
+        (out, generation)
+    }
+
+    fn missing_column_gap_subjects(generation: &AssetGeneration) -> Vec<String> {
+        generation
+            .gaps
+            .actionable
+            .iter()
+            .filter(|entry| entry.kind == GAP_MISSING_COLUMN_COMMENT)
+            .map(|entry| entry.subject.clone())
+            .collect()
+    }
+
+    #[test]
+    fn human_confirmed_annotation_clears_missing_column_comment_gap() {
+        let snapshot = annotation_fixture();
+        let annotations = vec![AnnotationEntry {
+            table: "items".to_string(),
+            column: Some("sku".to_string()),
+            comment: Some("商品编号".to_string()),
+            source: AnnotationSource::Human,
+            confidence: None,
+            confirmed: true,
+        }];
+        let (out, generation) = run_annotation_generation(&snapshot, &annotations);
+        let subjects = missing_column_gap_subjects(&generation);
+        assert!(
+            !subjects.contains(&"items.sku".to_string()),
+            "human-confirmed comment must clear the gap: {subjects:?}"
+        );
+        assert!(
+            generation
+                .registry
+                .concepts
+                .iter()
+                .any(|concept| concept.name == "商品编号"
+                    || concept.aliases.iter().any(|alias| alias == "商品编号")),
+            "human annotation must feed semantic concept analysis"
+        );
+        std::fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn ai_unconfirmed_annotation_does_not_clear_missing_column_comment_gap() {
+        let snapshot = annotation_fixture();
+        let annotations = vec![AnnotationEntry {
+            table: "items".to_string(),
+            column: Some("sku".to_string()),
+            comment: Some("AI商品编号".to_string()),
+            source: AnnotationSource::Ai,
+            confidence: Some(0.5),
+            confirmed: false,
+        }];
+        let (out, generation) = run_annotation_generation(&snapshot, &annotations);
+        let subjects = missing_column_gap_subjects(&generation);
+        assert!(
+            subjects.contains(&"items.sku".to_string()),
+            "AI suggestion must not clear the gap: {subjects:?}"
+        );
+        assert!(
+            !generation
+                .registry
+                .concepts
+                .iter()
+                .any(|concept| concept.name == "AI商品编号")
+            , "AI suggestion must not become a factual concept"
+        );
+        let json = std::fs::read_to_string(out.join(FIELD_INVENTORY_JSON_FILE)).unwrap();
+        let rows: Vec<gov_types::assets::FieldInventoryRow> = serde_json::from_str(&json).unwrap();
+        let sku = rows
+            .iter()
+            .find(|row| row.table == "items" && row.column == "sku")
+            .unwrap();
+        assert_eq!(sku.comment_source.as_deref(), Some("ai"));
+        assert_eq!(sku.comment_status, COMMENT_MISSING);
+        assert_eq!(sku.column_comment.as_deref(), Some("AI商品编号"));
         std::fs::remove_dir_all(&out).unwrap();
     }
 }

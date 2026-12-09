@@ -678,10 +678,11 @@ mod tests {
             .unwrap();
         assert!(root.join("dict.html").is_file());
         assert!(root.join("issues.json").is_file());
-        assert!(root.join("fixes.sql").is_file());
+        assert!(root.join("fixes.md").is_file());
+        assert!(!root.join("fixes.sql").exists());
         let from_disk = read_registry_yaml(root.join("registry.yaml")).unwrap();
         assert_eq!(from_disk, output.registry);
-        assert_eq!(bundle.files.len(), 9);
+        assert_eq!(bundle.files.len(), 8);
         fs::remove_dir_all(&root).unwrap();
     }
 

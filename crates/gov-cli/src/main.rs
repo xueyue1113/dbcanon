@@ -5,15 +5,17 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use gov_core::application::{ApplicationService, PipelineOutput};
-use gov_core::assets::{generate_assets, import_knowledge, AssetGeneration, AssetRequest};
-use gov_core::concept::{AnnotationMap, ConceptAnalysisReport, ManualConfirmation};
+use gov_core::assets::{
+    build_semantic_annotations, generate_assets, import_knowledge, AssetGeneration, AssetRequest,
+};
+use gov_core::concept::{ConceptAnalysisReport, ManualConfirmation};
 use gov_core::project::{
     fold_source_failures, ProjectConnection, ProjectMeta, ProjectPaths, SqlSourceFailure,
     StoredSqlDocuments,
 };
 use gov_drivers::dialect_name;
 use gov_export::fixes::FixDialect;
-use gov_core::annotations::load_annotations;
+use gov_core::annotations::{load_annotations, load_annotations_if_present};
 use gov_core::changeset::{compare_registries, compare_snapshots, render_changeset_markdown};
 use gov_export::registry::{parse_registry_json, parse_registry_yaml, RegistryDocument};
 use gov_export::BundleOptions;
@@ -761,10 +763,13 @@ fn persist_project_scan(
     let paths = ProjectPaths::new(directory);
     let service = ApplicationService::new();
     let previous = previous_report(&paths, &service)?;
+    let project_annotations = paths.load_project_annotations()?;
+    let semantic_annotations =
+        build_semantic_annotations(&snapshot.catalog, &project_annotations);
     let mut output = service.run_pipeline_with_routine_dialect(
         snapshot,
         &documents.documents,
-        &AnnotationMap::new(),
+        &semantic_annotations,
         previous.as_ref(),
         &dialect,
     )?;
@@ -958,7 +963,7 @@ fn assets_generate_command(
     };
     let annotation_entries = match annotations.as_deref() {
         Some(path) => load_annotations(Path::new(path))?,
-        None => Vec::new(),
+        None => load_annotations_if_present(Path::new("annotations.yaml"))?,
     };
     let request = AssetRequest {
         snapshot: &snapshot,
@@ -1157,10 +1162,13 @@ fn report_command(project: &str) -> CliResult {
     let documents = paths.load_sql_documents()?;
     let service = ApplicationService::new();
     let previous = previous_report(&paths, &service)?;
+    let project_annotations = paths.load_project_annotations()?;
+    let semantic_annotations =
+        build_semantic_annotations(&snapshot.catalog, &project_annotations);
     let mut output = service.run_pipeline_with_routine_dialect(
         &snapshot,
         &documents.documents,
-        &AnnotationMap::new(),
+        &semantic_annotations,
         previous.as_ref(),
         meta.dialect_name(),
     )?;
@@ -1925,7 +1933,6 @@ mod tests {
             "issues.json",
             "issues.html",
             "dict.html",
-            "fixes.sql",
             "fixes.md",
             "coverage.json",
             "coverage.html",
