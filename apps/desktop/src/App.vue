@@ -2,10 +2,10 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { workbench } from "./stores/workbench";
 import { filterConcepts, filterIssues, filterMappings, filterMetrics } from "./lib/filter";
-import AppToolbar from "./components/layout/AppToolbar.vue";
 import AppSidebar from "./components/layout/AppSidebar.vue";
 import ModeBar from "./components/layout/ModeBar.vue";
-import OverviewTab from "./components/registry/OverviewTab.vue";
+import TodayTab from "./components/workbench/TodayTab.vue";
+import GovernanceTab from "./components/workbench/GovernanceTab.vue";
 import ConceptsTab from "./components/registry/ConceptsTab.vue";
 import MappingsTab from "./components/registry/MappingsTab.vue";
 import MetricsTab from "./components/registry/MetricsTab.vue";
@@ -17,7 +17,6 @@ import EvidenceInspector from "./components/evidence/EvidenceInspector.vue";
 import QueryWorkbench from "./components/query/QueryWorkbench.vue";
 import AssetsTab from "./components/assets/AssetsTab.vue";
 import AiPanel from "./components/ai/AiPanel.vue";
-import SemanticWorkbench from "./components/registry/SemanticWorkbench.vue";
 import { connectionTarget } from "./ipc";
 import type { ConnectionSaveOutcome, ConnectionSavePayload } from "./stores/workbench";
 import type { ActionableIssue } from "./lib/issues";
@@ -51,8 +50,32 @@ const selectedMetricId = computed(() =>
 const selectedIssueId = computed(() =>
   workbench.selection.value?.type === "issue" ? workbench.selection.value.id : null,
 );
-const showAppInspector = computed(() => workbench.activeTab.value !== "query");
+const showAppInspector = computed(() => !["query", "overview", "triage"].includes(workbench.activeTab.value));
 const busy = computed(() => workbench.busy.value !== null);
+const globalSearch = ref("");
+const RESOLVED_STATUS = ["Confirmed", "confirmed", "resolved", "Resolved", "ignored", "Ignored", "deferred"];
+const pendingCount = computed(() => {
+  const unconfirmed = workbench.mappings.value.filter((item) => item.status !== "Confirmed").length;
+  const open = workbench.issues.value.filter((item) => !RESOLVED_STATUS.includes(item.status)).length;
+  return unconfirmed + open;
+});
+
+function checkChanges(): void {
+  void workbench.runScanChanges();
+}
+
+function resolveTodayIssue(payload: { id: string; choice: string }): void {
+  void workbench.resolveIssue(payload.id, payload.choice, null);
+}
+
+function deferTodayIssue(id: string): void {
+  workbench.toggleDefer("issue", id);
+}
+
+function openScanHistory(): void {
+  workbench.setTab("overview");
+  void workbench.runScanChanges();
+}
 const canExport = computed(() => workbench.isLive.value && workbench.form.project_root.trim().length > 0);
 const connectionName = computed(() => {
   const profile = workbench.connectionProfiles.value.find((item) => item.id === workbench.activeConnectionId.value);
@@ -66,6 +89,10 @@ function openConnectionDialog(profileId?: string): void {
 
 async function saveConnection(payload: ConnectionSavePayload): Promise<ConnectionSaveOutcome> {
   return workbench.saveConnection(payload);
+}
+
+function navigate(tab: string): void {
+  workbench.setTab(tab as Parameters<typeof workbench.setTab>[0]);
 }
 
 function viewIssueEvidence(issueId: string): void {
@@ -99,12 +126,13 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="app-shell" :class="{ 'no-inspector': !showAppInspector }">
+  <div class="app-shell wb" :class="{ 'no-inspector': !showAppInspector }">
     <AppSidebar
       :profiles="workbench.connectionProfiles.value"
       :active-profile-id="workbench.activeConnectionId.value"
       :project-label="workbench.projectLabel.value"
-      :query-active="workbench.activeTab.value === 'query'"
+      :active-tab="workbench.activeTab.value"
+      :pending-count="pendingCount"
       :lang="workbench.lang.value"
       @new-connection="openConnectionDialog()"
       @edit-connection="openConnectionDialog($event)"
@@ -113,7 +141,8 @@ onUnmounted(() => {
       @remove-connection="workbench.removeConnection($event)"
       @open-connection-settings="openConnectionDialog()"
       @run-demo="workbench.runDemo()"
-      @query="workbench.setTab('query')"
+      @navigate="navigate($event)"
+      @scan-history="openScanHistory()"
     />
 
     <main class="workspace-pane">
@@ -121,18 +150,16 @@ onUnmounted(() => {
         :active="workbench.activeTab.value"
         :counts="tabCounts"
         :lang="workbench.lang.value"
-        @select-mode="workbench.setMode($event)"
-        @select-tab="workbench.setTab($event)"
-        @toggle-lang="workbench.toggleLang()"
-      />
-      <AppToolbar
-        :title="workbench.t('toolbar.title')"
-        :subtitle="connectionName"
+        :connection-label="connectionName"
+        :search="globalSearch"
         :status="workbench.statusText.value"
         :busy="busy"
         :can-load="workbench.form.project_root.trim().length > 0"
         :ai-open="workbench.aiPanelOpen.value"
-        :lang="workbench.lang.value"
+        @select-tab="workbench.setTab($event)"
+        @query="workbench.setTab('query')"
+        @toggle-lang="workbench.toggleLang()"
+        @update:search="globalSearch = $event"
         @load="workbench.runLoad()"
         @scan="workbench.runScan()"
         @demo="workbench.runDemo()"
@@ -145,22 +172,30 @@ onUnmounted(() => {
       </div>
 
 
-      <div class="workarea" :class="{ compact: workbench.settings.value.density === 'compact' }">
-        <SemanticWorkbench
+      <div class="workarea" :class="{ compact: workbench.settings.value.density === 'compact', 'wb-flush': workbench.activeTab.value === 'overview' || workbench.activeTab.value === 'triage', 'wb-fill': workbench.activeTab.value === 'triage' }">
+        <GovernanceTab
           v-if="workbench.activeTab.value === 'triage'"
           :workbench="workbench"
         />
-        <OverviewTab
+        <TodayTab
           v-else-if="workbench.activeTab.value === 'overview'"
           :registry="workbench.registry.value"
           :snapshot="workbench.snapshot.value"
           :notes="workbench.notes.value"
           :busy="workbench.busy.value === 'scan' || workbench.busy.value === 'load'"
           :has-connection="workbench.form.project_root.trim().length > 0"
+          :lang="workbench.lang.value"
+          :search="globalSearch"
+          :changes-result="workbench.changesResult.value"
+          :is-deferred="workbench.isDeferred"
           @scan="workbench.runScan()"
           @open-connection="openConnectionDialog()"
           @view-evidence="viewIssueEvidence"
           @verify-issue="verifyIssue"
+          @resolve-issue="resolveTodayIssue"
+          @defer-issue="deferTodayIssue"
+          @check-changes="checkChanges()"
+          @continue="workbench.setTab('triage')"
         />
         <AssetsTab
           v-else-if="workbench.activeTab.value === 'assets'"

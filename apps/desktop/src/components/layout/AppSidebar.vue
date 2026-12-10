@@ -6,9 +6,10 @@ import { translate, type UiLang } from "../../lib/i18n";
 const props = defineProps<{
   profiles: ConnectionProfile[];
   activeProfileId: string | null;
-  queryActive: boolean;
   projectLabel: string;
   lang?: UiLang;
+  activeTab?: string;
+  pendingCount?: number;
 }>();
 
 const emit = defineEmits<{
@@ -19,21 +20,27 @@ const emit = defineEmits<{
   "remove-connection": [profileId: string];
   "open-connection-settings": [];
   "run-demo": [];
-  query: [];
+  navigate: [tab: string];
+  "scan-history": [];
 }>();
 
-const search = ref("");
 const confirmRemoveId = ref<string | null>(null);
 const currentLang = computed<UiLang>(() => props.lang ?? "en");
 const t = (key: string) => translate(currentLang.value, key);
 
-const filtered = computed(() => {
-  const term = search.value.trim().toLowerCase();
-  if (!term) return props.profiles;
-  return props.profiles.filter((profile) => {
-    const haystack = `${profile.name} ${driverLabel(profile.form.driver)} ${endpointLabel(profile.form)}`.toLowerCase();
-    return haystack.includes(term);
-  });
+const todayActive = computed(() => props.activeTab === "overview");
+const governanceActive = computed(() =>
+  ["triage", "concepts", "mappings", "metrics", "issues"].includes(props.activeTab ?? ""),
+);
+const assetsActive = computed(() => ["assets", "export"].includes(props.activeTab ?? ""));
+const settingsActive = computed(() => ["settings", "drivers"].includes(props.activeTab ?? ""));
+
+const activeProfile = computed(() => props.profiles.find((item) => item.id === props.activeProfileId) ?? null);
+
+const lastScanShort = computed(() => {
+  const stamp = activeProfile.value?.updatedAt ?? "";
+  const found = /T(\d{2}:\d{2})/.exec(stamp);
+  return found ? found[1] : t("nav.synced");
 });
 
 function statusClass(profile: ConnectionProfile): string {
@@ -53,74 +60,92 @@ function confirmRemove(profileId: string): void {
 </script>
 
 <template>
-  <aside class="sidebar-pane">
-    <div class="sidebar-head">
-      <div class="sidebar-brand">
-        <div class="brand">
-          <span class="brand-mark" aria-hidden="true">
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-              <rect x="2" y="2.5" width="12" height="3.2" rx="1" stroke="currentColor" stroke-width="1.5" />
-              <rect x="2" y="6.8" width="12" height="3.2" rx="1" stroke="currentColor" stroke-width="1.5" />
-              <rect x="2" y="11.1" width="7.5" height="2.4" rx="1" fill="currentColor" />
-            </svg>
-          </span>
-          <span class="brand-name">dbcanon</span>
-        </div>
-        <span class="readonly-pill">{{ t("toolbar.readonly") }}</span>
-      </div>
-      <input
-        v-model="search"
-        class="input sidebar-search"
-        type="text"
-        :placeholder="t('sidebar.search')"
-        :aria-label="t('sidebar.search')"
-      />
-      <div class="sidebar-section-head">
-        <span>{{ t("sidebar.connections") }}</span>
-        <button type="button" class="btn link" @click="emit('new-connection')">{{ t("sidebar.new") }}</button>
-      </div>
+  <aside class="sidebar-pane wbnav">
+    <div class="wbnav-brand">
+      <div class="wbnav-logo">db</div>
+      <b>dbcanon</b>
+      <em>0.4</em>
     </div>
 
-    <div v-if="filtered.length" class="conn-list">
-      <div v-for="profile in filtered" :key="profile.id" class="conn-row" :class="{ active: profile.id === activeProfileId }">
-        <button
-          type="button"
-          class="conn-main"
-          :aria-current="profile.id === activeProfileId ? 'page' : undefined"
-          @click="emit('activate-connection', profile.id)"
-        >
-          <span class="conn-dot" :class="statusClass(profile)"></span>
-          <span class="conn-text">
-            <span class="conn-name">{{ profile.name }}</span>
-            <span class="conn-meta">{{ driverLabel(profile.form.driver) }} · {{ endpointLabel(profile.form) }}</span>
-          </span>
-          <span v-if="profile.id === activeProfileId" class="conn-flag">{{ t("sidebar.current") }}</span>
+    <div class="wbnav-scroll">
+      <div class="wbnav-items">
+        <button type="button" class="wbnav-item" :class="{ on: todayActive }" @click="emit('navigate', 'overview')">
+          <span class="lb">{{ t("nav.today") }}</span>
         </button>
-        <div class="conn-actions">
-          <button type="button" class="btn link" @click.stop="emit('edit-connection', profile.id)">{{ t("sidebar.edit") }}</button>
-          <button type="button" class="btn link" @click.stop="emit('duplicate-connection', profile.id)">{{ t("sidebar.duplicate") }}</button>
-          <button type="button" class="btn link" @click.stop="emit('activate-connection', profile.id)">{{ t("sidebar.activate") }}</button>
-          <template v-if="confirmRemoveId === profile.id">
-            <button type="button" class="btn link danger" @click.stop="confirmRemove(profile.id)">{{ t("sidebar.confirmDelete") }}</button>
-            <button type="button" class="btn link" @click.stop="confirmRemoveId = null">{{ t("sidebar.cancel") }}</button>
-          </template>
-          <button v-else type="button" class="btn link danger" @click.stop="requestRemove(profile.id)">{{ t("sidebar.delete") }}</button>
+        <button type="button" class="wbnav-item" :class="{ on: governanceActive }" @click="emit('navigate', 'triage')">
+          <span class="lb">{{ t("nav.governance") }}</span>
+          <span v-if="pendingCount" class="n" aria-hidden="true">{{ pendingCount }}</span>
+        </button>
+        <button type="button" class="wbnav-item" :class="{ on: assetsActive }" @click="emit('navigate', 'assets')">
+          <span class="lb">{{ t("nav.assets") }}</span>
+        </button>
+      </div>
+
+      <div class="wbnav-label">
+        <span>{{ t("nav.sources") }}</span>
+        <button type="button" class="a" @click="emit('new-connection')">{{ t("sidebar.new") }}</button>
+      </div>
+
+      <div v-if="profiles.length" class="wbnav-conns">
+        <div v-for="profile in profiles" :key="profile.id" class="wbnav-connrow">
+          <button
+            type="button"
+            class="wbnav-conn"
+            :class="{ on: profile.id === activeProfileId }"
+            :aria-current="profile.id === activeProfileId ? 'page' : undefined"
+            @click="emit('activate-connection', profile.id)"
+          >
+            <span class="dot" :class="statusClass(profile)"></span>
+            <span class="tx">
+              <b>{{ profile.name }}</b>
+              <span>{{ driverLabel(profile.form.driver) }} · {{ endpointLabel(profile.form) }}</span>
+            </span>
+            <span v-if="profile.id === activeProfileId" class="flag">{{ t("sidebar.current") }}</span>
+          </button>
+          <div class="wbnav-connactions">
+            <button type="button" class="a" @click.stop="emit('edit-connection', profile.id)">{{ t("sidebar.edit") }}</button>
+            <button type="button" class="a" @click.stop="emit('duplicate-connection', profile.id)">{{ t("sidebar.duplicate") }}</button>
+            <template v-if="confirmRemoveId === profile.id">
+              <button type="button" class="a danger" @click.stop="confirmRemove(profile.id)">{{ t("sidebar.confirmDelete") }}</button>
+              <button type="button" class="a" @click.stop="confirmRemoveId = null">{{ t("sidebar.cancel") }}</button>
+            </template>
+            <button v-else type="button" class="a danger" @click.stop="requestRemove(profile.id)">{{ t("sidebar.delete") }}</button>
+          </div>
         </div>
       </div>
-    </div>
-    <div v-else class="sidebar-empty">
-      <strong>{{ profiles.length ? t("sidebar.emptyMatch") : t("sidebar.emptyTitle") }}</strong>
-      <span>{{ profiles.length ? t("sidebar.emptyMatchHint") : t("sidebar.emptyHint") }}</span>
-      <div class="sidebar-empty-actions">
-        <button type="button" class="btn primary" @click="emit('new-connection')">{{ t("sidebar.newBtn") }}</button>
-        <button v-if="!profiles.length" type="button" class="btn" @click="emit('run-demo')">{{ t("toolbar.demo") }}</button>
+      <div v-else class="wbnav-empty">
+        <div>{{ t("sidebar.emptyTitle") }}</div>
+        <button type="button" @click="emit('new-connection')">{{ t("sidebar.newBtn") }}</button>
+        <button type="button" @click="emit('run-demo')">{{ t("toolbar.demo") }}</button>
+      </div>
+
+      <div class="wbnav-label">{{ t("nav.records") }}</div>
+      <div class="wbnav-items">
+        <button type="button" class="wbnav-item" @click="emit('scan-history')">
+          <span class="lb">{{ t("nav.scanHistory") }}</span>
+        </button>
+      </div>
+
+      <div class="wbnav-actions" style="padding-top: 6px">
+        <button type="button" class="wb-linkbtn" style="padding: 0 9px" @click="emit('open-connection-settings')">
+          {{ t("sidebar.settingsBtn") }}
+        </button>
       </div>
     </div>
 
-    <div class="sidebar-footer-actions">
-      <button type="button" class="btn" @click="emit('open-connection-settings')">{{ t("sidebar.settingsBtn") }}</button>
-      <button type="button" class="btn query-entry" :class="{ active: queryActive }" @click="emit('query')">{{ t("sidebar.queryBtn") }}</button>
-      <span class="conn-meta mono" :title="projectLabel">{{ projectLabel }}</span>
+    <div class="wbnav-foot" :title="projectLabel">
+      <div>{{ t("nav.readonly") }}</div>
+      <div>{{ t("nav.lastScan") }} {{ lastScanShort }}</div>
+    </div>
+
+    <div class="wbnav-actions">
+      <button type="button" class="wbnav-settings" :class="{ on: settingsActive }" @click="emit('navigate', 'settings')">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+          <path d="M2.2 4.6h5.1M11.4 4.6h2.4" /><circle cx="9.3" cy="4.6" r="1.4" />
+          <path d="M2.2 11.4h2.6M8.9 11.4h4.9" /><circle cx="6.8" cy="11.4" r="1.4" />
+        </svg>
+        {{ t("mode.settings") }}
+      </button>
     </div>
   </aside>
 </template>

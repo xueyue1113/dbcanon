@@ -561,6 +561,7 @@ export function createWorkbenchStore() {
       notes.value = [];
       selection.value = null;
       persistActive("已加载");
+      activeTab.value = "overview";
     } catch (reason) {
       if (!quiet) error.value = describeError(reason);
       persistActive("打开失败");
