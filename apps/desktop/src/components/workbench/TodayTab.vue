@@ -53,6 +53,7 @@ const batchable = computed(() =>
 const pending = computed(() => unconfirmed.value.length + openIssues.value.length);
 const batchableCount = computed(() => batchable.value.length);
 const mustDecide = computed(() => Math.max(0, pending.value - batchableCount.value));
+const fmtNum = (value: number) => value.toLocaleString("zh-CN");
 
 const coverageLabel = computed(() => {
   const snapshot = props.snapshot;
@@ -170,14 +171,18 @@ function toggleMore(): void {
               {{ t("today.title") }}<template v-if="coverageLabel"> · {{ coverageLabel }}</template>
             </div>
             <h1>
-              <span v-if="isZh">还剩 </span><span class="num">{{ pending }}</span> {{ t("today.remaining") }}
+              <span v-if="isZh">还剩 </span><span class="num">{{ fmtNum(pending) }}</span> {{ t("today.remaining") }}
             </h1>
             <p class="today-lede">
               <template v-if="isZh">
-                真正需要你拍板的只有 <b>{{ mustDecide }}</b> 条，其余 <b>{{ batchableCount }}</b> 条可以一键确认。
+                <template v-if="batchableCount">
+                  真正需要你拍板的只有 <b>{{ fmtNum(mustDecide) }}</b> 条，其余 <b>{{ fmtNum(batchableCount) }}</b> 条可以一键确认。
+                </template>
+                <template v-else>这 <b>{{ fmtNum(pending) }}</b> 条都要逐条拍板，暂时没有可批量确认的。</template>
               </template>
               <template v-else>
-                Only <b>{{ mustDecide }}</b> really need your call; the other <b>{{ batchableCount }}</b> can be confirmed in one pass.
+                <template v-if="batchableCount">Only <b>{{ fmtNum(mustDecide) }}</b> really need your call; the other <b>{{ fmtNum(batchableCount) }}</b> can be confirmed in one pass.</template>
+                <template v-else>All <b>{{ fmtNum(pending) }}</b> need your call one by one — nothing is batchable yet.</template>
               </template>
             </p>
           </div>
@@ -200,24 +205,24 @@ function toggleMore(): void {
           <i :style="{ width: percent + '%' }"></i>
         </div>
         <div class="today-meter-note">
-          <span>{{ t("today.confirmed") }} <b class="num">{{ confirmed }}</b> / <span class="num">{{ total }}</span> · {{ percent }}%</span>
+          <span>{{ t("today.confirmed") }} <b class="num">{{ fmtNum(confirmed) }}</b> / <span class="num">{{ fmtNum(total) }}</span> · {{ percent }}%</span>
           <span>{{ t("today.mustDecide") }} <b class="num">{{ mustDecide }}</b></span>
         </div>
 
         <dl class="today-stats">
           <div class="today-stat">
             <dt>{{ t("today.totalFields") }}</dt>
-            <dd class="num">{{ total }}</dd>
+            <dd class="num">{{ fmtNum(total) }}</dd>
             <div v-if="coverageLabel" class="sub">{{ coverageLabel }}</div>
           </div>
           <div class="today-stat">
             <dt>{{ t("today.confirmed") }}</dt>
-            <dd class="num">{{ confirmed }}</dd>
+            <dd class="num">{{ fmtNum(confirmed) }}</dd>
             <div class="sub">{{ percent }}%</div>
           </div>
           <div class="today-stat">
             <dt>{{ t("today.pending") }}</dt>
-            <dd class="num">{{ pending }}</dd>
+            <dd class="num">{{ fmtNum(pending) }}</dd>
             <div class="sub">{{ t("today.mustDecide") }} {{ mustDecide }} · {{ t("today.batchable") }} {{ batchableCount }}</div>
           </div>
         </dl>
@@ -235,6 +240,7 @@ function toggleMore(): void {
             <h2>{{ t("today.pickTitle") }}</h2>
             <span class="meta">待处理问题 {{ filteredActionable.length }} 项</span>
           </div>
+          <p v-if="!filteredActionable.length" class="today-note">这个工作区还没有缺口清单：先「打开资产」载入已生成的报告，或跑一次「扫描数据库」生成后再回来看这里。</p>
           <div class="today-list">
             <article
               v-for="item in visible"
