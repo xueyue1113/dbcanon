@@ -23,7 +23,17 @@ create_junction() {
 
 remove_junction() {
   local link_win="$1"
-  cmd //c "if exist \"$link_win\" rmdir \"$link_win\"" >/dev/null 2>&1 || true
+  local tmp
+  tmp="$(mktemp -d)"
+  local ps1_win
+  ps1_win="$(cygpath -w "$tmp")/unlink.ps1"
+  {
+    printf '\xEF\xBB\xBF'
+    printf '$link = %s\n' "'$link_win'"
+    printf 'if (Test-Path -LiteralPath $link) { [System.IO.Directory]::Delete($link, $false) }\n'
+  } > "$tmp/unlink.ps1"
+  powershell -NoProfile -ExecutionPolicy Bypass -File "$ps1_win" >/dev/null 2>&1 || true
+  rm -rf "$tmp"
 }
 
 load_target_dir() {
@@ -31,7 +41,9 @@ load_target_dir() {
     return 0
   fi
   local physical="$ROOT/target"
-  local link_win="${DBCANON_TARGET_LINK:-C:\\dbcanon-target}"
+  local tag
+  tag="$(printf '%s' "$physical" | sha1sum | cut -c1-8)"
+  local link_win="${DBCANON_TARGET_LINK:-C:\\dbcanon-target-$tag}"
   local link_unix
   link_unix="$(cygpath -u "$link_win")"
   if [ -d "$link_unix" ] && [ "$(cat "$link_unix/.dbcanon-link" 2>/dev/null || true)" = "$physical" ]; then
