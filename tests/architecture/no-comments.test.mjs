@@ -14,7 +14,10 @@ const skippedDirectories = new Set([
   "coverage",
   ".vite",
   ".idea",
-  ".vscode"
+  ".vscode",
+  "deliverables",
+  "scratch",
+  ".alma-snapshots"
 ]);
 
 const languages = {
