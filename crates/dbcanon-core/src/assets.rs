@@ -9,8 +9,8 @@ use dbcanon_export::context::{
 pub use dbcanon_export::context::{LLMS_TXT_FILE, SCHEMA_JSON_FILE, TRAPS_MD_FILE};
 use dbcanon_export::knowledge::{
     annotation_source_label, column_comment_confirmed, field_name_index, has_comment,
-    knowledge_counts, parse_knowledge, render_dictionary_csv_with_lang, render_knowledge_with_lang,
-    same_name_fields, table_name_counts, KnowledgeCounts, SemanticMap,
+    knowledge_counts, parse_knowledge, render_dictionary_csv_with_lang,
+    render_knowledge_with_semantics_and_lang, same_name_fields, table_name_counts, KnowledgeCounts,
 };
 use dbcanon_export::markdown::{escape_cell, render_field_line, render_row, render_separator};
 use dbcanon_export::registry::{to_json, to_yaml, RegistryDocument};
@@ -1711,7 +1711,30 @@ pub fn generate_assets(
         None,
         request.routine_dialect,
     )?;
-    let registry = output.registry;
+    let mut registry = output.registry;
+    let mut readback_notes: Vec<String> = Vec::new();
+    let mut saved_times: BTreeMap<String, String> = BTreeMap::new();
+    let contract_path = out_dir
+        .join(crate::reports::ASSET_REPORT_DIR)
+        .join(dbcanon_export::confirmed::CONFIRMED_CONTRACT_FILE);
+    if contract_path.is_file() {
+        let text = std::fs::read_to_string(&contract_path)
+            .map_err(|error| DbCanonError::Io(error.to_string()))?;
+        let rows = dbcanon_export::confirmed::parse_confirmed_contract(&text)?;
+        for row in &rows {
+            if !row.confirmed_at.trim().is_empty() {
+                saved_times.insert(row.field.clone(), row.confirmed_at.clone());
+            }
+        }
+        let mut confirm_report = service.confirmed_report_from_registry(&registry);
+        let ingest =
+            crate::confirmed::ingest_confirmed_contract(&mut confirm_report, &rows, &now_iso8601());
+        registry.concepts = confirm_report.concepts;
+        registry.field_mappings = confirm_report.field_mappings;
+        registry.issues = confirm_report.issues;
+        registry.validate()?;
+        readback_notes = ingest.notes;
+    }
     let mut enriched_snapshot = request.snapshot.clone();
     enriched_snapshot.catalog =
         crate::annotations::apply_annotations(&request.snapshot.catalog, request.annotations);
@@ -1727,11 +1750,13 @@ pub fn generate_assets(
     let gaps_markdown =
         render_gaps_markdown_with_lang(&gaps, enriched, request.include_temporary, request.lang);
     let generated_at = now_iso8601();
-    let knowledge = render_knowledge_with_lang(
+    let semantics = crate::publish::build_semantics(&registry, &enriched.catalog);
+    let knowledge = render_knowledge_with_semantics_and_lang(
         &enriched.catalog,
         &gaps_markdown,
         request.source_label,
         &generated_at,
+        &semantics,
         request.lang,
     );
 
@@ -1759,6 +1784,7 @@ pub fn generate_assets(
 
     let mut notes: Vec<String> = request.notes.clone();
     notes.extend(knowledge.notes.clone());
+    notes.extend(readback_notes);
     notes.push(match request.lang {
         ExportLang::En => format!(
             "{MANIFEST_FILE} is excluded from the files list; registry.yaml is the canonical machine registry and knowledge/ is its Markdown interchange format"
@@ -1778,7 +1804,6 @@ pub fn generate_assets(
         .filter(|view| view.definition_status == VIEW_DEFINITION_UNPARSEABLE)
         .map(|view| view.name)
         .collect();
-    let empty_semantics = SemanticMap::new();
     let schema_doc = build_schema_document(&ContextExportInput {
         tool_version: env!("CARGO_PKG_VERSION"),
         generated_at: &generated_at,
@@ -1786,7 +1811,7 @@ pub fn generate_assets(
         source: source.clone(),
         snapshot: enriched,
         registry: &registry,
-        semantics: &empty_semantics,
+        semantics: &semantics,
         unparseable_views: &unparseable_views,
     })?;
     let llms_txt = render_llms_txt(&schema_doc, LlmsTxtOptions::default());
@@ -1852,6 +1877,22 @@ pub fn generate_assets(
     for (name, content) in &knowledge.files {
         files.push((format!("{KNOWLEDGE_DIR}/{name}"), content.clone()));
     }
+    let report_files = crate::reports::render_asset_reports(&crate::reports::ReportInput {
+        snapshot: enriched,
+        catalog: &enriched.catalog,
+        gaps: &gaps,
+        registry: &registry,
+        semantics: &semantics,
+        counts: &counts,
+        source_label: request.source_label,
+        generated_at: &generated_at,
+        lang: request.lang,
+    });
+    files.extend(report_files);
+    let mut contract_rows = crate::confirmed::contract_rows_from_registry(&registry);
+    crate::confirmed::apply_saved_times(&mut contract_rows, &saved_times);
+    let (contract_rel, contract_body) = crate::reports::render_contract_file(&contract_rows);
+    files.push((contract_rel, contract_body));
     if !request.targets.is_empty() {
         let agent_files =
             render_agent_integration_files(&schema_doc, &request.targets, "knowledge/tables", ".")?;

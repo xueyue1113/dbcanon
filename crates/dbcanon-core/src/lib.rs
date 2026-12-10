@@ -5,9 +5,11 @@ pub mod ask;
 pub mod assets;
 pub mod changeset;
 pub mod concept;
+pub mod confirmed;
 pub mod issue;
 pub mod project;
 pub mod publish;
+pub mod reports;
 pub mod scan;
 pub mod snapshot;
 

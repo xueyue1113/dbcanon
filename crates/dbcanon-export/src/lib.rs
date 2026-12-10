@@ -1,3 +1,4 @@
+pub mod confirmed;
 pub mod context;
 pub mod csv;
 pub mod fixes;
@@ -5,6 +6,7 @@ pub mod html;
 pub mod knowledge;
 pub mod markdown;
 pub mod registry;
+pub mod sqldraft;
 
 use std::fs;
 use std::path::{Path, PathBuf};

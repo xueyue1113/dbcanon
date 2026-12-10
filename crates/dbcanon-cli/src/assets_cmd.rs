@@ -8,7 +8,7 @@ use dbcanon_core::assets::{
 };
 use dbcanon_core::changeset::{compare_registries, compare_snapshots, render_changeset_markdown};
 use dbcanon_core::project::{ProjectPaths, SqlSourceFailure, StoredSqlDocuments};
-use dbcanon_core::publish::build_semantics;
+use dbcanon_core::publish::{build_semantics, publish_knowledge_with_lang};
 use dbcanon_drivers::dialect_name;
 use dbcanon_export::context::{
     build_schema_document, render_agent_integration_files, render_llms_txt, render_traps_markdown,
@@ -196,6 +196,60 @@ pub enum AssetsCommand {
         )]
         out: Option<String>,
     },
+    #[command(
+        about = "Ingest the editable 已确认口径.md back into the project registry as human confirmations (with a change diff; nothing is silently dropped)."
+    )]
+    Confirm {
+        #[arg(
+            value_name = "PROJECT_DIR",
+            help = "Project or asset directory holding registry.yaml/json."
+        )]
+        project: String,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Contract Markdown path; defaults to <project>/报告/已确认口径.md."
+        )]
+        contract: Option<String>,
+    },
+    #[command(
+        about = "Turn the confirmed fields into a COMMENT/ALTER SQL draft plus a copyable AI prompt under 报告/sql草稿/. The draft is never executed."
+    )]
+    SqlDraft {
+        #[arg(
+            value_name = "PROJECT_DIR",
+            help = "Project or asset directory holding registry.yaml/json."
+        )]
+        project: String,
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "Output directory; defaults to <project>/报告/sql草稿."
+        )]
+        out: Option<String>,
+        #[arg(
+            long,
+            value_name = "DIALECT",
+            help = "Target SQL dialect: mysql, postgres or doris."
+        )]
+        dialect: Option<String>,
+    },
+    #[command(
+        about = "Publish the confirmed registry into the double projection: knowledge/ (for AI) and 报告/ (for humans), including 已确认口径.md and 02-字段字典.csv."
+    )]
+    Publish {
+        #[arg(
+            value_name = "PROJECT_DIR",
+            help = "Project or asset directory holding registry.yaml/json and snapshot.json."
+        )]
+        project: String,
+        #[arg(
+            long,
+            value_name = "LANG",
+            help = "Export language: en (default) or zh."
+        )]
+        lang: Option<String>,
+    },
 }
 
 pub fn run_assets(runtime: &tokio::runtime::Runtime, command: AssetsCommand) -> CliResult {
@@ -250,6 +304,17 @@ pub fn run_assets(runtime: &tokio::runtime::Runtime, command: AssetsCommand) -> 
             annotations,
             out,
         } => assets_annotations_command(&snapshot, &annotations, out.as_deref()),
+        AssetsCommand::Confirm { project, contract } => {
+            assets_confirm_command(&project, contract.as_deref())
+        }
+        AssetsCommand::SqlDraft {
+            project,
+            out,
+            dialect,
+        } => assets_sql_draft_command(&project, out.as_deref(), dialect.as_deref()),
+        AssetsCommand::Publish { project, lang } => {
+            assets_publish_command(&project, lang.as_deref())
+        }
     }
 }
 
@@ -489,11 +554,16 @@ fn assets_compare_command(from: &str, to: &str, out: Option<&str>) -> CliResult 
     };
     let markdown = render_changeset_markdown(&changes);
     let json = serde_json::to_string_pretty(&changes)?;
+    let human_report = dbcanon_core::reports::render_changeset_report(&changes, ExportLang::Zh);
     match out {
         Some(directory) => {
             let files = [
                 ("changeset.json".to_string(), json),
                 ("changeset.md".to_string(), markdown),
+                (
+                    dbcanon_core::reports::CHANGESET_REPORT_FILE.to_string(),
+                    human_report,
+                ),
             ];
             let borrowed: Vec<(&str, &str)> = files
                 .iter()
@@ -551,6 +621,159 @@ fn assets_annotations_command(
         "annotations resolved: {} pending_confirmation: {}",
         rows.len(),
         rows.iter().filter(|row| !row.confirmed).count()
+    );
+    Ok(())
+}
+
+fn load_registry_in_dir(dir: &Path) -> Result<RegistryDocument, Box<dyn std::error::Error>> {
+    let yaml = dir.join("registry.yaml");
+    if yaml.is_file() {
+        let text = fs::read_to_string(&yaml)?;
+        return Ok(parse_registry_yaml(&text)?);
+    }
+    let json = dir.join("registry.json");
+    if json.is_file() {
+        let text = fs::read_to_string(&json)?;
+        return Ok(parse_registry_json(&text)?);
+    }
+    Err(format!("找不到注册表 registry.yaml/json：{}", dir.display()).into())
+}
+
+fn load_column_types(dir: &Path) -> std::collections::BTreeMap<(String, String), String> {
+    let mut types = std::collections::BTreeMap::new();
+    if let Some(snapshot) = try_snapshot(&dir.join("snapshot.json")) {
+        for table in &snapshot.catalog.tables {
+            for column in &table.columns {
+                types.insert(
+                    (table.name.clone(), column.name.clone()),
+                    column.data_type.clone(),
+                );
+            }
+        }
+    }
+    types
+}
+
+fn assets_confirm_command(project: &str, contract: Option<&str>) -> CliResult {
+    if project.trim().is_empty() {
+        return Err("assets confirm requires <project>".to_string().into());
+    }
+    let paths = ProjectPaths::new(project);
+    let mut registry = load_registry_in_dir(Path::new(project))?;
+    let contract_path = match contract {
+        Some(value) => std::path::PathBuf::from(value),
+        None => paths
+            .root
+            .join(dbcanon_core::reports::ASSET_REPORT_DIR)
+            .join(dbcanon_export::confirmed::CONFIRMED_CONTRACT_FILE),
+    };
+    if !contract_path.is_file() {
+        return Err(format!(
+            "合同文件不存在：{}（先在 assets generate 产物里编辑 报告/已确认口径.md）",
+            contract_path.display()
+        )
+        .into());
+    }
+    let text = fs::read_to_string(&contract_path)?;
+    let rows = dbcanon_export::confirmed::parse_confirmed_contract(&text)?;
+    let mut saved_times = std::collections::BTreeMap::new();
+    for row in &rows {
+        if !row.confirmed_at.trim().is_empty() {
+            saved_times.insert(row.field.clone(), row.confirmed_at.clone());
+        }
+    }
+    let outcome = dbcanon_core::confirmed::apply_confirmed_contract_to_registry(
+        &mut registry,
+        &rows,
+        &now_iso8601(),
+    )?;
+    paths.save_registry_replace(&registry)?;
+    let mut contract_rows = dbcanon_core::confirmed::contract_rows_from_registry(&registry);
+    dbcanon_core::confirmed::apply_saved_times(&mut contract_rows, &saved_times);
+    let body = dbcanon_export::confirmed::render_confirmed_contract(&contract_rows);
+    write_text_atomic(&contract_path, &body)?;
+    println!("已摄入口径文件：{}", contract_path.display());
+    println!(
+        "确认字段 {} 个：新增 {}，修改 {}，未找到字段 {}，仅注册表存在 {} 处（已保留）",
+        outcome.confirmed,
+        outcome.added.len(),
+        outcome.changed.len(),
+        outcome.unknown_fields.len(),
+        outcome.only_in_registry.len()
+    );
+    for note in &outcome.notes {
+        println!("- {note}");
+    }
+    println!("registry: {}", paths.registry_yaml_path().display());
+    Ok(())
+}
+
+fn assets_sql_draft_command(project: &str, out: Option<&str>, dialect: Option<&str>) -> CliResult {
+    if project.trim().is_empty() {
+        return Err("assets sql-draft requires <project>".to_string().into());
+    }
+    let paths = ProjectPaths::new(project);
+    let registry = load_registry_in_dir(Path::new(project))?;
+    let rows = dbcanon_core::confirmed::contract_rows_from_registry(&registry);
+    if rows.is_empty() {
+        return Err(
+            "注册表里没有已确认字段；先确认字段（assets confirm）再生成 SQL 草稿"
+                .to_string()
+                .into(),
+        );
+    }
+    let types = load_column_types(Path::new(project));
+    let dialect_label = dialect.unwrap_or("mysql");
+    let mut items = Vec::new();
+    for row in &rows {
+        let Some((table, column)) = dbcanon_export::confirmed::split_field_ref(&row.field) else {
+            continue;
+        };
+        items.push(dbcanon_export::sqldraft::ConfirmedDraftItem {
+            data_type: types.get(&(table.clone(), column.clone())).cloned(),
+            table,
+            column,
+            meaning: row.meaning.clone(),
+            definition: if row.definition.trim().is_empty() {
+                None
+            } else {
+                Some(row.definition.clone())
+            },
+        });
+    }
+    let generated_at = now_iso8601();
+    let draft =
+        dbcanon_export::sqldraft::render_confirmed_sql_draft(dialect_label, &generated_at, &items);
+    let out_dir = match out {
+        Some(value) => std::path::PathBuf::from(value),
+        None => paths
+            .root
+            .join(dbcanon_core::reports::ASSET_REPORT_DIR)
+            .join(dbcanon_export::sqldraft::SQL_DRAFT_DIR),
+    };
+    fs::create_dir_all(&out_dir)?;
+    let draft_path = out_dir.join(format!("confirmed-{dialect_label}.sql"));
+    write_text_atomic(&draft_path, &draft)?;
+    let contract_path = paths
+        .root
+        .join(dbcanon_core::reports::ASSET_REPORT_DIR)
+        .join(dbcanon_export::confirmed::CONFIRMED_CONTRACT_FILE);
+    let prompt = dbcanon_export::sqldraft::render_ai_prompt(
+        &contract_path.to_string_lossy(),
+        dialect_label,
+        &draft_path.to_string_lossy(),
+    );
+    let prompt_path = out_dir.join(dbcanon_export::sqldraft::AI_PROMPT_FILE);
+    write_text_atomic(&prompt_path, &prompt)?;
+    println!(
+        "SQL 草稿（{}）：{}",
+        dbcanon_export::sqldraft::SQL_DRAFT_BANNER,
+        draft_path.display()
+    );
+    println!("AI 提示词：{}", prompt_path.display());
+    println!(
+        "共 {} 个字段；本应用不会执行该 SQL，请人工审核后在目标库手动执行。",
+        items.len()
     );
     Ok(())
 }
@@ -615,6 +838,97 @@ pub(crate) fn read_sql_documents(
     Ok(stored)
 }
 
+fn assets_publish_command(project: &str, lang: Option<&str>) -> CliResult {
+    if project.trim().is_empty() {
+        return Err("assets publish requires <project>".to_string().into());
+    }
+    let paths = ProjectPaths::new(project);
+    let snapshot = read_snapshot_file(&paths.snapshot_path())?;
+    let registry = load_registry_in_dir(Path::new(project))?;
+    let export_lang = match lang {
+        Some(value) => ExportLang::parse(value)?,
+        None => ExportLang::Zh,
+    };
+    let label = paths.snapshot_path().to_string_lossy().into_owned();
+    let outcome = publish_knowledge_with_lang(
+        &paths.root,
+        &snapshot,
+        &registry,
+        &label,
+        false,
+        export_lang,
+    )?;
+
+    let annotations = paths.load_project_annotations().unwrap_or_default();
+    let enriched_catalog =
+        dbcanon_core::annotations::apply_annotations(&snapshot.catalog, &annotations);
+    let enriched_snapshot = ScanSnapshot {
+        catalog: enriched_catalog.clone(),
+        routines: snapshot.routines.clone(),
+        profiles: snapshot.profiles.clone(),
+    };
+    let counts = dbcanon_export::knowledge::knowledge_counts(&enriched_catalog);
+    let gaps = dbcanon_core::assets::analyze_gaps(&enriched_snapshot, &registry, false);
+    let semantics = build_semantics(&registry, &enriched_catalog);
+    let generated_at = now_iso8601();
+    let report_files =
+        dbcanon_core::reports::render_asset_reports(&dbcanon_core::reports::ReportInput {
+            snapshot: &enriched_snapshot,
+            catalog: &enriched_catalog,
+            gaps: &gaps,
+            registry: &registry,
+            semantics: &semantics,
+            counts: &counts,
+            source_label: &label,
+            generated_at: &generated_at,
+            lang: export_lang,
+        });
+    let mut contract_rows = dbcanon_core::confirmed::contract_rows_from_registry(&registry);
+    let contract_path = paths
+        .root
+        .join(dbcanon_core::reports::ASSET_REPORT_DIR)
+        .join(dbcanon_export::confirmed::CONFIRMED_CONTRACT_FILE);
+    if contract_path.is_file() {
+        if let Ok(text) = fs::read_to_string(&contract_path) {
+            if let Ok(existing) = dbcanon_export::confirmed::parse_confirmed_contract(&text) {
+                let mut times = std::collections::BTreeMap::new();
+                for row in &existing {
+                    if !row.confirmed_at.trim().is_empty() {
+                        times.insert(row.field.clone(), row.confirmed_at.clone());
+                    }
+                }
+                dbcanon_core::confirmed::apply_saved_times(&mut contract_rows, &times);
+            }
+        }
+    }
+    let (contract_rel, contract_body) = dbcanon_core::reports::render_contract_file(&contract_rows);
+    let mut written = Vec::new();
+    for (rel, body) in report_files
+        .into_iter()
+        .chain(std::iter::once((contract_rel, contract_body)))
+    {
+        let path = paths.root.join(&rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        write_text_atomic(&path, &body)?;
+        written.push(rel);
+    }
+    println!(
+        "已发布 knowledge/ 与 报告/（knowledge {} 个文件 + 报告 {} 个文件）",
+        outcome.files.len(),
+        written.len()
+    );
+    println!(
+        "已确认字段 {} 个，已处置冲突 {} 个，仍待处置 {} 个",
+        outcome.confirmed_fields, outcome.resolved_issues, outcome.open_issues
+    );
+    println!("knowledge: {}", outcome.directory.display());
+    for rel in &written {
+        println!("- {}", paths.root.join(rel).display());
+    }
+    Ok(())
+}
 fn has_sql_extension(path: &Path) -> bool {
     path.extension()
         .map(|extension| extension.eq_ignore_ascii_case("sql"))
