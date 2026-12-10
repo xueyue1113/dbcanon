@@ -111,13 +111,13 @@ if [ ! -d "$BUNDLE" ]; then
   exit 1
 fi
 
-INSTALLER="$(ls "$BUNDLE"/*_${VERSION}_*-setup.exe 2>/dev/null | head -n 1)"
+INSTALLER="$(ls "$BUNDLE"/*_${VERSION}_*-setup.exe 2>/dev/null | head -n 1 || true)"
 if [ -z "$INSTALLER" ]; then
   echo "Installer for $VERSION not found." >&2
   ls "$BUNDLE" >&2
   exit 1
 fi
-UPDATER_ZIP="$(ls "$BUNDLE"/*_${VERSION}_*-setup.nsis.zip 2>/dev/null | head -n 1)"
+UPDATER_ZIP="$(ls "$BUNDLE"/*_${VERSION}_*-setup.nsis.zip 2>/dev/null | head -n 1 || true)"
 if [ -n "$UPDATER_ZIP" ]; then
   UPDATER_ART="$UPDATER_ZIP"
 else
