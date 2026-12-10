@@ -1,6 +1,6 @@
 import type { Evidence } from "../types";
 
-export type DictStatus = "confirmed" | "suggest" | "conflict" | "none";
+export type DictStatus = "confirmed" | "prefill" | "suggest" | "conflict" | "none";
 
 export interface StatusMeta {
   label: string;
@@ -12,6 +12,8 @@ export function statusMeta(status: DictStatus): StatusMeta {
   switch (status) {
     case "confirmed":
       return { label: "已确认", token: "var(--st-confirmed)", mark: "●" };
+    case "prefill":
+      return { label: "有依据·可预填", token: "var(--st-suggest)", mark: "●" };
     case "suggest":
       return { label: "建议", token: "var(--st-suggest)", mark: "◐" };
     case "conflict":

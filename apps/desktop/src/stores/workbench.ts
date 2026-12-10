@@ -556,6 +556,7 @@ export function createWorkbenchStore() {
       notes.value = result.notes;
       selection.value = null;
       persistActive("已加载");
+      void registryView.loadSummary();
       activeTab.value = "overview";
     } catch (reason) {
       error.value = describeError(reason);
@@ -577,6 +578,7 @@ export function createWorkbenchStore() {
       selection.value = null;
       if (projectStatus.value === "ready") {
         persistActive("已加载");
+      void registryView.loadSummary();
         if (!CANON_TABS.includes(activeTab.value)) activeTab.value = "overview";
       } else {
         registrySource = "";

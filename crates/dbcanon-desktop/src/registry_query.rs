@@ -209,6 +209,8 @@ struct IssueFacts {
 #[derive(Debug, Clone, Serialize)]
 pub struct GroupRow {
     pub name: String,
+    #[serde(skip)]
+    pub search: String,
     pub field_count: usize,
     pub table_count: usize,
     pub status: String,
@@ -221,6 +223,8 @@ pub struct GroupRow {
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct GroupFacets {
     pub all_groups: usize,
+    pub prefill_groups: usize,
+    pub prefill_fields: usize,
     pub all_fields: usize,
     pub conflict_groups: usize,
     pub conflict_fields: usize,
@@ -878,8 +882,11 @@ fn group_status(
     if conflict {
         return "conflict";
     }
-    if !members.is_empty() && facts == members.len() {
+    if !members.is_empty() && members.iter().all(|m| m.status == AssetStatus::Confirmed) {
         return "confirmed";
+    }
+    if !members.is_empty() && facts == members.len() {
+        return "prefill";
     }
     if facts > 0 || pending_translation || suggestion {
         return "suggest";
@@ -996,6 +1003,12 @@ impl RegistryIndex {
                 }
             }
         }
+        let mut concept_text: HashMap<String, String> = HashMap::new();
+        for concept in &registry.concepts {
+            let mut parts = vec![concept.name.clone()];
+            parts.extend(concept.aliases.iter().cloned());
+            concept_text.insert(concept.id.clone(), parts.join(" ").to_lowercase());
+        }
         let mut group_map: HashMap<String, (String, Vec<&FieldMapping>)> = HashMap::new();
         for mapping in &registry.field_mappings {
             let name = mapping.field.column.trim().to_lowercase();
@@ -1062,8 +1075,22 @@ impl RegistryIndex {
                     })
                     .unwrap_or_default();
                 let caliber_empty = caliber.is_empty();
+                let mut search_parts: Vec<String> = vec![
+                    display.to_lowercase(),
+                    caliber.to_lowercase(),
+                    suggestion.to_lowercase(),
+                ];
+                for member in &members {
+                    search_parts.push(group_comment(member).to_lowercase());
+                    if let Some(concept_id) = &member.concept_id {
+                        if let Some(text) = concept_text.get(concept_id) {
+                            search_parts.push(text.clone());
+                        }
+                    }
+                }
                 GroupRow {
                     name: display,
+                    search: search_parts.join(" "),
                     field_count: members.len(),
                     table_count: tables.len(),
                     status,
@@ -1173,6 +1200,10 @@ impl RegistryIndex {
                     facets.confirmed_groups += 1;
                     facets.confirmed_fields += group.field_count;
                 }
+                "prefill" => {
+                    facets.prefill_groups += 1;
+                    facets.prefill_fields += group.field_count;
+                }
                 "none" => {
                     facets.none_groups += 1;
                     facets.none_fields += group.field_count;
@@ -1279,9 +1310,7 @@ impl RegistryIndex {
                 if needle.is_empty() {
                     return true;
                 }
-                group.name.to_lowercase().contains(&needle)
-                    || group.caliber.to_lowercase().contains(&needle)
-                    || group.suggestion.to_lowercase().contains(&needle)
+                group.name.contains(&needle) || group.search.contains(&needle)
             })
             .collect();
         let matched = filtered.len();
@@ -2184,7 +2213,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("group {name} missing"))
         };
         let member = by_name("member_code");
-        assert_eq!(member.status.as_deref(), Some("confirmed"));
+        assert_eq!(member.status.as_deref(), Some("prefill"));
         assert_eq!(member.field_count, Some(2));
         assert_eq!(member.table_count, Some(2));
         assert_eq!(member.caliber.as_deref(), Some("会员编号"));
@@ -2199,10 +2228,15 @@ mod tests {
         assert_eq!(facets.all_fields, 4);
         assert_eq!(facets.conflict_groups, 1);
         assert_eq!(facets.conflict_fields, 2);
-        assert_eq!(facets.confirmed_groups, 1);
+        assert_eq!(facets.prefill_groups, 1);
+        assert_eq!(facets.prefill_fields, 2);
+        assert_eq!(facets.confirmed_groups, 0);
         assert_eq!(facets.none_groups, 1);
         let search = index.page("groups", "会员编号", 0, 50, &deferred_none(), "zh");
         assert_eq!(search.matched, 1);
+        let by_comment = index.page("groups", "退款金额", 0, 50, &deferred_none(), "zh");
+        assert_eq!(by_comment.matched, 1);
+        assert_eq!(by_comment.rows[0].name.as_deref(), Some("amount"));
         let second = index.page("groups", "", 2, 1, &deferred_none(), "zh");
         assert_eq!(second.rows.len(), 1);
         assert_eq!(second.rows.len(), 1);

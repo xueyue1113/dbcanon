@@ -1,5 +1,5 @@
 mod connections;
-mod registry_query;
+pub mod registry_query;
 mod secrets;
 
 use std::fs;

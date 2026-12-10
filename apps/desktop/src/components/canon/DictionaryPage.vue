@@ -31,7 +31,7 @@ interface MemberRow {
 }
 
 const meta = statusMeta;
-const LEGEND: DictStatus[] = ["confirmed", "suggest", "conflict", "none"];
+const LEGEND: DictStatus[] = ["confirmed", "prefill", "suggest", "conflict", "none"];
 
 const facet = ref<"all" | DictStatus>("conflict");
 const search = ref("");
@@ -50,6 +50,9 @@ const editingKey = ref<string | null>(null);
 const editDraft = ref("");
 const toast = ref("");
 const searchEl = ref<HTMLInputElement | null>(null);
+const searchResults = ref<GroupRowView[] | null>(null);
+const searching = ref(false);
+let searchTimer: number | null = null;
 
 const overrides = reactive<Record<string, { status?: DictStatus; caliber?: string }>>({});
 const lastAction = ref<{ keys: string[] } | null>(null);
@@ -150,17 +153,18 @@ async function loadFacet(target: "all" | DictStatus): Promise<void> {
 }
 
 const visible = computed<GroupRowView[]>(() => {
-  const term = search.value.trim().toLowerCase();
+  if (searchResults.value) return searchResults.value;
   if (facet.value === "all") {
     return rows.value as GroupRowView[];
   }
-  if (!term) return facetRows.value;
-  return facetRows.value.filter((group) => group.name.toLowerCase().includes(term) || group.caliber.toLowerCase().includes(term) || group.suggestion.toLowerCase().includes(term));
+  return facetRows.value;
 });
 
 const loadedList = computed<GroupRowView[]>(() => visible.value.filter((group) => !group.placeholder && group.name));
 
 watch(facet, (value) => {
+  search.value = "";
+  searchResults.value = null;
   void loadFacet(value).then(() => ensureSelection());
   selectedKey.value = null;
 });
@@ -367,6 +371,7 @@ async function applyPropagate(group: GroupRowView, caliber: string): Promise<voi
 async function persistConfirmations(confirmations: { table: string; column: string; concept_id: string; note?: string | null }[]): Promise<boolean> {
   try {
     await registryConfirm(projectRoot(), confirmations);
+    void props.workbench.registryView.loadSummary();
     return true;
   } catch {
     return false;
@@ -543,27 +548,34 @@ onBeforeUnmount(() => {
 });
 
 watch(
-  () => projectRoot(),
-  (root, previous) => {
-    if (root && root !== previous) void loadFirst();
+  () => [projectRoot(), Boolean(props.workbench.isLive.value)] as const,
+  ([root, live], previous) => {
+    const changed = !previous || root !== previous[0] || live !== previous[1];
+    if (root && live && changed && (firstError.value || rows.value.length === 0)) void loadFirst();
   },
 );
 
 watch(search, () => {
-  if (facet.value !== "all") return;
-  const term = search.value.trim().toLowerCase();
-  if (!term) return;
-  void (async () => {
-    try {
-      const page = await registryPage({ project_root: projectRoot(), view: "groups", q: term, offset: 0, limit: 500 });
-      rows.value = page.rows.map(toGroupRow);
-      matched.value = page.matched;
-      loadedPages.clear();
-      loadedPages.add(0);
-    } catch {
-      firstError.value = "搜索没有成功，请稍后重试。";
-    }
-  })();
+  if (searchTimer !== null) window.clearTimeout(searchTimer);
+  const term = search.value.trim();
+  if (!term) {
+    searchResults.value = null;
+    searching.value = false;
+    return;
+  }
+  searching.value = true;
+  searchTimer = window.setTimeout(() => {
+    void (async () => {
+      try {
+        const page = await registryPage({ project_root: projectRoot(), view: "groups", q: term, offset: 0, limit: 500 });
+        searchResults.value = page.rows.map(toGroupRow);
+      } catch {
+        searchResults.value = [];
+      } finally {
+        searching.value = false;
+      }
+    })();
+  }, 250);
 });
 </script>
 
@@ -633,7 +645,7 @@ watch(search, () => {
           <VirtualTable
             class="dict-vtable"
             :rows="visible"
-            :total="facet === 'all' ? matched : visible.length"
+            :total="searchResults ? searchResults.length : facet === 'all' ? matched : visible.length"
             :row-height="44"
             :height="520"
             :row-key="rowKey"
