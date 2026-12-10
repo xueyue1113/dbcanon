@@ -166,6 +166,10 @@ node tests/architecture/dependency-check.mjs
 - [Security Policy](SECURITY.md)
 - [Third-Party Notices](THIRD-PARTY-NOTICES.md)
 
+## Author
+
+薛岳 (Xue Yue) — xueyue88888888@gmail.com
+
 ## License
 
 [MIT](LICENSE)

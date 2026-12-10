@@ -140,6 +140,10 @@ npm --prefix apps/desktop run build
 - [安全策略](SECURITY.md)
 - [第三方声明](THIRD-PARTY-NOTICES.md)
 
+## 作者
+
+薛岳 — xueyue88888888@gmail.com
+
 ## 许可证
 
 [MIT](LICENSE)

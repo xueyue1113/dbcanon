@@ -3,6 +3,7 @@ name = "dbcanon-types"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
 description = "Stable data contracts for dbcanon"
 
 [dependencies]

@@ -3,6 +3,7 @@ name = "dbcanon-driver"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
 description = "Database driver contracts for dbcanon"
 
 [dependencies]

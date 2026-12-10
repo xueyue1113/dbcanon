@@ -3,6 +3,7 @@ name = "dbcanon-driver-postgres"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
 description = "PostgreSQL read-only driver for dbcanon"
 
 [dependencies]
