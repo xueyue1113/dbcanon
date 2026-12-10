@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mountApp } from "./support/browser.mjs";
+import { makeRegistryPageMock } from "./support/registry-mock.mjs";
+
+class ResizeObserverShim {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+globalThis.ResizeObserver = globalThis.ResizeObserver ?? ResizeObserverShim;
 function registryOutcome(value) {
   return {
     project_root: "E:/work/gov",
@@ -102,6 +110,17 @@ function makeInvoke(overrides = {}) {
     if (overrides[command]) return overrides[command](args);
     if (command === "scan") return scanResult;
     if (command === "load_registry") return registryOutcome(registry);
+    if (command === "registry_page") return makeRegistryPageMock(registry)(command, args);
+    if (command === "registry_summary") {
+      return {
+        status: "ready", message: "", project_root: args?.input?.project_root ?? "E:/work/gov", db_type: "sqlite", has_snapshot: true,
+        total_fields: registry.field_mappings.length, confirmed: 0, pending: 0, batchable: 0, must_decide: 0, low_count: 0,
+        decision_count: 0, concepts_total: registry.concepts.length, mappings_total: registry.field_mappings.length,
+        metrics_total: registry.metrics.length, issues_total: registry.issues.length, actionable_total: 0, concept_groups: 0,
+        hidden: { ambiguous_name: 0, parse_uncovered: 0, resolved: 0 },
+        coverage: { covered_tables: [], uncovered: [], failures: [] }, sources: [],
+      };
+    }
     if (command === "confirm_concept") {
       return {
         ...registry,
@@ -133,6 +152,16 @@ function setInput(ui, selector, value) {
   if (!input) throw new Error(`input not found: ${selector}`);
   input.value = value;
   input.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
+}
+
+async function waitForRow(ui, needle, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const row = [...ui.host.querySelectorAll("tbody tr")].find((item) => item.textContent.includes(needle));
+    if (row) return row;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  throw new Error(`row not found in time: ${needle}`);
 }
 
 async function setProjectRoot(ui, root) {
@@ -167,7 +196,7 @@ test("load registry, filters, and table selection drive the inspector", async ()
     await ui.clickLabel("Concepts");
     assert.ok(ui.text().includes("订单金额"));
     setInput(ui, 'input[type="search"]', "客户");
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => setTimeout(resolve, 320));
     assert.ok(!ui.text().includes("订单金额"));
     const row = [...ui.host.querySelectorAll("tbody tr")].find((item) => item.textContent.includes("客户名称"));
     assert.ok(row);
@@ -184,13 +213,14 @@ test("manual confirmation happens in the inspector without window.prompt", async
     prompted = true;
     return "concept_amount";
   };
-  await withApp({}, async (ui, harness) => {
+  await withApp({
+  }, async (ui, harness) => {
+    ui.store.registryView.setQuery("");
     await setProjectRoot(ui, "E:/work/gov");
     await ui.clickLabel("Open Registry");
     await ui.clickLabel("Triage");
     await ui.clickLabel("Mappings");
-    const row = [...ui.host.querySelectorAll("tbody tr")].find((item) => item.textContent.includes("orders"));
-    assert.ok(row);
+    const row = await waitForRow(ui, "orders");
     row.click();
     await new Promise((resolve) => setTimeout(resolve, 20));
     await ui.clickLabel("选择概念并确认");
@@ -210,13 +240,14 @@ test("manual confirmation happens in the inspector without window.prompt", async
 });
 
 test("metrics without evidence arrays show expression and sources", async () => {
-  await withApp({}, async (ui) => {
+  await withApp({
+  }, async (ui) => {
+    ui.store.registryView.setQuery("");
     await setProjectRoot(ui, "E:/work/gov");
     await ui.clickLabel("Open Registry");
     await ui.clickLabel("Triage");
     await ui.clickLabel("Metrics");
-    const row = [...ui.host.querySelectorAll("tbody tr")].find((item) => item.textContent.includes("成交总额"));
-    assert.ok(row);
+    const row = await waitForRow(ui, "成交总额");
     row.click();
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.ok(ui.text().includes("SUM(orders.amount)"));
