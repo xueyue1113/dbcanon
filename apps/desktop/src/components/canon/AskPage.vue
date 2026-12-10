@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import { NONE_CALIBER, type DictGroup, type DictModel } from "../../lib/dictionary";
+import { registryPage, type RegistryRow } from "../../data/registry";
+import { NONE_CALIBER } from "../../lib/dictionary";
 
-const props = defineProps<{ workbench: any; model: DictModel; initialQuestion?: string }>();
+const props = defineProps<{ workbench: any; initialQuestion?: string }>();
 
 interface Message {
   role: "user" | "answer";
@@ -16,32 +17,50 @@ const thinking = ref(false);
 const todos = ref<string[]>([]);
 const scroller = ref<HTMLElement | null>(null);
 
-const hasData = computed(() => (props.model?.totals.fields ?? 0) > 0);
+const hasData = computed(() => Boolean(String(props.workbench.form.project_root ?? "").trim()));
 const EXAMPLES = ["会员编码是什么意思", "哪些字段还没有注释", "create_time 在不同表里是什么口径"];
 
-function lookup(question: string): { group: DictGroup; text: string } | null {
-  const q = question.trim().toLowerCase();
+interface GroupHit {
+  name: string;
+  caliber: string;
+  suggestion: string;
+  translationPending: boolean;
+  status: string;
+  tableCount: number;
+  fieldCount: number;
+}
+
+async function lookup(question: string): Promise<{ text: string } | null> {
+  const q = question.trim();
   if (!q) return null;
-  let best: DictGroup | null = null;
-  let bestScore = 0;
-  for (const group of props.model?.groups ?? []) {
-    let score = 0;
-    const name = group.name.toLowerCase();
-    const caliber = group.caliber.toLowerCase();
-    if (name === q) score += 8;
-    else if (q.includes(name) && name.length > 1) score += 5;
-    else if (name.includes(q) && q.length > 1) score += 4;
-    if (caliber && q.includes(caliber)) score += 3;
-    if (score > bestScore) {
-      bestScore = score;
-      best = group;
+  const root = String(props.workbench.form.project_root ?? "").trim();
+  const candidates = [q, ...q.split(/[\s，。？?！、：:]+/)].map((item) => item.trim()).filter((item) => item.length > 1);
+  let rows: RegistryRow[] = [];
+  try {
+    for (const candidate of candidates) {
+      const page = await registryPage({ project_root: root, view: "groups", q: candidate, offset: 0, limit: 20 });
+      if (page.rows.length) {
+        rows = page.rows;
+        break;
+      }
     }
+  } catch {
+    return null;
   }
-  if (!best || bestScore === 0) return null;
-  const caliber = best.caliber ? best.caliber : NONE_CALIBER;
-  const scope = best.tableCount > 1 ? `（出现在 ${best.tableCount} 张表、共 ${best.fieldCount} 处）` : "";
+  if (!rows.length) return null;
+  const best = rows[0];
+  const name = best.name ?? "";
+  const caliber = best.caliber ?? "";
+  const scope = (best.table_count ?? 0) > 1 ? `（出现在 ${best.table_count} 张表、共 ${best.field_count} 处）` : "";
   const conflict = best.status === "conflict" ? "注意：这个字段名在不同表里有不同说法，需要裁决。" : "";
-  return { group: best, text: `「${best.name}」的口径是：${caliber}${scope}。${conflict}` };
+  const fact = caliber
+    ? `「${name}」的口径是：${caliber}${scope}。${conflict}`
+    : best.suggestion
+      ? `「${name}」还没有定稿口径。建议：${best.suggestion}${scope}。${conflict}`
+      : best.translation_pending
+        ? `「${name}」的源注释是外文，待翻译，还没有可用的中文口径${scope}。${conflict}`
+        : `「${name}」目前无依据 · 源库没有注释${scope}。${conflict}`;
+  return { text: fact };
 }
 
 async function submit(text: string): Promise<void> {
@@ -52,7 +71,7 @@ async function submit(text: string): Promise<void> {
   thinking.value = true;
   await nextTick();
   await Promise.resolve();
-  const hit = lookup(question);
+  const hit = await lookup(question);
   if (hit) {
     messages.value.push({ role: "answer", text: hit.text, found: true });
   } else {
