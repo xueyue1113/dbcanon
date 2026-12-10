@@ -96,15 +96,16 @@ test("dictionary page: render, keyboard propagate+undo, and ask answers honestly
     assert.ok(renderText.includes("制单日期"));
 
     await pressKey(ui, "1");
-    await waitFor(ui, "已传播到 2 处");
+    await waitFor(ui, "传播到 2 处");
     assert.ok(ui.text().includes("已确认"));
     assert.ok(invoke.calls.includes("registry_confirm"));
 
     await pressKey(ui, "z");
     await waitFor(ui, "已撤销");
+    await new Promise((resolve) => setTimeout(resolve, 300));
     const afterUndo = ui.text();
     assert.ok(afterUndo.includes("冲突"));
-    assert.ok(!afterUndo.includes("已传播到 2 处"));
+    assert.ok(!afterUndo.includes("10 秒内可撤销"));
     assert.ok(invoke.calls.includes("registry_undo"));
 
     ui.store.activeTab.value = "ask";

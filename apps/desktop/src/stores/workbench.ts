@@ -162,6 +162,9 @@ export interface ConnectionSaveOutcome {
   error?: string;
 }
 
+const CANON_TABS = ["dictionary", "ask", "publish", "fresh", "settings"];
+const verifyNotice = ref("");
+
 export function createWorkbenchStore() {
   const form = reactive<ConnectionForm>(readConnection());
   const registry = shallowRef<Registry | null>(null);
@@ -347,7 +350,7 @@ export function createWorkbenchStore() {
       Object.assign(form, profile.form);
       loadDeferred();
       persistActive();
-      activeTab.value = "overview";
+      if (!CANON_TABS.includes(activeTab.value)) activeTab.value = "overview";
       if (form.project_root.trim()) await runLoad(true);
     } else {
       activeConnectionId.value = null;
@@ -495,7 +498,7 @@ export function createWorkbenchStore() {
     persistActive(profile.lastStatus);
     error.value = "";
     resetWorkspace();
-    if (!["dictionary", "ask"].includes(activeTab.value)) activeTab.value = "overview";
+    if (!CANON_TABS.includes(activeTab.value)) activeTab.value = "overview";
     if (querySession.current.value) querySession.setTarget(querySession.current.value.id, form);
     void runLoad(true);
   }
@@ -574,7 +577,7 @@ export function createWorkbenchStore() {
       selection.value = null;
       if (projectStatus.value === "ready") {
         persistActive("已加载");
-        if (!["dictionary", "ask"].includes(activeTab.value)) activeTab.value = "overview";
+        if (!CANON_TABS.includes(activeTab.value)) activeTab.value = "overview";
       } else {
         registrySource = "";
         persistActive("缺少资产清单");
@@ -903,6 +906,7 @@ export function createWorkbenchStore() {
     toggleDefer,
     loadDeferred,
     registryView,
+    verifyNotice,
   };
 }
 

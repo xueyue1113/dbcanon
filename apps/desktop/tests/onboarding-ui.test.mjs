@@ -83,7 +83,7 @@ async function withApp(registry, run) {
 }
 
 async function setProjectRoot(ui, root) {
-  await ui.clickLabel("Connections");
+  await ui.clickLabel("连接");
   const input = ui.host.querySelector("#project-root");
   input.value = root;
   input.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
@@ -115,10 +115,15 @@ test("overview shows only actionable issues and folds other information", async 
     ],
   };
   await withApp(registry, async (ui) => {
+    ui.store.updateSettings({ lang: "en" });
+    await new Promise((resolve) => setTimeout(resolve, 40));
     await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("Open Registry");
-    await ui.clickLabel("Triage");
-    await ui.clickLabel("Overview");
+    ui.store.runLoad();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    ui.store.setTab("triage");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    ui.store.setTab("overview");
+    await new Promise((resolve) => setTimeout(resolve, 100));
     const text = ui.text();
     assert.ok(text.includes("待处理问题"));
     assert.ok(text.includes("成交总额"));
@@ -142,10 +147,14 @@ test("overview caps the main list at ten issues until more is requested", async 
     )),
   };
   await withApp(registry, async (ui) => {
+    ui.store.updateSettings({ lang: "en" });
     await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("Open Registry");
-    await ui.clickLabel("Triage");
-    await ui.clickLabel("Overview");
+    ui.store.runLoad();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    ui.store.setTab("triage");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    ui.store.setTab("overview");
+    await new Promise((resolve) => setTimeout(resolve, 100));
     assert.equal(ui.host.querySelectorAll(".issue-card").length, 10);
     assert.ok(ui.text().includes("共 12 项"));
     await ui.clickLabel("查看更多");
@@ -171,10 +180,14 @@ test("verify action opens the query tab with available expression and honest fal
     ],
   };
   await withApp(registry, async (ui) => {
+    ui.store.updateSettings({ lang: "en" });
     await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("Open Registry");
-    await ui.clickLabel("Triage");
-    await ui.clickLabel("Overview");
+    ui.store.runLoad();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    ui.store.setTab("triage");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    ui.store.setTab("overview");
+    await new Promise((resolve) => setTimeout(resolve, 100));
     await new Promise((resolve) => setTimeout(resolve, 20));
     const verifyButtons = [...ui.host.querySelectorAll("button")].filter((button) => button.textContent.trim() === "去查询验证");
     assert.ok(verifyButtons.length > 0);
@@ -182,8 +195,10 @@ test("verify action opens the query tab with available expression and honest fal
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.ok(ui.host.querySelector(".editor-input").value.includes("SUM(amount)"));
     assert.ok(ui.text().includes("已预填可验证 SQL"));
-    await ui.clickLabel("Triage");
-    await ui.clickLabel("Overview");
+    ui.store.setTab("triage");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    ui.store.setTab("overview");
+    await new Promise((resolve) => setTimeout(resolve, 100));
     const buttons = [...ui.host.querySelectorAll("button")].filter((button) => button.textContent.trim() === "查看生成限制");
     assert.ok(buttons.length > 0);
     await buttons[0].click();
@@ -194,7 +209,8 @@ test("verify action opens the query tab with available expression and honest fal
 
 test("connection profiles persist non-sensitive fields and never store passwords", async () => {
   await withApp(baseRegistry, async (ui) => {
-    await ui.clickLabel("Connections");
+    ui.store.updateSettings({ lang: "en" });
+    await ui.clickLabel("连接");
     const name = ui.host.querySelector("#profile-name");
     name.value = "本地数据库";
     name.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
@@ -209,6 +225,8 @@ test("connection profiles persist non-sensitive fields and never store passwords
     setInput(ui, "#username", "reader");
     await ui.clickLabel("保存连接");
     await new Promise((resolve) => setTimeout(resolve, 20));
+    ui.store.setTab("settings");
+    await new Promise((resolve) => setTimeout(resolve, 100));
     assert.ok(ui.text().includes("本地数据库"));
     assert.ok(ui.text().includes("db.internal:9030 / sales"));
     const saved = ui.store.connectionProfiles.value.find((item) => item.name === "本地数据库");
@@ -228,6 +246,7 @@ test("connection profiles persist non-sensitive fields and never store passwords
 
 test("empty state tells the engineer to select or create a connection first", async () => {
   await withApp(baseRegistry, async (ui) => {
+    ui.store.updateSettings({ lang: "en" });
     ui.store.activeTab.value = "overview";
     ui.store.form.project_root = "";
     await new Promise((resolve) => setTimeout(resolve, 20));

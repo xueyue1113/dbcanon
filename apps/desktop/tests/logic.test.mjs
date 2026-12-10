@@ -173,7 +173,7 @@ test("settings parse falls back field by field for invalid persisted values", ()
     wrapLongText: true,
   })), {
     theme: "system",
-    lang: "en",
+    lang: "zh",
     density: "comfortable",
     showConfidence: true,
     wrapLongText: true,
@@ -185,7 +185,7 @@ test("settings parse falls back field by field for invalid persisted values", ()
     wrapLongText: false,
   })), {
     theme: "dark",
-    lang: "en",
+    lang: "zh",
     density: "compact",
     showConfidence: false,
     wrapLongText: false,
