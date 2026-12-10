@@ -125,7 +125,7 @@ function setInput(ui, selector, value) {
 }
 
 async function setProjectRoot(ui, root) {
-  await ui.clickLabel("连接设置");
+  await ui.clickLabel("Connections");
   setInput(ui, "#project-root", root);
   await ui.clickLabel("保存连接");
 }
@@ -133,15 +133,16 @@ async function setProjectRoot(ui, root) {
 test("scan calls the existing IPC with the input envelope and fills the workbench", async () => {
   await withApp({}, async (ui, harness) => {
     await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("读取数据库结构");
+    await ui.clickLabel("Scan Database");
     assert.ok(harness.calls.some((call) => call.command === "scan"));
     const scan = harness.calls.find((call) => call.command === "scan");
     assert.deepEqual(Object.keys(scan.args), ["input"]);
     assert.equal(scan.args.input.project_root, "E:/work/gov");
     assert.equal(scan.args.input.driver, "sqlite");
-    await ui.clickLabel("概念");
+    await ui.clickLabel("Triage");
+    await ui.clickLabel("Concepts");
     assert.ok(ui.text().includes("订单金额"));
-    assert.ok(ui.text().includes("数据底座治理"));
+    assert.ok(ui.text().includes("dbcanon"));
     assert.ok(ui.text().includes("已连接"));
   });
 });
@@ -149,9 +150,10 @@ test("scan calls the existing IPC with the input envelope and fills the workbenc
 test("load registry, filters, and table selection drive the inspector", async () => {
   await withApp({}, async (ui, harness) => {
     await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("打开语义资产");
+    await ui.clickLabel("Open Registry");
     assert.ok(harness.calls.some((call) => call.command === "load_registry"));
-    await ui.clickLabel("概念");
+    await ui.clickLabel("Triage");
+    await ui.clickLabel("Concepts");
     assert.ok(ui.text().includes("订单金额"));
     setInput(ui, 'input[type="search"]', "客户");
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -173,8 +175,9 @@ test("manual confirmation happens in the inspector without window.prompt", async
   };
   await withApp({}, async (ui, harness) => {
     await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("打开语义资产");
-    await ui.clickLabel("字段映射");
+    await ui.clickLabel("Open Registry");
+    await ui.clickLabel("Triage");
+    await ui.clickLabel("Mappings");
     const row = [...ui.host.querySelectorAll("tbody tr")].find((item) => item.textContent.includes("orders"));
     assert.ok(row);
     row.click();
@@ -198,8 +201,9 @@ test("manual confirmation happens in the inspector without window.prompt", async
 test("metrics without evidence arrays show expression and sources", async () => {
   await withApp({}, async (ui) => {
     await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("打开语义资产");
-    await ui.clickLabel("指标");
+    await ui.clickLabel("Open Registry");
+    await ui.clickLabel("Triage");
+    await ui.clickLabel("Metrics");
     const row = [...ui.host.querySelectorAll("tbody tr")].find((item) => item.textContent.includes("成交总额"));
     assert.ok(row);
     row.click();
@@ -212,8 +216,8 @@ test("metrics without evidence arrays show expression and sources", async () => 
 test("settings and export use the configured project root and show file paths", async () => {
   await withApp({}, async (ui, harness) => {
     await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("打开语义资产");
-    await ui.clickLabel("设置");
+    await ui.clickLabel("Open Registry");
+    await ui.clickLabel("Settings");
     assert.ok(ui.text().includes("主题模式"));
     assert.ok(ui.text().includes("表格密度"));
     const theme = ui.host.querySelector("#theme-mode");
@@ -226,9 +230,9 @@ test("settings and export use the configured project root and show file paths", 
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(ui.window.document.documentElement.dataset.theme, "dark");
     assert.equal(ui.window.document.documentElement.dataset.density, "compact");
-    await ui.clickLabel("语义治理");
-    await ui.clickLabel("概览");
-    await ui.clickLabel("导出");
+    await ui.clickLabel("Triage");
+    await ui.clickLabel("Overview");
+    await ui.clickLabel("Export");
     await ui.clickLabel("导出报告");
     const exportCall = harness.calls.find((call) => call.command === "export_report");
     assert.ok(exportCall);
@@ -241,7 +245,7 @@ test("settings and export use the configured project root and show file paths", 
 test("IPC errors surface as a visible banner instead of a crash", async () => {
   await withApp({ load_registry: async () => { throw new Error("registry read failed"); } }, async (ui) => {
     await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("打开语义资产");
+    await ui.clickLabel("Open Registry");
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.ok(ui.text().includes("registry read failed"));
     assert.ok(ui.host.querySelector('[role="alert"]'));

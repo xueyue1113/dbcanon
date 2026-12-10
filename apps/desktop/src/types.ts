@@ -346,3 +346,60 @@ export interface AssetsImportResult {
 export type AssetsStatus = "idle" | "running" | "success" | "error" | "cancelled" | "timeout";
 
 export type AssetsSection = "generate" | "fields" | "gaps" | "knowledge";
+
+export interface ContextPreviewFile {
+  key: string;
+  path: string;
+  label: string;
+  content: string;
+  bytes: number;
+  estimated_tokens: number;
+}
+
+export interface ContextPreviewResult {
+  out_dir: string;
+  files: ContextPreviewFile[];
+}
+
+export interface PublishResult {
+  directory: string;
+  files: string[];
+  confirmed_fields: number;
+  resolved_issues: number;
+  open_issues: number;
+  notes: string[];
+}
+
+export interface ChangeEntry {
+  kind: string;
+  subject: string;
+  detail: string;
+}
+
+export interface ChangeSet {
+  schema_version?: string;
+  added_tables?: string[];
+  removed_tables?: string[];
+  added_columns?: string[];
+  removed_columns?: string[];
+  modified_columns?: string[];
+  entries?: ChangeEntry[];
+  summary?: string;
+  [key: string]: unknown;
+}
+
+export interface ScanChangesResult {
+  changes: ChangeSet;
+  suppressed: number;
+  has_previous: boolean;
+  notes: string[];
+}
+
+export interface DemoBootstrapResult {
+  project_root: string;
+  sqlite_path: string;
+  sql_directory: string;
+  scan: ScanResult;
+  assets: AssetsGenerateResult;
+  preview: ContextPreviewResult;
+}

@@ -82,7 +82,19 @@ const currentProfile = computed(() => props.profiles.find((item) => item.id === 
         <p>修改立即生效，保存在本机浏览器。</p>
         <div class="settings-rows">
           <div class="settings-row">
-            <label for="theme-mode">主题模式</label>
+            <label for="ui-lang">Interface &amp; Export Language</label>
+            <select
+              id="ui-lang"
+              class="input"
+              :value="settings.lang"
+              @change="emit('update', { lang: ($event.target as HTMLSelectElement).value as 'en' | 'zh' })"
+            >
+              <option value="en">English (Default)</option>
+              <option value="zh">中文</option>
+            </select>
+          </div>
+          <div class="settings-row">
+            <label for="theme-mode">主题模式 / Theme</label>
             <select
               id="theme-mode"
               class="input"

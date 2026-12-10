@@ -2,13 +2,26 @@ import { computed, reactive, ref } from "vue";
 import * as api from "../api";
 import { describeError } from "../api";
 import { AssetsTimeoutError, defaultAssetsOutDir, fieldCommentCoverage, knowledgeTree, splitGaps, withTimeout } from "../lib/assets";
-import type { AssetsGenerateResult, AssetsImportResult, AssetsSection, AssetsStatus } from "../types";
+import type {
+  AssetsGenerateResult,
+  AssetsImportResult,
+  AssetsSection,
+  AssetsStatus,
+  ContextPreviewResult,
+} from "../types";
 import type { ConnectionForm } from "../ipc";
+import type { UiLang } from "../lib/i18n";
 
 const ASSETS_TIMEOUT_MS = 120000;
 
-export function createAssetsStore(getForm: () => ConnectionForm, getConnectionId?: () => string | null) {
+export function createAssetsStore(
+  getForm: () => ConnectionForm,
+  getConnectionId?: () => string | null,
+  getLang?: () => UiLang,
+) {
   const result = ref<AssetsGenerateResult | null>(null);
+  const preview = ref<ContextPreviewResult | null>(null);
+  const activePreviewKey = ref<string>("llms");
   const status = ref<AssetsStatus>("idle");
   const error = ref("");
   const outDir = ref("");
@@ -58,9 +71,41 @@ const canImport = computed(
     }, 200);
   }
 
+  function applyPreview(next: ContextPreviewResult | null): void {
+    preview.value = next;
+    if (next && next.files.length > 0) {
+      const hasCurrent = next.files.some((file) => file.key === activePreviewKey.value);
+      if (!hasCurrent) {
+        activePreviewKey.value = next.files[0].key;
+      }
+    }
+  }
+
+  async function refreshPreview(dir?: string): Promise<void> {
+    const target = (dir ?? result.value?.out_dir ?? effectiveOutDir.value).trim();
+    if (!target) return;
+    try {
+      const next = await api.contextPreview(target);
+      applyPreview(next);
+    } catch {
+      return;
+    }
+  }
+
+  function applyBootstrap(assetsResult: AssetsGenerateResult, nextPreview: ContextPreviewResult): void {
+    stopTimer();
+    result.value = assetsResult;
+    outDir.value = assetsResult.out_dir;
+    status.value = "success";
+    error.value = "";
+    section.value = "generate";
+    applyPreview(nextPreview);
+  }
+
   function reset(): void {
     stopTimer();
     result.value = null;
+    preview.value = null;
     status.value = "idle";
     error.value = "";
     elapsedMs.value = 0;
@@ -71,7 +116,7 @@ const canImport = computed(
     const target = effectiveOutDir.value.trim();
     if (!target) {
       status.value = "error";
-      error.value = "请先选择项目目录或填写输出目录";
+      error.value = "Select a project directory or enter an output directory first.";
       return;
     }
     aborted = false;
@@ -80,11 +125,20 @@ const canImport = computed(
     status.value = "running";
     startTimer();
     try {
-      const value = await withTimeout(api.assetsGenerate(getForm(), target, getConnectionId ? getConnectionId() : null), ASSETS_TIMEOUT_MS);
+      const value = await withTimeout(
+        api.assetsGenerate(
+          getForm(),
+          target,
+          getConnectionId ? getConnectionId() : null,
+          getLang ? getLang() : "en",
+        ),
+        ASSETS_TIMEOUT_MS,
+      );
       if (aborted) return;
       result.value = value;
       status.value = "success";
       section.value = "generate";
+      await refreshPreview(value.out_dir);
     } catch (reason) {
       if (aborted) return;
       if (reason instanceof AssetsTimeoutError) {
@@ -182,6 +236,7 @@ async function runImport(): Promise<void> {
         result.value = value;
         status.value = "success";
         section.value = "generate";
+        await refreshPreview(value.out_dir);
       }
     } catch {
       restoring.value = false;
@@ -196,6 +251,8 @@ async function runImport(): Promise<void> {
 
   return reactive({
     result,
+    preview,
+    activePreviewKey,
     status,
     error,
     outDir,
@@ -218,6 +275,8 @@ async function runImport(): Promise<void> {
     tree,
     restore,
     restoring,
+    refreshPreview,
+    applyBootstrap,
     run,
     cancel,
     reset,

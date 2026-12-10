@@ -4,6 +4,7 @@ import { describeError } from "../api";
 import { createQuerySession } from "./query-session";
 import { createAssetsStore } from "./assets";
 import { buildInspector } from "../lib/evidence";
+import { translate, type UiLang } from "../lib/i18n";
 import {
   defaultSettings,
   parseSettings,
@@ -14,7 +15,9 @@ import {
 import type {
   BusyTask,
   ExportResult,
+  PublishResult,
   Registry,
+  ScanChangesResult,
   ScanResult,
   Selection,
   SnapshotSummary,
@@ -164,10 +167,12 @@ export function createWorkbenchStore() {
   const availableDrivers = ref<string[]>([]);
   const notes = ref<string[]>([]);
   const exportResult = ref<ExportResult | null>(null);
+  const publishResult = ref<PublishResult | null>(null);
+  const changesResult = ref<ScanChangesResult | null>(null);
   const busy = ref<BusyTask>(null);
   const error = ref("");
   const selection = ref<Selection>(null);
-  const activeTab = ref<WorkbenchTab>("overview");
+  const activeTab = ref<WorkbenchTab>("assets");
   const conceptFilter = ref("");
   const mappingFilter = ref("");
   const metricFilter = ref("");
@@ -186,7 +191,11 @@ export function createWorkbenchStore() {
   const confirmDraft = ref("");
   const confirmTarget = ref<{ table: string; column: string; conceptId: string | null } | null>(null);
   const querySession = createQuerySession();
-  const assets = createAssetsStore(() => form, () => activeConnectionId.value);
+  const assets = createAssetsStore(
+    () => form,
+    () => activeConnectionId.value,
+    () => settings.value.lang,
+  );
   const media = typeof window !== "undefined" && typeof window.matchMedia === "function"
     ? window.matchMedia("(prefers-color-scheme: dark)")
     : null;
@@ -619,11 +628,106 @@ export function createWorkbenchStore() {
     }
   }
 
+  const lang = computed<UiLang>(() => settings.value.lang);
+
+  function t(key: string): string {
+    return translate(settings.value.lang, key);
+  }
+
+  function toggleLang(): void {
+    updateSettings({ lang: settings.value.lang === "en" ? "zh" : "en" });
+  }
+
   async function confirmMapping(table: string, column: string, conceptId: string, note: string | null): Promise<void> {
     busy.value = "confirm";
     error.value = "";
     try {
       registry.value = await api.confirmConcept(form.project_root, table, column, conceptId, note);
+    } catch (reason) {
+      error.value = describeError(reason);
+    } finally {
+      busy.value = null;
+    }
+  }
+
+  async function confirmMappingsBatch(
+    confirmations: { table: string; column: string; concept_id: string; note: string | null }[],
+  ): Promise<void> {
+    if (!confirmations.length) return;
+    busy.value = "confirm";
+    error.value = "";
+    try {
+      registry.value = await api.confirmMappingsBatch(form.project_root, confirmations);
+    } catch (reason) {
+      error.value = describeError(reason);
+    } finally {
+      busy.value = null;
+    }
+  }
+
+  async function resolveIssue(issueId: string, choice: string, note: string | null): Promise<void> {
+    busy.value = "confirm";
+    error.value = "";
+    try {
+      registry.value = await api.resolveIssue(form.project_root, issueId, choice, note);
+    } catch (reason) {
+      error.value = describeError(reason);
+    } finally {
+      busy.value = null;
+    }
+  }
+
+  async function runPublish(): Promise<void> {
+    busy.value = "export";
+    error.value = "";
+    try {
+      publishResult.value = await api.publishDictionary(form.project_root);
+      await assets.refreshPreview();
+    } catch (reason) {
+      error.value = describeError(reason);
+    } finally {
+      busy.value = null;
+    }
+  }
+
+  async function runScanChanges(): Promise<void> {
+    busy.value = "scan";
+    error.value = "";
+    try {
+      changesResult.value = await api.scanChanges(form, activeConnectionId.value);
+    } catch (reason) {
+      error.value = describeError(reason);
+    } finally {
+      busy.value = null;
+    }
+  }
+
+  async function runDemo(): Promise<void> {
+    busy.value = "scan";
+    error.value = "";
+    try {
+      const demo = await api.bootstrapDemo(settings.value.lang);
+      Object.assign(form, {
+        project_root: demo.project_root,
+        driver: "sqlite",
+        sqlite_path: demo.sqlite_path,
+        host: "",
+        port: 9030,
+        database: "",
+        username: "",
+        sql_directory: demo.sql_directory,
+        with_profile: true,
+      });
+      activeConnectionId.value = null;
+      registry.value = demo.scan.registry;
+      snapshot.value = demo.scan.snapshot;
+      availableDrivers.value = demo.scan.available_drivers;
+      notes.value = demo.scan.notes;
+      publishResult.value = null;
+      changesResult.value = null;
+      assets.applyBootstrap(demo.assets, demo.preview);
+      loadDeferred();
+      activeTab.value = "assets";
     } catch (reason) {
       error.value = describeError(reason);
     } finally {
@@ -666,6 +770,8 @@ export function createWorkbenchStore() {
     availableDrivers,
     notes,
     exportResult,
+    publishResult,
+    changesResult,
     busy,
     error,
     selection,
@@ -677,6 +783,9 @@ export function createWorkbenchStore() {
     metricFilter,
     issueFilter,
     settings,
+    lang,
+    t,
+    toggleLang,
     theme,
     statusText,
     projectLabel,
@@ -717,7 +826,12 @@ export function createWorkbenchStore() {
     runLoad,
     runConfirm,
     runExport,
+    runPublish,
+    runScanChanges,
+    runDemo,
     confirmMapping,
+    confirmMappingsBatch,
+    resolveIssue,
     isDeferred,
     toggleDefer,
     loadDeferred,

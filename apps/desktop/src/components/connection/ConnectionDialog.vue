@@ -6,6 +6,7 @@ import {
   defaultProfileName,
   driverLabel,
   endpointLabel,
+  parseConnectionUrl,
   sanitizeProfileDraft,
   type ConnectionProfile,
 } from "../../lib/connections";
@@ -40,6 +41,28 @@ const saving = ref(false);
 const testState = ref<TestState>({ status: "idle", message: "" });
 const confirmRemoveId = ref<string | null>(null);
 const errors = reactive<Record<string, string>>({});
+const quickUrl = ref("");
+const urlNotice = ref("");
+
+function applyQuickUrl(): void {
+  const parsed = parseConnectionUrl(quickUrl.value);
+  if (!parsed) {
+    urlNotice.value = "Unsupported URL format. Expected postgres://, mysql://, doris://, or sqlite://.";
+    return;
+  }
+  draft.driver = parsed.driver;
+  draft.host = parsed.host;
+  if (parsed.port !== null) draft.port = parsed.port;
+  draft.database = parsed.database;
+  draft.username = parsed.username;
+  draft.sqlite_path = parsed.sqlite_path;
+  if (parsed.password) password.value = parsed.password;
+  if (!profileName.value.trim()) {
+    profileName.value = defaultProfileName(draft);
+  }
+  urlNotice.value = "Filled from connection URL.";
+  quickUrl.value = "";
+}
 
 const selected = computed<ConnectionTypeDescriptor | undefined>(() =>
   props.catalog.find((item) => item.key === draft.driver.trim().toLowerCase()) ?? props.catalog[0],
@@ -235,6 +258,21 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
         <button type="button" class="btn link" @click="emit('close')">关闭</button>
       </div>
       <div class="drawer-form-body">
+        <div class="url-paste-box">
+          <label for="quick-url">Quick paste connection URL</label>
+          <div class="url-paste-row">
+            <input
+              id="quick-url"
+              v-model="quickUrl"
+              class="input mono"
+              type="text"
+              placeholder="postgres://readonly:pass@host:5432/mydb or mysql://..."
+              @keydown.enter.prevent="applyQuickUrl"
+            />
+            <button type="button" class="btn" @click="applyQuickUrl">Parse URL</button>
+          </div>
+          <span v-if="urlNotice" class="field-hint">{{ urlNotice }}</span>
+        </div>
         <div class="form-grid">
           <div class="field full">
             <label for="profile-name">连接名称</label>

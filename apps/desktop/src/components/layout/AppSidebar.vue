@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { driverLabel, endpointLabel, type ConnectionProfile } from "../../lib/connections";
+import { translate, type UiLang } from "../../lib/i18n";
 
 const props = defineProps<{
   profiles: ConnectionProfile[];
   activeProfileId: string | null;
   queryActive: boolean;
   projectLabel: string;
+  lang?: UiLang;
 }>();
 
 const emit = defineEmits<{
@@ -16,11 +18,14 @@ const emit = defineEmits<{
   "duplicate-connection": [profileId: string];
   "remove-connection": [profileId: string];
   "open-connection-settings": [];
+  "run-demo": [];
   query: [];
 }>();
 
 const search = ref("");
 const confirmRemoveId = ref<string | null>(null);
+const currentLang = computed<UiLang>(() => props.lang ?? "en");
+const t = (key: string) => translate(currentLang.value, key);
 
 const filtered = computed(() => {
   const term = search.value.trim().toLowerCase();
@@ -51,13 +56,28 @@ function confirmRemove(profileId: string): void {
   <aside class="sidebar-pane">
     <div class="sidebar-head">
       <div class="sidebar-brand">
-        <div class="brand"><span class="brand-mark">D</span> dbcanon</div>
-        <span class="eyebrow">只读治理</span>
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+              <rect x="2" y="2.5" width="12" height="3.2" rx="1" stroke="currentColor" stroke-width="1.5" />
+              <rect x="2" y="6.8" width="12" height="3.2" rx="1" stroke="currentColor" stroke-width="1.5" />
+              <rect x="2" y="11.1" width="7.5" height="2.4" rx="1" fill="currentColor" />
+            </svg>
+          </span>
+          <span class="brand-name">dbcanon</span>
+        </div>
+        <span class="readonly-pill">{{ t("toolbar.readonly") }}</span>
       </div>
-      <input v-model="search" class="input sidebar-search" type="text" placeholder="搜索连接" aria-label="搜索连接" />
+      <input
+        v-model="search"
+        class="input sidebar-search"
+        type="text"
+        :placeholder="t('sidebar.search')"
+        :aria-label="t('sidebar.search')"
+      />
       <div class="sidebar-section-head">
-        <span>连接</span>
-        <button type="button" class="btn link" @click="emit('new-connection')">新建</button>
+        <span>{{ t("sidebar.connections") }}</span>
+        <button type="button" class="btn link" @click="emit('new-connection')">{{ t("sidebar.new") }}</button>
       </div>
     </div>
 
@@ -74,31 +94,33 @@ function confirmRemove(profileId: string): void {
             <span class="conn-name">{{ profile.name }}</span>
             <span class="conn-meta">{{ driverLabel(profile.form.driver) }} · {{ endpointLabel(profile.form) }}</span>
           </span>
-          <span v-if="profile.id === activeProfileId" class="conn-flag">当前</span>
-          <span v-else class="conn-meta">{{ profile.lastStatus }}</span>
+          <span v-if="profile.id === activeProfileId" class="conn-flag">{{ t("sidebar.current") }}</span>
         </button>
         <div class="conn-actions">
-          <button type="button" class="btn link" @click.stop="emit('edit-connection', profile.id)">编辑</button>
-          <button type="button" class="btn link" @click.stop="emit('duplicate-connection', profile.id)">复制</button>
-          <button type="button" class="btn link" @click.stop="emit('activate-connection', profile.id)">设为当前</button>
+          <button type="button" class="btn link" @click.stop="emit('edit-connection', profile.id)">{{ t("sidebar.edit") }}</button>
+          <button type="button" class="btn link" @click.stop="emit('duplicate-connection', profile.id)">{{ t("sidebar.duplicate") }}</button>
+          <button type="button" class="btn link" @click.stop="emit('activate-connection', profile.id)">{{ t("sidebar.activate") }}</button>
           <template v-if="confirmRemoveId === profile.id">
-            <button type="button" class="btn link danger" @click.stop="confirmRemove(profile.id)">确认删除</button>
-            <button type="button" class="btn link" @click.stop="confirmRemoveId = null">取消</button>
+            <button type="button" class="btn link danger" @click.stop="confirmRemove(profile.id)">{{ t("sidebar.confirmDelete") }}</button>
+            <button type="button" class="btn link" @click.stop="confirmRemoveId = null">{{ t("sidebar.cancel") }}</button>
           </template>
-          <button v-else type="button" class="btn link danger" @click.stop="requestRemove(profile.id)">删除</button>
+          <button v-else type="button" class="btn link danger" @click.stop="requestRemove(profile.id)">{{ t("sidebar.delete") }}</button>
         </div>
       </div>
     </div>
     <div v-else class="sidebar-empty">
-      <strong>{{ profiles.length ? "没有匹配的连接" : "本机还没有保存的连接" }}</strong>
-      <span>{{ profiles.length ? "换个关键词再试。" : "新建一个连接，或用连接设置导入已有配置。" }}</span>
-      <button type="button" class="btn primary" @click="emit('new-connection')">新建连接</button>
+      <strong>{{ profiles.length ? t("sidebar.emptyMatch") : t("sidebar.emptyTitle") }}</strong>
+      <span>{{ profiles.length ? t("sidebar.emptyMatchHint") : t("sidebar.emptyHint") }}</span>
+      <div class="sidebar-empty-actions">
+        <button type="button" class="btn primary" @click="emit('new-connection')">{{ t("sidebar.newBtn") }}</button>
+        <button v-if="!profiles.length" type="button" class="btn" @click="emit('run-demo')">{{ t("toolbar.demo") }}</button>
+      </div>
     </div>
 
     <div class="sidebar-footer-actions">
-      <button type="button" class="btn" @click="emit('open-connection-settings')">连接设置</button>
-      <button type="button" class="btn primary query-entry" :class="{ active: queryActive }" @click="emit('query')">查询工作台</button>
-      <span class="conn-meta" :title="projectLabel">{{ projectLabel }}</span>
+      <button type="button" class="btn" @click="emit('open-connection-settings')">{{ t("sidebar.settingsBtn") }}</button>
+      <button type="button" class="btn query-entry" :class="{ active: queryActive }" @click="emit('query')">{{ t("sidebar.queryBtn") }}</button>
+      <span class="conn-meta mono" :title="projectLabel">{{ projectLabel }}</span>
     </div>
   </aside>
 </template>

@@ -14,7 +14,17 @@ import {
   type ConnectionTypeDescriptor,
   type ConnectionRecord,
 } from "./ipc";
-import type { AssetsGenerateResult, AssetsImportResult, ExportResult, Registry, ScanResult } from "./types";
+import type {
+  AssetsGenerateResult,
+  AssetsImportResult,
+  ContextPreviewResult,
+  DemoBootstrapResult,
+  ExportResult,
+  PublishResult,
+  Registry,
+  ScanChangesResult,
+  ScanResult,
+} from "./types";
 
 export type { ConnectionForm } from "./ipc";
 export { describeError };
@@ -45,8 +55,51 @@ export async function assetsGenerate(
   form: ConnectionForm,
   outDir: string,
   connectionId?: string | null,
+  lang?: "en" | "zh",
 ): Promise<AssetsGenerateResult> {
-  return invoke<AssetsGenerateResult>(commands.assetsGenerate, assetsGenerateArgs(form, outDir, connectionId));
+  const args = assetsGenerateArgs(form, outDir, connectionId);
+  const input = lang
+    ? { ...args.input, lang, targets: ["cursor", "claude", "agents"] }
+    : args.input;
+  return invoke<AssetsGenerateResult>(commands.assetsGenerate, { input });
+}
+
+export async function contextPreview(outDir: string): Promise<ContextPreviewResult> {
+  return invoke<ContextPreviewResult>(commands.contextPreview, { input: { out_dir: outDir } });
+}
+
+export async function bootstrapDemo(lang?: "en" | "zh"): Promise<DemoBootstrapResult> {
+  return invoke<DemoBootstrapResult>(commands.bootstrapDemo, { input: { lang: lang ?? "en" } });
+}
+
+export async function confirmMappingsBatch(
+  projectRoot: string,
+  confirmations: { table: string; column: string; concept_id: string; note: string | null }[],
+): Promise<Registry> {
+  return invoke<Registry>(commands.confirmMappingsBatch, {
+    input: { project_root: projectRoot, confirmations },
+  });
+}
+
+export async function resolveIssue(
+  projectRoot: string,
+  issueId: string,
+  choice: string,
+  note: string | null,
+): Promise<Registry> {
+  return invoke<Registry>(commands.resolveIssue, {
+    input: { project_root: projectRoot, issue_id: issueId, choice, note },
+  });
+}
+
+export async function publishDictionary(projectRoot: string): Promise<PublishResult> {
+  return invoke<PublishResult>(commands.publishDictionary, {
+    input: { project_root: projectRoot },
+  });
+}
+
+export async function scanChanges(form: ConnectionForm, connectionId?: string | null): Promise<ScanChangesResult> {
+  return invoke<ScanChangesResult>(commands.scanChanges, scanArgs(form, connectionId));
 }
 
 export async function assetsImportKb(

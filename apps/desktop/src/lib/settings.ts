@@ -1,7 +1,9 @@
 import type { ThemeMode } from "../types";
+import type { UiLang } from "./i18n";
 
 export interface WorkbenchSettings {
   theme: ThemeMode;
+  lang: UiLang;
   density: "compact" | "comfortable";
   showConfidence: boolean;
   wrapLongText: boolean;
@@ -9,6 +11,7 @@ export interface WorkbenchSettings {
 
 export const defaultSettings: WorkbenchSettings = {
   theme: "system",
+  lang: "en",
   density: "comfortable",
   showConfidence: true,
   wrapLongText: false,
@@ -20,6 +23,7 @@ export function parseSettings(raw: string | null): WorkbenchSettings {
     const value = JSON.parse(raw) as Partial<WorkbenchSettings>;
     return {
       theme: value.theme === "light" || value.theme === "dark" || value.theme === "system" ? value.theme : defaultSettings.theme,
+      lang: value.lang === "en" || value.lang === "zh" ? value.lang : defaultSettings.lang,
       density: value.density === "compact" || value.density === "comfortable" ? value.density : defaultSettings.density,
       showConfidence: typeof value.showConfidence === "boolean" ? value.showConfidence : defaultSettings.showConfidence,
       wrapLongText: typeof value.wrapLongText === "boolean" ? value.wrapLongText : defaultSettings.wrapLongText,

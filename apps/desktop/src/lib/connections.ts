@@ -140,6 +140,73 @@ function netFields(port: number): ConnectionFieldSpec[] {
   ];
 }
 
+export interface ParsedConnectionUrl {
+  driver: "postgres" | "mysql" | "doris" | "sqlite";
+  host: string;
+  port: number | null;
+  database: string;
+  username: string;
+  password: string;
+  sqlite_path: string;
+}
+
+export function parseConnectionUrl(raw: string): ParsedConnectionUrl | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const separator = "://";
+  const sepIndex = trimmed.indexOf(separator);
+  if (sepIndex <= 0) return null;
+  const scheme = trimmed.slice(0, sepIndex).toLowerCase();
+  const restWithQuery = trimmed.slice(sepIndex + separator.length);
+  if (scheme === "sqlite" || scheme === "sqlite3") {
+    const rest = restWithQuery.split("?")[0];
+    if (!rest) return null;
+    const normalized = rest.startsWith("/") && /^\/[a-zA-Z]:/.test(rest) ? rest.slice(1) : rest;
+    return {
+      driver: "sqlite",
+      host: "",
+      port: null,
+      database: "",
+      username: "",
+      password: "",
+      sqlite_path: decodeURIComponent(normalized),
+    };
+  }
+  let driver: "postgres" | "mysql" | "doris" | null = null;
+  let defaultPort = 5432;
+  if (scheme === "postgres" || scheme === "postgresql" || scheme === "pg") {
+    driver = "postgres";
+    defaultPort = 5432;
+  } else if (scheme === "mysql" || scheme === "mariadb") {
+    driver = "mysql";
+    defaultPort = 3306;
+  } else if (scheme === "doris") {
+    driver = "doris";
+    defaultPort = 9030;
+  }
+  if (!driver) return null;
+  try {
+    const parsed = new URL(`http${separator}${restWithQuery}`);
+    const host = parsed.hostname;
+    if (!host) return null;
+    const port = parsed.port ? Number(parsed.port) : defaultPort;
+    const database = decodeURIComponent(parsed.pathname.replace(/^\/+/, ""));
+    const username = decodeURIComponent(parsed.username);
+    const password = decodeURIComponent(parsed.password);
+    return {
+      driver,
+      host,
+      port: Number.isInteger(port) && port > 0 && port <= 65535 ? port : defaultPort,
+      database,
+      username,
+      password,
+      sqlite_path: "",
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function fallbackConnectionCatalog(): ConnectionTypeDescriptor[] {
   const network = (key: string, label: string, port: number, enabled: boolean): ConnectionTypeDescriptor => ({
     key,

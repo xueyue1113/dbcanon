@@ -4,6 +4,8 @@ import "./support/ts-loader.mjs";
 import { filterConcepts, filterIssues, filterMappings, filterMetrics, matches } from "../src/lib/filter.ts";
 import { buildInspector } from "../src/lib/evidence.ts";
 import { defaultSettings, parseSettings, resolvedTheme, serializeSettings } from "../src/lib/settings.ts";
+import { parseConnectionUrl } from "../src/lib/connections.ts";
+import { translate } from "../src/lib/i18n.ts";
 
 const evidence = {
   kind: "sql",
@@ -171,6 +173,7 @@ test("settings parse falls back field by field for invalid persisted values", ()
     wrapLongText: true,
   })), {
     theme: "system",
+    lang: "en",
     density: "comfortable",
     showConfidence: true,
     wrapLongText: true,
@@ -182,6 +185,7 @@ test("settings parse falls back field by field for invalid persisted values", ()
     wrapLongText: false,
   })), {
     theme: "dark",
+    lang: "en",
     density: "compact",
     showConfidence: false,
     wrapLongText: false,
@@ -189,10 +193,33 @@ test("settings parse falls back field by field for invalid persisted values", ()
 });
 
 test("settings serialize round-trips and resolves system theme", () => {
-  const settings = { theme: "system", density: "compact", showConfidence: false, wrapLongText: true };
+  const settings = { theme: "system", lang: "en", density: "compact", showConfidence: false, wrapLongText: true };
   assert.deepEqual(parseSettings(serializeSettings(settings)), settings);
   assert.equal(resolvedTheme("system", true), "dark");
   assert.equal(resolvedTheme("system", false), "light");
   assert.equal(resolvedTheme("light", true), "light");
   assert.equal(resolvedTheme("dark", false), "dark");
+});
+
+test("parseConnectionUrl extracts postgres, mysql, doris, and sqlite targets", () => {
+  const pg = parseConnectionUrl("postgres://reader:secret@db.internal:5432/analytics");
+  assert.equal(pg?.driver, "postgres");
+  assert.equal(pg?.host, "db.internal");
+  assert.equal(pg?.port, 5432);
+  assert.equal(pg?.database, "analytics");
+  assert.equal(pg?.username, "reader");
+  assert.equal(pg?.password, "secret");
+
+  const my = parseConnectionUrl("mysql://ro@127.0.0.1/shop");
+  assert.equal(my?.driver, "mysql");
+  assert.equal(my?.port, 3306);
+  assert.equal(my?.database, "shop");
+
+  const sq = parseConnectionUrl("sqlite:///E:/work/demo.db");
+  assert.equal(sq?.driver, "sqlite");
+  assert.equal(sq?.sqlite_path, "E:/work/demo.db");
+
+  assert.equal(parseConnectionUrl("not-a-url"), null);
+  assert.equal(translate("en", "mode.context"), "Digital Assets");
+  assert.equal(translate("zh", "mode.context"), "数字资产");
 });

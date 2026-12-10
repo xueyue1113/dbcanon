@@ -21,9 +21,12 @@ test("desktop source contains no comments", () => {
   const offenders = [];
   for (const file of walk(sourceRoot)) {
     const text = fs.readFileSync(file, "utf8");
-    const withoutTemplates = text.replace(/`(?:\\[\s\S]|[^\\`])*`/g, "");
-    const lineComment = /\/\//.test(withoutTemplates);
-    const blockComment = /\/\*[\s\S]*?\*\//.test(withoutTemplates);
+    const withoutStrings = text
+      .replace(/`(?:\\[\s\S]|[^\\`])*`/g, "")
+      .replace(/"(?:\\[\s\S]|[^\\"\n])*"/g, "")
+      .replace(/'(?:\\[\s\S]|[^\\'\n])*'/g, "");
+    const lineComment = /\/\//.test(withoutStrings);
+    const blockComment = /\/\*[\s\S]*?\*\//.test(withoutStrings);
     const htmlComment = /<!--[\s\S]*?-->/.test(text);
     if (lineComment || blockComment || htmlComment) {
       offenders.push(path.relative(root, file));

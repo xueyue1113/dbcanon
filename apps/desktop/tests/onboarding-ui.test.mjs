@@ -72,7 +72,7 @@ async function withApp(registry, run) {
 }
 
 async function setProjectRoot(ui, root) {
-  await ui.clickLabel("连接设置");
+  await ui.clickLabel("Connections");
   const input = ui.host.querySelector("#project-root");
   input.value = root;
   input.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
@@ -105,7 +105,9 @@ test("overview shows only actionable issues and folds other information", async 
   };
   await withApp(registry, async (ui) => {
     await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("打开语义资产");
+    await ui.clickLabel("Open Registry");
+    await ui.clickLabel("Triage");
+    await ui.clickLabel("Overview");
     const text = ui.text();
     assert.ok(text.includes("待处理问题"));
     assert.ok(text.includes("成交总额"));
@@ -130,7 +132,9 @@ test("overview caps the main list at ten issues until more is requested", async 
   };
   await withApp(registry, async (ui) => {
     await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("打开语义资产");
+    await ui.clickLabel("Open Registry");
+    await ui.clickLabel("Triage");
+    await ui.clickLabel("Overview");
     assert.equal(ui.host.querySelectorAll(".issue-card").length, 10);
     assert.ok(ui.text().includes("共 12 项"));
     await ui.clickLabel("查看更多");
@@ -157,7 +161,9 @@ test("verify action opens the query tab with available expression and honest fal
   };
   await withApp(registry, async (ui) => {
     await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("打开语义资产");
+    await ui.clickLabel("Open Registry");
+    await ui.clickLabel("Triage");
+    await ui.clickLabel("Overview");
     await new Promise((resolve) => setTimeout(resolve, 20));
     const verifyButtons = [...ui.host.querySelectorAll("button")].filter((button) => button.textContent.trim() === "去查询验证");
     assert.ok(verifyButtons.length > 0);
@@ -165,8 +171,8 @@ test("verify action opens the query tab with available expression and honest fal
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.ok(ui.host.querySelector(".editor-input").value.includes("SUM(amount)"));
     assert.ok(ui.text().includes("已预填可验证 SQL"));
-    await ui.clickLabel("语义治理");
-    await ui.clickLabel("概览");
+    await ui.clickLabel("Triage");
+    await ui.clickLabel("Overview");
     const buttons = [...ui.host.querySelectorAll("button")].filter((button) => button.textContent.trim() === "查看生成限制");
     assert.ok(buttons.length > 0);
     await buttons[0].click();
@@ -177,7 +183,7 @@ test("verify action opens the query tab with available expression and honest fal
 
 test("connection profiles persist non-sensitive fields and never store passwords", async () => {
   await withApp(baseRegistry, async (ui) => {
-    await ui.clickLabel("连接设置");
+    await ui.clickLabel("Connections");
     const name = ui.host.querySelector("#profile-name");
     name.value = "本地数据库";
     name.dispatchEvent(new ui.window.Event("input", { bubbles: true }));

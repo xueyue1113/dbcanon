@@ -105,12 +105,14 @@ onUnmounted(() => {
       :active-profile-id="workbench.activeConnectionId.value"
       :project-label="workbench.projectLabel.value"
       :query-active="workbench.activeTab.value === 'query'"
+      :lang="workbench.lang.value"
       @new-connection="openConnectionDialog()"
       @edit-connection="openConnectionDialog($event)"
       @activate-connection="workbench.activateConnection($event)"
       @duplicate-connection="workbench.duplicateConnection($event)"
       @remove-connection="workbench.removeConnection($event)"
       @open-connection-settings="openConnectionDialog()"
+      @run-demo="workbench.runDemo()"
       @query="workbench.setTab('query')"
     />
 
@@ -118,18 +120,22 @@ onUnmounted(() => {
       <ModeBar
         :active="workbench.activeTab.value"
         :counts="tabCounts"
+        :lang="workbench.lang.value"
         @select-mode="workbench.setMode($event)"
         @select-tab="workbench.setTab($event)"
+        @toggle-lang="workbench.toggleLang()"
       />
       <AppToolbar
-        title="数据底座治理"
+        :title="workbench.t('toolbar.title')"
         :subtitle="connectionName"
         :status="workbench.statusText.value"
         :busy="busy"
         :can-load="workbench.form.project_root.trim().length > 0"
         :ai-open="workbench.aiPanelOpen.value"
+        :lang="workbench.lang.value"
         @load="workbench.runLoad()"
         @scan="workbench.runScan()"
+        @demo="workbench.runDemo()"
         @toggle-ai="workbench.toggleAiPanel()"
       />
 
@@ -160,6 +166,10 @@ onUnmounted(() => {
           v-else-if="workbench.activeTab.value === 'assets'"
           :assets="workbench.assets"
           :has-project="workbench.form.project_root.trim().length > 0"
+          :lang="workbench.lang.value"
+          :busy="busy"
+          @open-connection="openConnectionDialog()"
+          @run-demo="workbench.runDemo()"
         />
         <ConceptsTab
           v-else-if="workbench.activeTab.value === 'concepts'"

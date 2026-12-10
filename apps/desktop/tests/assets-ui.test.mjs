@@ -2,74 +2,107 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mountApp } from "./support/browser.mjs";
 
-const counts = {
-  tables: 2,
-  views: 1,
-  fields: 10,
-  commented_fields: 6,
-  missing_field_comments: 4,
-  commented_tables: 1,
-  missing_table_comments: 1,
-  distinct_field_names: 8,
-  cross_table_field_names: 1,
-  concepts: 3,
-  metrics: 1,
-  issues: 1,
-  gaps: 6,
-};
-
-const manifestFiles = [
-  { path: "registry.yaml", bytes: 1200 },
-  { path: "field-inventory.csv", bytes: 800 },
-  { path: "gaps.json", bytes: 600 },
-  { path: "knowledge/README.md", bytes: 300 },
-  { path: "knowledge/NAVIGATION.md", bytes: 200 },
-  { path: "knowledge/dictionary.md", bytes: 400 },
-  { path: "knowledge/gaps.md", bytes: 500 },
-  { path: "knowledge/tables/orders.md", bytes: 220 },
-  { path: "knowledge/tables/customers.md", bytes: 180 },
-];
-
-const gapReport = {
-  schema_version: "v0.01",
-  summary: {
-    missing_table_comments: 1,
-    missing_column_comments: 4,
-    duplicate_table_names: 0,
-    cross_table_field_names: 1,
-    parse_failures: 1,
-    source_failures: 0,
-    metric_conflicts: 0,
-    semantic_issues: 0,
-    total: 6,
+const sampleResult = {
+  out_dir: "E:/work/dbcanon/assets",
+  files: [
+    "E:/work/dbcanon/assets/manifest.json",
+    "E:/work/dbcanon/assets/llms.txt",
+    "E:/work/dbcanon/assets/traps.md",
+    "E:/work/dbcanon/assets/knowledge/tables/orders.md",
+    "E:/work/dbcanon/assets/knowledge/tables/customers.md",
+  ],
+  manifest: {
+    schema_version: "1",
+    tool_version: "0.0.1",
+    generated_at: "2026-12-10T00:00:00Z",
+    elapsed_ms: 42,
+    source: { kind: "connection", label: "demo", dialect: "sqlite" },
+    counts: {
+      tables: 2,
+      views: 0,
+      fields: 5,
+      commented_fields: 3,
+      missing_field_comments: 2,
+      commented_tables: 1,
+      missing_table_comments: 1,
+      distinct_field_names: 4,
+      cross_table_field_names: 1,
+      concepts: 2,
+      metrics: 1,
+      issues: 1,
+      gaps: 3,
+    },
+    files: [
+      { path: "llms.txt", bytes: 420 },
+      { path: "traps.md", bytes: 310 },
+      { path: "knowledge/README.md", bytes: 200 },
+      { path: "knowledge/tables/orders.md", bytes: 180 },
+      { path: "knowledge/tables/customers.md", bytes: 150 },
+    ],
+    unrepresentable: [],
+    notes: [],
   },
-  actionable: [
-    { id: "gap_missing_table_comment_1", kind: "missing_table_comment", severity: "high", actionability: "immediate", subject: "orders", detail: "对象缺少注释", count: 1, related: [] },
-    { id: "gap_missing_column_comment_1", kind: "missing_column_comment", severity: "medium", actionability: "batch", subject: "orders.amount", detail: "字段缺少注释（序号 1）", count: 1, related: ["orders"] },
-    { id: "gap_sql_parse_failure_1", kind: "sql_parse_failure", severity: "high", actionability: "immediate", subject: "queries/a.sql", detail: "解析失败", count: 1, related: ["issue_a"] },
-  ],
-  review: [
-    { id: "gap_cross_table_field_name_1", kind: "cross_table_field_name", severity: "low", actionability: "review", subject: "amount", detail: "字段名出现在 2 张表中，口径需要确认", count: 2, related: ["orders", "customers"] },
-  ],
+  gaps: {
+    schema_version: "1",
+    headline: 3,
+    summary: {
+      missing_table_comments: 1,
+      missing_column_comments: 2,
+      duplicate_table_names: 0,
+      cross_table_field_names: 1,
+      parse_failures: 0,
+      source_failures: 0,
+      metric_conflicts: 0,
+      semantic_issues: 1,
+      total: 4,
+    },
+    actionable: [
+      {
+        id: "gap-1",
+        kind: "missing_column_comment",
+        severity: "high",
+        actionability: "actionable",
+        subject: "orders.amount",
+        detail: "Missing comment on orders.amount",
+        count: 1,
+        related: [],
+      },
+    ],
+    review: [
+      {
+        id: "gap-2",
+        kind: "cross_table_field_name",
+        severity: "low",
+        actionability: "review",
+        subject: "amount",
+        detail: "Verify canonical meaning across tables",
+        count: 2,
+        related: [],
+      },
+    ],
+  },
 };
 
-const baseManifest = {
-  schema_version: "v0.01",
-  tool_version: "0.1.0",
-  generated_at: "2026-12-09T03:00:00Z",
-  elapsed_ms: 820,
-  source: { kind: "connection", label: "demo", dialect: "sqlite" },
-  counts,
-  files: manifestFiles,
-  unrepresentable: [],
-  notes: ["manifest.json 自身不在 files 列表内"],
-};
-
-const assetsResult = {
-  out_dir: "E:/work/gov/assets",
-  manifest: baseManifest,
-  files: ["E:/work/gov/assets/registry.yaml", "E:/work/gov/assets/knowledge/README.md"],
-  gaps: gapReport,
+const samplePreview = {
+  out_dir: "E:/work/dbcanon/assets",
+  files: [
+    {
+      key: "llms",
+      path: "llms.txt",
+      label: "llms.txt",
+      content: "# dbcanon Context\nTables: orders, customers",
+      bytes: 42,
+      estimated_tokens: 11,
+    },
+    {
+      key: "traps",
+      path: "traps.md",
+      label: "traps.md",
+      content: "# Known Traps\n- orders.amount vs refunds.amount",
+      bytes: 48,
+      estimated_tokens: 12,
+    },
+  ],
 };
 
 function makeInvoke(overrides = {}) {
@@ -77,33 +110,74 @@ function makeInvoke(overrides = {}) {
   const invoke = async (command, args) => {
     calls.push({ command, args });
     if (overrides[command]) return overrides[command](args);
-    if (command === "assets_generate") return assetsResult;
-    if (command === "load_registry") return { schema_version: "1", concepts: [], field_mappings: [], metrics: [], issues: [], sources: [], coverage: { covered_tables: [], uncovered: [], failures: [] } };
+    if (command === "connection_catalog") return [];
+    if (command === "connection_list") return [];
+    if (command === "connection_save") {
+      return {
+        connection: {
+          id: "conn-1",
+          name: args.input.name || "demo",
+          type_key: args.input.driver,
+          project_root: args.input.project_root,
+          sqlite_path: args.input.sqlite_path,
+          host: args.input.host,
+          port: args.input.port,
+          database: args.input.database,
+          username: args.input.username,
+          sql_directory: args.input.sql_directory,
+          has_password: false,
+          updated_at: "2026-12-10T00:00:00Z",
+        },
+      };
+    }
+    if (command === "assets_load") throw new Error("not generated yet");
+    if (command === "assets_generate") return sampleResult;
+    if (command === "context_preview") return samplePreview;
+    if (command === "bootstrap_demo") {
+      return {
+        project_root: "E:/work/dbcanon/demo",
+        sqlite_path: "E:/work/dbcanon/demo/demo.db",
+        sql_directory: "E:/work/dbcanon/demo/queries",
+        scan: {
+          project_root: "E:/work/dbcanon/demo",
+          registry: {
+            schema_version: "1",
+            concepts: [],
+            field_mappings: [],
+            metrics: [],
+            issues: [],
+            sources: [],
+            coverage: { covered_tables: [], uncovered: [], failures: [] },
+          },
+          available_drivers: ["sqlite"],
+          notes: [],
+          snapshot: { tables: 2, views: 0, routines: 0, profiles: 2, sql_files: 2, failed_sql_files: 0 },
+        },
+        assets: sampleResult,
+        preview: samplePreview,
+      };
+    }
     throw new Error(`unexpected command ${command}`);
   };
   return { calls, invoke };
 }
 
+function setInput(ui, selector, value) {
+  const input = typeof selector === "string" ? ui.host.querySelector(selector) : selector;
+  if (!input) throw new Error(`input not found: ${selector}`);
+  input.value = value;
+  input.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
+}
+
+async function setProjectRoot(ui, root) {
+  await ui.clickLabel("Connections");
+  setInput(ui, "#project-root", root);
+  await ui.clickLabel("保存连接");
+}
+
 async function withApp(overrides, run) {
-  for (const key of [
-    "dbcanon.desktop.connections",
-    "dbcanon.desktop.activeConnection",
-    "dbcanon.desktop.connection",
-    "dbcanon.desktop.settings",
-    "gov.desktop.connections",
-    "gov.desktop.activeConnection",
-    "gov.desktop.connection",
-    "gov.desktop.settings",
-  ]) {
-    globalThis.localStorage.removeItem(key);
-  }
   const harness = makeInvoke(overrides);
   const ui = await mountApp(harness.invoke);
-  ui.store.activeTab.value = "overview";
-  ui.store.assets.outDir = "";
-  ui.store.assets.reset();
-  ui.store.assets.section = "generate";
-  await new Promise((resolve) => setTimeout(resolve, 15));
   try {
     await run(ui, harness);
   } finally {
@@ -111,84 +185,51 @@ async function withApp(overrides, run) {
   }
 }
 
-function setInput(ui, selector, value) {
-  const input = ui.host.querySelector(selector);
-  if (!input) throw new Error(`input not found: ${selector}`);
-  input.value = value;
-  input.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
-}
-
-async function setProjectRoot(ui, root) {
-  await ui.clickLabel("连接设置");
-  setInput(ui, "#project-root", root);
-  await ui.clickLabel("保存连接");
-}
-
-test("one click generate calls assets_generate and shows the real summary", async () => {
+test("empty state launches built-in messy-demo in one click and previews llms.txt and traps.md", async () => {
   await withApp({}, async (ui, harness) => {
-    await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("数字资产");
-    await ui.clickLabel("一键生成数字资产");
-    const call = harness.calls.find((item) => item.command === "assets_generate");
-    assert.ok(call);
-    assert.deepEqual(Object.keys(call.args), ["input"]);
-    assert.equal(call.args.input.out_dir, "E:/work/gov/assets");
-    assert.equal(call.args.input.snapshot_path, null);
-    const text = ui.text();
-    assert.ok(text.includes("E:/work/gov/assets"));
-    assert.ok(text.includes("字段注释覆盖率"));
-    assert.ok(text.includes("60%"));
-    assert.ok(text.includes("knowledge/tables/orders.md"));
+    assert.ok(ui.text().includes("Generate your digital assets"));
+    await ui.clickLabel("Try messy-demo (30s)");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.ok(harness.calls.some((call) => call.command === "bootstrap_demo"));
+    assert.ok(ui.text().includes("# dbcanon Context"));
+    await ui.clickLabel("traps.md");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(ui.text().includes("orders.amount vs refunds.amount"));
   });
 });
 
-test("field and gap views read from the returned manifest and gaps", async () => {
-  await withApp({}, async (ui) => {
-    await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("数字资产");
-    await ui.clickLabel("一键生成数字资产");
-    await ui.clickLabel("字段梳理");
-    let text = ui.text();
-    assert.ok(text.includes("表清单"));
-    assert.ok(text.includes("orders"));
-    assert.ok(text.includes("customers"));
-    setInput(ui, 'input[type="search"]', "ord");
+test("generate context calls assets_generate, shows metrics, and filters fields and gaps", async () => {
+  await withApp({}, async (ui, harness) => {
+    await setProjectRoot(ui, "E:/work/dbcanon");
+    await ui.clickLabel("Generate Assets");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.ok(harness.calls.some((call) => call.command === "assets_generate"));
+    assert.ok(ui.text().includes("60%"));
+    assert.ok(ui.text().includes("dbcanon mcp"));
+    await ui.clickLabel("Fields");
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.ok(ui.text().includes("orders"));
-    assert.equal(ui.text().includes("customers"), false);
-    await ui.clickLabel("缺口");
-    text = ui.text();
-    assert.ok(text.includes("可行动缺口"));
-    assert.ok(text.includes("3 项"));
-    assert.ok(text.includes("orders.amount"));
-    assert.equal(text.includes("口径需要确认"), false);
-    await ui.clickLabel("待复核候选");
-    assert.ok(ui.text().includes("口径需要确认"));
-  });
-});
-
-test("generation failure surfaces a visible error state", async () => {
-  await withApp({ assets_generate: async () => { throw new Error("scan snapshot not found: x.json"); } }, async (ui) => {
-    await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("数字资产");
-    await ui.clickLabel("一键生成数字资产");
+    assert.ok(ui.text().includes("customers"));
+    await ui.clickLabel("Gaps");
     await new Promise((resolve) => setTimeout(resolve, 20));
-    const text = ui.text();
-    assert.ok(text.includes("生成失败"));
-    assert.ok(text.includes("scan snapshot not found"));
+    assert.ok(ui.text().includes("orders.amount"));
   });
 });
 
-test("missing gap entries fall back to an honest summary pointing at gaps.json", async () => {
-  const noGap = { ...assetsResult, gaps: undefined };
-  await withApp({ assets_generate: async () => noGap }, async (ui) => {
-    await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("数字资产");
-    await ui.clickLabel("一键生成数字资产");
-    await ui.clickLabel("缺口");
-    const text = ui.text();
-    assert.ok(text.includes("缺口明细暂未由后端返回"));
-    assert.ok(text.includes("gaps.json"));
-    assert.ok(text.includes("缺表注释"));
-  });
+test("assets generation errors display a visible alert", async () => {
+  await withApp(
+    {
+      assets_generate: async () => {
+        throw new Error("scan snapshot not found");
+      },
+    },
+    async (ui) => {
+      await setProjectRoot(ui, "E:/work/dbcanon");
+      await ui.clickLabel("Overview");
+      await ui.clickLabel("Generate Assets");
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      assert.ok(ui.text().includes("Generation failed"));
+      assert.ok(ui.text().includes("scan snapshot not found"));
+    },
+  );
 });

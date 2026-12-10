@@ -5,17 +5,17 @@ import { mountApp } from "./support/browser.mjs";
 const registry = {
   schema_version: "1",
   concepts: [
-    { id: "concept_amount", name: "订单金额", kind: "measure", entity: "orders", definition: "含税金额", aliases: [], status: "suggested", confidence: 0.8 },
-    { id: "concept_name", name: "客户名称", kind: "dimension", entity: "customers", definition: null, aliases: [], status: "suggested", confidence: 0.6 },
+    { id: "concept_amount", name: "Order Amount", kind: "measure", entity: "orders", definition: "Gross amount", aliases: [], status: "suggested", confidence: 0.8 },
+    { id: "concept_name", name: "Customer Name", kind: "dimension", entity: "customers", definition: null, aliases: [], status: "suggested", confidence: 0.6 },
   ],
   field_mappings: [
     {
       field: { table: "orders", column: "amount" },
-      concept_id: null,
+      concept_id: "concept_amount",
       status: "suggested",
       confidence: 0.7,
       evidence: [
-        { kind: "sql", summary: "来自订单查询", source: "queries/orders.sql", score: 0.7, data_verified: true },
+        { kind: "sql", summary: "From orders query", source: "queries/orders.sql", score: 0.7, data_verified: true },
       ],
     },
   ],
@@ -25,8 +25,8 @@ const registry = {
       id: "issue_conflict",
       kind: "metric_conflict",
       severity: "high",
-      evidence: [{ kind: "sql", summary: "两种算法不一致", source: null, score: null, data_verified: false }],
-      status: "open",
+      evidence: [{ kind: "sql", summary: "Two conflicting definitions", source: null, score: null, data_verified: false }],
+      status: "Conflict",
       source: "core",
     },
   ],
@@ -34,38 +34,64 @@ const registry = {
   coverage: { covered_tables: [], uncovered: [], failures: [] },
 };
 
-const exportResult = {
-  project_root: "E:/work/gov",
-  directory: "E:/work/gov/output/report",
-  files: ["E:/work/gov/output/report/registry.json"],
+const publishResult = {
+  directory: "E:/work/dbcanon/knowledge",
+  files: ["E:/work/dbcanon/knowledge/README.md"],
+  confirmed_fields: 1,
+  resolved_issues: 1,
+  open_issues: 0,
+  notes: [],
 };
 
 function makeInvoke(overrides = {}) {
   const calls = [];
+  let current = structuredClone(registry);
   const invoke = async (command, args) => {
     calls.push({ command, args });
     if (overrides[command]) return overrides[command](args);
-    if (command === "scan") {
+    if (command === "connection_catalog") return [];
+    if (command === "connection_list") return [];
+    if (command === "connection_save") {
       return {
-        project_root: "E:/work/gov",
-        registry,
-        snapshot: { tables: 1, views: 0, routines: 0, profiles: 0, sql_files: 0, failed_sql_files: 0 },
-        available_drivers: ["sqlite"],
-        notes: [],
+        connection: {
+          id: "conn-1",
+          name: args.input.name || "demo",
+          type_key: args.input.driver,
+          project_root: args.input.project_root,
+          sqlite_path: args.input.sqlite_path,
+          host: args.input.host,
+          port: args.input.port,
+          database: args.input.database,
+          username: args.input.username,
+          sql_directory: args.input.sql_directory,
+          has_password: false,
+          updated_at: "2026-12-10T00:00:00Z",
+        },
       };
     }
-    if (command === "load_registry") return registry;
-    if (command === "confirm_concept") {
-      return {
-        ...registry,
-        field_mappings: registry.field_mappings.map((item) =>
-          item.field.table === args.input.table && item.field.column === args.input.column
-            ? { ...item, concept_id: args.input.concept_id, status: "confirmed" }
-            : item,
+    if (command === "load_registry") return current;
+    if (command === "confirm_mappings_batch") {
+      current = {
+        ...current,
+        field_mappings: current.field_mappings.map((item) => ({
+          ...item,
+          status: "Confirmed",
+        })),
+      };
+      return current;
+    }
+    if (command === "resolve_issue") {
+      current = {
+        ...current,
+        issues: current.issues.map((item) =>
+          item.id === args.input.issue_id ? { ...item, status: "Confirmed" } : item,
         ),
       };
+      return current;
     }
-    if (command === "export_report") return exportResult;
+    if (command === "publish_dictionary") return publishResult;
+    if (command === "context_preview") return { out_dir: "E:/work/dbcanon/assets", files: [] };
+    if (command === "assets_load") throw new Error("not generated yet");
     throw new Error(`unexpected command ${command}`);
   };
   return { calls, invoke };
@@ -79,7 +105,7 @@ function setInput(ui, selector, value) {
 }
 
 async function setProjectRoot(ui, root) {
-  await ui.clickLabel("连接设置");
+  await ui.clickLabel("Connections");
   setInput(ui, "#project-root", root);
   await ui.clickLabel("保存连接");
 }
@@ -94,27 +120,30 @@ async function withApp(overrides, run) {
   }
 }
 
-test("triage workbench confirms a field, defers a conflict and publishes", async () => {
+test("triage inbox resolves conflicts, batch-confirms concepts, and publishes context", async () => {
   await withApp({}, async (ui, harness) => {
-    await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("打开语义资产");
+    await setProjectRoot(ui, "E:/work/dbcanon");
+    await ui.clickLabel("Open Registry");
     await new Promise((resolve) => setTimeout(resolve, 40));
-    await ui.clickLabel("治理");
+    await ui.clickLabel("Triage");
+    await ui.clickLabel("Inbox");
     await new Promise((resolve) => setTimeout(resolve, 40));
     const text = ui.text();
-    assert.ok(text.includes("字段口径"));
-    assert.ok(text.includes("认字段"));
-    assert.ok(text.includes("orders.amount"));
-    assert.ok(text.includes("定冲突"));
-    await ui.clickLabel("确认");
+    assert.ok(text.includes("Confirmed canon"));
+    assert.ok(text.includes("Metric definition conflict"));
+    await ui.clickLabel("Resolve");
     await new Promise((resolve) => setTimeout(resolve, 40));
-    assert.ok(harness.calls.some((call) => call.command === "confirm_concept"));
+    assert.ok(harness.calls.some((call) => call.command === "resolve_issue"));
+    await ui.clickLabel("Concepts (1)");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.ok(ui.text().includes("Order Amount"));
+    await ui.clickLabel("Confirm all fields in concept");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.ok(harness.calls.some((call) => call.command === "confirm_mappings_batch"));
     assert.ok(ui.text().includes("1 / 1"));
-    await ui.clickLabel("先不管");
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    await ui.clickLabel("发布数据字典");
+    await ui.clickLabel("Publish Context");
     await new Promise((resolve) => setTimeout(resolve, 40));
-    assert.ok(harness.calls.some((call) => call.command === "export_report"));
-    assert.ok(ui.text().includes("E:/work/gov/output/report"));
+    assert.ok(harness.calls.some((call) => call.command === "publish_dictionary"));
+    assert.ok(ui.text().includes("E:/work/dbcanon/knowledge"));
   });
 });
