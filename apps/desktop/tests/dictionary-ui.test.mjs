@@ -85,7 +85,7 @@ test("dictionary page: render, keyboard propagate+undo, and ask answers honestly
     const renderText = ui.text();
     assert.ok(renderText.includes("数据字典/口径"));
     assert.ok(renderText.includes("冲突"));
-    assert.ok(renderText.includes("可传播"));
+    assert.ok(renderText.includes("建议"));
     assert.ok(renderText.includes("无依据"));
     assert.ok(renderText.includes("create_time"));
     assert.ok(renderText.includes("2 种说法 · 二选一"));

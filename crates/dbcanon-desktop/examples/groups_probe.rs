@@ -7,17 +7,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let index = RegistryIndex::build(doc);
     let facets = index.group_facets();
     println!(
-        "facets all={}/{} conflict={}/{} prefill={}/{} propagate={}/{} single={}/{} none={}/{} confirmed={}/{}",
+        "facets all={}/{} conflict={}/{} prefill={}/{} suggest={}/{} none={}/{} confirmed={}/{}",
         facets.all_groups,
         facets.all_fields,
         facets.conflict_groups,
         facets.conflict_fields,
         facets.prefill_groups,
         facets.prefill_fields,
-        facets.propagate_groups,
-        facets.propagate_fields,
-        facets.single_groups,
-        facets.single_fields,
+        facets.suggest_groups,
+        facets.suggest_fields,
         facets.none_groups,
         facets.none_fields,
         facets.confirmed_groups,

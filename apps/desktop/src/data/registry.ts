@@ -50,10 +50,10 @@ export interface RegistryGroupFacets {
   all_fields: number;
   conflict_groups: number;
   conflict_fields: number;
-  propagate_groups: number;
-  propagate_fields: number;
-  single_groups: number;
-  single_fields: number;
+  prefill_groups: number;
+  prefill_fields: number;
+  suggest_groups: number;
+  suggest_fields: number;
   none_groups: number;
   none_fields: number;
   confirmed_groups: number;

@@ -228,10 +228,8 @@ pub struct GroupFacets {
     pub all_fields: usize,
     pub conflict_groups: usize,
     pub conflict_fields: usize,
-    pub propagate_groups: usize,
-    pub propagate_fields: usize,
-    pub single_groups: usize,
-    pub single_fields: usize,
+    pub suggest_groups: usize,
+    pub suggest_fields: usize,
     pub none_groups: usize,
     pub none_fields: usize,
     pub confirmed_groups: usize,
@@ -1204,19 +1202,15 @@ impl RegistryIndex {
                     facets.prefill_groups += 1;
                     facets.prefill_fields += group.field_count;
                 }
+                "suggest" => {
+                    facets.suggest_groups += 1;
+                    facets.suggest_fields += group.field_count;
+                }
                 "none" => {
                     facets.none_groups += 1;
                     facets.none_fields += group.field_count;
                 }
-                _ => {
-                    if group.field_count >= 2 {
-                        facets.propagate_groups += 1;
-                        facets.propagate_fields += group.field_count;
-                    } else {
-                        facets.single_groups += 1;
-                        facets.single_fields += group.field_count;
-                    }
-                }
+                _ => {}
             }
         }
         facets
@@ -2231,6 +2225,7 @@ mod tests {
         assert_eq!(facets.prefill_groups, 1);
         assert_eq!(facets.prefill_fields, 2);
         assert_eq!(facets.confirmed_groups, 0);
+        assert_eq!(facets.suggest_groups, 0);
         assert_eq!(facets.none_groups, 1);
         let search = index.page("groups", "会员编号", 0, 50, &deferred_none(), "zh");
         assert_eq!(search.matched, 1);

@@ -39,6 +39,7 @@ async function makeSqlDraft(): Promise<void> {
         <button type="button" class="canon-btn" :disabled="busy || !canExport" @click="makeSqlDraft">生成 SQL 草稿</button>
         <button type="button" class="canon-btn" :disabled="busy" @click="workbench.regenerateAssets()">刷新资产</button>
       </div>
+      <p class="canon-note">刷新资产将写入当前连接的项目目录：<code>{{ workbench.form.project_root || "（未选择项目）" }}</code></p>
       <p v-if="draftNote" class="canon-note" role="status">{{ draftNote }}</p>
       <p v-if="note" class="canon-note" role="status">{{ note }}</p>
     </div>
