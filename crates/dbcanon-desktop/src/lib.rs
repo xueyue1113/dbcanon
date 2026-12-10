@@ -672,7 +672,8 @@ fn assets_generate(input: AssetsGenerateInput) -> Result<AssetsGenerateResult, S
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join("annotations.yaml");
-        let loaded_annotations = dbcanon_core::annotations::load_annotations_if_present(&annotations_path)?;
+        let loaded_annotations =
+            dbcanon_core::annotations::load_annotations_if_present(&annotations_path)?;
         let request = dbcanon_core::assets::AssetRequest {
             snapshot: &snapshot,
             documents: &documents,
@@ -1210,8 +1211,10 @@ async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
 const DEMO_SCHEMA_SQL: &str = include_str!("../../../fixtures/messy-demo/schema.sql");
 const DEMO_SEED_SQL: &str = include_str!("../../../fixtures/messy-demo/seed.sql");
 const DEMO_ANNOTATIONS_YAML: &str = include_str!("../../../fixtures/messy-demo/annotations.yaml");
-const DEMO_QUERY_MONTHLY: &str = include_str!("../../../fixtures/messy-demo/queries/monthly_report.sql");
-const DEMO_QUERY_REFUND: &str = include_str!("../../../fixtures/messy-demo/queries/refund_report.sql");
+const DEMO_QUERY_MONTHLY: &str =
+    include_str!("../../../fixtures/messy-demo/queries/monthly_report.sql");
+const DEMO_QUERY_REFUND: &str =
+    include_str!("../../../fixtures/messy-demo/queries/refund_report.sql");
 
 fn estimate_tokens(text: &str) -> usize {
     let chars = text.chars().count();
