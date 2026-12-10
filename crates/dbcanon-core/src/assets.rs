@@ -239,18 +239,20 @@ fn percent(part: usize, whole: usize) -> String {
 pub fn render_field_inventory_markdown(
     snapshot: &ScanSnapshot,
     counts: &KnowledgeCounts,
+    dialect: SqlDialect,
 ) -> String {
-    render_field_inventory_markdown_with_lang(snapshot, counts, ExportLang::En)
+    render_field_inventory_markdown_with_lang(snapshot, counts, ExportLang::En, dialect)
 }
 
 pub fn render_field_inventory_markdown_with_lang(
     snapshot: &ScanSnapshot,
     counts: &KnowledgeCounts,
     lang: ExportLang,
+    dialect: SqlDialect,
 ) -> String {
     match lang {
-        ExportLang::En => render_field_inventory_markdown_en(snapshot, counts),
-        ExportLang::Zh => render_field_inventory_markdown_zh(snapshot, counts),
+        ExportLang::En => render_field_inventory_markdown_en(snapshot, counts, dialect),
+        ExportLang::Zh => render_field_inventory_markdown_zh(snapshot, counts, dialect),
     }
 }
 
@@ -266,7 +268,11 @@ fn localized_view_status(status: &str, lang: ExportLang) -> String {
     }
 }
 
-fn render_field_inventory_markdown_en(snapshot: &ScanSnapshot, counts: &KnowledgeCounts) -> String {
+fn render_field_inventory_markdown_en(
+    snapshot: &ScanSnapshot,
+    counts: &KnowledgeCounts,
+    dialect: SqlDialect,
+) -> String {
     let mut out = String::from("# Field Inventory Summary\n\n");
     out.push_str("See `field-inventory.csv` for per-column details; this file summarizes table-level comment coverage.\n\n");
     out.push_str(&render_field_line("Objects", &counts.objects.to_string()));
@@ -335,7 +341,7 @@ fn render_field_inventory_markdown_en(snapshot: &ScanSnapshot, counts: &Knowledg
         out.push('\n');
     }
     out.push_str("\n## View Inventory\n\n");
-    let views = view_inventory(snapshot);
+    let views = view_inventory(snapshot, dialect);
     if views.is_empty() {
         out.push_str("No views.\n");
     } else {
@@ -390,7 +396,11 @@ fn render_field_inventory_markdown_en(snapshot: &ScanSnapshot, counts: &Knowledg
     out
 }
 
-fn render_field_inventory_markdown_zh(snapshot: &ScanSnapshot, counts: &KnowledgeCounts) -> String {
+fn render_field_inventory_markdown_zh(
+    snapshot: &ScanSnapshot,
+    counts: &KnowledgeCounts,
+    dialect: SqlDialect,
+) -> String {
     let mut out = String::from("# 字段清单摘要\n\n");
     out.push_str("逐字段明细见 `field-inventory.csv`，本文件只给表级摘要与注释覆盖。\n\n");
     out.push_str(&render_field_line("对象", &counts.objects.to_string()));
@@ -459,7 +469,7 @@ fn render_field_inventory_markdown_zh(snapshot: &ScanSnapshot, counts: &Knowledg
         out.push('\n');
     }
     out.push_str("\n## 视图清单\n\n");
-    let views = view_inventory(snapshot);
+    let views = view_inventory(snapshot, dialect);
     if views.is_empty() {
         out.push_str("无视图。\n");
     } else {
@@ -509,7 +519,7 @@ fn render_field_inventory_markdown_zh(snapshot: &ScanSnapshot, counts: &Knowledg
     out
 }
 
-pub fn view_inventory(snapshot: &ScanSnapshot) -> Vec<ViewInfo> {
+pub fn view_inventory(snapshot: &ScanSnapshot, dialect: SqlDialect) -> Vec<ViewInfo> {
     let mut views: Vec<ViewInfo> = Vec::new();
     let mut tables: Vec<&dbcanon_types::TableMeta> = snapshot
         .catalog
@@ -525,7 +535,7 @@ pub fn view_inventory(snapshot: &ScanSnapshot) -> Vec<ViewInfo> {
             .find(|routine| routine.name == table.name);
         let status = match routine.and_then(|routine| routine.sql.as_deref()) {
             Some(sql) if !sql.trim().is_empty() => {
-                if is_parseable(sql, SqlDialect::Generic) {
+                if is_parseable(sql, dialect) {
                     VIEW_DEFINITION_PARSEABLE
                 } else {
                     VIEW_DEFINITION_UNPARSEABLE
@@ -1577,6 +1587,7 @@ fn asset_counts(
     registry: &RegistryDocument,
     gaps: &GapReport,
     snapshot: &ScanSnapshot,
+    dialect: SqlDialect,
 ) -> AssetCounts {
     let temporary_objects = snapshot
         .catalog
@@ -1584,7 +1595,7 @@ fn asset_counts(
         .iter()
         .filter(|table| is_temporary_object(&table.name))
         .count();
-    let views = view_inventory(snapshot);
+    let views = view_inventory(snapshot, dialect);
     let parseable_views = views
         .iter()
         .filter(|view| view.definition_status == VIEW_DEFINITION_PARSEABLE)
@@ -1718,6 +1729,7 @@ fn generate_assets_impl(
     replace_existing: bool,
 ) -> Result<AssetGeneration, DbCanonError> {
     let started = Instant::now();
+    let dialect = SqlDialect::from_name(request.routine_dialect).unwrap_or(SqlDialect::Generic);
     let service = ApplicationService::new();
     let semantic_annotations =
         build_semantic_annotations(&request.snapshot.catalog, request.annotations);
@@ -1818,7 +1830,7 @@ fn generate_assets_impl(
         label: request.source_label.to_string(),
         dialect: request.routine_dialect.to_string(),
     };
-    let unparseable_views: Vec<String> = view_inventory(enriched)
+    let unparseable_views: Vec<String> = view_inventory(enriched, dialect)
         .into_iter()
         .filter(|view| view.definition_status == VIEW_DEFINITION_UNPARSEABLE)
         .map(|view| view.name)
@@ -1851,7 +1863,7 @@ fn generate_assets_impl(
     ));
     files.push((
         FIELD_INVENTORY_MD_FILE.to_string(),
-        render_field_inventory_markdown_with_lang(enriched, &counts, request.lang),
+        render_field_inventory_markdown_with_lang(enriched, &counts, request.lang, dialect),
     ));
     files.push((
         FIELD_INVENTORY_JSON_FILE.to_string(),
@@ -1915,6 +1927,7 @@ fn generate_assets_impl(
         source_label: request.source_label,
         generated_at: &generated_at,
         lang: request.lang,
+        dialect,
     });
     files.extend(report_files);
     let mut contract_rows = crate::confirmed::contract_rows_from_registry(&registry);
@@ -1933,7 +1946,7 @@ fn generate_assets_impl(
         generated_at,
         elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         source,
-        counts: asset_counts(&counts, &registry, &gaps, enriched),
+        counts: asset_counts(&counts, &registry, &gaps, enriched, dialect),
         files: files
             .iter()
             .map(|(path, content)| AssetFile {
@@ -2489,7 +2502,7 @@ mod tests {
             None,
             vec![column("x", "INT", true, None)],
         ));
-        let views = view_inventory(&snapshot);
+        let views = view_inventory(&snapshot, SqlDialect::Generic);
         let ok = views.iter().find(|view| view.name == "v_orders").unwrap();
         assert_eq!(ok.definition_status, VIEW_DEFINITION_PARSEABLE);
         assert_eq!(ok.field_count, 2);
@@ -2893,5 +2906,58 @@ mod tests {
 
         std::fs::remove_dir_all(&first_out).unwrap();
         std::fs::remove_dir_all(&second_out).unwrap();
+    }
+
+    #[test]
+    fn view_inventory_status_follows_the_source_dialect() {
+        let mut snapshot = snapshot();
+        snapshot.catalog.tables.push(table(
+            "v_ordered",
+            "view",
+            None,
+            vec![column("a", "INT", true, None)],
+        ));
+        snapshot.routines.push(Routine {
+            name: "v_ordered".to_string(),
+            kind: "view".to_string(),
+            sql: Some(
+                "WITH t AS (SELECT a FROM orders ORDER BY a\nUNION SELECT a FROM customers) SELECT * FROM t"
+                    .to_string(),
+            ),
+            unavailable_reason: None,
+        });
+        let generic = view_inventory(&snapshot, SqlDialect::Generic);
+        let generic_view = generic
+            .iter()
+            .find(|view| view.name == "v_ordered")
+            .unwrap();
+        assert_eq!(generic_view.definition_status, VIEW_DEFINITION_UNPARSEABLE);
+        let doris = view_inventory(&snapshot, SqlDialect::Doris);
+        let doris_view = doris.iter().find(|view| view.name == "v_ordered").unwrap();
+        assert_eq!(doris_view.definition_status, VIEW_DEFINITION_PARSEABLE);
+    }
+
+    #[test]
+    fn unparseable_view_is_kept_in_the_inventory() {
+        let mut snapshot = snapshot();
+        snapshot.catalog.tables.push(table(
+            "v_broken",
+            "view",
+            None,
+            vec![
+                column("x", "INT", true, None),
+                column("y", "INT", true, None),
+            ],
+        ));
+        snapshot.routines.push(Routine {
+            name: "v_broken".to_string(),
+            kind: "view".to_string(),
+            sql: Some("SELECT FROM WHERE".to_string()),
+            unavailable_reason: None,
+        });
+        let views = view_inventory(&snapshot, SqlDialect::Doris);
+        let broken = views.iter().find(|view| view.name == "v_broken").unwrap();
+        assert_eq!(broken.definition_status, VIEW_DEFINITION_UNPARSEABLE);
+        assert_eq!(broken.field_count, 2);
     }
 }

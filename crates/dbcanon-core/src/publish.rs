@@ -15,6 +15,8 @@ use dbcanon_types::assets::{AssetSource, SOURCE_KNOWLEDGE_BASE, VIEW_DEFINITION_
 use dbcanon_types::time::now_iso8601;
 use dbcanon_types::{AssetStatus, Catalog, DbCanonError, ExportLang, ScanSnapshot};
 
+use dbcanon_sql::dialect::SqlDialect;
+
 use crate::assets::{analyze_gaps, render_gaps_markdown_with_lang, view_inventory};
 use crate::issue::{is_resolved, resolution_note};
 
@@ -265,7 +267,9 @@ pub fn publish_knowledge_with_lang(
         &semantics,
         lang,
     );
-    let unparseable_views: Vec<String> = view_inventory(snapshot)
+    let dialect_name = infer_dialect(registry);
+    let dialect = SqlDialect::from_name(&dialect_name).unwrap_or(SqlDialect::Generic);
+    let unparseable_views: Vec<String> = view_inventory(snapshot, dialect)
         .into_iter()
         .filter(|view| view.definition_status == VIEW_DEFINITION_UNPARSEABLE)
         .map(|view| view.name)
@@ -281,7 +285,7 @@ pub fn publish_knowledge_with_lang(
             } else {
                 source_label.to_string()
             },
-            dialect: infer_dialect(registry),
+            dialect: dialect_name.clone(),
         },
         snapshot,
         registry,
@@ -355,6 +359,7 @@ pub fn publish_assets(
     let gaps = analyze_gaps(&enriched_snapshot, registry, false);
     let semantics = build_semantics(registry, &enriched_catalog);
     let generated_at = now_iso8601();
+    let dialect = SqlDialect::from_name(&infer_dialect(registry)).unwrap_or(SqlDialect::Generic);
     let report_files = crate::reports::render_asset_reports(&crate::reports::ReportInput {
         snapshot: &enriched_snapshot,
         catalog: &enriched_catalog,
@@ -365,6 +370,7 @@ pub fn publish_assets(
         source_label,
         generated_at: &generated_at,
         lang,
+        dialect,
     });
 
     let mut contract_rows = crate::confirmed::contract_rows_from_registry(registry);

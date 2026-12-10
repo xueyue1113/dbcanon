@@ -18,6 +18,8 @@ use dbcanon_types::assets::{VIEW_DEFINITION_PARSEABLE, VIEW_DEFINITION_UNPARSEAB
 use dbcanon_types::changeset::ChangeSet;
 use dbcanon_types::{AssetStatus, Catalog, ExportLang, ScanSnapshot};
 
+use dbcanon_sql::dialect::SqlDialect;
+
 use crate::assets::view_inventory;
 
 pub const ASSET_REPORT_DIR: &str = "报告";
@@ -39,6 +41,7 @@ pub struct ReportInput<'a> {
     pub source_label: &'a str,
     pub generated_at: &'a str,
     pub lang: ExportLang,
+    pub dialect: SqlDialect,
 }
 
 fn percent(part: usize, whole: usize) -> String {
@@ -406,7 +409,7 @@ fn render_table_list(input: &ReportInput) -> String {
         out.push('\n');
     }
 
-    let views = view_inventory(input.snapshot);
+    let views = view_inventory(input.snapshot, input.dialect);
     out.push_str("\n## 视图解析覆盖\n\n");
     if views.is_empty() {
         out.push_str("无视图。\n");
@@ -416,10 +419,11 @@ fn render_table_list(input: &ReportInput) -> String {
             .filter(|view| view.definition_status == VIEW_DEFINITION_PARSEABLE)
             .count();
         out.push_str(&format!(
-            "- 视图总数：{}\n- 可解析：{}\n- 解析覆盖率：{}\n",
+            "- 视图总数：{}\n- 可解析：{}\n- 解析覆盖率：{}\n- 解析口径：按来源方言 {} 解析视图定义；`--` 注释不要求空格，set 运算前的 ORDER BY 不影响抽取\n",
             views.len(),
             parseable,
-            percent(parseable, views.len())
+            percent(parseable, views.len()),
+            input.dialect
         ));
         let failures: Vec<&str> = views
             .iter()
@@ -430,7 +434,7 @@ fn render_table_list(input: &ReportInput) -> String {
             out.push_str("- 失败清单：无\n");
         } else {
             out.push_str(&format!(
-                "- 失败清单（{}）：{}\n",
+                "- 失败清单（{}）：{}\n- 失败处理：视图对象与字段说明仍保留在表清单与 knowledge/tables 中，只跳过由 SQL 定义派生的表引用与指标抽取；原始定义保留在 snapshot.json 的 routines 里\n",
                 failures.len(),
                 failures.join("、")
             ));
@@ -762,6 +766,7 @@ mod tests {
             source_label: "test",
             generated_at: "2026-12-10T03:00:00Z",
             lang: ExportLang::Zh,
+            dialect: SqlDialect::Generic,
         })
     }
 
@@ -913,6 +918,7 @@ mod tests {
             source_label: "test",
             generated_at: "2026-12-10T03:00:00Z",
             lang: ExportLang::Zh,
+            dialect: SqlDialect::Generic,
         });
         assert!(list.contains("共 2587 项待处理"), "{list}");
         assert!(
