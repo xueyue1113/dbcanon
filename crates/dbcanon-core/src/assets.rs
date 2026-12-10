@@ -4,13 +4,16 @@ use std::time::Instant;
 
 use dbcanon_export::context::{
     build_schema_document, render_agent_integration_files, render_llms_txt, render_traps_markdown,
-    ContextExportInput, LlmsTxtOptions,
+    split_confirmed_schema, ContextExportInput, LlmsTxtOptions,
 };
-pub use dbcanon_export::context::{LLMS_TXT_FILE, SCHEMA_JSON_FILE, TRAPS_MD_FILE};
+pub use dbcanon_export::context::{
+    INFERRED_CONCEPTS_FILE, LLMS_TXT_FILE, SCHEMA_JSON_FILE, TRAPS_MD_FILE,
+};
 use dbcanon_export::knowledge::{
     annotation_source_label, column_comment_confirmed, field_name_index, has_comment,
     knowledge_counts, parse_knowledge, render_dictionary_csv_with_lang,
-    render_knowledge_with_semantics_and_lang, same_name_fields, table_name_counts, KnowledgeCounts,
+    render_knowledge_with_options, same_name_fields, table_name_counts, KnowledgeCounts,
+    KnowledgeRenderOptions,
 };
 use dbcanon_export::markdown::{escape_cell, render_field_line, render_row, render_separator};
 use dbcanon_export::registry::{to_json, to_yaml, RegistryDocument};
@@ -993,7 +996,7 @@ pub fn render_gaps_markdown(
     snapshot: &ScanSnapshot,
     include_temporary: bool,
 ) -> String {
-    render_gaps_markdown_with_lang(report, snapshot, include_temporary, ExportLang::En)
+    render_gaps_markdown_with_lang(report, snapshot, include_temporary, ExportLang::En, false)
 }
 
 pub fn render_gaps_markdown_with_lang(
@@ -1001,10 +1004,15 @@ pub fn render_gaps_markdown_with_lang(
     snapshot: &ScanSnapshot,
     include_temporary: bool,
     lang: ExportLang,
+    knowledge_relative: bool,
 ) -> String {
     match lang {
-        ExportLang::En => render_gaps_markdown_en(report, snapshot, include_temporary),
-        ExportLang::Zh => render_gaps_markdown_zh(report, snapshot, include_temporary),
+        ExportLang::En => {
+            render_gaps_markdown_en(report, snapshot, include_temporary, knowledge_relative)
+        }
+        ExportLang::Zh => {
+            render_gaps_markdown_zh(report, snapshot, include_temporary, knowledge_relative)
+        }
     }
 }
 
@@ -1012,10 +1020,15 @@ fn render_gaps_markdown_en(
     report: &GapReport,
     snapshot: &ScanSnapshot,
     include_temporary: bool,
+    knowledge_relative: bool,
 ) -> String {
     let mut out = String::from("# Data Gaps\n\n");
     out.push_str(
-        "The summary lists actionable gaps first; cross-table fields and semantic conflicts are review candidates excluded from the actionable headline. Full structured details are in `gaps.json`.\n\n",
+        if knowledge_relative {
+            "The summary lists actionable gaps first; cross-table fields and semantic conflicts are review candidates excluded from the actionable headline. Full structured details are in `registry.yaml` and `traps.md`.\n\n"
+        } else {
+            "The summary lists actionable gaps first; cross-table fields and semantic conflicts are review candidates excluded from the actionable headline. Full structured details are in `gaps.json`.\n\n"
+        }
     );
     out.push_str(&render_field_line(
         "Actionable Gaps",
@@ -1226,10 +1239,17 @@ fn render_gaps_markdown_en(
     }
 
     out.push_str("\n## Review Candidates Top 20\n\n");
-    out.push_str(&format!(
-        "Total review candidates: {}; `gaps.json` keeps up to {} per group. See `knowledge/dictionary.md` for all cross-table fields and `registry.yaml` for all semantic issues.\n\n",
-        report.summary.review_total, REVIEW_CANDIDATE_LIMIT
-    ));
+    out.push_str(&if knowledge_relative {
+        format!(
+            "Total review candidates: {}; this file keeps up to {} per group. See `dictionary.md` for all cross-table fields and `traps.md` for all semantic issues.\n\n",
+            report.summary.review_total, REVIEW_CANDIDATE_LIMIT
+        )
+    } else {
+        format!(
+            "Total review candidates: {}; `gaps.json` keeps up to {} per group. See `knowledge/dictionary.md` for all cross-table fields and `registry.yaml` for all semantic issues.\n\n",
+            report.summary.review_total, REVIEW_CANDIDATE_LIMIT
+        )
+    });
     let mut same_name: Vec<&GapEntry> = report
         .review
         .iter()
@@ -1307,10 +1327,15 @@ fn render_gaps_markdown_zh(
     report: &GapReport,
     snapshot: &ScanSnapshot,
     include_temporary: bool,
+    knowledge_relative: bool,
 ) -> String {
     let mut out = String::from("# 数据缺口\n\n");
     out.push_str(
-        "首屏只列可行动缺口；同名跨表字段与语义冲突是待复核候选，不计入缺口总数。完整结构化清单见 `gaps.json`。\n\n",
+        if knowledge_relative {
+            "首屏只列可行动缺口；同名跨表字段与语义冲突是待复核候选，不计入缺口总数。完整结构化清单见 `registry.yaml` 与 `traps.md`。\n\n"
+        } else {
+            "首屏只列可行动缺口；同名跨表字段与语义冲突是待复核候选，不计入缺口总数。完整结构化清单见 `gaps.json`。\n\n"
+        }
     );
     out.push_str(&render_field_line(
         "可行动缺口总数",
@@ -1513,10 +1538,17 @@ fn render_gaps_markdown_zh(
     }
 
     out.push_str("\n## 待复核候选 Top 20\n\n");
-    out.push_str(&format!(
-        "待复核候选共 {} 个；`gaps.json` 的 review 组每类保留前 {} 个，完整同名字段见 `knowledge/dictionary.md`，完整语义冲突见 `registry.yaml`。\n\n",
-        report.summary.review_total, REVIEW_CANDIDATE_LIMIT
-    ));
+    out.push_str(&if knowledge_relative {
+        format!(
+            "待复核候选共 {} 个；本文件每类保留前 {} 个，完整同名字段见 `dictionary.md`，完整语义冲突见 `traps.md`。\n\n",
+            report.summary.review_total, REVIEW_CANDIDATE_LIMIT
+        )
+    } else {
+        format!(
+            "待复核候选共 {} 个；`gaps.json` 的 review 组每类保留前 {} 个，完整同名字段见 `knowledge/dictionary.md`，完整语义冲突见 `registry.yaml`。\n\n",
+            report.summary.review_total, REVIEW_CANDIDATE_LIMIT
+        )
+    });
     let mut same_name: Vec<&GapEntry> = report
         .review
         .iter()
@@ -1776,17 +1808,25 @@ fn generate_assets_impl(
         request.include_temporary,
         &confirmed_tables,
     );
-    let gaps_markdown =
-        render_gaps_markdown_with_lang(&gaps, enriched, request.include_temporary, request.lang);
+    let gaps_markdown = render_gaps_markdown_with_lang(
+        &gaps,
+        enriched,
+        request.include_temporary,
+        request.lang,
+        false,
+    );
     let generated_at = now_iso8601();
     let semantics = crate::publish::build_semantics(&registry, &enriched.catalog);
-    let knowledge = render_knowledge_with_semantics_and_lang(
+    let knowledge = render_knowledge_with_options(
         &enriched.catalog,
         &gaps_markdown,
         request.source_label,
         &generated_at,
         &semantics,
-        request.lang,
+        KnowledgeRenderOptions {
+            lang: request.lang,
+            context_files: true,
+        },
     );
 
     let mut unrepresentable: Vec<UnrepresentableItem> = knowledge.unrepresentable.clone();
@@ -1843,15 +1883,27 @@ fn generate_assets_impl(
         semantics: &semantics,
         unparseable_views: &unparseable_views,
     })?;
-    let llms_txt = render_llms_txt(&schema_doc, LlmsTxtOptions::default());
+    let split = split_confirmed_schema(&schema_doc);
+    let llms_txt = render_llms_txt(
+        &split.confirmed,
+        LlmsTxtOptions {
+            inferred_concepts_link: Some(INFERRED_CONCEPTS_FILE),
+            unconfirmed_concepts: split.inferred.concepts.len(),
+            unconfirmed_metrics: split.inferred.metrics.len(),
+            ..LlmsTxtOptions::default()
+        },
+    );
     let traps_md = render_traps_markdown(&schema_doc);
-    let schema_json = to_json(&schema_doc)?;
+    let schema_json = to_json(&split.confirmed)?;
+    let inferred_json = to_json(&split.inferred)?;
+    let registry_yaml = to_yaml(&registry)?;
 
     let mut files: Vec<(String, String)> = vec![
         (LLMS_TXT_FILE.to_string(), llms_txt),
-        (TRAPS_MD_FILE.to_string(), traps_md),
-        (SCHEMA_JSON_FILE.to_string(), schema_json),
-        (REGISTRY_YAML_FILE.to_string(), to_yaml(&registry)?),
+        (TRAPS_MD_FILE.to_string(), traps_md.clone()),
+        (SCHEMA_JSON_FILE.to_string(), schema_json.clone()),
+        (INFERRED_CONCEPTS_FILE.to_string(), inferred_json.clone()),
+        (REGISTRY_YAML_FILE.to_string(), registry_yaml.clone()),
         (REGISTRY_JSON_FILE.to_string(), to_json(&registry)?),
     ];
     let inventory_rows = field_inventory(enriched);
@@ -1907,14 +1959,26 @@ fn generate_assets_impl(
         files.push((format!("{KNOWLEDGE_DIR}/{name}"), content.clone()));
     }
     let knowledge_llms = render_llms_txt(
-        &schema_doc,
+        &split.confirmed,
         LlmsTxtOptions {
             table_link_prefix: "tables",
             navigation_link: Some("NAVIGATION.md"),
             dictionary_link: Some("dictionary.md"),
+            comment_index_link: Some("comment-index.md"),
+            inferred_concepts_link: Some(INFERRED_CONCEPTS_FILE),
+            unconfirmed_concepts: split.inferred.concepts.len(),
+            unconfirmed_metrics: split.inferred.metrics.len(),
         },
     );
     files.push((format!("{KNOWLEDGE_DIR}/{LLMS_TXT_FILE}"), knowledge_llms));
+    for (name, content) in [
+        (TRAPS_MD_FILE, traps_md.clone()),
+        (SCHEMA_JSON_FILE, schema_json.clone()),
+        (INFERRED_CONCEPTS_FILE, inferred_json.clone()),
+        (REGISTRY_YAML_FILE, registry_yaml.clone()),
+    ] {
+        files.push((format!("{KNOWLEDGE_DIR}/{name}"), content));
+    }
     let report_files = crate::reports::render_asset_reports(&crate::reports::ReportInput {
         snapshot: enriched,
         catalog: &enriched.catalog,
@@ -1937,8 +2001,12 @@ fn generate_assets_impl(
         crate::reports::render_contract_file(&contract_rows, request.lang);
     files.push((contract_rel, contract_body));
     if !request.targets.is_empty() {
-        let agent_files =
-            render_agent_integration_files(&schema_doc, &request.targets, "knowledge/tables", ".")?;
+        let agent_files = render_agent_integration_files(
+            &split.confirmed,
+            &request.targets,
+            "knowledge/tables",
+            ".",
+        )?;
         files.extend(agent_files);
     }
 
@@ -2014,6 +2082,93 @@ pub fn import_knowledge_with_lang(
     generate_assets(&request, out_dir)
 }
 
+#[cfg(test)]
+pub(crate) fn knowledge_relative_references(text: &str) -> BTreeSet<String> {
+    use std::fs;
+    const EXTENSIONS: [&str; 6] = [".md", ".json", ".yaml", ".yml", ".txt", ".csv"];
+    let mut found: BTreeSet<String> = BTreeSet::new();
+    let mut consider = |token: &str| {
+        let token = token.trim().trim_matches('`').trim();
+        if token.is_empty()
+            || token.starts_with('#')
+            || token.starts_with('/')
+            || token.contains("://")
+            || token.starts_with("mailto:")
+            || token.contains('<')
+            || token.contains('>')
+        {
+            return;
+        }
+        if !EXTENSIONS
+            .iter()
+            .any(|extension| token.ends_with(extension))
+        {
+            return;
+        }
+        found.insert(token.to_string());
+    };
+    for line in text.lines() {
+        let mut rest = line;
+        while let Some(start) = rest.find("](") {
+            let after = &rest[start + 2..];
+            let end = after.find(')').unwrap_or(after.len());
+            let target = after[..end].split_whitespace().next().unwrap_or("");
+            consider(target);
+            rest = &after[end.min(after.len())..];
+        }
+        let mut rest = line;
+        while let Some(start) = rest.find('`') {
+            let after = &rest[start + 1..];
+            let Some(end) = after.find('`') else {
+                break;
+            };
+            consider(&after[..end]);
+            rest = &after[end + 1..];
+        }
+        if line.starts_with('|') {
+            for cell in line.split('|') {
+                consider(cell);
+            }
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+pub(crate) fn knowledge_reference_problems(knowledge_dir: &Path) -> Vec<String> {
+    use std::fs;
+    let mut problems: Vec<String> = Vec::new();
+    for name in [
+        dbcanon_export::knowledge::README_FILE,
+        dbcanon_export::knowledge::NAVIGATION_FILE,
+        LLMS_TXT_FILE,
+    ] {
+        let Ok(text) = fs::read_to_string(knowledge_dir.join(name)) else {
+            problems.push(format!("{name} is missing"));
+            continue;
+        };
+        for reference in knowledge_relative_references(&text) {
+            if reference.split('/').any(|part| part == "..") {
+                problems.push(format!("{name} points outside knowledge/: {reference}"));
+                continue;
+            }
+            if reference.contains('*') {
+                let parent = reference
+                    .rsplit_once('/')
+                    .map(|(directory, _)| directory)
+                    .unwrap_or("");
+                if !knowledge_dir.join(parent).is_dir() {
+                    problems.push(format!("{name} points at a missing directory: {reference}"));
+                }
+                continue;
+            }
+            if !knowledge_dir.join(&reference).is_file() {
+                problems.push(format!("{name} points at a missing file: {reference}"));
+            }
+        }
+    }
+    problems
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2961,5 +3116,59 @@ mod tests {
         let broken = views.iter().find(|view| view.name == "v_broken").unwrap();
         assert_eq!(broken.definition_status, VIEW_DEFINITION_UNPARSEABLE);
         assert_eq!(broken.field_count, 2);
+    }
+    #[test]
+    fn generated_knowledge_references_only_files_that_exist_inside_knowledge() {
+        use std::fs;
+        let snapshot = snapshot();
+        let out = temp_dir("references");
+        generate_assets(&request(&snapshot, &[]), &out).unwrap();
+        let knowledge = out.join(KNOWLEDGE_DIR);
+        let problems = knowledge_reference_problems(&knowledge);
+        assert!(
+            problems.is_empty(),
+            "{}",
+            problems.join(
+                "
+"
+            )
+        );
+
+        let llms = fs::read_to_string(knowledge.join(LLMS_TXT_FILE)).unwrap();
+        let references = knowledge_relative_references(&llms);
+        for expected in [
+            SCHEMA_JSON_FILE,
+            TRAPS_MD_FILE,
+            REGISTRY_YAML_FILE,
+            INFERRED_CONCEPTS_FILE,
+            "dictionary.md",
+            "comment-index.md",
+            "NAVIGATION.md",
+            "tables/orders.md",
+        ] {
+            assert!(
+                references.contains(expected),
+                "llms.txt must link {expected}"
+            );
+        }
+
+        let readme = fs::read_to_string(knowledge.join("README.md")).unwrap();
+        let readme_references = knowledge_relative_references(&readme);
+        assert!(readme_references.contains(SCHEMA_JSON_FILE));
+        assert!(readme_references.contains(INFERRED_CONCEPTS_FILE));
+
+        let navigation = fs::read_to_string(knowledge.join("NAVIGATION.md")).unwrap();
+        assert!(knowledge_relative_references(&navigation).contains("tables/orders.md"));
+
+        fs::write(
+            knowledge.join(LLMS_TXT_FILE),
+            "- [gone](gone.md)
+- [up](../schema.json)
+",
+        )
+        .unwrap();
+        let broken = knowledge_reference_problems(&knowledge);
+        assert_eq!(broken.len(), 2, "{broken:?}");
+        fs::remove_dir_all(&out).unwrap();
     }
 }

@@ -4,11 +4,13 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dbcanon_export::context::{
-    build_schema_document, render_llms_txt, render_traps_markdown, ContextExportInput,
-    LlmsTxtOptions, LLMS_TXT_FILE, SCHEMA_JSON_FILE, TRAPS_MD_FILE,
+    build_schema_document, render_llms_txt, render_traps_markdown, split_confirmed_schema,
+    ContextExportInput, LlmsTxtOptions, INFERRED_CONCEPTS_FILE, LLMS_TXT_FILE, SCHEMA_JSON_FILE,
+    TRAPS_MD_FILE,
 };
 use dbcanon_export::knowledge::{
-    render_knowledge_with_semantics_and_lang, FieldSemantic, SemanticMap, KNOWLEDGE_DIR,
+    render_knowledge_with_options, FieldSemantic, KnowledgeRenderOptions, SemanticMap,
+    KNOWLEDGE_DIR,
 };
 use dbcanon_export::registry::{to_json, to_yaml, RegistryDocument};
 use dbcanon_types::assets::{AssetSource, SOURCE_KNOWLEDGE_BASE, VIEW_DEFINITION_UNPARSEABLE};
@@ -139,7 +141,8 @@ fn gaps_markdown_adjusted(
     let mut scoped = registry.clone();
     scoped.issues.retain(|issue| !is_resolved(issue));
     let gaps = analyze_gaps(snapshot, &scoped, include_temporary);
-    let mut markdown = render_gaps_markdown_with_lang(&gaps, snapshot, include_temporary, lang);
+    let mut markdown =
+        render_gaps_markdown_with_lang(&gaps, snapshot, include_temporary, lang, true);
     let resolved: Vec<&dbcanon_types::Issue> = registry
         .issues
         .iter()
@@ -259,13 +262,16 @@ pub fn publish_knowledge_with_lang(
     let confirmed_fields = semantics.len();
     let gaps_markdown = gaps_markdown_adjusted(snapshot, registry, include_temporary, lang);
     let generated_at = now_iso8601();
-    let bundle = render_knowledge_with_semantics_and_lang(
+    let bundle = render_knowledge_with_options(
         catalog,
         &gaps_markdown,
         source_label,
         &generated_at,
         &semantics,
-        lang,
+        KnowledgeRenderOptions {
+            lang,
+            context_files: true,
+        },
     );
     let dialect_name = infer_dialect(registry);
     let dialect = SqlDialect::from_name(&dialect_name).unwrap_or(SqlDialect::Generic);
@@ -292,22 +298,29 @@ pub fn publish_knowledge_with_lang(
         semantics: &semantics,
         unparseable_views: &unparseable_views,
     })?;
+    let split = split_confirmed_schema(&schema_doc);
     let llms_txt = render_llms_txt(
-        &schema_doc,
+        &split.confirmed,
         LlmsTxtOptions {
             table_link_prefix: "tables",
             navigation_link: Some("NAVIGATION.md"),
             dictionary_link: Some("dictionary.md"),
+            comment_index_link: Some("comment-index.md"),
+            inferred_concepts_link: Some(INFERRED_CONCEPTS_FILE),
+            unconfirmed_concepts: split.inferred.concepts.len(),
+            unconfirmed_metrics: split.inferred.metrics.len(),
         },
     );
     let traps_md = render_traps_markdown(&schema_doc);
-    let schema_json = to_json(&schema_doc)?;
+    let schema_json = to_json(&split.confirmed)?;
+    let inferred_json = to_json(&split.inferred)?;
     let registry_yaml = to_yaml(registry)?;
 
     let mut all_files = bundle.files;
     all_files.push((LLMS_TXT_FILE.to_string(), llms_txt));
     all_files.push((TRAPS_MD_FILE.to_string(), traps_md));
     all_files.push((SCHEMA_JSON_FILE.to_string(), schema_json));
+    all_files.push((INFERRED_CONCEPTS_FILE.to_string(), inferred_json));
     all_files.push((crate::assets::REGISTRY_YAML_FILE.to_string(), registry_yaml));
 
     let directory = knowledge_dir(project_root);
@@ -581,6 +594,33 @@ mod tests {
         let schema: SchemaDocument = serde_json::from_str(&schema_text).unwrap();
         assert_eq!(schema.schema_version, SCHEMA_JSON_VERSION);
         schema.validate().unwrap();
+        assert!(outcome.directory.join("comment-index.md").is_file());
+        let readme = fs::read_to_string(outcome.directory.join("README.md")).unwrap();
+        assert!(readme.contains("not a meaning"));
+        assert!(readme.contains("How The Numbers Are Counted"));
+        let problems = crate::assets::knowledge_reference_problems(&outcome.directory);
+        assert!(
+            problems.is_empty(),
+            "{}",
+            problems.join(
+                "
+"
+            )
+        );
+        let traps = fs::read_to_string(outcome.directory.join("traps.md")).unwrap();
+        for line in traps.lines() {
+            assert!(
+                line.chars().count() <= dbcanon_export::context::MAX_TRAP_LINE_CHARS,
+                "traps.md line of {} chars exceeds the limit",
+                line.chars().count()
+            );
+        }
+        let gaps = fs::read_to_string(outcome.directory.join("gaps.md")).unwrap();
+        assert!(
+            !gaps.contains("gaps.json"),
+            "knowledge gaps.md must not point at a file that is not published next to it"
+        );
+        assert!(gaps.contains("traps.md"));
 
         assert_eq!(outcome.confirmed_fields, 1);
         assert_eq!(outcome.resolved_issues, 1);
@@ -602,6 +642,15 @@ mod tests {
         assert!(gaps.contains("已处置的语义冲突"));
         let llms = fs::read_to_string(outcome.directory.join("llms.txt")).unwrap();
         assert!(llms.contains("表与视图索引"));
+        assert!(llms.contains("仅作线索，不得作为答案依据"));
+        let gaps = fs::read_to_string(outcome.directory.join("gaps.md")).unwrap();
+        assert!(
+            !gaps.contains("gaps.json"),
+            "zh knowledge gaps.md must not point at a file that is not published next to it"
+        );
+        let readme = fs::read_to_string(outcome.directory.join("README.md")).unwrap();
+        assert!(readme.contains("不是口径"));
+        assert!(readme.contains("数字怎么算"));
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -667,6 +716,56 @@ mod tests {
             .files
             .iter()
             .any(|path| path.ends_with("01-资产总览.md")));
+        fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn publishing_isolates_unconfirmed_concepts_into_their_own_file() {
+        let root = temp_root("inferred");
+        let snapshot = snapshot();
+        let mut registry = registry_with(AssetStatus::Confirmed, true);
+        registry.concepts.push(Concept {
+            id: "concept_guess".to_string(),
+            name: "Guess".to_string(),
+            kind: "dimension".to_string(),
+            entity: None,
+            definition: None,
+            aliases: vec!["amount".to_string()],
+            status: AssetStatus::Inferred,
+            confidence: Some(0.5),
+        });
+        registry.field_mappings.push(FieldMapping {
+            field: ColumnRef {
+                table: "refunds".to_string(),
+                column: "amount".to_string(),
+            },
+            concept_id: Some("concept_guess".to_string()),
+            status: AssetStatus::Inferred,
+            confidence: Some(0.5),
+            evidence: Vec::new(),
+            draft: None,
+        });
+
+        let outcome = publish_knowledge(&root, &snapshot, &registry, "test", false).unwrap();
+        let schema_text = fs::read_to_string(outcome.directory.join("schema.json")).unwrap();
+        let schema: SchemaDocument = serde_json::from_str(&schema_text).unwrap();
+        assert!(schema
+            .concepts
+            .iter()
+            .all(|concept| concept.id != "concept_guess"));
+        assert!(!schema_text.contains("concept_guess"));
+
+        let inferred_text = fs::read_to_string(outcome.directory.join("concepts.inferred.json"))
+            .expect("unconfirmed concepts must be written to their own file");
+        assert!(inferred_text.contains("concept_guess"));
+        assert!(inferred_text.contains("refunds.amount"));
+        assert!(inferred_text.contains("UNCONFIRMED"));
+
+        let llms = fs::read_to_string(outcome.directory.join("llms.txt")).unwrap();
+        assert!(llms.contains("must NOT be used as answers"));
+        assert!(llms.contains("1 unconfirmed inferred concept(s)"));
+
+        let dictionary = fs::read_to_string(outcome.directory.join("dictionary.md")).unwrap();
+        assert!(!dictionary.contains("Guess"));
         fs::remove_dir_all(&root).unwrap();
     }
 }
