@@ -1815,17 +1815,25 @@ fn generate_assets_impl(
         request.lang,
         false,
     );
+    let knowledge_gaps_markdown = render_gaps_markdown_with_lang(
+        &gaps,
+        enriched,
+        request.include_temporary,
+        request.lang,
+        true,
+    );
     let generated_at = now_iso8601();
     let semantics = crate::publish::build_semantics(&registry, &enriched.catalog);
     let knowledge = render_knowledge_with_options(
         &enriched.catalog,
-        &gaps_markdown,
+        &knowledge_gaps_markdown,
         request.source_label,
         &generated_at,
         &semantics,
         KnowledgeRenderOptions {
             lang: request.lang,
             context_files: true,
+            source_inside_folder: false,
         },
     );
 
@@ -1968,6 +1976,7 @@ fn generate_assets_impl(
             inferred_concepts_link: Some(INFERRED_CONCEPTS_FILE),
             unconfirmed_concepts: split.inferred.concepts.len(),
             unconfirmed_metrics: split.inferred.metrics.len(),
+            source_inside_folder: false,
         },
     );
     files.push((format!("{KNOWLEDGE_DIR}/{LLMS_TXT_FILE}"), knowledge_llms));
@@ -2129,6 +2138,57 @@ pub(crate) fn knowledge_relative_references(text: &str) -> BTreeSet<String> {
                 consider(cell);
             }
         }
+        if let Some(rest) = line.strip_prefix("- ") {
+            let separator = rest
+                .find(": ")
+                .map(|at| at + 2)
+                .or_else(|| rest.find('：').map(|at| at + '：'.len_utf8()));
+            if let Some(at) = separator {
+                consider(&rest[at..]);
+            }
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+pub(crate) fn knowledge_absolute_paths(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let bytes = line.as_bytes();
+        let mut index = 0usize;
+        while index + 2 < bytes.len() {
+            let is_drive = bytes[index].is_ascii_alphabetic()
+                && bytes[index + 1] == b':'
+                && (bytes[index + 2] == b'/' || bytes[index + 2] == b'\\')
+                && (index == 0 || !bytes[index - 1].is_ascii_alphanumeric());
+            if !is_drive {
+                index += 1;
+                continue;
+            }
+            let tail = &line[index..];
+            let end = tail
+                .find(|c: char| {
+                    c.is_whitespace()
+                        || matches!(
+                            c,
+                            '`' | '(' | ')' | '[' | ']' | '"' | '，' | '。' | '；' | '（' | '）'
+                        )
+                })
+                .unwrap_or(tail.len());
+            let token = &tail[..end];
+            if !token.contains("://") {
+                found.push(token.to_string());
+            }
+            index += end.max(1);
+        }
+        for token in line
+            .split(|c: char| c.is_whitespace() || matches!(c, '`' | '(' | ')' | '[' | ']' | '"'))
+        {
+            if token.starts_with("\\\\") {
+                found.push(token.to_string());
+            }
+        }
     }
     found
 }
@@ -2141,11 +2201,16 @@ pub(crate) fn knowledge_reference_problems(knowledge_dir: &Path) -> Vec<String> 
         dbcanon_export::knowledge::README_FILE,
         dbcanon_export::knowledge::NAVIGATION_FILE,
         LLMS_TXT_FILE,
+        TRAPS_MD_FILE,
+        GAPS_MD_FILE,
     ] {
         let Ok(text) = fs::read_to_string(knowledge_dir.join(name)) else {
             problems.push(format!("{name} is missing"));
             continue;
         };
+        for absolute in knowledge_absolute_paths(&text) {
+            problems.push(format!("{name} contains an absolute path: {absolute}"));
+        }
         for reference in knowledge_relative_references(&text) {
             if reference.split('/').any(|part| part == "..") {
                 problems.push(format!("{name} points outside knowledge/: {reference}"));
@@ -3168,6 +3233,53 @@ mod tests {
         .unwrap();
         let broken = knowledge_reference_problems(&knowledge);
         assert_eq!(broken.len(), 2, "{broken:?}");
+        fs::remove_dir_all(&out).unwrap();
+    }
+    #[test]
+    fn generated_knowledge_never_contains_an_absolute_path() {
+        use std::fs;
+        let snapshot = snapshot();
+        let out = temp_dir("absolute");
+        generate_assets(&request(&snapshot, &[]), &out).unwrap();
+        let knowledge = out.join(KNOWLEDGE_DIR);
+        let problems = knowledge_reference_problems(&knowledge);
+        assert!(
+            problems.is_empty(),
+            "{}",
+            problems.join(
+                "
+"
+            )
+        );
+        for name in [
+            dbcanon_export::knowledge::README_FILE,
+            dbcanon_export::knowledge::NAVIGATION_FILE,
+            LLMS_TXT_FILE,
+            TRAPS_MD_FILE,
+            GAPS_MD_FILE,
+        ] {
+            let text = fs::read_to_string(knowledge.join(name)).unwrap();
+            assert!(
+                knowledge_absolute_paths(&text).is_empty(),
+                "{name} must not contain an absolute path"
+            );
+        }
+        let readme =
+            fs::read_to_string(knowledge.join(dbcanon_export::knowledge::README_FILE)).unwrap();
+        assert!(readme.contains("database snapshot (file not inside this folder)"));
+
+        fs::write(
+            knowledge.join(LLMS_TXT_FILE),
+            "- 来源: E:/data/snapshot.json\n- [up](\\\\server\\share\\x.md)\n",
+        )
+        .unwrap();
+        let broken = knowledge_reference_problems(&knowledge);
+        assert!(
+            broken
+                .iter()
+                .any(|problem| problem.contains("absolute path")),
+            "{broken:?}"
+        );
         fs::remove_dir_all(&out).unwrap();
     }
 }

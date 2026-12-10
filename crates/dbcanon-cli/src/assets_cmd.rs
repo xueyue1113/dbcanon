@@ -404,6 +404,7 @@ pub fn maybe_export_project_context(
             inferred_concepts_link: Some(INFERRED_CONCEPTS_FILE),
             unconfirmed_concepts: split.inferred.concepts.len(),
             unconfirmed_metrics: split.inferred.metrics.len(),
+            source_inside_folder: false,
         },
     );
     let traps_md = render_traps_markdown(&schema_doc);
