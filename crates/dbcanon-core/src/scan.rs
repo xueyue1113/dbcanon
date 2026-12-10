@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use dbcanon_driver::{Driver, DriverFactory};
 use dbcanon_types::{ConnectionTarget, DbCanonError, ProfileRequest, ScanSnapshot, TableProfile};
+use futures_util::stream::{iter as stream_iter, StreamExt};
 
 pub async fn scan_snapshot(
     target: &ConnectionTarget,
@@ -21,6 +22,8 @@ pub async fn scan_snapshot_with_password(
     scan_with_driver(driver.as_ref(), profile_columns).await
 }
 
+const PROFILE_CONCURRENCY: usize = 8;
+
 pub async fn scan_with_driver(
     driver: &dyn Driver,
     profile_columns: bool,
@@ -28,25 +31,36 @@ pub async fn scan_with_driver(
     driver.test().await?;
     let catalog = driver.catalog().await?;
     let routines = driver.routines().await?;
-    let mut profiles = Vec::new();
-    for table in &catalog.tables {
-        let request = ProfileRequest {
+    let requests: Vec<ProfileRequest> = catalog
+        .tables
+        .iter()
+        .map(|table| ProfileRequest {
             table: table.name.clone(),
             columns: if profile_columns {
                 table.columns.iter().map(|c| c.name.clone()).collect()
             } else {
                 Vec::new()
             },
-        };
-        match driver.profile(request).await {
-            Ok(profile) => profiles.push(profile),
-            Err(error) => profiles.push(TableProfile {
-                table: table.name.clone(),
-                columns: Vec::new(),
-                unavailable_reason: Some(format!("profile failed: {error}")),
-            }),
-        }
-    }
+        })
+        .collect();
+    let mut indexed = stream_iter(requests.into_iter().enumerate())
+        .map(|(index, request)| async move {
+            let table_name = request.table.clone();
+            let profile = match driver.profile(request).await {
+                Ok(profile) => profile,
+                Err(error) => TableProfile {
+                    table: table_name.clone(),
+                    columns: Vec::new(),
+                    unavailable_reason: Some(format!("profile failed: {error}")),
+                },
+            };
+            (index, profile)
+        })
+        .buffer_unordered(PROFILE_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await;
+    indexed.sort_by_key(|(index, _)| *index);
+    let profiles: Vec<TableProfile> = indexed.into_iter().map(|(_, profile)| profile).collect();
     Ok(ScanSnapshot {
         catalog,
         routines,
@@ -396,5 +410,79 @@ mod tests {
         let snapshot = scan_snapshot(&target, &factories, false).await.unwrap();
         assert_eq!(counter.load(Ordering::Relaxed), 1);
         assert_eq!(snapshot.profiles.len(), 1);
+    }
+
+    struct DelayedDriver {
+        table_count: usize,
+    }
+
+    #[async_trait::async_trait]
+    impl Driver for DelayedDriver {
+        fn kind(&self) -> DriverKind {
+            DriverKind::Sqlite
+        }
+        fn try_from_config(_target: &ConnectionTarget) -> Result<Self, DbCanonError> {
+            Ok(Self { table_count: 16 })
+        }
+        fn info(&self) -> DriverInfo {
+            DriverInfo {
+                kind: DriverKind::Sqlite,
+                name: "delayed".into(),
+                description: "delayed profile".into(),
+                default_port: None,
+            }
+        }
+        async fn test(&self) -> Result<ConnectionStatus, DbCanonError> {
+            Ok(ConnectionStatus {
+                ok: true,
+                message: "ok".into(),
+            })
+        }
+        async fn catalog(&self) -> Result<Catalog, DbCanonError> {
+            Ok(Catalog {
+                tables: (0..self.table_count)
+                    .map(|i| TableMeta {
+                        name: format!("table_{i:02}"),
+                        kind: "table".into(),
+                        comment: None,
+                        columns: Vec::new(),
+                    })
+                    .collect(),
+            })
+        }
+        async fn routines(&self) -> Result<Vec<Routine>, DbCanonError> {
+            Ok(Vec::new())
+        }
+        async fn profile(&self, request: ProfileRequest) -> Result<TableProfile, DbCanonError> {
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            Ok(TableProfile {
+                table: request.table,
+                columns: Vec::new(),
+                unavailable_reason: None,
+            })
+        }
+        async fn execute_readonly(
+            &self,
+            _sql: &str,
+            _limits: QueryLimits,
+        ) -> Result<QueryResult, DbCanonError> {
+            Ok(QueryResult::default())
+        }
+    }
+
+    #[tokio::test]
+    async fn profile_runs_concurrently_and_keeps_catalog_order() {
+        let driver = DelayedDriver { table_count: 16 };
+        let start = std::time::Instant::now();
+        let snapshot = scan_with_driver(&driver, false).await.unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(snapshot.profiles.len(), 16);
+        for (i, profile) in snapshot.profiles.iter().enumerate() {
+            assert_eq!(profile.table, format!("table_{i:02}"));
+        }
+        assert!(
+            elapsed < std::time::Duration::from_millis(600),
+            "profiles should run concurrently (8-way), took {elapsed:?}; serial would be ~960ms"
+        );
     }
 }
