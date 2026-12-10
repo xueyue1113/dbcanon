@@ -1257,6 +1257,7 @@ mod tests {
             status: AssetStatus::Confirmed,
             confidence: Some(0.95),
             evidence: Vec::new(),
+            draft: None,
         });
         reg.metrics.push(Metric {
             id: "m_gmv".to_string(),

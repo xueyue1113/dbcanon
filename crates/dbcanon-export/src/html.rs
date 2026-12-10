@@ -427,6 +427,7 @@ mod tests {
             status: AssetStatus::Pending,
             confidence: None,
             evidence: Vec::new(),
+            draft: None,
         });
         registry
             .coverage
