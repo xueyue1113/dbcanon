@@ -1017,6 +1017,7 @@ dependencies = [
  "dbcanon-export",
  "dbcanon-sql",
  "dbcanon-types",
+ "futures-util",
  "serde",
  "serde_json",
  "serde_yaml",

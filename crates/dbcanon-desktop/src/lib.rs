@@ -976,7 +976,7 @@ fn assets_generate(input: AssetsGenerateInput) -> Result<AssetsGenerateResult, S
                     let target = target_from(&connection)?;
                     let password = resolve_password(&connection)?;
                     let driver = connections::build_driver(&target.config, password.as_deref())?;
-                    let snapshot = run_scan(driver.as_ref(), input.with_profile)?;
+                    let snapshot = run_scan_metadata(driver.as_ref())?;
                     let dialect = dbcanon_drivers::dialect_name(target.config.db_type).to_string();
                     let root = out_dir.parent().unwrap_or_else(|| Path::new("."));
                     let documents = read_sql_documents(&connection, root)?;
@@ -1021,7 +1021,10 @@ fn assets_generate(input: AssetsGenerateInput) -> Result<AssetsGenerateResult, S
             routine_dialect: &dialect,
             source_kind,
             source_label: &source_label,
-            notes: vec![scan_mode_note(input.with_profile)],
+            notes: vec![
+                "metadata_only: 资产生成只采集只读元数据；列画像不进入知识库，故不逐表汇总"
+                    .to_string(),
+            ],
             include_temporary: input.include_temporary,
             annotations: &loaded_annotations,
             lang: export_lang,
@@ -1583,6 +1586,10 @@ fn run_scan(driver: &dyn Driver, with_profile: bool) -> Result<ScanSnapshot, DbC
     } else {
         tauri::async_runtime::block_on(dbcanon_core::scan::scan_metadata_with_driver(driver))
     }
+}
+
+fn run_scan_metadata(driver: &dyn Driver) -> Result<ScanSnapshot, DbCanonError> {
+    tauri::async_runtime::block_on(dbcanon_core::scan::scan_metadata_with_driver(driver))
 }
 
 #[tauri::command]

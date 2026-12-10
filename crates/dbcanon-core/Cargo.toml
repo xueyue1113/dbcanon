@@ -16,13 +16,14 @@ dbcanon-sql.workspace = true
 dbcanon-types.workspace = true
 dbcanon-export.workspace = true
 dbcanon-ai = { workspace = true, optional = true }
+futures-util = "0.3"
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
-tokio = { version = "1.38", features = ["macros", "rt"] }
+tokio = { version = "1.38", features = ["macros", "rt", "time"] }
 
 [dev-dependencies.dbcanon-driver-sqlite]
 path = "../dbcanon-driver-sqlite"
