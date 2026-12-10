@@ -10,6 +10,7 @@ const props = defineProps<{
   lang?: UiLang;
   activeTab?: string;
   pendingCount?: number;
+  version?: string;
 }>();
 
 const emit = defineEmits<{
@@ -64,7 +65,7 @@ function confirmRemove(profileId: string): void {
     <div class="wbnav-brand">
       <div class="wbnav-logo">db</div>
       <b>dbcanon</b>
-      <em>0.4</em>
+      <em v-if="version">{{ version }}</em>
     </div>
 
     <div class="wbnav-scroll">

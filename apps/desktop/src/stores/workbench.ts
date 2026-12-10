@@ -5,6 +5,7 @@ import { createQuerySession } from "./query-session";
 import { createAssetsStore } from "./assets";
 import { buildInspector } from "../lib/evidence";
 import { translate, type UiLang } from "../lib/i18n";
+import { appVersion, displayVersion } from "../lib/update";
 import {
   defaultSettings,
   parseSettings,
@@ -174,6 +175,7 @@ export function createWorkbenchStore() {
   const projectStatus = ref<"ready" | "missing_registry" | "">("");
   const projectNotice = ref("");
   const canRecover = ref(false);
+  const versionLabel = ref("");
   const selection = ref<Selection>(null);
   const activeTab = ref<WorkbenchTab>("assets");
   const conceptFilter = ref("");
@@ -795,6 +797,14 @@ export function createWorkbenchStore() {
     }
   }
 
+  async function loadVersion(): Promise<void> {
+    try {
+      versionLabel.value = displayVersion((await appVersion()).version);
+    } catch {
+      versionLabel.value = "";
+    }
+  }
+
   function mount(): () => void {
     syncTheme();
     if (media) {
@@ -803,6 +813,7 @@ export function createWorkbenchStore() {
       media.addEventListener("change", onMediaChange);
     }
     void hydrate();
+    void loadVersion();
     return () => media?.removeEventListener("change", onMediaChange);
   }
 
@@ -875,6 +886,7 @@ export function createWorkbenchStore() {
     projectNotice,
     canRecover,
     regenerateAssets,
+    versionLabel,
     runConfirm,
     runExport,
     runPublish,

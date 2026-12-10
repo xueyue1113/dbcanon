@@ -134,6 +134,7 @@ onUnmounted(() => {
       :active-tab="workbench.activeTab.value"
       :pending-count="pendingCount"
       :lang="workbench.lang.value"
+      :version="workbench.versionLabel.value"
       @new-connection="openConnectionDialog()"
       @edit-connection="openConnectionDialog($event)"
       @activate-connection="workbench.activateConnection($event)"

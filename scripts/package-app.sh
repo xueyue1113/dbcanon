@@ -116,14 +116,15 @@ if [ ! -f "$APP_EXE" ]; then
   echo "Built app executable not found: $APP_EXE" >&2
   exit 1
 fi
-SUBSYSTEM="$(EXE="$(cygpath -m "$APP_EXE")" node -e 'const b=require("fs").readFileSync(process.env.EXE);const pe=b.readUInt32LE(0x3c);process.stdout.write(String(b.readUInt16LE(pe+0x5c)))')
+APP_EXE_WIN="$(cygpath -m "$APP_EXE")"
+SUBSYSTEM="$(EXE="$APP_EXE_WIN" node -e 'const b=require("fs").readFileSync(process.env.EXE);const pe=b.readUInt32LE(0x3c);process.stdout.write(String(b.readUInt16LE(pe+0x5c)))')"
 if [ -z "$SUBSYSTEM" ] || [ "$SUBSYSTEM" -lt 1 ]; then
   echo "Cannot read PE subsystem of $APP_EXE" >&2
   exit 1
 fi
-echo "PE subsystem: $SUBSYSTEM (2=GUI, 3=console)"
+echo "PE subsystem: $SUBSYSTEM - 2=GUI, 3=console"
 if [ "$PROFILE" = "release" ] && [ "$SUBSYSTEM" != "2" ]; then
-  echo "Release build is not a GUI executable (subsystem=$SUBSYSTEM); it would open a console window. Add windows_subsystem = \"windows\" and rebuild." >&2
+  echo "Release build is not a GUI executable (subsystem=$SUBSYSTEM); it would open a console window. Add windows_subsystem = windows and rebuild." >&2
   exit 1
 fi
 
