@@ -1,26 +1,26 @@
 .wb {
   --wb-font: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", "Segoe UI", -apple-system, sans-serif;
   --wb-mono: "Cascadia Code", "JetBrains Mono", ui-monospace, Consolas, monospace;
-  --wb-canvas: #f7f7f5;
-  --wb-canvas-deep: #f1f1ee;
+  --wb-canvas: #fbfaf7;
+  --wb-canvas-deep: #f4f2ec;
   --wb-surface: #ffffff;
-  --wb-sunken: #f4f4f1;
-  --wb-line: #e6e5e1;
-  --wb-track: #e6e5e1;
-  --wb-line-strong: #d5d3ce;
-  --wb-ink: #1a1a18;
-  --wb-ink-2: #5d5c57;
-  --wb-ink-3: #94928c;
-  --wb-ink-4: #b6b4ad;
-  --wb-accent: #1c4f8c;
-  --wb-accent-soft: #eaf1fa;
-  --wb-accent-line: #c9dcf2;
-  --wb-accent-ink: #1c4f8c;
-  --wb-ok: #1c7a4a;
-  --wb-ok-bg: #e7f5ec;
-  --wb-warn: #8a5a0b;
-  --wb-warn-bg: #fbf3e0;
-  --wb-primary-ink: #ffffff;
+  --wb-sunken: #f4f2ec;
+  --wb-line: #e4e0d8;
+  --wb-track: #e4e0d8;
+  --wb-line-strong: #d6d0c4;
+  --wb-ink: #1b1a17;
+  --wb-ink-2: #6b665c;
+  --wb-ink-3: #a39e92;
+  --wb-ink-4: #c4bfb2;
+  --wb-accent: #a8853f;
+  --wb-accent-soft: #f0e9d8;
+  --wb-accent-line: #e4d7b6;
+  --wb-accent-ink: #8a6e2f;
+  --wb-ok: #4e9a6b;
+  --wb-ok-bg: rgb(78 154 107 / 0.12);
+  --wb-warn: #5b7c99;
+  --wb-warn-bg: rgb(91 124 153 / 0.12);
+  --wb-primary-ink: #fbfaf7;
   background: var(--wb-canvas);
   color: var(--wb-ink);
   font-family: var(--wb-font);
@@ -28,26 +28,26 @@
 
 .wb[data-theme="dark"],
 [data-theme="dark"] .wb {
-  --wb-canvas: #0d0e10;
-  --wb-canvas-deep: #101113;
-  --wb-surface: #171a1d;
-  --wb-sunken: #121417;
-  --wb-line: #282c32;
-  --wb-track: #282c32;
-  --wb-line-strong: #33373e;
-  --wb-ink: #eceef1;
-  --wb-ink-2: #a3a7ae;
-  --wb-ink-3: #71757d;
-  --wb-ink-4: #565a61;
-  --wb-accent: #7ba4dd;
-  --wb-accent-soft: #16263a;
-  --wb-accent-line: #24405f;
-  --wb-accent-ink: #a8c4ea;
-  --wb-ok: #64d29a;
-  --wb-ok-bg: #12261d;
-  --wb-warn: #e0b25e;
-  --wb-warn-bg: #2a2113;
-  --wb-primary-ink: #0d0e10;
+  --wb-canvas: #0e1116;
+  --wb-canvas-deep: #151a21;
+  --wb-surface: #1b2129;
+  --wb-sunken: #151a21;
+  --wb-line: #232a33;
+  --wb-track: #232a33;
+  --wb-line-strong: #2e3742;
+  --wb-ink: #e8e6e1;
+  --wb-ink-2: #9aa3ae;
+  --wb-ink-3: #6b7480;
+  --wb-ink-4: #5a646f;
+  --wb-accent: #c8a96a;
+  --wb-accent-soft: #26221b;
+  --wb-accent-line: #3a3122;
+  --wb-accent-ink: #c8a96a;
+  --wb-ok: #6fbf8f;
+  --wb-ok-bg: rgb(111 191 143 / 0.16);
+  --wb-warn: #7fa3c4;
+  --wb-warn-bg: rgb(127 163 196 / 0.16);
+  --wb-primary-ink: #0e1116;
 }
 
 .wb .num {

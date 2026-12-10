@@ -34,6 +34,7 @@ const governanceActive = computed(() =>
   ["triage", "concepts", "mappings", "metrics", "issues"].includes(props.activeTab ?? ""),
 );
 const assetsActive = computed(() => ["assets", "export"].includes(props.activeTab ?? ""));
+const dictionaryActive = computed(() => ["dictionary", "ask"].includes(props.activeTab ?? ""));
 const settingsActive = computed(() => ["settings", "drivers"].includes(props.activeTab ?? ""));
 
 const activeProfile = computed(() => props.profiles.find((item) => item.id === props.activeProfileId) ?? null);
@@ -70,6 +71,12 @@ function confirmRemove(profileId: string): void {
 
     <div class="wbnav-scroll">
       <div class="wbnav-items">
+        <button type="button" class="wbnav-item" :class="{ on: dictionaryActive }" @click="emit('navigate', 'dictionary')">
+          <span class="lb">数据字典/口径</span>
+        </button>
+        <button type="button" class="wbnav-item" :class="{ on: props.activeTab === 'ask' }" @click="emit('navigate', 'ask')">
+          <span class="lb">提问</span>
+        </button>
         <button type="button" class="wbnav-item" :class="{ on: todayActive }" @click="emit('navigate', 'overview')">
           <span class="lb">{{ t("nav.today") }}</span>
         </button>

@@ -17,6 +17,7 @@ import EvidenceInspector from "./components/evidence/EvidenceInspector.vue";
 import QueryWorkbench from "./components/query/QueryWorkbench.vue";
 import AssetsTab from "./components/assets/AssetsTab.vue";
 import AiPanel from "./components/ai/AiPanel.vue";
+import CanonApp from "./components/canon/CanonApp.vue";
 import { connectionTarget } from "./ipc";
 import type { ConnectionSaveOutcome, ConnectionSavePayload } from "./stores/workbench";
 import type { ActionableIssue } from "./lib/issues";
@@ -51,6 +52,7 @@ const selectedIssueId = computed(() =>
   workbench.selection.value?.type === "issue" ? workbench.selection.value.id : null,
 );
 const showAppInspector = computed(() => !["query", "overview", "triage"].includes(workbench.activeTab.value));
+const isCanon = computed(() => ["dictionary", "ask"].includes(workbench.activeTab.value));
 const busy = computed(() => workbench.busy.value !== null);
 const globalSearch = ref("");
 const RESOLVED_STATUS = ["Confirmed", "confirmed", "resolved", "Resolved", "ignored", "Ignored", "deferred"];
@@ -126,7 +128,8 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="app-shell wb" :class="{ 'no-inspector': !showAppInspector }">
+  <CanonApp v-if="isCanon" :workbench="workbench" />
+  <div v-else class="app-shell wb" :class="{ 'no-inspector': !showAppInspector }">
     <AppSidebar
       :profiles="workbench.connectionProfiles.value"
       :active-profile-id="workbench.activeConnectionId.value"
@@ -323,22 +326,22 @@ onUnmounted(() => {
       @confirm="workbench.runConfirm()"
       @cancel="workbench.cancelConfirm()"
     />
-
-    <AiPanel :open="workbench.aiPanelOpen.value" @close="workbench.aiPanelOpen.value = false" />
-
-    <ConnectionDialog
-      :open="workbench.connectionDialogOpen.value"
-      :profiles="workbench.connectionProfiles.value"
-      :active-profile-id="workbench.activeConnectionId.value"
-      :editing-id="workbench.connectionEditId.value"
-      :busy="busy"
-      :catalog="workbench.connectionCatalog.value"
-      :on-save="saveConnection"
-      :on-test="workbench.testConnection"
-      @close="workbench.closeConnectionDialog()"
-      @activate="workbench.activateConnection($event)"
-      @duplicate="workbench.duplicateConnection($event)"
-      @remove="workbench.removeConnection($event)"
-    />
   </div>
+
+  <AiPanel :open="workbench.aiPanelOpen.value" @close="workbench.aiPanelOpen.value = false" />
+
+  <ConnectionDialog
+    :open="workbench.connectionDialogOpen.value"
+    :profiles="workbench.connectionProfiles.value"
+    :active-profile-id="workbench.activeConnectionId.value"
+    :editing-id="workbench.connectionEditId.value"
+    :busy="busy"
+    :catalog="workbench.connectionCatalog.value"
+    :on-save="saveConnection"
+    :on-test="workbench.testConnection"
+    @close="workbench.closeConnectionDialog()"
+    @activate="workbench.activateConnection($event)"
+    @duplicate="workbench.duplicateConnection($event)"
+    @remove="workbench.removeConnection($event)"
+  />
 </template>
