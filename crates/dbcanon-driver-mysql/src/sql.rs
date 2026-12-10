@@ -1,0 +1,213 @@
+use dbcanon_types::DbCanonError;
+
+use crate::ident::{qualified, quote_identifier, string_literal};
+
+pub const TEST_SQL: &str = "SELECT VERSION()";
+pub const CONNECTION_ID_SQL: &str = "SELECT CONNECTION_ID()";
+pub const SET_READ_ONLY_SQL: &str = "SET SESSION TRANSACTION READ ONLY";
+
+pub fn kill_query_sql(connection_id: u64) -> String {
+    format!("KILL QUERY {connection_id}")
+}
+
+pub fn catalog_tables_sql(database: &str) -> Result<String, DbCanonError> {
+    Ok(format!(
+        "SELECT t.TABLE_NAME, t.TABLE_TYPE, t.TABLE_COMMENT \
+         FROM information_schema.tables AS t \
+         WHERE t.TABLE_SCHEMA = {} \
+         ORDER BY t.TABLE_NAME",
+        string_literal(database)?
+    ))
+}
+
+pub fn schema_exists_sql(database: &str) -> Result<String, DbCanonError> {
+    Ok(format!(
+        "SELECT COUNT(*) FROM information_schema.schemata WHERE SCHEMA_NAME = {}",
+        string_literal(database)?
+    ))
+}
+
+pub fn catalog_columns_sql(database: &str) -> Result<String, DbCanonError> {
+    Ok(format!(
+        "SELECT c.TABLE_NAME, c.COLUMN_NAME, c.DATA_TYPE, c.COLUMN_TYPE, c.IS_NULLABLE, c.COLUMN_KEY, c.COLUMN_COMMENT \
+         FROM information_schema.columns AS c \
+         WHERE c.TABLE_SCHEMA = {} \
+         ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION",
+        string_literal(database)?
+    ))
+}
+
+pub fn catalog_constraints_sql(database: &str) -> Result<String, DbCanonError> {
+    Ok(format!(
+        "SELECT tc.TABLE_NAME, tc.CONSTRAINT_NAME, tc.CONSTRAINT_TYPE, kcu.COLUMN_NAME \
+         FROM information_schema.table_constraints AS tc \
+         JOIN information_schema.key_column_usage AS kcu \
+           ON tc.CONSTRAINT_SCHEMA = kcu.CONSTRAINT_SCHEMA \
+          AND tc.TABLE_NAME = kcu.TABLE_NAME \
+          AND tc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME \
+         WHERE tc.TABLE_SCHEMA = {} \
+           AND tc.CONSTRAINT_TYPE IN ('PRIMARY KEY', 'UNIQUE') \
+         ORDER BY tc.TABLE_NAME, tc.CONSTRAINT_NAME, kcu.ORDINAL_POSITION",
+        string_literal(database)?
+    ))
+}
+
+pub fn views_sql(database: &str) -> Result<String, DbCanonError> {
+    Ok(format!(
+        "SELECT v.TABLE_NAME, v.VIEW_DEFINITION \
+         FROM information_schema.views AS v \
+         WHERE v.TABLE_SCHEMA = {} \
+         ORDER BY v.TABLE_NAME",
+        string_literal(database)?
+    ))
+}
+
+pub fn show_create_view_sql(database: &str, view: &str) -> Result<String, DbCanonError> {
+    Ok(format!("SHOW CREATE VIEW {}", qualified(database, view)?))
+}
+
+pub fn table_kind_sql(database: &str, table: &str) -> Result<String, DbCanonError> {
+    Ok(format!(
+        "SELECT t.TABLE_TYPE FROM information_schema.tables AS t \
+         WHERE t.TABLE_SCHEMA = {} AND t.TABLE_NAME = {}",
+        string_literal(database)?,
+        string_literal(table)?
+    ))
+}
+
+pub fn table_columns_sql(database: &str, table: &str) -> Result<String, DbCanonError> {
+    Ok(format!(
+        "SELECT c.COLUMN_NAME, c.DATA_TYPE FROM information_schema.columns AS c \
+         WHERE c.TABLE_SCHEMA = {} AND c.TABLE_NAME = {} \
+         ORDER BY c.ORDINAL_POSITION",
+        string_literal(database)?,
+        string_literal(table)?
+    ))
+}
+
+pub fn row_count_sql(database: &str, table: &str) -> Result<String, DbCanonError> {
+    Ok(format!(
+        "SELECT COUNT(*) FROM {}",
+        qualified(database, table)?
+    ))
+}
+
+pub fn column_aggregate_sql(
+    database: &str,
+    table: &str,
+    column: &str,
+    include_bounds: bool,
+) -> Result<String, DbCanonError> {
+    let column = quote_identifier(column)?;
+    let target = qualified(database, table)?;
+    if include_bounds {
+        Ok(format!(
+            "SELECT COUNT({column}), COUNT(DISTINCT {column}), \
+             CAST(MIN({column}) AS CHAR), CAST(MAX({column}) AS CHAR) FROM {target}"
+        ))
+    } else {
+        Ok(format!(
+            "SELECT COUNT({column}), COUNT(DISTINCT {column}) FROM {target}"
+        ))
+    }
+}
+
+pub fn supports_bounds(data_type: &str) -> bool {
+    let lowered = data_type.trim().to_ascii_lowercase();
+    let base = lowered.split(['(', ' ', '<']).next().unwrap_or("");
+    matches!(
+        base,
+        "tinyint"
+            | "smallint"
+            | "mediumint"
+            | "int"
+            | "integer"
+            | "bigint"
+            | "float"
+            | "double"
+            | "decimal"
+            | "numeric"
+            | "year"
+            | "date"
+            | "datetime"
+            | "timestamp"
+            | "time"
+            | "char"
+            | "varchar"
+            | "tinytext"
+            | "text"
+            | "mediumtext"
+            | "longtext"
+            | "enum"
+            | "set"
+            | "boolean"
+            | "bool"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_session_and_cancel_statements() {
+        assert_eq!(TEST_SQL, "SELECT VERSION()");
+        assert_eq!(CONNECTION_ID_SQL, "SELECT CONNECTION_ID()");
+        assert_eq!(SET_READ_ONLY_SQL, "SET SESSION TRANSACTION READ ONLY");
+        assert_eq!(kill_query_sql(42), "KILL QUERY 42");
+    }
+
+    #[test]
+    fn builds_catalog_and_constraint_statements_without_select_star() {
+        let tables = catalog_tables_sql("sales").unwrap();
+        assert!(tables.contains("FROM information_schema.tables"));
+        assert!(tables.contains("WHERE t.TABLE_SCHEMA = 'sales'"));
+        assert!(!tables.contains("SELECT *"));
+
+        let columns = catalog_columns_sql("sales").unwrap();
+        assert!(columns.contains("c.COLUMN_TYPE"));
+        assert!(columns.contains("c.COLUMN_KEY"));
+        assert!(columns.ends_with("ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION"));
+
+        let constraints = catalog_constraints_sql("sales").unwrap();
+        assert!(constraints.contains("information_schema.table_constraints"));
+        assert!(constraints.contains("information_schema.key_column_usage"));
+        assert!(constraints.contains("'PRIMARY KEY', 'UNIQUE'"));
+
+        assert_eq!(
+            schema_exists_sql("sales").unwrap(),
+            "SELECT COUNT(*) FROM information_schema.schemata WHERE SCHEMA_NAME = 'sales'"
+        );
+    }
+
+    #[test]
+    fn builds_whitelisted_profile_statements_with_char_bounds() {
+        assert_eq!(
+            row_count_sql("sales", "orders").unwrap(),
+            "SELECT COUNT(*) FROM `sales`.`orders`"
+        );
+        assert_eq!(
+            column_aggregate_sql("sales", "orders", "amount", true).unwrap(),
+            "SELECT COUNT(`amount`), COUNT(DISTINCT `amount`), \
+             CAST(MIN(`amount`) AS CHAR), CAST(MAX(`amount`) AS CHAR) FROM `sales`.`orders`"
+        );
+        assert_eq!(
+            column_aggregate_sql("sales", "orders", "amount", false).unwrap(),
+            "SELECT COUNT(`amount`), COUNT(DISTINCT `amount`) FROM `sales`.`orders`"
+        );
+    }
+
+    #[test]
+    fn classifies_bound_capable_mysql_types() {
+        assert!(supports_bounds("varchar(64)"));
+        assert!(supports_bounds("decimal(18, 2)"));
+        assert!(supports_bounds("bigint unsigned"));
+        assert!(supports_bounds("datetime"));
+        assert!(supports_bounds("enum('a','b')"));
+        assert!(!supports_bounds("json"));
+        assert!(!supports_bounds("blob"));
+        assert!(!supports_bounds("varbinary(16)"));
+        assert!(!supports_bounds("geometry"));
+        assert!(!supports_bounds(""));
+    }
+}

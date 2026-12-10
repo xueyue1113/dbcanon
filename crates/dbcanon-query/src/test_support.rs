@@ -124,8 +124,10 @@ pub fn temp_dir(label: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let path =
-        std::env::temp_dir().join(format!("dbcanon-query-{label}-{}-{nanos}", std::process::id()));
+    let path = std::env::temp_dir().join(format!(
+        "dbcanon-query-{label}-{}-{nanos}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&path).unwrap();
     path
 }

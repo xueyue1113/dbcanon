@@ -10,7 +10,9 @@ use dbcanon_export::{
     write_registry_yaml, BundleOptions, BundleResult,
 };
 use dbcanon_sql::dialect::SqlDialect;
-use dbcanon_types::{ConnectionConfig, DriverKind, DbCanonError, ScanSnapshot, SourceKind, SqlDocument};
+use dbcanon_types::{
+    ConnectionConfig, DbCanonError, DriverKind, ScanSnapshot, SourceKind, SqlDocument,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -132,7 +134,10 @@ impl<'de> Deserialize<'de> for ProjectConnection {
     }
 }
 
-fn declared_kind(outer: Option<&str>, inner: Option<&str>) -> Result<Option<DriverKind>, DbCanonError> {
+fn declared_kind(
+    outer: Option<&str>,
+    inner: Option<&str>,
+) -> Result<Option<DriverKind>, DbCanonError> {
     match (outer, inner) {
         (Some(outer), Some(inner)) => {
             let outer = stored_kind(outer)?;
@@ -379,8 +384,9 @@ fn io_error(error: std::io::Error) -> DbCanonError {
 }
 
 fn write_json_file<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<(), DbCanonError> {
-    let content = serde_json::to_string_pretty(value)
-        .map_err(|error| DbCanonError::InvalidInput(format!("json serialization failed: {error}")))?;
+    let content = serde_json::to_string_pretty(value).map_err(|error| {
+        DbCanonError::InvalidInput(format!("json serialization failed: {error}"))
+    })?;
     dbcanon_export::write_text_atomic(path, &content)
 }
 
@@ -705,6 +711,30 @@ mod tests {
         .unwrap();
         let error = paths.load_connection().unwrap_err().to_string();
         assert!(error.contains("config.db_type=doris"), "{error}");
+        fs::remove_dir_all(&paths.root).unwrap();
+    }
+
+    #[test]
+    fn archive_snapshot_saves_previous_baseline_for_diff() {
+        let paths = ProjectPaths::new(temp_root("archive-snapshot"));
+        let meta = ProjectMeta::new(DriverKind::Sqlite);
+        let first = sample_snapshot();
+        let mut second = sample_snapshot();
+        second.catalog.tables[0].columns[0].data_type = "BIGINT".to_string();
+
+        assert!(!paths.archive_snapshot().unwrap());
+        assert_eq!(paths.load_previous_snapshot().unwrap(), None);
+
+        paths
+            .save_scan_inputs(&meta, &first, &StoredSqlDocuments::default())
+            .unwrap();
+        assert!(paths.archive_snapshot().unwrap());
+        paths
+            .save_scan_inputs(&meta, &second, &StoredSqlDocuments::default())
+            .unwrap();
+
+        assert_eq!(paths.load_previous_snapshot().unwrap(), Some(first));
+        assert_eq!(paths.load_snapshot().unwrap(), second);
         fs::remove_dir_all(&paths.root).unwrap();
     }
 }

@@ -13,8 +13,10 @@ export interface ConnectionProfile {
   updatedAt: string;
 }
 
-export const CONNECTIONS_KEY = "gov.desktop.connections";
-export const ACTIVE_CONNECTION_KEY = "gov.desktop.activeConnection";
+export const CONNECTIONS_KEY = "dbcanon.desktop.connections";
+export const ACTIVE_CONNECTION_KEY = "dbcanon.desktop.activeConnection";
+export const LEGACY_CONNECTIONS_KEY = "gov.desktop.connections";
+export const LEGACY_ACTIVE_CONNECTION_KEY = "gov.desktop.activeConnection";
 
 export const defaultConnectionForm: ConnectionForm = {
   project_root: "",
@@ -171,7 +173,8 @@ export function fallbackConnectionCatalog(): ConnectionTypeDescriptor[] {
       enabled: true,
       note: null,
     },
-    network("mysql", "MySQL", 3306, false),
+    network("postgres", "PostgreSQL", 5432, true),
+    network("mysql", "MySQL", 3306, true),
     network("doris", "Apache Doris", 9030, true),
   ];
 }

@@ -1,5 +1,7 @@
 use sqlparser::ast::{
-    BinaryOperator, Expr, FunctionArg, FunctionArgExpr, Query, Select, SetExpr, Statement,
+    BinaryOperator, Expr, Fetch, FunctionArg, FunctionArgExpr, LimitClause, NamedWindowExpr,
+    OrderByExpr, OrderByKind, Query, Select, SetExpr, Statement, WindowFrame, WindowFrameBound,
+    WindowSpec, WindowType,
 };
 use sqlparser::parser::Parser;
 
@@ -122,7 +124,95 @@ fn validate_query(query: &Query, top_level: bool) -> Result<(), UnsafeQueryReaso
             validate_query(&cte.query, false)?;
         }
     }
-    validate_set_expr(&query.body)
+    validate_set_expr(&query.body)?;
+    if let Some(order_by) = &query.order_by {
+        if let OrderByKind::Expressions(exprs) = &order_by.kind {
+            for item in exprs {
+                validate_order_by_expr(item)?;
+            }
+        }
+    }
+    if let Some(limit_clause) = &query.limit_clause {
+        validate_limit_clause(limit_clause)?;
+    }
+    if let Some(fetch) = &query.fetch {
+        validate_fetch(fetch)?;
+    }
+    Ok(())
+}
+
+fn validate_order_by_expr(item: &OrderByExpr) -> Result<(), UnsafeQueryReason> {
+    validate_expr(&item.expr)
+}
+
+fn validate_limit_clause(limit_clause: &LimitClause) -> Result<(), UnsafeQueryReason> {
+    match limit_clause {
+        LimitClause::LimitOffset {
+            limit,
+            offset,
+            limit_by,
+        } => {
+            if let Some(expr) = limit {
+                validate_expr(expr)?;
+            }
+            if let Some(offset) = offset {
+                validate_expr(&offset.value)?;
+            }
+            for expr in limit_by {
+                validate_expr(expr)?;
+            }
+            Ok(())
+        }
+        LimitClause::OffsetCommaLimit { offset, limit } => {
+            validate_expr(offset)?;
+            validate_expr(limit)
+        }
+    }
+}
+
+fn validate_fetch(fetch: &Fetch) -> Result<(), UnsafeQueryReason> {
+    if let Some(quantity) = &fetch.quantity {
+        validate_expr(quantity)?;
+    }
+    Ok(())
+}
+
+fn validate_window_frame_bound(bound: &WindowFrameBound) -> Result<(), UnsafeQueryReason> {
+    match bound {
+        WindowFrameBound::CurrentRow => Ok(()),
+        WindowFrameBound::Preceding(Some(expr)) | WindowFrameBound::Following(Some(expr)) => {
+            validate_expr(expr)
+        }
+        WindowFrameBound::Preceding(None) | WindowFrameBound::Following(None) => Ok(()),
+    }
+}
+
+fn validate_window_frame(frame: &WindowFrame) -> Result<(), UnsafeQueryReason> {
+    validate_window_frame_bound(&frame.start_bound)?;
+    if let Some(end_bound) = &frame.end_bound {
+        validate_window_frame_bound(end_bound)?;
+    }
+    Ok(())
+}
+
+fn validate_window_spec(spec: &WindowSpec) -> Result<(), UnsafeQueryReason> {
+    for expr in &spec.partition_by {
+        validate_expr(expr)?;
+    }
+    for item in &spec.order_by {
+        validate_order_by_expr(item)?;
+    }
+    if let Some(frame) = &spec.window_frame {
+        validate_window_frame(frame)?;
+    }
+    Ok(())
+}
+
+fn validate_window_type(window: &WindowType) -> Result<(), UnsafeQueryReason> {
+    match window {
+        WindowType::WindowSpec(spec) => validate_window_spec(spec),
+        WindowType::NamedWindow(_) => Ok(()),
+    }
 }
 
 fn validate_set_expr(body: &SetExpr) -> Result<(), UnsafeQueryReason> {
@@ -178,6 +268,12 @@ fn validate_select(select: &Select) -> Result<(), UnsafeQueryReason> {
         .chain(select.sort_by.iter().map(|item| &item.expr))
     {
         validate_expr(expr)?;
+    }
+    for window_def in &select.named_window {
+        match &window_def.1 {
+            NamedWindowExpr::NamedWindow(_) => {}
+            NamedWindowExpr::WindowSpec(spec) => validate_window_spec(spec)?,
+        }
     }
     Ok(())
 }
@@ -342,6 +438,12 @@ fn validate_expr(expr: &Expr) -> Result<(), UnsafeQueryReason> {
             validate_function_arguments(&function.parameters)?;
             validate_function_arguments(&function.args)?;
             function.filter.as_deref().map(validate_expr).transpose()?;
+            if let Some(over) = &function.over {
+                validate_window_type(over)?;
+            }
+            for item in &function.within_group {
+                validate_order_by_expr(item)?;
+            }
             Ok(())
         }
         Expr::BinaryOp { left, op, right } => {
@@ -532,5 +634,30 @@ mod tests {
     fn keeps_reason_for_rejected_query() {
         let err = check_readonly_sql("DELETE FROM customers", SqlDialect::Sqlite).unwrap_err();
         assert!(err.message.contains("only SELECT is allowed"));
+    }
+
+    #[test]
+    fn rejects_dangerous_functions_in_order_by_limit_and_window_clauses() {
+        let payloads = [
+            "SELECT * FROM orders ORDER BY pg_sleep(10)",
+            "SELECT * FROM orders ORDER BY readfile('/etc/passwd')",
+            "SELECT * FROM orders ORDER BY (SELECT pg_sleep(10))",
+            "SELECT * FROM orders LIMIT (SELECT CASE WHEN readfile('/etc/passwd') IS NOT NULL THEN 1 ELSE 1 END)",
+            "SELECT COUNT(*) OVER (ORDER BY pg_sleep(10)) FROM orders",
+            "SELECT COUNT(*) OVER (PARTITION BY readfile('/etc/passwd')) FROM orders",
+            "SELECT COUNT(*) OVER w FROM orders WINDOW w AS (ORDER BY pg_sleep(10))",
+        ];
+        for dialect in [
+            SqlDialect::Sqlite,
+            SqlDialect::PostgreSql,
+            SqlDialect::Mysql,
+        ] {
+            for sql in payloads {
+                assert!(
+                    !is_readonly_sql(sql, dialect),
+                    "expected rejection on {dialect:?} for: {sql}"
+                );
+            }
+        }
     }
 }

@@ -25,6 +25,8 @@ import type { ConnectionTestResult, ConnectionTypeDescriptor } from "../ipc";
 import {
   ACTIVE_CONNECTION_KEY,
   CONNECTIONS_KEY,
+  LEGACY_ACTIVE_CONNECTION_KEY,
+  LEGACY_CONNECTIONS_KEY,
   defaultConnectionForm,
   defaultProfileName,
   fallbackConnectionCatalog,
@@ -35,8 +37,10 @@ import {
   type ConnectionProfile,
 } from "../lib/connections";
 
-const SETTINGS_KEY = "gov.desktop.settings";
-const LEGACY_CONNECTION_KEY = "gov.desktop.connection";
+const SETTINGS_KEY = "dbcanon.desktop.settings";
+const LEGACY_SETTINGS_KEY = "gov.desktop.settings";
+const CONNECTION_DRAFT_KEY = "dbcanon.desktop.connection";
+const LEGACY_CONNECTION_DRAFT_KEY = "gov.desktop.connection";
 const SEMANTIC_TABS: WorkbenchTab[] = ["triage", "overview", "concepts", "mappings", "metrics", "issues"];
 
 function readStorage(key: string): string | null {
@@ -45,6 +49,10 @@ function readStorage(key: string): string | null {
   } catch {
     return null;
   }
+}
+
+function readStorageWithFallback(primaryKey: string, legacyKey: string): string | null {
+  return readStorage(primaryKey) ?? readStorage(legacyKey);
 }
 
 function writeStorage(key: string, value: string): void {
@@ -64,7 +72,7 @@ function removeStorage(key: string): void {
 }
 
 function readConnection(): ConnectionForm {
-  const raw = readStorage(LEGACY_CONNECTION_KEY);
+  const raw = readStorageWithFallback(CONNECTION_DRAFT_KEY, LEGACY_CONNECTION_DRAFT_KEY);
   if (!raw) return { ...defaultConnectionForm };
   try {
     const value = JSON.parse(raw) as Partial<ConnectionForm>;
@@ -79,7 +87,7 @@ function makeProfileId(): string {
 }
 
 function parseLegacyProfiles(): ConnectionProfile[] {
-  const raw = readStorage(CONNECTIONS_KEY);
+  const raw = readStorageWithFallback(CONNECTIONS_KEY, LEGACY_CONNECTIONS_KEY);
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw) as unknown;
@@ -91,7 +99,7 @@ function parseLegacyProfiles(): ConnectionProfile[] {
       const form = normalizeForm(source.form ?? source);
       if (!form.project_root) continue;
       profiles.push({
-        id: readStorage("gov.desktop.tmp") === null ? String(source.id ?? `conn-${profiles.length + 1}`) : String(source.id ?? `conn-${profiles.length + 1}`),
+        id: String(source.id ?? `conn-${profiles.length + 1}`),
         name: String(source.name ?? defaultProfileName(form)),
         form,
         hasPassword: false,
@@ -106,7 +114,7 @@ function parseLegacyProfiles(): ConnectionProfile[] {
 }
 
 function legacyImportPayload(): unknown[] {
-  const raw = readStorage(CONNECTIONS_KEY);
+  const raw = readStorageWithFallback(CONNECTIONS_KEY, LEGACY_CONNECTIONS_KEY);
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw) as unknown;
@@ -167,9 +175,11 @@ export function createWorkbenchStore() {
   const connectionProfiles = ref<ConnectionProfile[]>([]);
   const connectionCatalog = ref<ConnectionTypeDescriptor[]>([]);
   const backendReady = ref(false);
-  const activeConnectionId = ref<string | null>(readStorage(ACTIVE_CONNECTION_KEY) || null);
+  const activeConnectionId = ref<string | null>(
+    readStorageWithFallback(ACTIVE_CONNECTION_KEY, LEGACY_ACTIVE_CONNECTION_KEY) || null,
+  );
   const connectionEditId = ref<string | null>(null);
-  const settings = ref<WorkbenchSettings>(parseSettings(readStorage(SETTINGS_KEY)));
+  const settings = ref<WorkbenchSettings>(parseSettings(readStorageWithFallback(SETTINGS_KEY, LEGACY_SETTINGS_KEY)));
   const systemDark = ref(false);
   const connectionDialogOpen = ref(false);
   const aiPanelOpen = ref(false);
@@ -263,7 +273,9 @@ export function createWorkbenchStore() {
       const imported = await api.connectionImportLegacy(payload);
       if (imported > 0) {
         removeStorage(CONNECTIONS_KEY);
-        removeStorage(LEGACY_CONNECTION_KEY);
+        removeStorage(LEGACY_CONNECTIONS_KEY);
+        removeStorage(CONNECTION_DRAFT_KEY);
+        removeStorage(LEGACY_CONNECTION_DRAFT_KEY);
         return true;
       }
     } catch {
@@ -574,12 +586,16 @@ export function createWorkbenchStore() {
   }
 
   function deferredStorageKey(): string {
+    return `dbcanon.desktop.deferred:${form.project_root}`;
+  }
+
+  function legacyDeferredStorageKey(): string {
     return `gov.desktop.deferred:${form.project_root}`;
   }
 
   function loadDeferred(): void {
     try {
-      const raw = localStorage.getItem(deferredStorageKey());
+      const raw = localStorage.getItem(deferredStorageKey()) ?? localStorage.getItem(legacyDeferredStorageKey());
       deferred.value = new Set(raw ? (JSON.parse(raw) as string[]) : []);
     } catch {
       deferred.value = new Set();

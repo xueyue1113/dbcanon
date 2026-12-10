@@ -2,9 +2,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dbcanon_driver::{Driver, DriverFactory, QueryExecutionContext};
-use dbcanon_driver_doris::{DorisDriver, DorisDriverFactory, PASSWORD_ENV};
+use dbcanon_driver_doris::{DorisDriverFactory, PASSWORD_ENV};
 use dbcanon_types::{
-    ConnectionConfig, ConnectionTarget, DriverKind, DbCanonError, ProfileRequest, QueryLimits,
+    ConnectionConfig, ConnectionTarget, DbCanonError, DriverKind, ProfileRequest, QueryLimits,
     TruncationReason,
 };
 
@@ -25,14 +25,20 @@ fn live_target() -> ConnectionTarget {
         config: ConnectionConfig {
             name: "live-doris".to_string(),
             db_type: DriverKind::Doris,
-            database: Some(env_with_fallback("DBCANON_DORIS_DATABASE", "GOV_DORIS_DATABASE")),
+            database: Some(env_with_fallback(
+                "DBCANON_DORIS_DATABASE",
+                "GOV_DORIS_DATABASE",
+            )),
             host: Some(env_with_fallback("DBCANON_DORIS_HOST", "GOV_DORIS_HOST")),
             port: Some(
                 env_with_fallback("DBCANON_DORIS_PORT", "GOV_DORIS_PORT")
                     .parse()
                     .expect("DBCANON_DORIS_PORT must be a port number"),
             ),
-            username: Some(env_with_fallback("DBCANON_DORIS_USERNAME", "GOV_DORIS_USERNAME")),
+            username: Some(env_with_fallback(
+                "DBCANON_DORIS_USERNAME",
+                "GOV_DORIS_USERNAME",
+            )),
         },
     }
 }

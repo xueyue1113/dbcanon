@@ -156,7 +156,10 @@ function rawStringEnd(text, index, language) {
   if (language !== "rust") {
     return null;
   }
-  const match = /^(?:br|cr|b|c)?r(#+)"/.exec(text.slice(index));
+  if (index > 0 && isWordCharacter(text[index - 1])) {
+    return null;
+  }
+  const match = /^(?:br|cr|b|c)?r(#*)"/.exec(text.slice(index));
   if (!match) {
     return null;
   }
@@ -266,10 +269,8 @@ function scan(text, language) {
         continue;
       }
       if (canStartString(language, character, text, index)) {
-        const quoteLength = language === "toml" && text.startsWith(character.repeat(3), index) ? 3 : 1;
         const end = consumeQuoted(text, index, character, language);
         move(end);
-        stack.push({ kind: "string", quote: character.repeat(quoteLength) });
         continue;
       }
     }
@@ -283,6 +284,16 @@ function scan(text, language) {
     if (lineComment) {
       if (lineComment === "#" && language === "yaml" && index > 0 && !/\s/.test(text[index - 1])) {
         move(index + 1);
+        continue;
+      }
+      if (
+        language === "rust" &&
+        ((startsWith(text, index, "///") && !startsWith(text, index, "////")) ||
+          startsWith(text, index, "//!") ||
+          startsWith(text, index, "// SAFETY:"))
+      ) {
+        const end = text.indexOf("\n", index);
+        move(end === -1 ? text.length : end);
         continue;
       }
       findings.push({ line, token: lineComment });

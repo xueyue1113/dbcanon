@@ -15,8 +15,10 @@ import type {
   SavedSqlOpenResult,
 } from "../types.ts";
 
-const DRAFTS_KEY = "gov.desktop.query.drafts";
-const LIMITS_KEY = "gov.desktop.query.limits";
+const DRAFTS_KEY = "dbcanon.desktop.query.drafts";
+const LEGACY_DRAFTS_KEY = "gov.desktop.query.drafts";
+const LIMITS_KEY = "dbcanon.desktop.query.limits";
+const LEGACY_LIMITS_KEY = "gov.desktop.query.limits";
 
 export const defaultLimits: QueryLimits = {
   max_rows: 200,
@@ -127,7 +129,7 @@ export function createQuerySession(backend: QueryBackend = tauriQueryBackend) {
   }
 
   function restoreDrafts(): void {
-    const raw = readStorage(DRAFTS_KEY);
+    const raw = readStorage(DRAFTS_KEY) ?? readStorage(LEGACY_DRAFTS_KEY);
     if (raw) {
       try {
         const drafts = JSON.parse(raw) as Draft[];
@@ -157,7 +159,7 @@ export function createQuerySession(backend: QueryBackend = tauriQueryBackend) {
         removeStorage(DRAFTS_KEY);
       }
     }
-    const savedLimitsRaw = readStorage(LIMITS_KEY);
+    const savedLimitsRaw = readStorage(LIMITS_KEY) ?? readStorage(LEGACY_LIMITS_KEY);
     if (savedLimitsRaw) {
       try {
         const parsed = JSON.parse(savedLimitsRaw) as Partial<QueryLimits>;

@@ -1,5 +1,5 @@
 use dbcanon_export::registry::RegistryDocument;
-use dbcanon_types::{AssetStatus, Evidence, DbCanonError, Issue};
+use dbcanon_types::{AssetStatus, DbCanonError, Evidence, Issue};
 
 pub const SOURCE_APPLICATION: &str = "application";
 pub const SOURCE_MANUAL: &str = "manual";
@@ -133,6 +133,7 @@ fn evidence_expression(summary: &str) -> Option<String> {
     Some(head.trim().to_string())
 }
 
+#[allow(dead_code)]
 fn evidence_source(summary: &str) -> Option<String> {
     let (_, rest) = summary.split_once(" @ ")?;
     let rest = rest.trim();
@@ -151,6 +152,71 @@ fn resolution_summary(choice: IssueChoice, note: Option<&str>) -> String {
         Some(note) => format!("{}：{}", choice.label(), note),
         None => choice.label().to_string(),
     }
+}
+
+pub fn issue_metric_name(issue: &Issue) -> Option<String> {
+    metric_name(issue)
+}
+
+fn issue_signature(issue: &Issue) -> Vec<(String, String)> {
+    issue
+        .evidence
+        .iter()
+        .filter(|entry| entry.kind != KIND_ISSUE_RESOLUTION && entry.kind != KIND_METRIC_NAME)
+        .map(|entry| (entry.kind.clone(), entry.summary.clone()))
+        .collect()
+}
+
+pub fn preserve_resolved_issues(issues: &mut [Issue], previous: &[Issue]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for prev in previous {
+        if !is_resolved(prev) {
+            continue;
+        }
+        let prev_metric = if prev.kind == KIND_METRIC_CONFLICT {
+            issue_metric_name(prev)
+        } else {
+            None
+        };
+        let prev_sig = issue_signature(prev);
+        let matched_index = prev_metric
+            .as_deref()
+            .and_then(|metric| {
+                issues.iter().position(|curr| {
+                    curr.kind == KIND_METRIC_CONFLICT
+                        && issue_metric_name(curr)
+                            .map(|name| name.eq_ignore_ascii_case(metric))
+                            .unwrap_or(false)
+                })
+            })
+            .or_else(|| {
+                issues
+                    .iter()
+                    .position(|curr| curr.id == prev.id && curr.kind == prev.kind)
+            })
+            .or_else(|| {
+                if prev_sig.is_empty() {
+                    None
+                } else {
+                    issues.iter().position(|curr| {
+                        curr.kind == prev.kind && issue_signature(curr) == prev_sig
+                    })
+                }
+            });
+        if let Some(index) = matched_index {
+            let curr = &mut issues[index];
+            curr.status = AssetStatus::Confirmed;
+            curr.evidence
+                .retain(|entry| entry.kind != KIND_ISSUE_RESOLUTION);
+            for entry in &prev.evidence {
+                if entry.kind == KIND_ISSUE_RESOLUTION {
+                    curr.evidence.push(entry.clone());
+                }
+            }
+            notes.push(format!("preserved_issue:{}", curr.id));
+        }
+    }
+    notes
 }
 
 fn metric_name(issue: &Issue) -> Option<String> {
@@ -205,7 +271,9 @@ pub fn resolve_issue(
     let name = metric_name(&registry.issues[index]);
     let summary = resolution_summary(choice, note);
     let issue = &mut registry.issues[index];
-    issue.evidence.retain(|entry| entry.kind != KIND_ISSUE_RESOLUTION);
+    issue
+        .evidence
+        .retain(|entry| entry.kind != KIND_ISSUE_RESOLUTION);
     issue.evidence.push(Evidence {
         kind: KIND_ISSUE_RESOLUTION.to_string(),
         summary: summary.clone(),
@@ -221,7 +289,7 @@ pub fn resolve_issue(
                 .metrics
                 .iter_mut()
                 .find(|metric| metric.name.eq_ignore_ascii_case(&name))
-                .and_then(|metric| {
+                .map(|metric| {
                     if let Some(expression) = expression {
                         metric.expression = expression;
                     }
@@ -232,7 +300,7 @@ pub fn resolve_issue(
                         (None, Some(note)) => note.to_string(),
                         (None, None) => summary.clone(),
                     });
-                    Some(metric.id.clone())
+                    metric.id.clone()
                 })
         }
         _ => None,
@@ -244,8 +312,6 @@ pub fn resolve_issue(
         metric_id,
     })
 }
-
-
 
 #[cfg(test)]
 mod tests {
@@ -332,9 +398,7 @@ mod tests {
         let issue = &registry.issues[0];
         assert!(is_resolved(issue));
         assert_eq!(issue.status, AssetStatus::Confirmed);
-        assert!(resolution_note(issue)
-            .unwrap()
-            .contains("以年度口径为准"));
+        assert!(resolution_note(issue).unwrap().contains("以年度口径为准"));
         let metric = &registry.metrics[0];
         assert_eq!(metric.status, AssetStatus::Confirmed);
         assert_eq!(metric.expression, "SUM(total)");
@@ -397,12 +461,42 @@ mod tests {
     #[test]
     fn resolving_an_unknown_issue_fails() {
         let mut registry = registry_with_conflict();
-        assert!(resolve_issue(
-            &mut registry,
-            "issue_missing",
-            IssueChoice::KeepFirst,
-            None,
+        assert!(
+            resolve_issue(&mut registry, "issue_missing", IssueChoice::KeepFirst, None,).is_err()
+        );
+    }
+
+    #[test]
+    fn preserve_resolved_issues_matches_by_metric_name_even_when_id_shifts() {
+        let mut prev = registry_with_conflict();
+        resolve_issue(
+            &mut prev,
+            "issue_metric_conflict_1",
+            IssueChoice::KeepSecond,
+            Some("Use yearly report"),
         )
-        .is_err());
+        .unwrap();
+        let mut current = vec![metric_conflict_issue(
+            2,
+            "sales_amount",
+            vec![Evidence {
+                kind: "expression".to_string(),
+                summary: "SUM(amount) @ orders (monthly_report)".to_string(),
+                source: Some("monthly_report".to_string()),
+                score: None,
+                data_verified: false,
+            }],
+            Some("monthly_report".into()),
+        )];
+        let notes = preserve_resolved_issues(&mut current, &prev.issues);
+        assert_eq!(
+            notes,
+            vec!["preserved_issue:issue_metric_conflict_2".to_string()]
+        );
+        assert_eq!(current[0].status, AssetStatus::Confirmed);
+        assert!(is_resolved(&current[0]));
+        assert!(resolution_note(&current[0])
+            .unwrap()
+            .contains("Use yearly report"));
     }
 }

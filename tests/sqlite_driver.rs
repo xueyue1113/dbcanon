@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use crate::{build_test_database, database_path, open_readonly, SqliteDriver, TestDatabaseGuard};
 use dbcanon_driver::QueryExecutionContext;
 use dbcanon_types::{
-    Catalog, CellValue, ColumnMeta, ColumnProfile, ConnectionConfig, DriverKind, DbCanonError,
+    Catalog, CellValue, ColumnMeta, ColumnProfile, ConnectionConfig, DbCanonError, DriverKind,
     ProfileRequest, QueryColumn, QueryLimits, TableProfile, TruncationReason,
 };
 

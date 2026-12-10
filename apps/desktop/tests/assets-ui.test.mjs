@@ -86,6 +86,10 @@ function makeInvoke(overrides = {}) {
 
 async function withApp(overrides, run) {
   for (const key of [
+    "dbcanon.desktop.connections",
+    "dbcanon.desktop.activeConnection",
+    "dbcanon.desktop.connection",
+    "dbcanon.desktop.settings",
     "gov.desktop.connections",
     "gov.desktop.activeConnection",
     "gov.desktop.connection",

@@ -5,6 +5,7 @@ import {
   assetsGenerateArgs,
   assetsImportArgs,
   confirmConceptArgs,
+  connectionTarget,
   describeError,
   exportReportArgs,
   loadRegistryArgs,
@@ -290,6 +291,8 @@ test("assets_import_kb wraps kb_dir and out_dir in the input envelope", () => {
   });
 });
 
+import { fallbackConnectionCatalog } from "../src/lib/connections.ts";
+
 test("assets_generate keeps doris connection fields and drops the sqlite path", () => {
   const args = assetsGenerateArgs(
     { ...assetsForm, driver: "DORIS", host: "fe.internal", port: "9030", database: "sales", username: "reader" },
@@ -301,4 +304,41 @@ test("assets_generate keeps doris connection fields and drops the sqlite path", 
   assert.equal(args.input.database, "sales");
   assert.equal(args.input.username, "reader");
   assert.equal(args.input.sqlite_path, null);
+});
+
+test("connectionTarget forwards network fields for postgres, mysql, and doris", () => {
+  for (const [driver, port] of [["postgres", 5432], ["mysql", 3306], ["doris", 9030]]) {
+    const target = connectionTarget({
+      project_root: "E:/work/dbcanon",
+      driver,
+      sqlite_path: "ignored.db",
+      host: "db.internal",
+      port,
+      database: "analytics",
+      username: "reader",
+      sql_directory: "",
+      with_profile: false,
+    });
+    assert.deepEqual(target, {
+      db_type: driver,
+      connection_name: "analytics",
+      database: "analytics",
+      sqlite_path: null,
+      host: "db.internal",
+      port,
+      username: "reader",
+    });
+  }
+});
+
+test("fallbackConnectionCatalog enables sqlite, postgres, mysql, and doris", () => {
+  const catalog = fallbackConnectionCatalog();
+  const byKey = new Map(catalog.map((item) => [item.key, item]));
+  assert.equal(byKey.get("sqlite")?.enabled, true);
+  assert.equal(byKey.get("postgres")?.enabled, true);
+  assert.equal(byKey.get("postgres")?.default_port, 5432);
+  assert.equal(byKey.get("mysql")?.enabled, true);
+  assert.equal(byKey.get("mysql")?.default_port, 3306);
+  assert.equal(byKey.get("doris")?.enabled, true);
+  assert.equal(byKey.get("doris")?.default_port, 9030);
 });

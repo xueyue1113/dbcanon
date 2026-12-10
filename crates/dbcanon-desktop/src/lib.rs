@@ -13,10 +13,12 @@ use dbcanon_driver::{Driver, DriverFactory};
 use dbcanon_export::fixes::FixDialect;
 use dbcanon_export::registry::RegistryDocument;
 use dbcanon_export::{BundleOptions, BundleResult};
-use dbcanon_types::connection::{ConnectionProfile, ConnectionTestResult, ConnectionTypeDescriptor};
+use dbcanon_types::connection::{
+    ConnectionProfile, ConnectionTestResult, ConnectionTypeDescriptor,
+};
 use dbcanon_types::{
-    ColumnRef, ConnectionConfig, ConnectionTarget, DriverKind, DbCanonError, ScanSnapshot, SourceKind,
-    SqlDocument,
+    ColumnRef, ConnectionConfig, ConnectionTarget, DbCanonError, DriverKind, ScanSnapshot,
+    SourceKind, SqlDocument,
 };
 use serde::Deserialize;
 use serde::Serialize;
@@ -314,9 +316,11 @@ fn confirm_concept(
     command_result(|| {
         let mut active = state.active.lock().map_err(lock_error)?;
         let active = active.as_mut().ok_or_else(|| {
-            DbCanonError::InvalidInput("scan or load a project before confirming a concept".to_string())
+            DbCanonError::InvalidInput(
+                "scan or load a project before confirming a concept".to_string(),
+            )
         })?;
-        if active.root != PathBuf::from(require_text(Some(&input.project_root), "project root")?) {
+        if active.root != Path::new(&require_text(Some(&input.project_root), "project root")?) {
             return Err(DbCanonError::InvalidInput(
                 "project root does not match the active workspace".to_string(),
             ));
@@ -364,9 +368,11 @@ fn confirm_mappings_batch(
     command_result(|| {
         let mut active = state.active.lock().map_err(lock_error)?;
         let active = active.as_mut().ok_or_else(|| {
-            DbCanonError::InvalidInput("scan or load a project before confirming concepts".to_string())
+            DbCanonError::InvalidInput(
+                "scan or load a project before confirming concepts".to_string(),
+            )
         })?;
-        if active.root != PathBuf::from(require_text(Some(&input.project_root), "project root")?) {
+        if active.root != Path::new(&require_text(Some(&input.project_root), "project root")?) {
             return Err(DbCanonError::InvalidInput(
                 "project root does not match the active workspace".to_string(),
             ));
@@ -404,9 +410,11 @@ fn resolve_issue(
     command_result(|| {
         let mut active = state.active.lock().map_err(lock_error)?;
         let active = active.as_mut().ok_or_else(|| {
-            DbCanonError::InvalidInput("scan or load a project before resolving an issue".to_string())
+            DbCanonError::InvalidInput(
+                "scan or load a project before resolving an issue".to_string(),
+            )
         })?;
-        if active.root != PathBuf::from(require_text(Some(&input.project_root), "project root")?) {
+        if active.root != Path::new(&require_text(Some(&input.project_root), "project root")?) {
             return Err(DbCanonError::InvalidInput(
                 "project root does not match the active workspace".to_string(),
             ));
@@ -436,7 +444,7 @@ fn publish_dictionary(
         let active = active.as_ref().ok_or_else(|| {
             DbCanonError::InvalidInput("scan or load a project before publishing".to_string())
         })?;
-        if active.root != PathBuf::from(require_text(Some(&input.project_root), "project root")?) {
+        if active.root != Path::new(&require_text(Some(&input.project_root), "project root")?) {
             return Err(DbCanonError::InvalidInput(
                 "project root does not match the active workspace".to_string(),
             ));
@@ -474,9 +482,11 @@ fn scan_changes(
     command_result(|| {
         let active = state.active.lock().map_err(lock_error)?;
         let active = active.as_ref().ok_or_else(|| {
-            DbCanonError::InvalidInput("scan or load a project before reviewing changes".to_string())
+            DbCanonError::InvalidInput(
+                "scan or load a project before reviewing changes".to_string(),
+            )
         })?;
-        if active.root != PathBuf::from(require_text(Some(&input.project_root), "project root")?) {
+        if active.root != Path::new(&require_text(Some(&input.project_root), "project root")?) {
             return Err(DbCanonError::InvalidInput(
                 "project root does not match the active workspace".to_string(),
             ));
@@ -515,9 +525,11 @@ fn export_report(
     command_result(|| {
         let mut active = state.active.lock().map_err(lock_error)?;
         let active = active.as_mut().ok_or_else(|| {
-            DbCanonError::InvalidInput("scan or load a project before exporting a report".to_string())
+            DbCanonError::InvalidInput(
+                "scan or load a project before exporting a report".to_string(),
+            )
         })?;
-        if active.root != PathBuf::from(require_text(Some(&input.project_root), "project root")?) {
+        if active.root != Path::new(&require_text(Some(&input.project_root), "project root")?) {
             return Err(DbCanonError::InvalidInput(
                 "project root does not match the active workspace".to_string(),
             ));
@@ -697,7 +709,7 @@ fn target_from(input: &ConnectionInput) -> Result<ConnectionTarget, DbCanonError
             port: None,
             username: None,
         },
-        DriverKind::Doris => ConnectionConfig {
+        DriverKind::Doris | DriverKind::Mysql | DriverKind::Postgres => ConnectionConfig {
             name,
             db_type,
             database: Some(require_text(input.database.as_deref(), "database")?),
@@ -705,17 +717,14 @@ fn target_from(input: &ConnectionInput) -> Result<ConnectionTarget, DbCanonError
             port: input.port,
             username: Some(require_text(input.username.as_deref(), "username")?),
         },
-        DriverKind::Mysql | DriverKind::Postgres => {
-            return Err(DbCanonError::Unsupported(format!(
-                "db_type={} has no registered driver in this build",
-                db_type.as_str()
-            )));
-        }
     };
     Ok(ConnectionTarget { config })
 }
 
-fn read_sql_documents(input: &ConnectionInput, root: &Path) -> Result<Vec<SqlDocument>, DbCanonError> {
+fn read_sql_documents(
+    input: &ConnectionInput,
+    root: &Path,
+) -> Result<Vec<SqlDocument>, DbCanonError> {
     let directory = match input.sql_directory.as_deref() {
         Some(value) if !value.trim().is_empty() => {
             let path = PathBuf::from(value.trim());
@@ -839,7 +848,7 @@ fn scan_mode_note(with_profile: bool) -> String {
 
 fn resolve_password(input: &ConnectionInput) -> Result<Option<String>, DbCanonError> {
     let db_type = DriverKind::parse(&input.driver)?;
-    if db_type != DriverKind::Doris {
+    if db_type == DriverKind::Sqlite {
         return Ok(None);
     }
     let connection_id = input
@@ -847,23 +856,48 @@ fn resolve_password(input: &ConnectionInput) -> Result<Option<String>, DbCanonEr
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    let connection_id = match connection_id {
-        Some(value) => value,
-        None => {
+    let Some(connection_id) = connection_id else {
+        if let Some(env_pw) = password_from_env(db_type) {
+            return Ok(Some(env_pw));
+        }
+        if db_type == DriverKind::Doris {
             return Err(DbCanonError::InvalidInput(
                 "Doris 连接需要已保存的凭据，请先在连接设置中保存连接和密码".to_string(),
-            ))
+            ));
         }
+        return Ok(None);
     };
     let dir = app_data_dir();
-    let store = ConnectionStore::open(&dir)?;
+    let store = ConnectionStore::open_for_read(&dir)?;
+    let has_saved_password = store
+        .get(connection_id)?
+        .map(|profile| profile.has_password)
+        .unwrap_or(false);
+    if !has_saved_password && db_type != DriverKind::Doris {
+        return Ok(password_from_env(db_type));
+    }
     let codec = SecretCodec::from_provider(&KeyringKeyProvider::default_gov())?;
     match store.get_secret(connection_id, PASSWORD_KEY, &codec)? {
         Some(password) if !password.trim().is_empty() => Ok(Some(password)),
-        _ => Err(DbCanonError::InvalidInput(
+        _ if db_type == DriverKind::Doris => Err(DbCanonError::InvalidInput(
             "该连接尚未保存密码，请在连接设置中填写密码后重试".to_string(),
         )),
+        _ => Ok(password_from_env(db_type)),
     }
+}
+
+fn password_from_env(kind: DriverKind) -> Option<String> {
+    let vars: &[&str] = match kind {
+        DriverKind::Sqlite => return None,
+        DriverKind::Mysql => &["DBCANON_MYSQL_PASSWORD"],
+        DriverKind::Postgres => &["DBCANON_POSTGRES_PASSWORD"],
+        DriverKind::Doris => &["DBCANON_DORIS_PASSWORD", "GOV_DORIS_PASSWORD"],
+    };
+    vars.iter().find_map(|name| {
+        std::env::var(name)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+    })
 }
 
 fn run_scan(driver: &dyn Driver, with_profile: bool) -> Result<ScanSnapshot, DbCanonError> {
@@ -942,18 +976,20 @@ fn assets_load(input: AssetsLoadInput) -> Result<AssetsGenerateResult, String> {
                 out_dir.display()
             )));
         }
-        let manifest_text =
-            fs::read_to_string(&manifest_path).map_err(|error| DbCanonError::Io(error.to_string()))?;
+        let manifest_text = fs::read_to_string(&manifest_path)
+            .map_err(|error| DbCanonError::Io(error.to_string()))?;
         let manifest: dbcanon_types::assets::AssetManifest = serde_json::from_str(&manifest_text)
-            .map_err(|error| DbCanonError::Parse(format!("manifest.json is not valid: {error}")))?;
+            .map_err(|error| {
+            DbCanonError::Parse(format!("manifest.json is not valid: {error}"))
+        })?;
         let gaps_path = out_dir.join(dbcanon_core::assets::GAPS_JSON_FILE);
         let gaps = if gaps_path.is_file() {
-            let text =
-                fs::read_to_string(&gaps_path).map_err(|error| DbCanonError::Io(error.to_string()))?;
+            let text = fs::read_to_string(&gaps_path)
+                .map_err(|error| DbCanonError::Io(error.to_string()))?;
             Some(
-                serde_json::from_str::<dbcanon_types::assets::GapReport>(&text).map_err(|error| {
-                    DbCanonError::Parse(format!("gaps.json is not valid: {error}"))
-                })?,
+                serde_json::from_str::<dbcanon_types::assets::GapReport>(&text).map_err(
+                    |error| DbCanonError::Parse(format!("gaps.json is not valid: {error}")),
+                )?,
             )
         } else {
             None
@@ -1271,14 +1307,18 @@ mod tests {
         let catalog = connection_catalog();
         let sqlite = catalog.iter().find(|item| item.key == "sqlite").unwrap();
         assert_eq!(sqlite.enabled, cfg!(feature = "sqlite"));
+        let mysql = catalog.iter().find(|item| item.key == "mysql").unwrap();
+        assert_eq!(mysql.enabled, cfg!(feature = "mysql"));
+        assert_eq!(mysql.default_port, Some(3306));
+        let postgres = catalog.iter().find(|item| item.key == "postgres").unwrap();
+        assert_eq!(postgres.enabled, cfg!(feature = "postgres"));
+        assert_eq!(postgres.default_port, Some(5432));
         let doris = catalog.iter().find(|item| item.key == "doris").unwrap();
         assert_eq!(doris.default_port, Some(9030));
         assert!(doris
             .fields
             .iter()
             .any(|field| field.key == "password" && field.secret));
-        let mysql = catalog.iter().find(|item| item.key == "mysql").unwrap();
-        assert!(!mysql.enabled);
     }
 
     #[test]
@@ -1340,15 +1380,35 @@ mod tests {
             .iter()
             .map(|factory| factory.kind())
             .collect();
-        #[allow(unused_mut)]
-        let mut expected = Vec::new();
-        #[cfg(feature = "sqlite")]
-        expected.push(DriverKind::Sqlite);
-        #[cfg(feature = "doris")]
-        expected.push(DriverKind::Doris);
+        let expected: Vec<DriverKind> = vec![
+            #[cfg(feature = "sqlite")]
+            DriverKind::Sqlite,
+            #[cfg(feature = "mysql")]
+            DriverKind::Mysql,
+            #[cfg(feature = "postgres")]
+            DriverKind::Postgres,
+            #[cfg(feature = "doris")]
+            DriverKind::Doris,
+        ];
         assert_eq!(kinds, expected);
         assert_eq!(kinds, dbcanon_drivers::available_kinds());
-        assert!(!kinds.contains(&DriverKind::Mysql));
+    }
+
+    #[test]
+    fn mysql_and_postgres_targets_preserve_host_port_database_and_username() {
+        for (driver, port) in [("mysql", 3306), ("postgres", 5432)] {
+            let mut value = input();
+            value.driver = driver.to_string();
+            value.sqlite_path = None;
+            value.database = Some("app".to_string());
+            value.host = Some("db.internal".to_string());
+            value.port = Some(port);
+            value.username = Some("reader".to_string());
+            let target = target_from(&value).unwrap();
+            assert_eq!(target.config.db_type.as_str(), driver);
+            assert_eq!(target.config.port, Some(port));
+            assert_eq!(target.config.database.as_deref(), Some("app"));
+        }
     }
 
     #[test]

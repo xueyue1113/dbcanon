@@ -97,7 +97,16 @@ const baseState = () => ({
 async function withApp(run, overrides = {}) {
   const state = { ...baseState(), ...overrides };
   const harness = makeInvoke(state);
-  for (const key of ["gov.desktop.query.drafts", "gov.desktop.query.limits", "gov.desktop.connection", "gov.desktop.settings"]) {
+  for (const key of [
+    "dbcanon.desktop.query.drafts",
+    "dbcanon.desktop.query.limits",
+    "dbcanon.desktop.connection",
+    "dbcanon.desktop.settings",
+    "gov.desktop.query.drafts",
+    "gov.desktop.query.limits",
+    "gov.desktop.connection",
+    "gov.desktop.settings",
+  ]) {
     globalThis.localStorage.removeItem(key);
   }
   const ui = await mountApp(harness.invoke);

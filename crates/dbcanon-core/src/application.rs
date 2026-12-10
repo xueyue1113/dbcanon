@@ -8,14 +8,15 @@ use dbcanon_export::registry::{
 use dbcanon_export::{export_bundle, BundleOptions, BundleResult};
 use dbcanon_sql::extract::{extract_document, find_metric_conflicts, ExtractionReport};
 use dbcanon_types::{
-    AssetStatus, Evidence, DbCanonError, Issue, Metric, Routine, ScanSnapshot, SourceKind, SqlDocument,
+    AssetStatus, DbCanonError, Evidence, Issue, Metric, Routine, ScanSnapshot, SourceKind,
+    SqlDocument,
 };
 
 use crate::concept::{
     analyze_concepts, apply_manual_confirmations, merge_preserving_confirmed, AnnotationMap,
     ConceptAnalysisReport, ManualConfirmation,
 };
-use crate::issue::{metric_conflict_issue, parse_failure_issue};
+use crate::issue::{metric_conflict_issue, parse_failure_issue, preserve_resolved_issues};
 use crate::snapshot::table_coverage;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -187,6 +188,11 @@ impl ApplicationService {
             });
         }
 
+        if let Some(previous) = previous {
+            merge_notes.extend(preserve_confirmed_metrics(&mut metrics, &previous.metrics));
+            merge_notes.extend(preserve_resolved_issues(&mut issues, &previous.issues));
+        }
+
         let snapshot_coverage = table_coverage(snapshot);
         let mut uncovered = snapshot_coverage.uncovered;
         for report in &extraction_reports {
@@ -262,7 +268,8 @@ impl ApplicationService {
         previous_registry: Option<&RegistryDocument>,
         routine_dialect: &str,
     ) -> Result<PipelineOutput, DbCanonError> {
-        let previous = previous_registry.map(|registry| self.confirmed_report_from_registry(registry));
+        let previous =
+            previous_registry.map(|registry| self.confirmed_report_from_registry(registry));
         self.run_pipeline_with_routine_dialect(
             snapshot,
             documents,
@@ -294,6 +301,14 @@ impl ApplicationService {
         merge_preserving_confirmed(report, previous)
     }
 
+    pub fn preserve_confirmed_metrics(
+        &self,
+        metrics: &mut Vec<Metric>,
+        previous: &[Metric],
+    ) -> Vec<String> {
+        preserve_confirmed_metrics(metrics, previous)
+    }
+
     pub fn export_report_bundle(
         &self,
         directory: impl AsRef<std::path::Path>,
@@ -302,6 +317,42 @@ impl ApplicationService {
     ) -> Result<BundleResult, DbCanonError> {
         export_bundle(directory, &output.registry, options)
     }
+}
+
+pub fn preserve_confirmed_metrics(metrics: &mut Vec<Metric>, previous: &[Metric]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for prev in previous {
+        if prev.status != AssetStatus::Confirmed {
+            continue;
+        }
+        let target_index = metrics.iter().position(|m| m.id == prev.id).or_else(|| {
+            metrics
+                .iter()
+                .position(|m| m.name.eq_ignore_ascii_case(&prev.name))
+        });
+        match target_index {
+            Some(index) => {
+                let metric = &mut metrics[index];
+                metric.status = AssetStatus::Confirmed;
+                metric.expression = prev.expression.clone();
+                if prev.definition.is_some() {
+                    metric.definition = prev.definition.clone();
+                }
+                metric.confidence = prev.confidence;
+                if metric.sources.is_empty() {
+                    metric.sources = prev.sources.clone();
+                }
+                notes.push(format!("preserved_metric:{}", metric.id));
+            }
+            None => {
+                if !metrics.iter().any(|m| m.id == prev.id) {
+                    metrics.push(prev.clone());
+                    notes.push(format!("preserved_metric:{}", prev.id));
+                }
+            }
+        }
+    }
+    notes
 }
 
 fn group_metric_candidates(
@@ -912,5 +963,79 @@ mod tests {
         assert_eq!(docs[0].dialect, "mysql");
         assert_eq!(docs[0].relative_path, None);
         assert!(docs[0].text.contains("SELECT SUM"));
+    }
+
+    #[test]
+    fn pipeline_preserving_registry_keeps_confirmed_metrics_and_resolved_issues() {
+        let service = ApplicationService::new();
+        let snapshot = messy_snapshot();
+        let docs = vec![messy_documents()[0].clone(), messy_documents()[1].clone()];
+        let first = service
+            .run_pipeline_preserving_registry(
+                &snapshot,
+                &docs,
+                &AnnotationMap::new(),
+                None,
+                "sqlite",
+            )
+            .unwrap();
+        let mut edited = first.registry.clone();
+        let conflict_id = edited
+            .issues
+            .iter()
+            .find(|issue| issue.kind == "metric_conflict")
+            .unwrap()
+            .id
+            .clone();
+        crate::issue::resolve_issue(
+            &mut edited,
+            &conflict_id,
+            crate::issue::IssueChoice::KeepSecond,
+            Some("Refund-adjusted expression is canonical"),
+        )
+        .unwrap();
+
+        let second = service
+            .run_pipeline_preserving_registry(
+                &snapshot,
+                &docs,
+                &AnnotationMap::new(),
+                Some(&edited),
+                "sqlite",
+            )
+            .unwrap();
+        let preserved_metric = second
+            .registry
+            .metrics
+            .iter()
+            .find(|metric| metric.name == "sales_amount")
+            .unwrap();
+        assert_eq!(preserved_metric.status, AssetStatus::Confirmed);
+        assert_eq!(
+            preserved_metric.expression,
+            edited
+                .metrics
+                .iter()
+                .find(|m| m.name == "sales_amount")
+                .unwrap()
+                .expression
+        );
+        assert!(preserved_metric
+            .definition
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Refund-adjusted expression is canonical"));
+
+        let preserved_issue = second
+            .registry
+            .issues
+            .iter()
+            .find(|issue| issue.kind == "metric_conflict")
+            .unwrap();
+        assert_eq!(preserved_issue.status, AssetStatus::Confirmed);
+        assert!(crate::issue::is_resolved(preserved_issue));
+        assert!(crate::issue::resolution_note(preserved_issue)
+            .unwrap()
+            .contains("Refund-adjusted expression is canonical"));
     }
 }

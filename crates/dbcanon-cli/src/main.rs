@@ -98,7 +98,11 @@ enum Command {
                     requires --project-dir."
         )]
         sql_dir: Option<String>,
-        #[arg(long, value_name = "LANG", help = "Export language: en (default) or zh.")]
+        #[arg(
+            long,
+            value_name = "LANG",
+            help = "Export language: en (default) or zh."
+        )]
         lang: Option<String>,
         #[arg(
             long = "for",
@@ -122,7 +126,11 @@ enum Command {
             help = "Project directory written by scan --project-dir."
         )]
         project: String,
-        #[arg(long, value_name = "LANG", help = "Export language: en (default) or zh.")]
+        #[arg(
+            long,
+            value_name = "LANG",
+            help = "Export language: en (default) or zh."
+        )]
         lang: Option<String>,
         #[arg(
             long = "for",
@@ -177,10 +185,7 @@ enum Command {
             help = "Override the recorded database name or local SQLite path."
         )]
         database: Option<String>,
-        #[arg(
-            long,
-            help = "Override the recorded remote host."
-        )]
+        #[arg(long, help = "Override the recorded remote host.")]
         host: Option<String>,
         #[arg(long, help = "Override the recorded remote port.")]
         port: Option<u16>,
@@ -246,9 +251,7 @@ enum Command {
         #[command(subcommand)]
         command: AssetsCommand,
     },
-    #[command(
-        about = "Run a stdio read-only MCP server over generated local context files."
-    )]
+    #[command(about = "Run a stdio read-only MCP server over generated local context files.")]
     Mcp(McpArgs),
     #[command(
         about = "Compare a project's previous and current snapshots or two snapshot/registry files."
@@ -274,7 +277,6 @@ pub(crate) fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
 
 fn run() -> CliResult {
     let cli = Cli::parse();
-    let runtime = build_runtime()?;
     match cli.command {
         None => println!("dbcanon: use --help to list commands"),
         Some(Command::Drivers) => print_drivers(),
@@ -307,6 +309,7 @@ fn run() -> CliResult {
                 name,
             }
             .into_target_and_password()?;
+            let runtime = build_runtime()?;
             scan_cmd::run_scan(
                 &runtime,
                 target,
@@ -336,19 +339,25 @@ fn run() -> CliResult {
             host,
             port,
             username,
-        }) => scan_cmd::ask_entry(
-            &runtime,
-            &project,
-            &question,
-            AskConnectionArgs {
-                driver,
-                database,
-                host,
-                port,
-                username,
-            },
-        )?,
-        Some(Command::Eval { project, cases }) => scan_cmd::eval_entry(&runtime, &project, &cases)?,
+        }) => {
+            let runtime = build_runtime()?;
+            scan_cmd::ask_entry(
+                &runtime,
+                &project,
+                &question,
+                AskConnectionArgs {
+                    driver,
+                    database,
+                    host,
+                    port,
+                    username,
+                },
+            )?;
+        }
+        Some(Command::Eval { project, cases }) => {
+            let runtime = build_runtime()?;
+            scan_cmd::eval_entry(&runtime, &project, &cases)?;
+        }
         Some(Command::Confirm {
             project,
             table,
@@ -356,8 +365,14 @@ fn run() -> CliResult {
             concept_id,
             note,
         }) => scan_cmd::confirm_command(&project, &table, &column, &concept_id, note.as_deref())?,
-        Some(Command::Assets { command }) => assets_cmd::run_assets(&runtime, command)?,
-        Some(Command::Mcp(args)) => mcp_cmd::run_mcp(&runtime, args)?,
+        Some(Command::Assets { command }) => {
+            let runtime = build_runtime()?;
+            assets_cmd::run_assets(&runtime, command)?;
+        }
+        Some(Command::Mcp(args)) => {
+            let runtime = build_runtime()?;
+            mcp_cmd::run_mcp(&runtime, args)?;
+        }
         Some(Command::Diff(args)) => diff_cmd::run_diff(args)?,
     }
     Ok(())
@@ -394,7 +409,10 @@ mod tests {
             "--diff",
         ])
         .unwrap();
-        assert!(matches!(scan.command, Some(Command::Scan { diff: true, .. })));
+        assert!(matches!(
+            scan.command,
+            Some(Command::Scan { diff: true, .. })
+        ));
 
         let mcp = Cli::try_parse_from([
             "dbcanon",
@@ -408,13 +426,7 @@ mod tests {
         assert!(matches!(mcp.command, Some(Command::Mcp(_))));
 
         let diff = Cli::try_parse_from([
-            "dbcanon",
-            "diff",
-            "proj",
-            "--format",
-            "json",
-            "--lang",
-            "zh",
+            "dbcanon", "diff", "proj", "--format", "json", "--lang", "zh",
         ])
         .unwrap();
         assert!(matches!(diff.command, Some(Command::Diff(_))));

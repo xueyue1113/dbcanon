@@ -152,16 +152,16 @@ pub fn analyze_concepts(
     let mut parent: Vec<usize> = (0..n).collect();
     let mut key_groups: HashMap<String, usize> = HashMap::new();
     let mut comment_groups: HashMap<String, usize> = HashMap::new();
-    for i in 0..n {
-        if !facts[i].eligible {
+    for (i, fact) in facts.iter().enumerate() {
+        if !fact.eligible {
             continue;
         }
-        if has_entity_word(&facts[i].words) {
-            let key = group_key(&facts[i].words);
+        if has_entity_word(&fact.words) {
+            let key = group_key(&fact.words);
             let entry = key_groups.entry(key).or_insert(i);
             union(&mut parent, i, *entry);
         }
-        if let Some(c) = facts[i].normalized_comment.clone() {
+        if let Some(c) = fact.normalized_comment.clone() {
             if !c.is_empty() && !is_generic_comment(&c) {
                 let entry = comment_groups.entry(c).or_insert(i);
                 union(&mut parent, i, *entry);
@@ -170,8 +170,8 @@ pub fn analyze_concepts(
     }
 
     let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
-    for i in 0..n {
-        if !facts[i].eligible {
+    for (i, fact) in facts.iter().enumerate() {
+        if !fact.eligible {
             continue;
         }
         groups.entry(find(&parent, i)).or_default().push(i);
@@ -179,8 +179,8 @@ pub fn analyze_concepts(
 
     let mut conflict_pairs: Vec<(usize, usize, String)> = Vec::new();
     let mut by_comment: HashMap<&str, Vec<usize>> = HashMap::new();
-    for i in 0..n {
-        if let Some(c) = facts[i].normalized_comment.as_deref() {
+    for (i, fact) in facts.iter().enumerate() {
+        if let Some(c) = fact.normalized_comment.as_deref() {
             if !c.is_empty() {
                 by_comment.entry(c).or_default().push(i);
             }
@@ -350,9 +350,9 @@ pub fn analyze_concepts(
 
     let mut same_name_issue_count = 0usize;
     let mut same_name_groups: HashMap<&str, Vec<usize>> = HashMap::new();
-    for i in 0..n {
+    for (i, fact) in facts.iter().enumerate() {
         same_name_groups
-            .entry(facts[i].field.column.as_str())
+            .entry(fact.field.column.as_str())
             .or_default()
             .push(i);
     }
@@ -507,7 +507,6 @@ pub fn apply_manual_confirmations_atomic(
     Ok(apply_manual_confirmations(report, confirmations))
 }
 
-
 pub fn merge_preserving_confirmed(
     report: &mut ConceptAnalysisReport,
     previous: &ConceptAnalysisReport,
@@ -521,10 +520,22 @@ pub fn merge_preserving_confirmed(
         for m in report.field_mappings.iter_mut() {
             if m.field == prev.field {
                 found = true;
-                if m.status != AssetStatus::Confirmed {
-                    m.status = AssetStatus::Confirmed;
-                    m.concept_id = prev.concept_id.clone();
-                    m.confidence = None;
+                let was_confirmed = m.status == AssetStatus::Confirmed;
+                m.status = AssetStatus::Confirmed;
+                m.concept_id = prev.concept_id.clone();
+                m.confidence = None;
+                for ev in &prev.evidence {
+                    if ev.kind == "manual_confirmation"
+                        && !m.evidence.iter().any(|existing| {
+                            existing.kind == ev.kind && existing.summary == ev.summary
+                        })
+                    {
+                        m.evidence.push(ev.clone());
+                    }
+                }
+                if !m.evidence.iter().any(|existing| {
+                    existing.kind == "manual_confirmation" && existing.summary.contains("二次扫描")
+                }) {
                     m.evidence.push(Evidence {
                         kind: "manual_confirmation".to_string(),
                         summary: "二次扫描保留人工确认结果".to_string(),
@@ -532,6 +543,8 @@ pub fn merge_preserving_confirmed(
                         score: None,
                         data_verified: false,
                     });
+                }
+                if !was_confirmed {
                     merged.push(format!(
                         "preserved:{}:{}",
                         prev.field.table, prev.field.column
@@ -546,21 +559,38 @@ pub fn merge_preserving_confirmed(
             ));
         }
     }
+    let referenced_concepts: HashSet<String> = report
+        .field_mappings
+        .iter()
+        .filter(|mapping| mapping.status == AssetStatus::Confirmed)
+        .filter_map(|mapping| mapping.concept_id.clone())
+        .collect();
     for prev in &previous.concepts {
         if prev.status != AssetStatus::Confirmed {
             continue;
         }
-        for concept in report.concepts.iter_mut() {
-            if concept.id == prev.id && concept.status != AssetStatus::Confirmed {
-                concept.status = AssetStatus::Confirmed;
-                concept.confidence = None;
+        if let Some(concept) = report.concepts.iter_mut().find(|c| c.id == prev.id) {
+            concept.status = AssetStatus::Confirmed;
+            concept.confidence = None;
+            if prev.definition.is_some() {
+                concept.definition = prev.definition.clone();
             }
+            if prev.entity.is_some() && concept.entity.is_none() {
+                concept.entity = prev.entity.clone();
+            }
+            for alias in &prev.aliases {
+                if !concept.aliases.contains(alias) && alias != &concept.name {
+                    concept.aliases.push(alias.clone());
+                }
+            }
+        } else if referenced_concepts.contains(&prev.id) {
+            report.concepts.push(prev.clone());
         }
     }
     merged
 }
 
-fn union(parent: &mut Vec<usize>, a: usize, b: usize) {
+fn union(parent: &mut [usize], a: usize, b: usize) {
     let ra = find(parent, a);
     let rb = find(parent, b);
     if ra != rb {
@@ -1254,7 +1284,7 @@ mod tests {
                 note: None,
             },
             ManualConfirmation {
-                field: field,
+                field,
                 concept_id: report.concepts[0].id.clone(),
                 note: None,
             },
@@ -1263,6 +1293,7 @@ mod tests {
         assert!(apply_manual_confirmations_atomic(&mut untouched, &[]).is_err());
     }
 
+    #[test]
     fn manual_confirmation_survives_rescan_merge() {
         let first = analyze_concepts(&messy_catalog(), &messy_profiles(), &AnnotationMap::new());
         let concept = first
@@ -1399,5 +1430,50 @@ mod tests {
             id_of("customers", "customer_id"),
             id_of("orders", "customer_id")
         );
+    }
+
+    #[test]
+    fn merge_preserves_confirmed_concept_definition_aliases_and_note() {
+        let mut first =
+            analyze_concepts(&messy_catalog(), &messy_profiles(), &AnnotationMap::new());
+        let concept_idx = first
+            .concepts
+            .iter()
+            .position(|c| c.name == "客户编号")
+            .unwrap();
+        let concept_id = first.concepts[concept_idx].id.clone();
+        first.concepts[concept_idx].definition = Some("Unique customer identifier".to_string());
+        first.concepts[concept_idx]
+            .aliases
+            .push("cust_key".to_string());
+        apply_manual_confirmations(
+            &mut first,
+            &[ManualConfirmation {
+                field: ColumnRef {
+                    table: "customers".to_string(),
+                    column: "cust_id".to_string(),
+                },
+                concept_id: concept_id.clone(),
+                note: Some("Verified by owner".to_string()),
+            }],
+        );
+
+        let mut second =
+            analyze_concepts(&messy_catalog(), &messy_profiles(), &AnnotationMap::new());
+        let notes = merge_preserving_confirmed(&mut second, &first);
+        assert!(notes.contains(&"preserved:customers:cust_id".to_string()));
+        let preserved_concept = second.concepts.iter().find(|c| c.id == concept_id).unwrap();
+        assert_eq!(preserved_concept.status, AssetStatus::Confirmed);
+        assert_eq!(
+            preserved_concept.definition.as_deref(),
+            Some("Unique customer identifier")
+        );
+        assert!(preserved_concept.aliases.contains(&"cust_key".to_string()));
+        let preserved_mapping = find_mapping(&second, "customers", "cust_id");
+        assert_eq!(preserved_mapping.status, AssetStatus::Confirmed);
+        assert!(preserved_mapping
+            .evidence
+            .iter()
+            .any(|e| e.kind == "manual_confirmation" && e.summary == "Verified by owner"));
     }
 }

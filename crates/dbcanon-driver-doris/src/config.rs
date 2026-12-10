@@ -86,12 +86,22 @@ impl DorisConnectSettings {
     }
 
     pub fn from_target(target: &ConnectionTarget) -> Result<Self, DbCanonError> {
+        Self::from_target_with_password(target, None)
+    }
+
+    pub fn from_target_with_password(
+        target: &ConnectionTarget,
+        password: Option<&str>,
+    ) -> Result<Self, DbCanonError> {
         let config = &target.config;
         let host = required_text(config.host.as_deref(), "doris host")?;
         let database = required_text(config.database.as_deref(), "doris database")?;
         let username = required_text(config.username.as_deref(), "doris username")?;
         let port = resolve_port(config)?;
-        let password = password_from_env()?;
+        let password = match password {
+            Some(value) => value.to_string(),
+            None => password_from_env()?,
+        };
         let ssl_mode = match env_value_with_fallback(SSL_MODE_ENV, LEGACY_SSL_MODE_ENV) {
             Some(value) => DorisSslMode::parse(&value)?,
             None => DorisSslMode::default(),

@@ -68,9 +68,14 @@ pub struct MetricConflict {
     pub candidates: Vec<MetricCandidate>,
 }
 
-pub fn extract_document(document: &SqlDocument) -> Result<ExtractionReport, dbcanon_types::DbCanonError> {
+pub fn extract_document(
+    document: &SqlDocument,
+) -> Result<ExtractionReport, dbcanon_types::DbCanonError> {
     let dialect = SqlDialect::from_name(&document.dialect).map_err(|reason| {
-        dbcanon_types::DbCanonError::InvalidInput(format!("source {}: {reason}", document.source_name))
+        dbcanon_types::DbCanonError::InvalidInput(format!(
+            "source {}: {reason}",
+            document.source_name
+        ))
     })?;
     let parser_dialect = dialect.parser_dialect();
     let statements =
@@ -281,7 +286,7 @@ fn collect_select(
         };
         let mut aggregate_function = None;
         walk_aggregates(expr, &mut aggregate_function);
-        let source_table = resolve_source_table(expr, &tables);
+        let source_table = resolve_source_table(expr, tables);
         metrics.push(MetricCandidate {
             name,
             expression: expr.to_string(),

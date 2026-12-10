@@ -51,7 +51,7 @@ function confirmRemove(profileId: string): void {
   <aside class="sidebar-pane">
     <div class="sidebar-head">
       <div class="sidebar-brand">
-        <div class="brand"><span class="brand-mark">G</span> gov</div>
+        <div class="brand"><span class="brand-mark">D</span> dbcanon</div>
         <span class="eyebrow">只读治理</span>
       </div>
       <input v-model="search" class="input sidebar-search" type="text" placeholder="搜索连接" aria-label="搜索连接" />

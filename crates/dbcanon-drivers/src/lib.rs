@@ -4,11 +4,16 @@ use dbcanon_driver::{Driver, DriverFactory, DriverInfo, DriverKind};
 use dbcanon_sql::dialect::SqlDialect;
 use dbcanon_types::{ConnectionTarget, DbCanonError};
 
+#[allow(clippy::vec_init_then_push)]
 pub fn factories() -> Vec<Arc<dyn DriverFactory>> {
     #[allow(unused_mut)]
     let mut factories: Vec<Arc<dyn DriverFactory>> = Vec::new();
     #[cfg(feature = "sqlite")]
     factories.push(Arc::new(dbcanon_driver_sqlite::SqliteDriverFactory));
+    #[cfg(feature = "mysql")]
+    factories.push(Arc::new(dbcanon_driver_mysql::MysqlDriverFactory));
+    #[cfg(feature = "postgres")]
+    factories.push(Arc::new(dbcanon_driver_postgres::PostgresDriverFactory));
     #[cfg(feature = "doris")]
     factories.push(Arc::new(dbcanon_driver_doris::DorisDriverFactory));
     factories
@@ -30,7 +35,9 @@ pub fn factory_for(kind: DriverKind) -> Result<Arc<dyn DriverFactory>, DbCanonEr
     dbcanon_driver::factory_for_kind(&factories(), kind).map(Arc::clone)
 }
 
-pub fn factory_for_target(target: &ConnectionTarget) -> Result<Arc<dyn DriverFactory>, DbCanonError> {
+pub fn factory_for_target(
+    target: &ConnectionTarget,
+) -> Result<Arc<dyn DriverFactory>, DbCanonError> {
     dbcanon_driver::factory_for_target(target, &factories()).map(Arc::clone)
 }
 
@@ -98,17 +105,46 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "mysql")]
     #[test]
-    fn the_empty_mysql_shell_is_never_registered() {
+    fn mysql_is_registered_and_creates_driver_with_password() {
+        assert!(has_driver(DriverKind::Mysql));
+        assert_eq!(dialect_name(DriverKind::Mysql), "mysql");
+        let t = target(DriverKind::Mysql, Some(3306));
+        assert_eq!(factory_for_target(&t).unwrap().kind(), DriverKind::Mysql);
+        let driver = create_driver_with_password(&t, Some("")).unwrap();
+        assert_eq!(driver.kind(), DriverKind::Mysql);
+    }
+
+    #[cfg(not(feature = "mysql"))]
+    #[test]
+    fn mysql_is_absent_without_the_mysql_feature() {
         assert!(!has_driver(DriverKind::Mysql));
         let error = factory_for(DriverKind::Mysql)
             .err()
-            .expect("the empty mysql crate must not be registered as a driver");
+            .expect("mysql must not be registered without the mysql feature");
         assert!(error.to_string().contains("db_type=mysql"), "{error}");
-        let error = create_driver(&target(DriverKind::Mysql, Some(3306)))
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    fn postgres_is_registered_and_creates_driver_with_password() {
+        assert!(has_driver(DriverKind::Postgres));
+        assert_eq!(dialect_name(DriverKind::Postgres), "postgresql");
+        let t = target(DriverKind::Postgres, Some(5432));
+        assert_eq!(factory_for_target(&t).unwrap().kind(), DriverKind::Postgres);
+        let driver = create_driver_with_password(&t, Some("")).unwrap();
+        assert_eq!(driver.kind(), DriverKind::Postgres);
+    }
+
+    #[cfg(not(feature = "postgres"))]
+    #[test]
+    fn postgres_is_absent_without_the_postgres_feature() {
+        assert!(!has_driver(DriverKind::Postgres));
+        let error = factory_for(DriverKind::Postgres)
             .err()
-            .expect("a mysql target must not reach any registered driver");
-        assert!(error.to_string().contains("db_type=mysql"), "{error}");
+            .expect("postgres must not be registered without the postgres feature");
+        assert!(error.to_string().contains("db_type=postgres"), "{error}");
     }
 
     #[cfg(feature = "sqlite")]
@@ -144,7 +180,12 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "sqlite", feature = "doris"))]
+    #[cfg(all(
+        feature = "sqlite",
+        feature = "mysql",
+        feature = "postgres",
+        feature = "doris"
+    ))]
     #[test]
     fn dispatch_is_independent_of_registration_order() {
         let all = factories();
@@ -152,9 +193,19 @@ mod tests {
         reversed.reverse();
         assert_eq!(
             all.iter().map(|factory| factory.kind()).collect::<Vec<_>>(),
-            vec![DriverKind::Sqlite, DriverKind::Doris]
+            vec![
+                DriverKind::Sqlite,
+                DriverKind::Mysql,
+                DriverKind::Postgres,
+                DriverKind::Doris,
+            ]
         );
-        for db_type in [DriverKind::Sqlite, DriverKind::Doris] {
+        for db_type in [
+            DriverKind::Sqlite,
+            DriverKind::Mysql,
+            DriverKind::Postgres,
+            DriverKind::Doris,
+        ] {
             let target = target(db_type, Some(3306));
             let forward = dbcanon_driver::factory_for_target(&target, &all)
                 .unwrap()
@@ -167,14 +218,27 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "sqlite", feature = "doris"))]
+    #[cfg(all(
+        feature = "sqlite",
+        feature = "mysql",
+        feature = "postgres",
+        feature = "doris"
+    ))]
     #[test]
-    fn both_real_drivers_survive_a_round_trip_through_the_catalog() {
+    fn all_real_drivers_survive_a_round_trip_through_the_catalog() {
         let kinds = available_kinds();
-        assert_eq!(kinds, vec![DriverKind::Sqlite, DriverKind::Doris]);
+        assert_eq!(
+            kinds,
+            vec![
+                DriverKind::Sqlite,
+                DriverKind::Mysql,
+                DriverKind::Postgres,
+                DriverKind::Doris,
+            ]
+        );
         for kind in kinds {
             assert_eq!(dialect(kind), SqlDialect::for_driver(kind));
-            assert_eq!(dialect_name(kind), kind.as_str());
+            assert_eq!(dialect_name(kind), SqlDialect::for_driver(kind).as_str());
         }
     }
 }

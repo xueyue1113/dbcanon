@@ -76,9 +76,7 @@ impl KeyProvider for KeyringKeyProvider {
 fn decode_key(encoded: &str) -> Result<[u8; KEY_LEN], DbCanonError> {
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(encoded.trim())
-        .map_err(|error| {
-            DbCanonError::Parse(format!("master key is not valid base64: {error}"))
-        })?;
+        .map_err(|error| DbCanonError::Parse(format!("master key is not valid base64: {error}")))?;
     if bytes.len() != KEY_LEN {
         return Err(DbCanonError::Parse(format!(
             "master key has wrong length: {}",

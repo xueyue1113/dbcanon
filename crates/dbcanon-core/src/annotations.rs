@@ -148,7 +148,14 @@ pub fn resolve_field(
 
 type Key = (String, String);
 
-fn collect_entries(entries: &[AnnotationEntry]) -> (BTreeMap<Key, AnnotationEntry>, BTreeMap<Key, AnnotationEntry>, BTreeMap<String, AnnotationEntry>, BTreeMap<String, AnnotationEntry>) {
+struct AnnotationBuckets {
+    human_fields: BTreeMap<Key, AnnotationEntry>,
+    ai_fields: BTreeMap<Key, AnnotationEntry>,
+    human_tables: BTreeMap<String, AnnotationEntry>,
+    ai_tables: BTreeMap<String, AnnotationEntry>,
+}
+
+fn collect_entries(entries: &[AnnotationEntry]) -> AnnotationBuckets {
     let mut human_fields: BTreeMap<Key, AnnotationEntry> = BTreeMap::new();
     let mut ai_fields: BTreeMap<Key, AnnotationEntry> = BTreeMap::new();
     let mut human_tables: BTreeMap<String, AnnotationEntry> = BTreeMap::new();
@@ -170,15 +177,20 @@ fn collect_entries(entries: &[AnnotationEntry]) -> (BTreeMap<Key, AnnotationEntr
             (_, AnnotationSource::SourceDb) => {}
         }
     }
-    (human_fields, ai_fields, human_tables, ai_tables)
+    AnnotationBuckets {
+        human_fields,
+        ai_fields,
+        human_tables,
+        ai_tables,
+    }
 }
 
 pub fn apply_annotations(catalog: &Catalog, entries: &[AnnotationEntry]) -> Catalog {
-    let (human_fields, ai_fields, human_tables, ai_tables) = collect_entries(entries);
+    let buckets = collect_entries(entries);
     let mut enriched = catalog.clone();
     for table in &mut enriched.tables {
-        let human_table = human_tables.get(&table.name);
-        let ai_table = ai_tables.get(&table.name);
+        let human_table = buckets.human_tables.get(&table.name);
+        let ai_table = buckets.ai_tables.get(&table.name);
         let resolved_table = resolve_field(table.comment.as_deref(), human_table, ai_table);
         if resolved_table.has_comment() {
             table.comment = resolved_table.comment.clone();
@@ -187,8 +199,8 @@ pub fn apply_annotations(catalog: &Catalog, entries: &[AnnotationEntry]) -> Cata
             let key = (table.name.clone(), column.name.clone());
             let resolved = resolve_field(
                 column.comment.as_deref(),
-                human_fields.get(&key),
-                ai_fields.get(&key),
+                buckets.human_fields.get(&key),
+                buckets.ai_fields.get(&key),
             );
             if resolved.has_comment() {
                 column.comment = resolved.comment.clone();
@@ -199,12 +211,15 @@ pub fn apply_annotations(catalog: &Catalog, entries: &[AnnotationEntry]) -> Cata
     enriched
 }
 
-pub fn annotation_report(catalog: &Catalog, entries: &[AnnotationEntry]) -> Vec<AnnotationReportRow> {
-    let (human_fields, ai_fields, human_tables, ai_tables) = collect_entries(entries);
+pub fn annotation_report(
+    catalog: &Catalog,
+    entries: &[AnnotationEntry],
+) -> Vec<AnnotationReportRow> {
+    let buckets = collect_entries(entries);
     let mut rows = Vec::new();
     for table in &catalog.tables {
-        let human_table = human_tables.get(&table.name);
-        let ai_table = ai_tables.get(&table.name);
+        let human_table = buckets.human_tables.get(&table.name);
+        let ai_table = buckets.ai_tables.get(&table.name);
         let resolved_table = resolve_field(table.comment.as_deref(), human_table, ai_table);
         if resolved_table.has_comment() {
             rows.push(report_row(&table.name, None, resolved_table));
@@ -213,8 +228,8 @@ pub fn annotation_report(catalog: &Catalog, entries: &[AnnotationEntry]) -> Vec<
             let key = (table.name.clone(), column.name.clone());
             let resolved = resolve_field(
                 column.comment.as_deref(),
-                human_fields.get(&key),
-                ai_fields.get(&key),
+                buckets.human_fields.get(&key),
+                buckets.ai_fields.get(&key),
             );
             if resolved.has_comment() {
                 rows.push(report_row(&table.name, Some(column.name.clone()), resolved));
@@ -224,7 +239,11 @@ pub fn annotation_report(catalog: &Catalog, entries: &[AnnotationEntry]) -> Vec<
     rows
 }
 
-fn report_row(table: &str, column: Option<String>, resolved: ResolvedComment) -> AnnotationReportRow {
+fn report_row(
+    table: &str,
+    column: Option<String>,
+    resolved: ResolvedComment,
+) -> AnnotationReportRow {
     AnnotationReportRow {
         table: table.to_string(),
         column,
@@ -238,7 +257,10 @@ fn report_row(table: &str, column: Option<String>, resolved: ResolvedComment) ->
 
 pub fn render_annotation_report_markdown(rows: &[AnnotationReportRow]) -> String {
     let mut out = String::from("# 注释解析报告\n\n");
-    out.push_str(&format!("共解析 {} 条有效注释（源库保留 + 人工确认 + AI 建议）。\n\n", rows.len()));
+    out.push_str(&format!(
+        "共解析 {} 条有效注释（源库保留 + 人工确认 + AI 建议）。\n\n",
+        rows.len()
+    ));
     out.push_str("| 表 | 字段 | 注释 | 来源 | 置信度 | 已确认 |\n");
     out.push_str("| --- | --- | --- | --- | --- | --- |\n");
     for row in rows {
@@ -248,7 +270,9 @@ pub fn render_annotation_report_markdown(rows: &[AnnotationReportRow]) -> String
             row.column.clone().unwrap_or_else(|| "(表)".to_string()),
             row.comment.clone().unwrap_or_default(),
             row.source_label.clone().unwrap_or_else(|| "无".to_string()),
-            row.confidence.map(|value| format!("{value:.2}")).unwrap_or_default(),
+            row.confidence
+                .map(|value| format!("{value:.2}"))
+                .unwrap_or_default(),
             if row.confirmed { "是" } else { "待确认" },
         ));
     }
@@ -256,8 +280,12 @@ pub fn render_annotation_report_markdown(rows: &[AnnotationReportRow]) -> String
 }
 
 pub fn load_annotations(path: &std::path::Path) -> Result<Vec<AnnotationEntry>, DbCanonError> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|error| DbCanonError::Io(format!("annotations file not found: {}: {error}", path.display())))?;
+    let text = std::fs::read_to_string(path).map_err(|error| {
+        DbCanonError::Io(format!(
+            "annotations file not found: {}: {error}",
+            path.display()
+        ))
+    })?;
     parse_annotations(&text)
 }
 
@@ -270,7 +298,6 @@ pub fn load_annotations_if_present(
         Ok(Vec::new())
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -317,13 +344,22 @@ mod tests {
         }
     }
 
-    fn entry(table: &str, column: Option<&str>, comment: &str, source: AnnotationSource) -> AnnotationEntry {
+    fn entry(
+        table: &str,
+        column: Option<&str>,
+        comment: &str,
+        source: AnnotationSource,
+    ) -> AnnotationEntry {
         AnnotationEntry {
             table: table.to_string(),
             column: column.map(str::to_string),
             comment: Some(comment.to_string()),
             source,
-            confidence: if source == AnnotationSource::Ai { Some(0.6) } else { None },
+            confidence: if source == AnnotationSource::Ai {
+                Some(0.6)
+            } else {
+                None
+            },
             confirmed: source == AnnotationSource::Human,
         }
     }
@@ -352,7 +388,12 @@ mod tests {
     #[test]
     fn human_beats_ai_when_no_source_comment() {
         let entries = vec![
-            entry("orders", Some("amount"), "人工金额", AnnotationSource::Human),
+            entry(
+                "orders",
+                Some("amount"),
+                "人工金额",
+                AnnotationSource::Human,
+            ),
             entry("orders", Some("amount"), "AI金额", AnnotationSource::Ai),
         ];
         let enriched = apply_annotations(&catalog(), &entries);
@@ -363,13 +404,21 @@ mod tests {
 
     #[test]
     fn ai_only_suggestion_stays_pending() {
-        let entries = vec![entry("orders", Some("note"), "AI备注", AnnotationSource::Ai)];
+        let entries = vec![entry(
+            "orders",
+            Some("note"),
+            "AI备注",
+            AnnotationSource::Ai,
+        )];
         let enriched = apply_annotations(&catalog(), &entries);
         let note = comment_of(&enriched, "note");
         assert_eq!(note.comment.as_deref(), Some("AI备注"));
         assert_eq!(note.comment_source.as_deref(), Some(COMMENT_SOURCE_AI));
         let report = annotation_report(&catalog(), &entries);
-        let row = report.iter().find(|r| r.column.as_deref() == Some("note")).unwrap();
+        let row = report
+            .iter()
+            .find(|r| r.column.as_deref() == Some("note"))
+            .unwrap();
         assert!(!row.confirmed);
         assert_eq!(row.confidence, Some(0.6));
         assert_eq!(row.source_label.as_deref(), Some("AI建议"));
@@ -379,10 +428,16 @@ mod tests {
     fn annotation_yaml_defaults_to_human_confirmed_and_ai_pending() {
         let text = "tables:\n  orders:\n    columns:\n      amount: { comment: \"人工金额\" }\n      note: { comment: \"AI备注\", source: ai, confidence: 0.4 }\n";
         let entries = parse_annotations(text).unwrap();
-        let amount = entries.iter().find(|e| e.column.as_deref() == Some("amount")).unwrap();
+        let amount = entries
+            .iter()
+            .find(|e| e.column.as_deref() == Some("amount"))
+            .unwrap();
         assert_eq!(amount.source, AnnotationSource::Human);
         assert!(amount.confirmed);
-        let note = entries.iter().find(|e| e.column.as_deref() == Some("note")).unwrap();
+        let note = entries
+            .iter()
+            .find(|e| e.column.as_deref() == Some("note"))
+            .unwrap();
         assert_eq!(note.source, AnnotationSource::Ai);
         assert!(!note.confirmed);
     }

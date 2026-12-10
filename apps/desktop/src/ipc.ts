@@ -176,15 +176,15 @@ export function exportReportArgs(projectRoot: string): ExportReportArgs {
 
 export function connectionTarget(form: ConnectionForm): ConnectionTarget {
   const dbType = form.driver.trim().toLowerCase();
-  const doris = dbType === "doris";
+  const network = dbType !== "sqlite";
   return {
     db_type: dbType,
-    connection_name: doris ? nullableText(form.database) ?? nullableText(form.host) ?? dbType : nullableText(form.sqlite_path) ?? dbType,
-    database: doris ? nullableText(form.database) : null,
-    sqlite_path: doris ? null : nullableText(form.sqlite_path),
-    host: doris ? nullableText(form.host) : null,
-    port: doris ? nullablePort(form.port) : null,
-    username: doris ? nullableText(form.username) : null,
+    connection_name: network ? nullableText(form.database) ?? nullableText(form.host) ?? dbType : nullableText(form.sqlite_path) ?? dbType,
+    database: network ? nullableText(form.database) : null,
+    sqlite_path: network ? null : nullableText(form.sqlite_path),
+    host: network ? nullableText(form.host) : null,
+    port: network ? nullablePort(form.port) : null,
+    username: network ? nullableText(form.username) : null,
   };
 }
 

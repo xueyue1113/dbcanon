@@ -4,13 +4,25 @@ use std::path::Path;
 use clap::Subcommand;
 use dbcanon_core::annotations::{load_annotations, load_annotations_if_present};
 use dbcanon_core::assets::{
-    generate_assets, import_knowledge, AssetGeneration, AssetRequest,
+    generate_assets, import_knowledge_with_lang, view_inventory, AssetGeneration, AssetRequest,
 };
 use dbcanon_core::changeset::{compare_registries, compare_snapshots, render_changeset_markdown};
 use dbcanon_core::project::{ProjectPaths, SqlSourceFailure, StoredSqlDocuments};
+use dbcanon_core::publish::build_semantics;
 use dbcanon_drivers::dialect_name;
-use dbcanon_export::registry::{parse_registry_json, parse_registry_yaml, RegistryDocument};
-use dbcanon_types::assets::{SOURCE_CONNECTION, SOURCE_SNAPSHOT_FILE};
+use dbcanon_export::context::{
+    build_schema_document, render_agent_integration_files, render_llms_txt, render_traps_markdown,
+    upsert_delimited_markdown, ContextExportInput, LlmsTxtOptions, AGENTS_MD_FILE, CLAUDE_MD_FILE,
+    LLMS_TXT_FILE, SCHEMA_JSON_FILE, TRAPS_MD_FILE,
+};
+use dbcanon_export::registry::{
+    parse_registry_json, parse_registry_yaml, to_json, RegistryDocument,
+};
+use dbcanon_export::write_text_atomic;
+use dbcanon_types::assets::{
+    AssetSource, SOURCE_CONNECTION, SOURCE_SNAPSHOT_FILE, VIEW_DEFINITION_UNPARSEABLE,
+};
+use dbcanon_types::time::now_iso8601;
 use dbcanon_types::{
     AgentTarget, ConnectionTarget, DbCanonError, ExportLang, ScanSnapshot, SourceKind, SqlDocument,
 };
@@ -22,6 +34,7 @@ use crate::connection_args::{
 use crate::CliResult;
 
 #[derive(Debug, Subcommand)]
+#[allow(clippy::large_enum_variant)]
 pub enum AssetsCommand {
     #[command(
         about = "One call: scan or load metadata, build the semantic registry, the field inventory, the gap analysis, the manifest and the Markdown knowledge base."
@@ -101,7 +114,11 @@ pub enum AssetsCommand {
             help = "External annotations YAML merged by priority: source comment > human confirmation > AI suggestion; never overrides source facts, only fills display and dictionary."
         )]
         annotations: Option<String>,
-        #[arg(long, value_name = "LANG", help = "Export language: en (default) or zh.")]
+        #[arg(
+            long,
+            value_name = "LANG",
+            help = "Export language: en (default) or zh."
+        )]
         lang: Option<String>,
         #[arg(
             long = "for",
@@ -126,16 +143,28 @@ pub enum AssetsCommand {
             help = "Output directory; it must not exist or be empty."
         )]
         out: String,
-        #[arg(long, value_name = "LANG", help = "Export language: en (default) or zh.")]
+        #[arg(
+            long,
+            value_name = "LANG",
+            help = "Export language: en (default) or zh."
+        )]
         lang: Option<String>,
     },
     #[command(
         about = "Compare two scan snapshots or two registries and write a review-only change set; nothing is applied automatically."
     )]
     Compare {
-        #[arg(long, value_name = "FILE", help = "Base snapshot.json or registry.yaml/json.")]
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Base snapshot.json or registry.yaml/json."
+        )]
         from: String,
-        #[arg(long, value_name = "FILE", help = "Target snapshot.json or registry.yaml/json.")]
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Target snapshot.json or registry.yaml/json."
+        )]
         to: String,
         #[arg(
             long,
@@ -154,7 +183,11 @@ pub enum AssetsCommand {
             help = "Scan snapshot.json produced by dbcanon scan or assets generate."
         )]
         snapshot: String,
-        #[arg(long, value_name = "FILE", help = "Annotations YAML with human and AI comments.")]
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Annotations YAML with human and AI comments."
+        )]
         annotations: String,
         #[arg(
             long,
@@ -228,7 +261,85 @@ pub fn maybe_export_project_context(
     lang: ExportLang,
     targets: &[AgentTarget],
 ) -> CliResult {
-    let _ = (paths, snapshot, registry, source_label, lang, targets);
+    paths.ensure_layout()?;
+    let dialect = paths
+        .load_meta()
+        .map(|meta| meta.dialect_name().to_string())
+        .unwrap_or_else(|_| "sqlite".to_string());
+    let semantics = build_semantics(registry, &snapshot.catalog);
+    let unparseable_views: Vec<String> = view_inventory(snapshot)
+        .into_iter()
+        .filter(|view| view.definition_status == VIEW_DEFINITION_UNPARSEABLE)
+        .map(|view| view.name)
+        .collect();
+    let (table_link_prefix, navigation_link, dictionary_link) =
+        if paths.root.join("knowledge").join("tables").is_dir() {
+            (
+                "knowledge/tables",
+                Some("knowledge/NAVIGATION.md"),
+                Some("knowledge/dictionary.md"),
+            )
+        } else if paths.root.join("tables").is_dir() {
+            ("tables", Some("NAVIGATION.md"), Some("dictionary.md"))
+        } else {
+            ("knowledge/tables", None, None)
+        };
+    let generated_at = now_iso8601();
+    let label = if source_label.trim().is_empty() {
+        "project"
+    } else {
+        source_label.trim()
+    };
+    let schema_doc = build_schema_document(&ContextExportInput {
+        tool_version: env!("CARGO_PKG_VERSION"),
+        generated_at: &generated_at,
+        lang,
+        source: AssetSource {
+            kind: SOURCE_CONNECTION.to_string(),
+            label: label.to_string(),
+            dialect,
+        },
+        snapshot,
+        registry,
+        semantics: &semantics,
+        unparseable_views: &unparseable_views,
+    })?;
+    let llms_txt = render_llms_txt(
+        &schema_doc,
+        LlmsTxtOptions {
+            table_link_prefix,
+            navigation_link,
+            dictionary_link,
+        },
+    );
+    let traps_md = render_traps_markdown(&schema_doc);
+    let schema_json = to_json(&schema_doc)?;
+
+    write_text_atomic(&paths.root.join(LLMS_TXT_FILE), &llms_txt)?;
+    write_text_atomic(&paths.root.join(TRAPS_MD_FILE), &traps_md)?;
+    write_text_atomic(&paths.root.join(SCHEMA_JSON_FILE), &schema_json)?;
+
+    if !targets.is_empty() {
+        let agent_files =
+            render_agent_integration_files(&schema_doc, targets, table_link_prefix, ".")?;
+        for (rel_path, content) in agent_files {
+            let dest = paths.root.join(&rel_path);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            if rel_path == CLAUDE_MD_FILE || rel_path == AGENTS_MD_FILE {
+                let existing = if dest.is_file() {
+                    Some(fs::read_to_string(&dest)?)
+                } else {
+                    None
+                };
+                let merged = upsert_delimited_markdown(existing.as_deref(), &content);
+                write_text_atomic(&dest, &merged)?;
+            } else {
+                write_text_atomic(&dest, &content)?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -346,14 +457,15 @@ fn assets_import_command(kb: &str, out: &str, lang: Option<String>) -> CliResult
     if out.trim().is_empty() {
         return Err("assets import-kb requires --out <dir>".to_string().into());
     }
-    if let Some(value) = lang.as_deref() {
-        let _ = ExportLang::parse(value)?;
-    }
+    let parsed_lang = match lang.as_deref() {
+        Some(value) => Some(ExportLang::parse(value)?),
+        None => None,
+    };
     let directory = Path::new(kb);
     if !directory.is_dir() {
         return Err(format!("knowledge base directory not found: {kb}").into());
     }
-    let generation = import_knowledge(directory, Path::new(out))?;
+    let generation = import_knowledge_with_lang(directory, Path::new(out), parsed_lang)?;
     print_asset_summary(&generation);
     Ok(())
 }
@@ -592,7 +704,10 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        std::env::temp_dir().join(format!("dbcanon-cli-{label}-{}-{nanos}", std::process::id()))
+        std::env::temp_dir().join(format!(
+            "dbcanon-cli-{label}-{}-{nanos}",
+            std::process::id()
+        ))
     }
 
     #[test]
@@ -698,6 +813,195 @@ mod tests {
             !out.exists(),
             "failed generation must not leave an output directory"
         );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn assets_generate_and_import_support_bilingual_and_agent_targets() {
+        use dbcanon_export::context::{CURSOR_RULE_FILE, MCP_EXAMPLE_FILE};
+        use dbcanon_types::schema::{SchemaDocument, SCHEMA_JSON_VERSION};
+
+        let root = temp_dir("bilingual-for");
+        let out_en = root.join("out-en");
+        let out_zh = root.join("out-zh");
+        let out_reimport_zh = root.join("out-reimport-zh");
+        fs::create_dir_all(&root).unwrap();
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let schema = fs::read_to_string(fixtures.join("fixtures/messy-demo/schema.sql")).unwrap();
+        let seed = fs::read_to_string(fixtures.join("fixtures/messy-demo/seed.sql")).unwrap();
+        let (database, _database_guard) =
+            dbcanon_driver_sqlite::build_test_database("cli-bilingual", &schema, &seed);
+        let profile = root.join("profile.json");
+        fs::write(
+            &profile,
+            serde_json::json!({
+                "driver": "sqlite",
+                "database": database.to_string_lossy(),
+                "name": "cli-bilingual"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        assets_generate_command(
+            &runtime,
+            None,
+            &out_en.to_string_lossy(),
+            Some(profile.to_string_lossy().to_string()),
+            ScanConnectionArgs::default(),
+            None,
+            false,
+            false,
+            false,
+            None,
+            None,
+            Some("claude,cursor,agents".to_string()),
+        )
+        .unwrap();
+
+        let schema_doc: SchemaDocument =
+            serde_json::from_str(&fs::read_to_string(out_en.join(SCHEMA_JSON_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(schema_doc.schema_version, SCHEMA_JSON_VERSION);
+        assert_eq!(schema_doc.lang, ExportLang::En);
+        schema_doc.validate().unwrap();
+        assert!(out_en.join(LLMS_TXT_FILE).is_file());
+        assert!(out_en.join(TRAPS_MD_FILE).is_file());
+        assert!(out_en.join(CURSOR_RULE_FILE).is_file());
+        assert!(out_en.join(CLAUDE_MD_FILE).is_file());
+        assert!(out_en.join(AGENTS_MD_FILE).is_file());
+        assert!(out_en.join(MCP_EXAMPLE_FILE).is_file());
+        assert!(!out_en.join("tables").exists());
+
+        assets_generate_command(
+            &runtime,
+            None,
+            &out_zh.to_string_lossy(),
+            Some(profile.to_string_lossy().to_string()),
+            ScanConnectionArgs::default(),
+            None,
+            false,
+            false,
+            false,
+            None,
+            Some("zh".to_string()),
+            None,
+        )
+        .unwrap();
+        let nav_zh = fs::read_to_string(out_zh.join("knowledge").join("NAVIGATION.md")).unwrap();
+        assert!(nav_zh.contains("- 对象:"));
+
+        assets_import_command(
+            &out_zh.join("knowledge").to_string_lossy(),
+            &out_reimport_zh.to_string_lossy(),
+            None,
+        )
+        .unwrap();
+        let reimport_nav_zh =
+            fs::read_to_string(out_reimport_zh.join("knowledge").join("NAVIGATION.md")).unwrap();
+        assert!(reimport_nav_zh.contains("- 对象:"));
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn maybe_export_project_context_updates_claude_and_agents_idempotently() {
+        use dbcanon_export::context::{
+            CURSOR_RULE_FILE, DBCANON_CONTEXT_END, DBCANON_CONTEXT_START, MCP_EXAMPLE_FILE,
+        };
+        use dbcanon_types::schema::{SchemaDocument, SCHEMA_JSON_VERSION};
+
+        let root = temp_dir("project-ctx");
+        let paths = ProjectPaths::new(&root);
+        paths.ensure_layout().unwrap();
+        let claude_path = root.join(CLAUDE_MD_FILE);
+        fs::write(
+            &claude_path,
+            "# Existing Instructions\n\nKeep this section.\n",
+        )
+        .unwrap();
+
+        let snapshot = ScanSnapshot {
+            catalog: dbcanon_types::Catalog {
+                tables: vec![dbcanon_types::TableMeta {
+                    name: "orders".to_string(),
+                    kind: "table".to_string(),
+                    comment: Some("Orders".to_string()),
+                    columns: vec![dbcanon_types::ColumnMeta {
+                        name: "id".to_string(),
+                        data_type: "INTEGER".to_string(),
+                        nullable: false,
+                        comment: Some("Primary key".to_string()),
+                        primary_key: true,
+                        unique: false,
+                        comment_source: Some("source_db".to_string()),
+                    }],
+                }],
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        let registry = RegistryDocument::new();
+        let targets = [
+            AgentTarget::Claude,
+            AgentTarget::Cursor,
+            AgentTarget::Agents,
+        ];
+
+        maybe_export_project_context(
+            &paths,
+            &snapshot,
+            &registry,
+            "local-sqlite",
+            ExportLang::En,
+            &targets,
+        )
+        .unwrap();
+        let first_claude = fs::read_to_string(&claude_path).unwrap();
+        assert!(first_claude.contains("# Existing Instructions"));
+        assert!(first_claude.contains(DBCANON_CONTEXT_START));
+        assert!(first_claude.contains(DBCANON_CONTEXT_END));
+
+        maybe_export_project_context(
+            &paths,
+            &snapshot,
+            &registry,
+            "local-sqlite",
+            ExportLang::En,
+            &targets,
+        )
+        .unwrap();
+        let second_claude = fs::read_to_string(&claude_path).unwrap();
+        assert_eq!(first_claude, second_claude);
+        assert_eq!(second_claude.matches(DBCANON_CONTEXT_START).count(), 1);
+
+        let schema_doc: SchemaDocument =
+            serde_json::from_str(&fs::read_to_string(root.join(SCHEMA_JSON_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(schema_doc.schema_version, SCHEMA_JSON_VERSION);
+        schema_doc.validate().unwrap();
+        assert!(root.join(LLMS_TXT_FILE).is_file());
+        assert!(root.join(TRAPS_MD_FILE).is_file());
+        assert!(root.join(CURSOR_RULE_FILE).is_file());
+        assert!(root.join(AGENTS_MD_FILE).is_file());
+        assert!(root.join(MCP_EXAMPLE_FILE).is_file());
+        for rel in [
+            LLMS_TXT_FILE,
+            TRAPS_MD_FILE,
+            SCHEMA_JSON_FILE,
+            CURSOR_RULE_FILE,
+            CLAUDE_MD_FILE,
+            AGENTS_MD_FILE,
+            MCP_EXAMPLE_FILE,
+        ] {
+            let content = fs::read_to_string(root.join(rel)).unwrap();
+            assert!(!content.to_ascii_lowercase().contains("password"));
+        }
+
         fs::remove_dir_all(&root).unwrap();
     }
 }

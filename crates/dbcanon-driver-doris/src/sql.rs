@@ -98,10 +98,7 @@ pub fn column_aggregate_sql(
 
 pub fn supports_bounds(data_type: &str) -> bool {
     let lowered = data_type.trim().to_ascii_lowercase();
-    let base = lowered
-        .split(|character: char| character == '(' || character == ' ' || character == '<')
-        .next()
-        .unwrap_or("");
+    let base = lowered.split(['(', ' ', '<']).next().unwrap_or("");
     matches!(
         base,
         "tinyint"

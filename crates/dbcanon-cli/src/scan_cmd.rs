@@ -2,7 +2,7 @@ use std::path::Path;
 
 use dbcanon_core::application::{ApplicationService, PipelineOutput};
 use dbcanon_core::assets::build_semantic_annotations;
-use dbcanon_core::concept::{ConceptAnalysisReport, ManualConfirmation};
+use dbcanon_core::concept::ManualConfirmation;
 use dbcanon_core::project::{
     fold_source_failures, ProjectConnection, ProjectMeta, ProjectPaths, StoredSqlDocuments,
 };
@@ -43,7 +43,9 @@ pub fn run_scan(
 ) -> CliResult {
     validate_scan_scope(project_dir.as_deref(), sql_dir.as_deref())?;
     if diff && project_dir.is_none() {
-        return Err("scan --diff requires --project-dir <DIR>".to_string().into());
+        return Err("scan --diff requires --project-dir <DIR>"
+            .to_string()
+            .into());
     }
     let export_lang = match lang.as_deref() {
         Some(value) => ExportLang::parse(value)?,
@@ -124,36 +126,28 @@ pub fn persist_project_scan(
     };
     let paths = ProjectPaths::new(directory);
     let service = ApplicationService::new();
-    let previous = previous_report(&paths, &service)?;
+    let previous_registry = if paths.has_registry() {
+        Some(paths.load_registry()?)
+    } else {
+        None
+    };
     let project_annotations = paths.load_project_annotations()?;
-    let semantic_annotations =
-        build_semantic_annotations(&snapshot.catalog, &project_annotations);
-    let mut output = service.run_pipeline_with_routine_dialect(
+    let semantic_annotations = build_semantic_annotations(&snapshot.catalog, &project_annotations);
+    let mut output = service.run_pipeline_preserving_registry(
         snapshot,
         &documents.documents,
         &semantic_annotations,
-        previous.as_ref(),
+        previous_registry.as_ref(),
         &dialect,
     )?;
     fold_source_failures(&mut output.registry, &documents.failures);
     let meta = ProjectMeta::new(driver);
+    paths.archive_snapshot()?;
     paths.save_scan_inputs(&meta, snapshot, &documents)?;
     paths.save_connection(&ProjectConnection::new(config.clone()))?;
     paths.save_registry_replace(&output.registry)?;
     print_project_summary(&paths, &output, &documents, sql_dir);
     Ok((paths, output))
-}
-
-fn previous_report(
-    paths: &ProjectPaths,
-    service: &ApplicationService,
-) -> Result<Option<ConceptAnalysisReport>, Box<dyn std::error::Error>> {
-    if !paths.has_registry() {
-        return Ok(None);
-    }
-    Ok(Some(
-        service.confirmed_report_from_registry(&paths.load_registry()?),
-    ))
 }
 
 fn print_project_summary(
@@ -214,15 +208,18 @@ pub fn report_command(
     let meta = paths.load_meta()?;
     let documents = paths.load_sql_documents()?;
     let service = ApplicationService::new();
-    let previous = previous_report(&paths, &service)?;
+    let previous_registry = if paths.has_registry() {
+        Some(paths.load_registry()?)
+    } else {
+        None
+    };
     let project_annotations = paths.load_project_annotations()?;
-    let semantic_annotations =
-        build_semantic_annotations(&snapshot.catalog, &project_annotations);
-    let mut output = service.run_pipeline_with_routine_dialect(
+    let semantic_annotations = build_semantic_annotations(&snapshot.catalog, &project_annotations);
+    let mut output = service.run_pipeline_preserving_registry(
         &snapshot,
         &documents.documents,
         &semantic_annotations,
-        previous.as_ref(),
+        previous_registry.as_ref(),
         meta.dialect_name(),
     )?;
     fold_source_failures(&mut output.registry, &documents.failures);
@@ -370,11 +367,7 @@ fn ask_report(answer: &AskResult) -> String {
 }
 
 #[cfg(feature = "ai")]
-pub fn eval_entry(
-    runtime: &tokio::runtime::Runtime,
-    project: &str,
-    cases_file: &str,
-) -> CliResult {
+pub fn eval_entry(runtime: &tokio::runtime::Runtime, project: &str, cases_file: &str) -> CliResult {
     let paths = ProjectPaths::new(project);
     let registry = load_project_registry(&paths)?;
     let meta = paths.load_meta()?;
@@ -719,7 +712,10 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        std::env::temp_dir().join(format!("dbcanon-cli-{label}-{}-{nanos}", std::process::id()))
+        std::env::temp_dir().join(format!(
+            "dbcanon-cli-{label}-{}-{nanos}",
+            std::process::id()
+        ))
     }
 
     fn sample_snapshot() -> ScanSnapshot {
@@ -1244,7 +1240,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("no valid evaluation cases"), "{error}");
-        assert!(!error.contains("100"), "{error}");
+        assert!(!error.contains("100%"), "{error}");
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1269,5 +1265,175 @@ mod tests {
         assert!(ask.contains("--features ai"), "{ask}");
         assert!(ask.contains("DBCANON_MODEL_BASE_URL"), "{ask}");
         assert!(eval.contains("--features ai"), "{eval}");
+    }
+
+    #[test]
+    fn scan_diff_without_project_dir_is_rejected() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let target = ConnectionTarget {
+            config: ConnectionConfig {
+                name: "cli-scan".to_string(),
+                db_type: DriverKind::Sqlite,
+                database: Some("fixtures/messy-demo/messy.db".to_string()),
+                host: None,
+                port: None,
+                username: None,
+            },
+        };
+        let error = run_scan(
+            &runtime,
+            target,
+            None,
+            OutputFormat::Text,
+            false,
+            false,
+            None,
+            None,
+            None,
+            None,
+            true,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("--project-dir"), "{error}");
+    }
+
+    #[test]
+    fn rescan_archives_previous_snapshot_and_preserves_confirmed_canon() {
+        let root = temp_dir("rescan-canon");
+        let sql_dir = root.join("queries");
+        let project_dir = root.join("project");
+        fs::create_dir_all(&sql_dir).unwrap();
+        fs::write(
+            sql_dir.join("monthly.sql"),
+            "SELECT SUM(amount) AS sales_amount FROM orders;",
+        )
+        .unwrap();
+        fs::write(
+            sql_dir.join("refund.sql"),
+            "SELECT SUM(total) AS sales_amount FROM orders;",
+        )
+        .unwrap();
+
+        let mut first_snapshot = sample_snapshot();
+        first_snapshot.catalog.tables[0]
+            .columns
+            .push(dbcanon_types::ColumnMeta {
+                name: "cust_id".to_string(),
+                data_type: "BIGINT".to_string(),
+                nullable: false,
+                comment: Some("Customer ID".to_string()),
+                primary_key: true,
+                unique: false,
+                comment_source: None,
+            });
+        let config = ConnectionConfig {
+            name: "cli-scan".to_string(),
+            db_type: DriverKind::Sqlite,
+            database: Some("demo.db".to_string()),
+            host: None,
+            port: None,
+            username: None,
+        };
+        let (paths, first_output) = persist_project_scan(
+            &project_dir.to_string_lossy(),
+            DriverKind::Sqlite,
+            &first_snapshot,
+            Some(&sql_dir.to_string_lossy()),
+            &config,
+        )
+        .unwrap();
+        assert_eq!(paths.load_previous_snapshot().unwrap(), None);
+
+        let concept_id = first_output
+            .registry
+            .field_mappings
+            .iter()
+            .find(|m| m.field.column == "cust_id")
+            .and_then(|m| m.concept_id.clone())
+            .unwrap();
+        confirm_command(
+            &project_dir.to_string_lossy(),
+            "orders",
+            "cust_id",
+            &concept_id,
+            Some("Confirmed primary customer id"),
+        )
+        .unwrap();
+
+        let mut edited = paths.load_registry().unwrap();
+        let conflict_id = edited
+            .issues
+            .iter()
+            .find(|i| i.kind == "metric_conflict")
+            .unwrap()
+            .id
+            .clone();
+        dbcanon_core::issue::resolve_issue(
+            &mut edited,
+            &conflict_id,
+            dbcanon_core::issue::IssueChoice::KeepSecond,
+            Some("Use refund-aligned sales"),
+        )
+        .unwrap();
+        paths.save_registry_replace(&edited).unwrap();
+
+        let mut second_snapshot = first_snapshot.clone();
+        second_snapshot.catalog.tables[0]
+            .columns
+            .push(dbcanon_types::ColumnMeta {
+                name: "discount".to_string(),
+                data_type: "DECIMAL".to_string(),
+                nullable: true,
+                comment: None,
+                primary_key: false,
+                unique: false,
+                comment_source: None,
+            });
+        let (paths, second_output) = persist_project_scan(
+            &project_dir.to_string_lossy(),
+            DriverKind::Sqlite,
+            &second_snapshot,
+            Some(&sql_dir.to_string_lossy()),
+            &config,
+        )
+        .unwrap();
+
+        assert_eq!(
+            paths.load_previous_snapshot().unwrap(),
+            Some(first_snapshot)
+        );
+        assert_eq!(paths.load_snapshot().unwrap(), second_snapshot);
+        assert!(second_output
+            .registry
+            .field_mappings
+            .iter()
+            .any(|m| m.field.column == "cust_id" && m.status == AssetStatus::Confirmed));
+        assert!(second_output
+            .registry
+            .concepts
+            .iter()
+            .any(|c| c.id == concept_id && c.status == AssetStatus::Confirmed));
+        let metric = second_output
+            .registry
+            .metrics
+            .iter()
+            .find(|m| m.name == "sales_amount")
+            .unwrap();
+        assert_eq!(metric.status, AssetStatus::Confirmed);
+        assert_eq!(metric.expression, "SUM(total)");
+        let issue = second_output
+            .registry
+            .issues
+            .iter()
+            .find(|i| i.kind == "metric_conflict")
+            .unwrap();
+        assert_eq!(issue.status, AssetStatus::Confirmed);
+        assert!(dbcanon_core::issue::is_resolved(issue));
+
+        fs::remove_dir_all(&root).unwrap();
     }
 }

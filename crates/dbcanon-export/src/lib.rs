@@ -1,3 +1,4 @@
+pub mod context;
 pub mod csv;
 pub mod fixes;
 pub mod html;
@@ -330,10 +331,21 @@ mod tests {
         assert!(fixes.contains("纯文本"));
         let upper = fixes.to_ascii_uppercase();
         for keyword in [
-            "ALTER ", "COMMENT ON", "CREATE ", "DROP ", "INSERT ", "UPDATE ", "DELETE ",
-            "TRUNCATE ", "GRANT ", "REVOKE ",
+            "ALTER ",
+            "COMMENT ON",
+            "CREATE ",
+            "DROP ",
+            "INSERT ",
+            "UPDATE ",
+            "DELETE ",
+            "TRUNCATE ",
+            "GRANT ",
+            "REVOKE ",
         ] {
-            assert!(!upper.contains(keyword), "fixes.md must not contain write SQL {keyword:?}");
+            assert!(
+                !upper.contains(keyword),
+                "fixes.md must not contain write SQL {keyword:?}"
+            );
         }
         let roundtrip = read_registry_json(dir.join("registry.json")).unwrap();
         assert_eq!(roundtrip, registry);

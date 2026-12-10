@@ -7,11 +7,11 @@ out/
 coverage/
 .vite/
 
-# 本机工具链覆盖，含绝对路径，不随仓库分发
+# Local toolchain overrides (absolute paths, not distributed)
 .cargo/config.toml
-crates/gov-desktop/shims/
+crates/dbcanon-desktop/shims/
 
-# 运行与调试产物
+# Runtime & debug artifacts
 .playwright-cli/
 *.log
 logs/
@@ -20,7 +20,7 @@ screenshots/
 .alma/
 .alma-snapshots/
 
-# 本地配置与凭据
+# Local config & credentials
 .env
 .env.*
 !.env.example
@@ -30,23 +30,20 @@ connection_secrets.enc
 secrets.enc
 *.keyring
 
-# 生成物与本地数据库
+# Generated artifacts & local databases
 fixtures/messy-demo/demo.db
 *.db
 *.sqlite
 *.sqlite3
 /assets/
-/gov-bin/
-/gov-lib/
+/dbcanon-bin/
+/dbcanon-lib/
 
-# 客户交付物与导出结果，禁止进入公开仓库
+# Deliverables & exports
 /deliverables/
 *.xlsx
 
-# 含真实库表名、字段注释与统计基线的内部审计文档，脱敏前不发布
-/docs/核心链路复用与缺口-2026-12-09.md
-
-# 本地真实数据体验：快照、生成资产、导出结果、连接配置一律不进仓库
+# Local snapshots, generated assets, exports, connection configs
 snapshot.json
 snapshot-*.json
 snapshots/
@@ -58,7 +55,7 @@ registry.yaml
 registry.json
 connection.json
 connections.json
-.gov/
+.dbcanon/
 /dist-release/
 *.nsis.zip
 *.nsis.zip.sig

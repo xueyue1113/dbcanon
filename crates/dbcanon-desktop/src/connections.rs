@@ -7,13 +7,14 @@ use dbcanon_types::connection::{
     ConnectionProfile, ConnectionTestResult, ConnectionTypeDescriptor, FieldKind, FormField,
     FormKind, RuntimeMode, SupportLevel,
 };
-use dbcanon_types::{ConnectionConfig, DriverKind, DbCanonError};
+use dbcanon_types::{ConnectionConfig, DbCanonError, DriverKind};
 use rusqlite::{params, Connection};
 use serde::Deserialize;
 
 use crate::secrets::SecretCodec;
 
 pub const DB_FILE: &str = "dbcanon.db";
+pub const LEGACY_DB_FILE: &str = "gov.db";
 pub const PASSWORD_KEY: &str = "password";
 pub const DATA_DIR_ENV: &str = "DBCANON_DATA_DIR";
 pub const LEGACY_DATA_DIR_ENV: &str = "GOV_DATA_DIR";
@@ -153,7 +154,15 @@ pub fn connection_catalog() -> Vec<ConnectionTypeDescriptor> {
             Some(3306),
             FormKind::Standard,
             network_fields(Some(3306)),
-            false,
+            cfg!(feature = "mysql"),
+        ),
+        descriptor(
+            "postgres",
+            "PostgreSQL",
+            Some(5432),
+            FormKind::Standard,
+            network_fields(Some(5432)),
+            cfg!(feature = "postgres"),
         ),
         descriptor(
             "doris",
@@ -177,6 +186,24 @@ impl ConnectionStore {
         let conn = Connection::open(&path).map_err(sql_error)?;
         Self::ensure_schema(&conn)?;
         Ok(Self { conn })
+    }
+
+    pub fn open_for_read(data_dir: &Path) -> Result<Self, DbCanonError> {
+        let primary = data_dir.join(DB_FILE);
+        if primary.is_file() {
+            return Self::open(data_dir);
+        }
+        if let Some(legacy) = legacy_db_path(data_dir) {
+            if legacy.is_file() {
+                let conn = Connection::open_with_flags(
+                    &legacy,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
+                .map_err(sql_error)?;
+                return Ok(Self { conn });
+            }
+        }
+        Self::open(data_dir)
     }
 
     fn ensure_schema(conn: &Connection) -> Result<(), DbCanonError> {
@@ -236,8 +263,9 @@ impl ConnectionStore {
             Some(json) => json,
             None => return Ok(None),
         };
-        let mut profile: ConnectionProfile = serde_json::from_str(&json)
-            .map_err(|error| DbCanonError::Parse(format!("connection config is corrupt: {error}")))?;
+        let mut profile: ConnectionProfile = serde_json::from_str(&json).map_err(|error| {
+            DbCanonError::Parse(format!("connection config is corrupt: {error}"))
+        })?;
         profile.has_password = self.has_secret(&profile.id, PASSWORD_KEY)?;
         Ok(Some(profile))
     }
@@ -265,8 +293,8 @@ impl ConnectionStore {
             has_password: false,
             ..profile.clone()
         };
-        let config_json =
-            serde_json::to_string(&stored).map_err(|error| DbCanonError::Parse(error.to_string()))?;
+        let config_json = serde_json::to_string(&stored)
+            .map_err(|error| DbCanonError::Parse(error.to_string()))?;
         self.conn
             .execute(
                 "INSERT INTO connections (id, type_key, config_json, created_at, updated_at)
@@ -367,6 +395,17 @@ impl ConnectionStore {
     }
 }
 
+fn legacy_db_path(data_dir: &Path) -> Option<PathBuf> {
+    let dir_name = data_dir.file_name().and_then(|name| name.to_str())?;
+    if dir_name == "dbcanon" {
+        return Some(data_dir.with_file_name("gov").join(LEGACY_DB_FILE));
+    }
+    if dir_name == ".dbcanon" {
+        return Some(data_dir.with_file_name(".gov").join(LEGACY_DB_FILE));
+    }
+    None
+}
+
 fn sql_error(error: rusqlite::Error) -> DbCanonError {
     DbCanonError::Database(error.to_string())
 }
@@ -384,7 +423,9 @@ pub fn profile_to_config(profile: &ConnectionProfile) -> Result<ConnectionConfig
         db_type,
         database: match db_type {
             DriverKind::Sqlite => profile.sqlite_path.clone(),
-            DriverKind::Doris | DriverKind::Mysql | DriverKind::Postgres => profile.database.clone(),
+            DriverKind::Doris | DriverKind::Mysql | DriverKind::Postgres => {
+                profile.database.clone()
+            }
         },
         host: profile.host.clone(),
         port: profile.port,
@@ -396,22 +437,67 @@ pub fn build_driver(
     config: &ConnectionConfig,
     password: Option<&str>,
 ) -> Result<Arc<dyn Driver>, DbCanonError> {
+    let _ = password;
     match config.db_type {
         #[cfg(feature = "sqlite")]
         DriverKind::Sqlite => Ok(Arc::new(dbcanon_driver_sqlite::SqliteDriver::new(
             config.clone(),
         )?)),
+        #[cfg(feature = "mysql")]
+        DriverKind::Mysql => {
+            let resolved_password = password
+                .map(str::to_string)
+                .or_else(|| env_password("DBCANON_MYSQL_PASSWORD"))
+                .unwrap_or_default();
+            let settings = dbcanon_driver_mysql::MysqlConnectSettings::new(
+                config.host.as_deref().unwrap_or_default(),
+                config
+                    .port
+                    .unwrap_or(dbcanon_driver_mysql::MYSQL_DEFAULT_PORT),
+                config.database.as_deref().unwrap_or_default(),
+                config.username.as_deref().unwrap_or_default(),
+                &resolved_password,
+            )?;
+            Ok(Arc::new(dbcanon_driver_mysql::MysqlDriver::new(settings)))
+        }
+        #[cfg(feature = "postgres")]
+        DriverKind::Postgres => {
+            let resolved_password = password
+                .map(str::to_string)
+                .or_else(|| env_password("DBCANON_POSTGRES_PASSWORD"))
+                .unwrap_or_default();
+            let settings = dbcanon_driver_postgres::PostgresConnectSettings::new(
+                config.host.as_deref().unwrap_or_default(),
+                config
+                    .port
+                    .unwrap_or(dbcanon_driver_postgres::POSTGRES_DEFAULT_PORT),
+                config.database.as_deref().unwrap_or_default(),
+                config.username.as_deref().unwrap_or_default(),
+                &resolved_password,
+            )?;
+            Ok(Arc::new(dbcanon_driver_postgres::PostgresDriver::new(
+                settings,
+            )))
+        }
         #[cfg(feature = "doris")]
         DriverKind::Doris => {
+            let resolved_password = password
+                .map(str::to_string)
+                .or_else(|| {
+                    env_password("DBCANON_DORIS_PASSWORD")
+                        .or_else(|| env_password("GOV_DORIS_PASSWORD"))
+                })
+                .unwrap_or_default();
             let settings = dbcanon_driver_doris::DorisConnectSettings::new(
                 config.host.as_deref().unwrap_or_default(),
                 config.port.unwrap_or(dbcanon_driver_doris::DORIS_FE_PORT),
                 config.database.as_deref().unwrap_or_default(),
                 config.username.as_deref().unwrap_or_default(),
-                password.unwrap_or_default(),
+                &resolved_password,
             )?;
             Ok(Arc::new(dbcanon_driver_doris::DorisDriver::new(settings)))
         }
+        #[allow(unreachable_patterns)]
         other => Err(DbCanonError::Unsupported(format!(
             "驱动尚未启用: {}",
             other.as_str()
@@ -419,8 +505,27 @@ pub fn build_driver(
     }
 }
 
+#[cfg(any(feature = "mysql", feature = "postgres", feature = "doris"))]
+fn env_password(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+}
+
+fn is_driver_enabled(kind: DriverKind) -> bool {
+    match kind {
+        DriverKind::Sqlite => cfg!(feature = "sqlite"),
+        DriverKind::Mysql => cfg!(feature = "mysql"),
+        DriverKind::Postgres => cfg!(feature = "postgres"),
+        DriverKind::Doris => cfg!(feature = "doris"),
+    }
+}
+
 pub fn run_test(profile: &ConnectionProfile, password: Option<&str>) -> ConnectionTestResult {
-    if !matches!(profile.type_key.as_str(), "sqlite" | "doris") {
+    let Ok(db_type) = DriverKind::parse(&profile.type_key) else {
+        return ConnectionTestResult::failure(format!("驱动尚未启用: {}", profile.type_key));
+    };
+    if !is_driver_enabled(db_type) {
         return ConnectionTestResult::failure(format!("驱动尚未启用: {}", profile.type_key));
     }
     let config = match profile_to_config(profile) {
@@ -593,7 +698,7 @@ fn clean_text(value: Option<String>) -> Option<String> {
 }
 
 pub fn list_connections(data_dir: &Path) -> Result<Vec<ConnectionProfile>, DbCanonError> {
-    ConnectionStore::open(data_dir)?.list()
+    ConnectionStore::open_for_read(data_dir)?.list()
 }
 
 pub fn save_connection(
@@ -659,12 +764,15 @@ pub fn delete_connection(data_dir: &Path, id: &str) -> Result<(), DbCanonError> 
     ConnectionStore::open(data_dir)?.delete(id)
 }
 
-pub fn test_saved_connection(data_dir: &Path, id: &str) -> Result<ConnectionTestResult, DbCanonError> {
-    let store = ConnectionStore::open(data_dir)?;
+pub fn test_saved_connection(
+    data_dir: &Path,
+    id: &str,
+) -> Result<ConnectionTestResult, DbCanonError> {
+    let store = ConnectionStore::open_for_read(data_dir)?;
     let profile = store
         .get(id)?
         .ok_or_else(|| DbCanonError::InvalidInput("连接不存在，请先保存连接".to_string()))?;
-    let password = if profile.type_key == "doris" {
+    let password = if profile.has_password {
         match SecretCodec::from_provider(&crate::secrets::KeyringKeyProvider::default_gov()) {
             Ok(codec) => store.get_secret(id, PASSWORD_KEY, &codec)?,
             Err(error) => {
@@ -715,17 +823,21 @@ mod tests {
     fn catalog_first_batch_marks_enabled_per_build() {
         let catalog = connection_catalog();
         let keys: Vec<&str> = catalog.iter().map(|item| item.key.as_str()).collect();
-        assert_eq!(keys, vec!["sqlite", "mysql", "doris"]);
+        assert_eq!(keys, vec!["sqlite", "mysql", "postgres", "doris"]);
         let sqlite = catalog.iter().find(|item| item.key == "sqlite").unwrap();
         assert_eq!(sqlite.enabled, cfg!(feature = "sqlite"));
+        let mysql = catalog.iter().find(|item| item.key == "mysql").unwrap();
+        assert_eq!(mysql.enabled, cfg!(feature = "mysql"));
+        assert_eq!(mysql.default_port, Some(3306));
+        let postgres = catalog.iter().find(|item| item.key == "postgres").unwrap();
+        assert_eq!(postgres.enabled, cfg!(feature = "postgres"));
+        assert_eq!(postgres.default_port, Some(5432));
         let doris = catalog.iter().find(|item| item.key == "doris").unwrap();
         assert_eq!(doris.default_port, Some(9030));
         assert!(doris
             .fields
             .iter()
             .any(|field| field.key == "password" && field.secret));
-        let mysql = catalog.iter().find(|item| item.key == "mysql").unwrap();
-        assert!(!mysql.enabled);
     }
 
     #[test]
@@ -777,6 +889,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(feature = "doris")]
     #[test]
     fn doris_connection_without_password_reports_readable_error() {
         let profile = ConnectionProfile {
@@ -802,15 +915,45 @@ mod tests {
         assert!(result.message.contains("密码"), "{}", result.message);
     }
 
+    #[cfg(not(feature = "doris"))]
+    #[test]
+    fn doris_connection_without_feature_reports_not_enabled() {
+        let profile = ConnectionProfile {
+            id: "c1".to_string(),
+            name: "doris".to_string(),
+            type_key: "doris".to_string(),
+            project_root: String::new(),
+            host: Some("fe.internal".to_string()),
+            port: Some(9030),
+            database: Some("sales".to_string()),
+            username: Some("reader".to_string()),
+            sqlite_path: None,
+            sql_directory: None,
+            ssl: false,
+            read_only: true,
+            save_password: true,
+            has_password: false,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let result = run_test(&profile, None);
+        assert!(!result.ok);
+        assert!(
+            result.message.contains("驱动尚未启用: doris"),
+            "{}",
+            result.message
+        );
+    }
+
     #[test]
     fn unsupported_driver_reports_not_enabled() {
         let profile = ConnectionProfile {
             id: "c1".to_string(),
-            name: "pg".to_string(),
-            type_key: "mysql".to_string(),
+            name: "oracle".to_string(),
+            type_key: "oracle".to_string(),
             project_root: String::new(),
             host: Some("db".to_string()),
-            port: Some(5432),
+            port: Some(1521),
             database: Some("app".to_string()),
             username: Some("reader".to_string()),
             sqlite_path: None,
@@ -829,6 +972,31 @@ mod tests {
             "{}",
             result.message
         );
+    }
+
+    #[test]
+    fn list_connections_falls_back_to_legacy_gov_db_when_dbcanon_db_is_absent() {
+        let root = temp_dir("legacyfallback");
+        let legacy_dir = root.join("gov");
+        let dbcanon_dir = root.join("dbcanon");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        let legacy_conn = Connection::open(legacy_dir.join(LEGACY_DB_FILE)).unwrap();
+        ConnectionStore::ensure_schema(&legacy_conn).unwrap();
+        let profile = sqlite_profile(&legacy_dir, &legacy_dir.join("legacy.db"));
+        let config_json = serde_json::to_string(&profile).unwrap();
+        legacy_conn
+            .execute(
+                "INSERT INTO connections (id, type_key, config_json, created_at, updated_at) VALUES (?1, ?2, ?3, '1', '1')",
+                params![profile.id, profile.type_key, config_json],
+            )
+            .unwrap();
+        drop(legacy_conn);
+
+        let listed = list_connections(&dbcanon_dir).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "c1");
+        assert!(!dbcanon_dir.join(DB_FILE).exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[cfg(feature = "sqlite")]

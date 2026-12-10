@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use dbcanon_types::{Concept, FieldMapping, DbCanonError, Issue, Metric, SourceKind, SqlDocument};
+use dbcanon_types::{Concept, DbCanonError, FieldMapping, Issue, Metric, SourceKind, SqlDocument};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -45,7 +45,9 @@ impl RegistryDocument {
         let mut concept_ids = BTreeSet::new();
         for concept in &self.concepts {
             if concept.id.is_empty() {
-                return Err(DbCanonError::InvalidInput("concept id is empty".to_string()));
+                return Err(DbCanonError::InvalidInput(
+                    "concept id is empty".to_string(),
+                ));
             }
             if !concept_ids.insert(concept.id.clone()) {
                 return Err(DbCanonError::InvalidInput(format!(

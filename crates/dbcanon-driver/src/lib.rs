@@ -58,10 +58,10 @@ pub trait DriverFactory: Send + Sync {
     }
 }
 
-pub fn factory_for_kind<'a>(
-    factories: &'a [Arc<dyn DriverFactory>],
+pub fn factory_for_kind(
+    factories: &[Arc<dyn DriverFactory>],
     kind: DriverKind,
-) -> Result<&'a Arc<dyn DriverFactory>, DbCanonError> {
+) -> Result<&Arc<dyn DriverFactory>, DbCanonError> {
     let mut candidates = factories
         .iter()
         .filter(|factory| factory.kind() == kind)

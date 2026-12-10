@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dbcanon_export::registry::RegistryDocument;
 use dbcanon_types::changeset::{ChangeSet, FieldChange, ReviewItem, TableKeyChange};
-use dbcanon_types::{Catalog, ColumnMeta, ScanSnapshot, TableMeta};
+use dbcanon_types::{Catalog, ColumnMeta, ExportLang, ScanSnapshot, TableMeta};
 
 fn index_tables(catalog: &Catalog) -> BTreeMap<String, &TableMeta> {
     let mut index = BTreeMap::new();
@@ -217,7 +217,7 @@ fn confirmed_fields(registry: &RegistryDocument) -> BTreeSet<(String, String)> {
 }
 
 fn review_field(subject: &str) -> Option<(String, String)> {
-    let (table, column) = subject.split_once('.')?;
+    let (table, column) = subject.rsplit_once('.')?;
     let table = table.trim();
     let column = column.trim();
     if table.is_empty() || column.is_empty() {
@@ -232,9 +232,8 @@ pub fn suppress_confirmed_review(set: &mut ChangeSet, registry: &RegistryDocumen
         return 0;
     }
     let before = set.review.len() + set.comment_changes.len();
-    set.comment_changes.retain(|change| {
-        !confirmed.contains(&(change.table.clone(), change.column.clone()))
-    });
+    set.comment_changes
+        .retain(|change| !confirmed.contains(&(change.table.clone(), change.column.clone())));
     set.review.retain(|item| {
         if item.kind != "comment_changed" {
             return true;
@@ -260,7 +259,6 @@ pub fn review_changes(
     (set, suppressed)
 }
 
-
 pub fn compare_registries(
     from: &RegistryDocument,
     to: &RegistryDocument,
@@ -272,29 +270,162 @@ pub fn compare_registries(
     let to_concepts: BTreeSet<&str> = to.concepts.iter().map(|c| c.id.as_str()).collect();
     for id in to_concepts.difference(&from_concepts) {
         set.concepts_added.push((*id).to_string());
-        push_review(&mut set, "concept_added", (*id).to_string(), "新增概念".to_string());
+        push_review(
+            &mut set,
+            "concept_added",
+            (*id).to_string(),
+            "新增概念".to_string(),
+        );
     }
     for id in from_concepts.difference(&to_concepts) {
         set.concepts_removed.push((*id).to_string());
-        push_review(&mut set, "concept_removed", (*id).to_string(), "概念消失".to_string());
+        push_review(
+            &mut set,
+            "concept_removed",
+            (*id).to_string(),
+            "概念消失".to_string(),
+        );
     }
     let from_metrics: BTreeSet<&str> = from.metrics.iter().map(|m| m.id.as_str()).collect();
     let to_metrics: BTreeSet<&str> = to.metrics.iter().map(|m| m.id.as_str()).collect();
     for id in to_metrics.difference(&from_metrics) {
         set.metrics_added.push((*id).to_string());
-        push_review(&mut set, "metric_added", (*id).to_string(), "新增指标".to_string());
+        push_review(
+            &mut set,
+            "metric_added",
+            (*id).to_string(),
+            "新增指标".to_string(),
+        );
     }
     for id in from_metrics.difference(&to_metrics) {
         set.metrics_removed.push((*id).to_string());
-        push_review(&mut set, "metric_removed", (*id).to_string(), "指标消失".to_string());
+        push_review(
+            &mut set,
+            "metric_removed",
+            (*id).to_string(),
+            "指标消失".to_string(),
+        );
     }
     set.recompute_summary();
     set
 }
 
 pub fn render_changeset_markdown(set: &ChangeSet) -> String {
+    render_changeset_markdown_with_lang(set, ExportLang::Zh)
+}
+
+pub fn render_changeset_markdown_with_lang(set: &ChangeSet, lang: ExportLang) -> String {
+    match lang {
+        ExportLang::En => render_changeset_markdown_en(set),
+        ExportLang::Zh => render_changeset_markdown_zh(set),
+    }
+}
+
+fn render_changeset_markdown_en(set: &ChangeSet) -> String {
+    let mut out = String::from("# ChangeSet\n\n");
+    out.push_str(&format!(
+        "- From: {}\n- To: {}\n",
+        set.from_label, set.to_label
+    ));
+    out.push_str(&format!("- Total changes: {}\n", set.summary.total));
+    out.push_str(&format!("- Review items: {}\n\n", set.review.len()));
+    out.push_str(
+        "> Changes are for review only and are not applied automatically. Human confirmation is required before entering governed artifacts.\n\n",
+    );
+
+    section_en(&mut out, "Added Tables", &set.tables_added);
+    section_en(&mut out, "Removed Tables", &set.tables_removed);
+    section_en(
+        &mut out,
+        "Added Columns",
+        &set.columns_added
+            .iter()
+            .map(|c| {
+                format!(
+                    "{}.{} ({})",
+                    c.table,
+                    c.column,
+                    c.after.clone().unwrap_or_default()
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+    section_en(
+        &mut out,
+        "Removed Columns",
+        &set.columns_removed
+            .iter()
+            .map(|c| {
+                format!(
+                    "{}.{} ({})",
+                    c.table,
+                    c.column,
+                    c.before.clone().unwrap_or_default()
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+    section_en(
+        &mut out,
+        "Type Changes",
+        &set.type_changes
+            .iter()
+            .map(|c| {
+                format!(
+                    "{}.{}: {} -> {}",
+                    c.table,
+                    c.column,
+                    c.before.clone().unwrap_or_default(),
+                    c.after.clone().unwrap_or_default()
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+    section_en(
+        &mut out,
+        "Comment Changes",
+        &set.comment_changes
+            .iter()
+            .map(|c| {
+                format!(
+                    "{}.{}: {} -> {}",
+                    c.table,
+                    c.column,
+                    c.before.clone().unwrap_or_else(|| "(none)".to_string()),
+                    c.after.clone().unwrap_or_else(|| "(none)".to_string())
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+    section_en(
+        &mut out,
+        "Primary Key Changes",
+        &set.primary_key_changes
+            .iter()
+            .map(|c| format!("{}: {:?} -> {:?}", c.table, c.before, c.after))
+            .collect::<Vec<_>>(),
+    );
+    section_en(
+        &mut out,
+        "Unique Key Changes",
+        &set.unique_key_changes
+            .iter()
+            .map(|c| format!("{}: {:?} -> {:?}", c.table, c.before, c.after))
+            .collect::<Vec<_>>(),
+    );
+    section_en(&mut out, "Added Concepts", &set.concepts_added);
+    section_en(&mut out, "Removed Concepts", &set.concepts_removed);
+    section_en(&mut out, "Added Metrics", &set.metrics_added);
+    section_en(&mut out, "Removed Metrics", &set.metrics_removed);
+    out
+}
+
+fn render_changeset_markdown_zh(set: &ChangeSet) -> String {
     let mut out = String::from("# 变更集\n\n");
-    out.push_str(&format!("- 起点: {}\n- 终点: {}\n", set.from_label, set.to_label));
+    out.push_str(&format!(
+        "- 起点: {}\n- 终点: {}\n",
+        set.from_label, set.to_label
+    ));
     out.push_str(&format!("- 变更总数: {}\n", set.summary.total));
     out.push_str(&format!("- 待复核项: {}\n\n", set.review.len()));
     out.push_str("> 变更仅用于复核，不自动应用。所有条目需人工确认后才可进入治理产物。\n\n");
@@ -306,7 +437,14 @@ pub fn render_changeset_markdown(set: &ChangeSet) -> String {
         "新增字段",
         &set.columns_added
             .iter()
-            .map(|c| format!("{}.{} ({})", c.table, c.column, c.after.clone().unwrap_or_default()))
+            .map(|c| {
+                format!(
+                    "{}.{} ({})",
+                    c.table,
+                    c.column,
+                    c.after.clone().unwrap_or_default()
+                )
+            })
             .collect::<Vec<_>>(),
     );
     section(
@@ -314,7 +452,14 @@ pub fn render_changeset_markdown(set: &ChangeSet) -> String {
         "删除字段",
         &set.columns_removed
             .iter()
-            .map(|c| format!("{}.{} ({})", c.table, c.column, c.before.clone().unwrap_or_default()))
+            .map(|c| {
+                format!(
+                    "{}.{} ({})",
+                    c.table,
+                    c.column,
+                    c.before.clone().unwrap_or_default()
+                )
+            })
             .collect::<Vec<_>>(),
     );
     section(
@@ -372,6 +517,18 @@ pub fn render_changeset_markdown(set: &ChangeSet) -> String {
     out
 }
 
+fn section_en(out: &mut String, title: &str, items: &[String]) {
+    out.push_str(&format!("## {title}\n\n"));
+    if items.is_empty() {
+        out.push_str("None.\n\n");
+        return;
+    }
+    for item in items {
+        out.push_str(&format!("- {item}\n"));
+    }
+    out.push('\n');
+}
+
 fn section(out: &mut String, title: &str, items: &[String]) {
     out.push_str(&format!("## {title}\n\n"));
     if items.is_empty() {
@@ -384,13 +541,18 @@ fn section(out: &mut String, title: &str, items: &[String]) {
     out.push('\n');
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use dbcanon_types::annotations::AnnotationSource;
 
-    fn column(name: &str, data_type: &str, comment: Option<&str>, pk: bool, unique: bool) -> ColumnMeta {
+    fn column(
+        name: &str,
+        data_type: &str,
+        comment: Option<&str>,
+        pk: bool,
+        unique: bool,
+    ) -> ColumnMeta {
         ColumnMeta {
             name: name.to_string(),
             data_type: data_type.to_string(),
@@ -453,10 +615,9 @@ mod tests {
             .columns_added
             .iter()
             .any(|c| c.table == "orders" && c.column == "extra"));
-        assert!(changes
-            .type_changes
-            .iter()
-            .any(|c| c.column == "amount" && c.before.as_deref() == Some("INT") && c.after.as_deref() == Some("BIGINT")));
+        assert!(changes.type_changes.iter().any(|c| c.column == "amount"
+            && c.before.as_deref() == Some("INT")
+            && c.after.as_deref() == Some("BIGINT")));
         assert!(changes
             .comment_changes
             .iter()
@@ -521,10 +682,7 @@ mod tests {
             .type_changes
             .iter()
             .any(|change| change.column == "amount"));
-        assert!(set
-            .review
-            .iter()
-            .any(|item| item.kind == "type_changed"));
+        assert!(set.review.iter().any(|item| item.kind == "type_changed"));
         assert_eq!(set.summary.total, set.review.len());
     }
 
@@ -532,8 +690,7 @@ mod tests {
     fn review_without_any_confirmation_keeps_every_change() {
         let from = snapshot_of(from_catalog());
         let to = snapshot_of(to_catalog());
-        let (set, suppressed) =
-            review_changes(&from, &to, &RegistryDocument::new(), "from", "to");
+        let (set, suppressed) = review_changes(&from, &to, &RegistryDocument::new(), "from", "to");
         assert_eq!(suppressed, 0);
         assert!(set
             .comment_changes
@@ -544,5 +701,75 @@ mod tests {
     #[test]
     fn annotation_source_remains_usable_for_changeset_fixtures() {
         assert_eq!(AnnotationSource::SourceDb.as_str(), "source_db");
+    }
+
+    #[test]
+    fn schema_qualified_confirmed_fields_suppress_comment_churn() {
+        assert_eq!(
+            review_field("analytics.orders.amount"),
+            Some(("analytics.orders".to_string(), "amount".to_string()))
+        );
+        let from = snapshot_of(Catalog {
+            tables: vec![table(
+                "analytics.orders",
+                vec![
+                    column("amount", "NUMERIC", Some("old amount"), false, false),
+                    column("note", "TEXT", Some("old note"), false, false),
+                ],
+            )],
+        });
+        let to = snapshot_of(Catalog {
+            tables: vec![table(
+                "analytics.orders",
+                vec![
+                    column("amount", "BIGINT", Some("new amount"), false, false),
+                    column("note", "TEXT", Some("new note"), false, false),
+                ],
+            )],
+        });
+        let mut registry = RegistryDocument::new();
+        registry.field_mappings.push(dbcanon_types::FieldMapping {
+            field: dbcanon_types::ColumnRef {
+                table: "analytics.orders".to_string(),
+                column: "note".to_string(),
+            },
+            concept_id: Some("concept_note".to_string()),
+            status: dbcanon_types::AssetStatus::Confirmed,
+            confidence: None,
+            evidence: Vec::new(),
+        });
+        let (set, suppressed) = review_changes(&from, &to, &registry, "prev", "curr");
+        assert_eq!(suppressed, 2);
+        assert!(set
+            .comment_changes
+            .iter()
+            .all(|change| change.column != "note"));
+        assert!(!set
+            .review
+            .iter()
+            .any(|item| item.kind == "comment_changed" && item.subject == "analytics.orders.note"));
+        assert!(set
+            .comment_changes
+            .iter()
+            .any(|change| change.table == "analytics.orders" && change.column == "amount"));
+        assert!(set
+            .type_changes
+            .iter()
+            .any(|change| change.table == "analytics.orders" && change.column == "amount"));
+    }
+
+    #[test]
+    fn render_changeset_markdown_supports_en_and_zh() {
+        let changes = compare_catalogs(&from_catalog(), &to_catalog(), "prev.json", "curr.json");
+        let en = render_changeset_markdown_with_lang(&changes, ExportLang::En);
+        assert!(en.starts_with("# ChangeSet"), "{en}");
+        assert!(en.contains("## Added Tables"), "{en}");
+        assert!(en.contains("## Comment Changes"), "{en}");
+        assert!(en.contains("- From: prev.json"), "{en}");
+
+        let zh = render_changeset_markdown_with_lang(&changes, ExportLang::Zh);
+        assert!(zh.starts_with("# 变更集"), "{zh}");
+        assert!(zh.contains("## 新增对象"), "{zh}");
+        assert_eq!(render_changeset_markdown(&changes), zh);
     }
 }

@@ -9,7 +9,7 @@ SHOW_TAURI_LOG=0
 SKIP_FRONTEND=0
 EXTRA_CONFIG=""
 OUT_DIR="$ROOT/dist-release"
-NOTES="${GOV_RELEASE_NOTES:-}"
+NOTES="${DBCANON_RELEASE_NOTES:-${GOV_RELEASE_NOTES:-}}"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -19,7 +19,7 @@ while [ "$#" -gt 0 ]; do
     --config) EXTRA_CONFIG="$2"; shift 2 ;;
     --out) OUT_DIR="$2"; shift 2 ;;
     --notes) NOTES="$2"; shift 2 ;;
-    *) echo "未知参数: $1" >&2; exit 2 ;;
+    *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
@@ -31,14 +31,14 @@ if [ "${OUT_DIR#/}" = "$OUT_DIR" ]; then
 fi
 
 TAURI="$ROOT/apps/desktop/node_modules/.bin/tauri"
-CONF="$ROOT/crates/gov-desktop/tauri.conf.json"
-KEY="${GOV_SIGNING_KEY:-$HOME/.gov-keys/gov-updater.key}"
-TARGET_DIR="${GOV_TARGET_DIR:-$ROOT/target/package}"
-RELEASE_BASE="${GOV_RELEASE_BASE:-https://github.com/xueyue88888888-arch/gov/releases/download}"
-FEATURES="doris tauri/custom-protocol"
+CONF="$ROOT/crates/dbcanon-desktop/tauri.conf.json"
+KEY="${DBCANON_SIGNING_KEY:-${GOV_SIGNING_KEY:-$HOME/.dbcanon-keys/dbcanon-updater.key}}"
+TARGET_DIR="${DBCANON_TARGET_DIR:-${GOV_TARGET_DIR:-$ROOT/target/package}}"
+RELEASE_BASE="${DBCANON_RELEASE_BASE:-${GOV_RELEASE_BASE:-https://github.com/xueyue88888888-arch/dbcanon/releases/download}}"
+FEATURES="sqlite mysql postgres doris tauri/custom-protocol"
 
 read_version() {
-  node -e "const c=require('./crates/gov-desktop/tauri.conf.json');process.stdout.write(c.version)"
+  node -e "const c=require('./crates/dbcanon-desktop/tauri.conf.json');process.stdout.write(c.version)"
 }
 
 VERSION="$(read_version)"
@@ -51,13 +51,13 @@ fi
 TAG="v$VERSION"
 
 if [ ! -x "$TAURI" ]; then
-  echo "缺少 Tauri CLI，先安装前端依赖。" >&2
+  echo "Missing Tauri CLI; installing frontend dependencies..." >&2
   ( cd apps/desktop && npm install )
 fi
 
 if [ ! -f "$KEY" ]; then
-  echo "缺少更新签名私钥: $KEY" >&2
-  echo "用 apps/desktop/node_modules/.bin/tauri signer generate -p \"\" -w \"$KEY\" --ci 生成一次即可。" >&2
+  echo "Missing updater signing key: $KEY" >&2
+  echo "Generate once with: apps/desktop/node_modules/.bin/tauri signer generate -p \"\" -w \"$KEY\" --ci" >&2
   exit 1
 fi
 
@@ -82,9 +82,10 @@ else
 fi
 
 rm -rf "$TARGET_DIR/$PROFILE/bundle"
-echo "构建 $TAG（$PROFILE 配置，目标目录 $TARGET_DIR）..."
+mkdir -p "$OUT_DIR"
+echo "Building $TAG ($PROFILE, target dir $TARGET_DIR)..."
 (
-  cd crates/gov-desktop
+  cd crates/dbcanon-desktop
   export CI=false
   export CARGO_TARGET_DIR="$TARGET_DIR"
   export TAURI_SIGNING_PRIVATE_KEY="$KEY"
@@ -94,18 +95,18 @@ echo "构建 $TAG（$PROFILE 配置，目标目录 $TARGET_DIR）..."
   "$TAURI" "${BUILD_ARGS[@]}"
 ) 2>&1 | if [ "$SHOW_TAURI_LOG" -eq 0 ]; then tee "$BUILD_LOG" | tail -n 25; else cat; fi
 if [ "$SHOW_TAURI_LOG" -eq 0 ] && [ -f "$BUILD_LOG" ]; then
-  echo "完整日志: $BUILD_LOG"
+  echo "Full log: $BUILD_LOG"
 fi
 
 BUNDLE="$TARGET_DIR/$PROFILE/bundle/nsis"
 if [ ! -d "$BUNDLE" ]; then
-  echo "未找到打包产物目录: $BUNDLE" >&2
+  echo "Bundle output directory not found: $BUNDLE" >&2
   exit 1
 fi
 
 INSTALLER="$(ls "$BUNDLE"/*_${VERSION}_*-setup.exe 2>/dev/null | head -n 1)"
 if [ -z "$INSTALLER" ]; then
-  echo "未找到 $VERSION 的安装包，打包可能失败。" >&2
+  echo "Installer for $VERSION not found." >&2
   ls "$BUNDLE" >&2
   exit 1
 fi
@@ -150,9 +151,9 @@ size_of() {
 
 SHOWN_VERSION="$(V="$VERSION" node -e 'const v=process.env.V.split(".");process.stdout.write(v[0]==="0"&&v[1]==="0" ? "0."+v[2].padStart(3,"0") : process.env.V)')"
 echo
-echo "版本: $VERSION（界面显示 $SHOWN_VERSION）"
-echo "安装包: $OUT_DIR/$INSTALLER_NAME ($(size_of "$OUT_DIR/$INSTALLER_NAME"))"
-echo "安装位置: %LOCALAPPDATA%\\gov（currentUser 安装，不需要管理员）"
-echo "更新包: $OUT_DIR/$ART_NAME ($(size_of "$OUT_DIR/$ART_NAME"))"
-echo "签名:   $OUT_DIR/$(basename "$SIG_FILE")"
-echo "清单:   $OUT_DIR/latest.json"
+echo "Version: $VERSION (UI shows $SHOWN_VERSION)"
+echo "Installer: $OUT_DIR/$INSTALLER_NAME ($(size_of "$OUT_DIR/$INSTALLER_NAME"))"
+echo "Install location: %LOCALAPPDATA%\\dbcanon (currentUser, no admin required)"
+echo "Updater: $OUT_DIR/$ART_NAME ($(size_of "$OUT_DIR/$ART_NAME"))"
+echo "Signature: $OUT_DIR/$(basename "$SIG_FILE")"
+echo "Manifest: $OUT_DIR/latest.json"

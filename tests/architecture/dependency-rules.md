@@ -1,28 +1,33 @@
-# 架构守卫规则
+# Architecture Guardrails
 
-首版实现 cargo metadata 检查，至少拦截：
+Automated checks live in `tests/architecture/dependency-check.mjs` and `tests/architecture/no-comments.test.mjs`.
 
-1. gov-types 依赖任何上层 crate 或数据库 SDK。
-2. gov-sql 依赖 gov-core、gov-driver 或项目存储。
-3. gov-driver 引入任何具体数据库 SDK。
-4. gov-core 直接依赖 rusqlite、SQLx 或 MySQL / Doris SDK。
-5. 具体驱动依赖 gov-core。
-6. gov-desktop 或 gov-cli 出现扫描、概念合并、指标抽取实现。
-7. 默认 feature 意外包含 MySQL、Doris 或模型依赖。
+## Crate Dependency DAG Rules (`dependency-check.mjs`)
 
-8. Rust、SQL、TypeScript、Vue、CSS 和配置代码出现注释。
+Run with Node.js (no external dependencies required):
 
-检查未实现前，不把目录分层描述成“架构已经自动验证”。
+```bash
+node tests/architecture/dependency-check.mjs
+```
 
+The guard runs `cargo metadata --format-version 1` and `cargo metadata --format-version 1 --all-features`, inspecting normal dependencies (`dep_kinds` where `kind === null`) to enforce:
 
-## 零注释检查
+1. `dbcanon-types` must not depend on any upper `dbcanon-*` crate or database SDK (`rusqlite`, `sqlx`, `reqwest`).
+2. `dbcanon-sql` must not depend on `dbcanon-core`, `dbcanon-driver`, `dbcanon-drivers`, `dbcanon-query`, `dbcanon-ai`, `dbcanon-export`, `dbcanon-cli`, `dbcanon-desktop`, or project/database storage (`rusqlite`, `sqlx`).
+3. `dbcanon-driver` must not introduce any concrete database SDK (`rusqlite`, `sqlx`) or depend on `dbcanon-core`, `dbcanon-export`, `dbcanon-ai`, `dbcanon-cli`, or `dbcanon-desktop`.
+4. `dbcanon-core` must not directly depend on `rusqlite`, `sqlx`, `dbcanon-drivers`, or any `dbcanon-driver-*` crate in normal dependencies (`dev-dependencies` on `dbcanon-driver-sqlite` are allowed for tests).
+5. Concrete drivers (`dbcanon-driver-sqlite`, `dbcanon-driver-mysql`, `dbcanon-driver-postgres`, `dbcanon-driver-doris`, and `dbcanon-drivers`) must not depend on `dbcanon-core`, `dbcanon-export`, `dbcanon-ai`, `dbcanon-query`, `dbcanon-cli`, or `dbcanon-desktop`.
+6. `dbcanon-export`, `dbcanon-ai`, and `dbcanon-query` must not depend on `dbcanon-core`, `dbcanon-cli`, or `dbcanon-desktop`.
+7. Default features (`dbcanon-drivers`, `dbcanon-core`, `dbcanon-cli`, `dbcanon-desktop`) must not transitively pull in `sqlx`, `dbcanon-driver-mysql`, `dbcanon-driver-postgres`, `dbcanon-driver-doris`, `dbcanon-ai`, or `reqwest`.
+8. Even under `--all-features`, exact packages `openssl` and `openssl-sys` must never appear anywhere in the dependency graph (pure-Rust `rustls` TLS only).
 
-在仓库根目录使用 Node.js 内置模块运行，不需要安装依赖：
+## Comment Policy (`no-comments.test.mjs`)
+
+Run with Node.js:
 
 ```bash
 node tests/architecture/no-comments.test.mjs
 ```
 
-脚本递归扫描 Rust、SQL、TypeScript、Vue、CSS、TOML、JSON、YAML、HTML 等代码文件，跳过 .git、target、node_modules、dist、build、out、coverage、.vite 等目录和常见生成物。它会忽略字符串、模板字符串、SQL 字符串和正则表达式中的伪注释；发现注释时按文件和行号输出并 exit 1，全部干净时 exit 0。
-
-crates/gov-driver-doris/** 和 crates/gov-sql/src/extract.rs 由并行 agent 负责清理；主 agent 在合并后运行全量检查。
+- SQL, TypeScript, JavaScript, Vue, CSS, SCSS, TOML, JSON, YAML (`.yml`/`.yaml`), and HTML files must contain **zero comments**.
+- Rust source files (`.rs`) disallow block comments (`/* ... */`, including `/**` and `/*!`) and disallow regular `//` comments (and `////`), allowing **only** outer doc comments (`///`), inner doc comments (`//!`), and `// SAFETY:` annotations.

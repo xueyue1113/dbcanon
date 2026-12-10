@@ -2,13 +2,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use dbcanon_export::context::{
+    build_schema_document, render_agent_integration_files, render_llms_txt, render_traps_markdown,
+    ContextExportInput, LlmsTxtOptions,
+};
+pub use dbcanon_export::context::{LLMS_TXT_FILE, SCHEMA_JSON_FILE, TRAPS_MD_FILE};
 use dbcanon_export::knowledge::{
-    column_comment_confirmed, field_name_index, has_comment, knowledge_counts, parse_knowledge,
-    render_knowledge, render_dictionary_csv, same_name_fields, table_name_counts, KnowledgeCounts,
+    annotation_source_label, column_comment_confirmed, field_name_index, has_comment,
+    knowledge_counts, parse_knowledge, render_dictionary_csv_with_lang, render_knowledge_with_lang,
+    same_name_fields, table_name_counts, KnowledgeCounts, SemanticMap,
 };
 use dbcanon_export::markdown::{escape_cell, render_field_line, render_row, render_separator};
 use dbcanon_export::registry::{to_json, to_yaml, RegistryDocument};
 use dbcanon_export::{csv, write_directory_atomically};
+use dbcanon_sql::dialect::{is_parseable, SqlDialect};
+use dbcanon_types::annotations::{AnnotationEntry, AnnotationSource};
+pub use dbcanon_types::assets::is_temporary_object;
 use dbcanon_types::assets::{
     AssetCounts, AssetFile, AssetManifest, AssetSource, GapEntry, GapReport, GapSummary,
     UnrepresentableItem, ACTION_ADD_COLUMN_COMMENT, ACTION_ADD_TABLE_COMMENT, ACTION_BATCH,
@@ -21,20 +30,17 @@ use dbcanon_types::assets::{
     GROUP_REVIEW, PRIORITY_P0, PRIORITY_P1, PRIORITY_P2, SEVERITY_HIGH, SEVERITY_LOW,
     SEVERITY_MEDIUM, SOURCE_KNOWLEDGE_BASE, UNREPRESENTABLE_PROFILE, UNREPRESENTABLE_ROUTINE,
 };
-use dbcanon_types::time::now_iso8601;
-use dbcanon_sql::dialect::{is_parseable, SqlDialect};
 use dbcanon_types::assets::{
     SameNameField, ViewInfo, VIEW_DEFINITION_MISSING, VIEW_DEFINITION_PARSEABLE,
     VIEW_DEFINITION_UNPARSEABLE,
 };
-use dbcanon_types::annotations::{AnnotationEntry, AnnotationSource};
+use dbcanon_types::time::now_iso8601;
 use dbcanon_types::{
     AgentTarget, Catalog, DbCanonError, DriverKind, ExportLang, ScanSnapshot, SqlDocument,
 };
-pub use dbcanon_types::assets::is_temporary_object;
 
-use crate::application::ApplicationService;
 use crate::annotations::resolve_field;
+use crate::application::ApplicationService;
 use crate::concept::{Annotation, AnnotationMap};
 use crate::issue::{KIND_METRIC_CONFLICT, KIND_PARSE_FAILURE};
 use crate::project::{ProjectMeta, StoredSqlDocuments};
@@ -114,24 +120,62 @@ pub fn field_inventory(snapshot: &ScanSnapshot) -> Vec<dbcanon_types::assets::Fi
 }
 
 pub fn render_field_inventory_csv(rows: &[dbcanon_types::assets::FieldInventoryRow]) -> String {
-    let header = [
-        "表名",
-        "对象类型",
-        "表注释",
-        "字段序号",
-        "字段名",
-        "数据类型",
-        "可空",
-        "字段注释",
-        "注释状态",
-        "同名表数",
-        "主键",
-        "唯一",
-        "注释来源",
-    ];
+    render_field_inventory_csv_with_lang(rows, ExportLang::En)
+}
+
+pub fn render_field_inventory_csv_with_lang(
+    rows: &[dbcanon_types::assets::FieldInventoryRow],
+    lang: ExportLang,
+) -> String {
+    let header = match lang {
+        ExportLang::En => [
+            "Table",
+            "Object Type",
+            "Table Comment",
+            "Ordinal",
+            "Column",
+            "Data Type",
+            "Nullable",
+            "Column Comment",
+            "Comment Status",
+            "Same-Name Tables",
+            "Primary Key",
+            "Unique",
+            "Comment Source",
+        ],
+        ExportLang::Zh => [
+            "表名",
+            "对象类型",
+            "表注释",
+            "字段序号",
+            "字段名",
+            "数据类型",
+            "可空",
+            "字段注释",
+            "注释状态",
+            "同名表数",
+            "主键",
+            "唯一",
+            "注释来源",
+        ],
+    };
+    let (yes, no) = match lang {
+        ExportLang::En => ("Yes", "No"),
+        ExportLang::Zh => ("是", "否"),
+    };
     let cells: Vec<Vec<String>> = rows
         .iter()
         .map(|row| {
+            let status = match lang {
+                ExportLang::En => {
+                    if row.comment_status == COMMENT_PRESENT {
+                        "Commented".to_string()
+                    } else {
+                        "Missing".to_string()
+                    }
+                }
+                ExportLang::Zh => row.comment_status.clone(),
+            };
             vec![
                 row.table.clone(),
                 row.object_kind.clone(),
@@ -139,20 +183,16 @@ pub fn render_field_inventory_csv(rows: &[dbcanon_types::assets::FieldInventoryR
                 row.ordinal.to_string(),
                 row.column.clone(),
                 row.data_type.clone(),
-                if row.nullable {
-                    "是".to_string()
-                } else {
-                    "否".to_string()
-                },
+                if row.nullable { yes } else { no }.to_string(),
                 row.column_comment.clone().unwrap_or_default(),
-                row.comment_status.clone(),
+                status,
                 row.same_name_table_count.to_string(),
-                if row.primary_key { "是" } else { "否" }.to_string(),
-                if row.unique { "是" } else { "否" }.to_string(),
+                if row.primary_key { yes } else { no }.to_string(),
+                if row.unique { yes } else { no }.to_string(),
                 row.comment_source
                     .as_deref()
-                    .and_then(dbcanon_types::annotations::AnnotationSource::from_code)
-                    .map(|source| source.label_zh().to_string())
+                    .and_then(AnnotationSource::from_code)
+                    .map(|source| annotation_source_label(source, lang).to_string())
                     .unwrap_or_default(),
             ]
         })
@@ -200,6 +240,157 @@ pub fn render_field_inventory_markdown(
     snapshot: &ScanSnapshot,
     counts: &KnowledgeCounts,
 ) -> String {
+    render_field_inventory_markdown_with_lang(snapshot, counts, ExportLang::En)
+}
+
+pub fn render_field_inventory_markdown_with_lang(
+    snapshot: &ScanSnapshot,
+    counts: &KnowledgeCounts,
+    lang: ExportLang,
+) -> String {
+    match lang {
+        ExportLang::En => render_field_inventory_markdown_en(snapshot, counts),
+        ExportLang::Zh => render_field_inventory_markdown_zh(snapshot, counts),
+    }
+}
+
+fn localized_view_status(status: &str, lang: ExportLang) -> String {
+    match lang {
+        ExportLang::Zh => status.to_string(),
+        ExportLang::En => match status {
+            VIEW_DEFINITION_PARSEABLE => "Parseable".to_string(),
+            VIEW_DEFINITION_MISSING => "Missing".to_string(),
+            VIEW_DEFINITION_UNPARSEABLE => "Unparseable".to_string(),
+            other => other.to_string(),
+        },
+    }
+}
+
+fn render_field_inventory_markdown_en(snapshot: &ScanSnapshot, counts: &KnowledgeCounts) -> String {
+    let mut out = String::from("# Field Inventory Summary\n\n");
+    out.push_str("See `field-inventory.csv` for per-column details; this file summarizes table-level comment coverage.\n\n");
+    out.push_str(&render_field_line("Objects", &counts.objects.to_string()));
+    out.push('\n');
+    out.push_str(&render_field_line("Tables", &counts.tables.to_string()));
+    out.push('\n');
+    out.push_str(&render_field_line("Views", &counts.views.to_string()));
+    out.push('\n');
+    out.push_str(&render_field_line("Fields", &counts.fields.to_string()));
+    out.push('\n');
+    out.push_str(&render_field_line(
+        "Commented Fields",
+        &counts.commented_fields.to_string(),
+    ));
+    out.push('\n');
+    out.push_str(&render_field_line(
+        "Missing Field Comments",
+        &counts.missing_field_comments.to_string(),
+    ));
+    out.push('\n');
+    out.push_str(&render_field_line(
+        "Field Comment Coverage",
+        &percent(counts.commented_fields, counts.fields),
+    ));
+    out.push('\n');
+    out.push_str(&render_field_line(
+        "Table Comment Coverage",
+        &percent(counts.commented_tables, counts.objects),
+    ));
+    out.push('\n');
+    out.push_str(&render_field_line(
+        "Distinct Field Names",
+        &counts.distinct_field_names.to_string(),
+    ));
+    out.push('\n');
+    out.push_str(&render_field_line(
+        "Cross-Table Field Names",
+        &counts.cross_table_field_names.to_string(),
+    ));
+    out.push_str("\n\n## Table Summary\n\n");
+    out.push_str(
+        "Temporary marks suspected temporary/backup objects (tmp/test/TASHER/bak/backup/ceshi), which are excluded from priority gaps by default.\n\n",
+    );
+    out.push_str(&render_row(&[
+        "Table".to_string(),
+        "Kind".to_string(),
+        "Temporary".to_string(),
+        "Fields".to_string(),
+        "Commented Fields".to_string(),
+        "Missing Field Comments".to_string(),
+        "Table Comment".to_string(),
+    ]));
+    out.push('\n');
+    out.push_str(&render_separator(7));
+    out.push('\n');
+    for stats in table_gap_stats(snapshot) {
+        out.push_str(&render_row(&[
+            escape_cell(&stats.name),
+            escape_cell(&stats.kind),
+            if stats.temporary { "Yes" } else { "No" }.to_string(),
+            stats.fields.to_string(),
+            (stats.fields - stats.missing_fields).to_string(),
+            stats.missing_fields.to_string(),
+            dbcanon_export::markdown::encode_cell(stats.comment.as_deref()),
+        ]));
+        out.push('\n');
+    }
+    out.push_str("\n## View Inventory\n\n");
+    let views = view_inventory(snapshot);
+    if views.is_empty() {
+        out.push_str("No views.\n");
+    } else {
+        out.push_str(&render_row(&[
+            "View".to_string(),
+            "Fields".to_string(),
+            "Definition Status".to_string(),
+        ]));
+        out.push('\n');
+        out.push_str(&render_separator(3));
+        out.push('\n');
+        for view in &views {
+            out.push_str(&render_row(&[
+                escape_cell(&view.name),
+                view.field_count.to_string(),
+                escape_cell(&localized_view_status(
+                    &view.definition_status,
+                    ExportLang::En,
+                )),
+            ]));
+            out.push('\n');
+        }
+    }
+    out.push_str("\n## Cross-Table Field Index\n\n");
+    out.push_str(
+        "Sorted by table count descending; lists column names appearing in 2 or more tables.\n\n",
+    );
+    let same_named: Vec<SameNameField> = same_name_fields(&snapshot.catalog)
+        .into_iter()
+        .filter(|entry| entry.table_count > 1)
+        .collect();
+    if same_named.is_empty() {
+        out.push_str("No cross-table fields.\n");
+    } else {
+        out.push_str(&render_row(&[
+            "Field Name".to_string(),
+            "Table Count".to_string(),
+            "Tables".to_string(),
+        ]));
+        out.push('\n');
+        out.push_str(&render_separator(3));
+        out.push('\n');
+        for entry in same_named.iter().take(100) {
+            out.push_str(&render_row(&[
+                escape_cell(&entry.column),
+                entry.table_count.to_string(),
+                escape_cell(&entry.tables.join(", ")),
+            ]));
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn render_field_inventory_markdown_zh(snapshot: &ScanSnapshot, counts: &KnowledgeCounts) -> String {
     let mut out = String::from("# 字段清单摘要\n\n");
     out.push_str("逐字段明细见 `field-inventory.csv`，本文件只给表级摘要与注释覆盖。\n\n");
     out.push_str(&render_field_line("对象", &counts.objects.to_string()));
@@ -439,6 +630,7 @@ fn priority_tables(snapshot: &ScanSnapshot, include_temporary: bool) -> BTreeSet
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn gap_entry(
     kind: &str,
     priority: &str,
@@ -480,7 +672,12 @@ pub fn analyze_gaps_with_confirmed_tables(
     include_temporary: bool,
     confirmed_tables: &BTreeSet<String>,
 ) -> GapReport {
-    analyze_gaps_internal(snapshot, registry, include_temporary, Some(confirmed_tables))
+    analyze_gaps_internal(
+        snapshot,
+        registry,
+        include_temporary,
+        Some(confirmed_tables),
+    )
 }
 
 fn analyze_gaps_internal(
@@ -711,23 +908,70 @@ fn analyze_gaps_internal(
     }
 }
 
-fn gap_rows(entries: &[&GapEntry]) -> String {
+fn localized_gap_action(kind: &str, raw_action: &str, lang: ExportLang) -> String {
+    match lang {
+        ExportLang::Zh => raw_action.to_string(),
+        ExportLang::En => match kind {
+            GAP_MISSING_TABLE_COMMENT => "Add table comment".to_string(),
+            GAP_MISSING_COLUMN_COMMENT => "Add column comment".to_string(),
+            GAP_DUPLICATE_TABLE_NAME => "Disambiguate duplicate object".to_string(),
+            GAP_SQL_PARSE_FAILURE => "Fix view/SQL parsing".to_string(),
+            GAP_SOURCE_FAILURE => "Fix source read".to_string(),
+            GAP_METRIC_CONFLICT => "Confirm metric definition".to_string(),
+            GAP_CROSS_TABLE_FIELD => "Confirm same-name meaning".to_string(),
+            _ => "Review semantic conflict".to_string(),
+        },
+    }
+}
+
+fn localized_gap_detail(entry: &GapEntry, lang: ExportLang) -> String {
+    match lang {
+        ExportLang::Zh => entry.detail.clone(),
+        ExportLang::En => match entry.kind.as_str() {
+            GAP_MISSING_TABLE_COMMENT => "Table or view has no comment".to_string(),
+            GAP_MISSING_COLUMN_COMMENT if !entry.related.is_empty() => {
+                "Column has no confirmed comment".to_string()
+            }
+            GAP_DUPLICATE_TABLE_NAME => {
+                format!("Duplicate object name appears {} time(s)", entry.count)
+            }
+            GAP_CROSS_TABLE_FIELD => {
+                format!(
+                    "Column name appears across {} tables; confirm meaning",
+                    entry.count
+                )
+            }
+            _ => entry.detail.clone(),
+        },
+    }
+}
+
+fn gap_rows(entries: &[&GapEntry], lang: ExportLang) -> String {
     let mut out = String::new();
-    out.push_str(&render_row(&[
-        "优先级".to_string(),
-        "动作".to_string(),
-        "对象".to_string(),
-        "说明".to_string(),
-    ]));
+    let header = match lang {
+        ExportLang::En => [
+            "Priority".to_string(),
+            "Action".to_string(),
+            "Subject".to_string(),
+            "Detail".to_string(),
+        ],
+        ExportLang::Zh => [
+            "优先级".to_string(),
+            "动作".to_string(),
+            "对象".to_string(),
+            "说明".to_string(),
+        ],
+    };
+    out.push_str(&render_row(&header));
     out.push('\n');
     out.push_str(&render_separator(4));
     out.push('\n');
     for entry in entries {
         out.push_str(&render_row(&[
             entry.priority.clone(),
-            escape_cell(&entry.action),
+            escape_cell(&localized_gap_action(&entry.kind, &entry.action, lang)),
             escape_cell(&entry.subject),
-            escape_cell(&entry.detail),
+            escape_cell(&localized_gap_detail(entry, lang)),
         ]));
         out.push('\n');
     }
@@ -735,6 +979,321 @@ fn gap_rows(entries: &[&GapEntry]) -> String {
 }
 
 pub fn render_gaps_markdown(
+    report: &GapReport,
+    snapshot: &ScanSnapshot,
+    include_temporary: bool,
+) -> String {
+    render_gaps_markdown_with_lang(report, snapshot, include_temporary, ExportLang::En)
+}
+
+pub fn render_gaps_markdown_with_lang(
+    report: &GapReport,
+    snapshot: &ScanSnapshot,
+    include_temporary: bool,
+    lang: ExportLang,
+) -> String {
+    match lang {
+        ExportLang::En => render_gaps_markdown_en(report, snapshot, include_temporary),
+        ExportLang::Zh => render_gaps_markdown_zh(report, snapshot, include_temporary),
+    }
+}
+
+fn render_gaps_markdown_en(
+    report: &GapReport,
+    snapshot: &ScanSnapshot,
+    include_temporary: bool,
+) -> String {
+    let mut out = String::from("# Data Gaps\n\n");
+    out.push_str(
+        "The summary lists actionable gaps first; cross-table fields and semantic conflicts are review candidates excluded from the actionable headline. Full structured details are in `gaps.json`.\n\n",
+    );
+    out.push_str(&render_field_line(
+        "Actionable Gaps",
+        &report.headline.to_string(),
+    ));
+    out.push('\n');
+    out.push_str(&render_field_line(
+        "Review Candidates",
+        &report.summary.review_total.to_string(),
+    ));
+    out.push('\n');
+    out.push_str(&render_field_line(
+        "Missing Table Comments",
+        &report.summary.missing_table_comments.to_string(),
+    ));
+    out.push('\n');
+    out.push_str(&render_field_line(
+        "Missing Field Comments",
+        &report.summary.missing_column_comments.to_string(),
+    ));
+    out.push('\n');
+    out.push_str(&render_field_line(
+        "Duplicate Table Names",
+        &report.summary.duplicate_table_names.to_string(),
+    ));
+    out.push('\n');
+    out.push_str(&render_field_line(
+        "Parse Failures",
+        &report.summary.parse_failures.to_string(),
+    ));
+    out.push('\n');
+    out.push_str(&render_field_line(
+        "Source Failures",
+        &report.summary.source_failures.to_string(),
+    ));
+    out.push('\n');
+    out.push_str(&render_field_line(
+        "Metric Conflicts",
+        &report.summary.metric_conflicts.to_string(),
+    ));
+    out.push('\n');
+    out.push_str(&render_field_line(
+        "Cross-Table Field Names",
+        &report.summary.cross_table_field_names.to_string(),
+    ));
+    out.push('\n');
+    out.push_str(&render_field_line(
+        "Semantic Issues",
+        &report.summary.semantic_issues.to_string(),
+    ));
+
+    let p0: Vec<&GapEntry> = report
+        .actionable
+        .iter()
+        .filter(|entry| entry.priority == PRIORITY_P0)
+        .collect();
+    out.push_str("\n\n## P0 Immediate Action\n\n");
+    if p0.is_empty() {
+        out.push_str("None.\n");
+    } else {
+        out.push_str(&gap_rows(&p0, ExportLang::En));
+    }
+
+    out.push_str("\n## P1 Priority Backfill\n\n");
+    out.push_str(
+        "Prioritize non-temporary tables with the most missing field comments; temporary objects are excluded by default.\n\n",
+    );
+    let mut p1: Vec<GapEntry> = Vec::new();
+    let mut table_missing: BTreeMap<String, usize> = BTreeMap::new();
+    for entry in &report.actionable {
+        if entry.kind != GAP_MISSING_COLUMN_COMMENT || entry.priority != PRIORITY_P1 {
+            continue;
+        }
+        if let Some(table) = entry.related.first() {
+            *table_missing.entry(table.clone()).or_insert(0) += 1;
+        }
+    }
+    let stats = table_gap_stats(snapshot);
+    let fields_of: BTreeMap<String, usize> = stats
+        .iter()
+        .map(|item| (item.name.clone(), item.fields))
+        .collect();
+    let mut ranked: Vec<(String, usize)> = table_missing.into_iter().collect();
+    ranked.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+    for (table, missing) in ranked.into_iter().take(TOP_TABLE_SUGGESTIONS) {
+        let total = fields_of.get(&table).copied().unwrap_or(missing);
+        p1.push(gap_entry(
+            GAP_MISSING_COLUMN_COMMENT,
+            PRIORITY_P1,
+            SEVERITY_MEDIUM,
+            ACTION_BATCH,
+            table.clone(),
+            format!(
+                "Missing {missing} field comment(s) ({total} fields total, missing {})",
+                percent(missing, total)
+            ),
+            missing,
+            is_temporary_object(&table),
+            Vec::new(),
+        ));
+    }
+    let mut table_comment_targets: Vec<&GapEntry> = report
+        .actionable
+        .iter()
+        .filter(|entry| entry.kind == GAP_MISSING_TABLE_COMMENT && entry.priority == PRIORITY_P1)
+        .collect();
+    table_comment_targets.sort_by(|left, right| {
+        fields_of
+            .get(&right.subject)
+            .copied()
+            .unwrap_or(0)
+            .cmp(&fields_of.get(&left.subject).copied().unwrap_or(0))
+            .then_with(|| left.subject.cmp(&right.subject))
+    });
+    for entry in table_comment_targets
+        .into_iter()
+        .take(TOP_TABLE_SUGGESTIONS)
+    {
+        p1.push(entry.clone());
+    }
+    for entry in report
+        .actionable
+        .iter()
+        .filter(|entry| entry.kind == GAP_METRIC_CONFLICT || entry.kind == GAP_DUPLICATE_TABLE_NAME)
+    {
+        p1.push(entry.clone());
+    }
+    let p1_refs: Vec<&GapEntry> = p1.iter().collect();
+    if p1_refs.is_empty() {
+        out.push_str("None.\n");
+    } else {
+        out.push_str(&gap_rows(&p1_refs, ExportLang::En));
+    }
+
+    out.push_str("\n## Suspected Temporary Objects\n\n");
+    if include_temporary {
+        out.push_str("Temporary objects are included in the priority list above via `--include-temporary`.\n");
+    } else {
+        out.push_str(
+            "Suspected temporary/backup objects (tmp/test/TASHER/bak/backup/ceshi) are excluded from the priority list by default; pass `--include-temporary` to include them.\n\n",
+        );
+        let mut temporary: Vec<&TableGapStats> = stats
+            .iter()
+            .filter(|item| {
+                item.temporary && (item.missing_fields > 0 || !has_comment(item.comment.as_deref()))
+            })
+            .collect();
+        temporary.sort_by(|left, right| {
+            right
+                .missing_fields
+                .cmp(&left.missing_fields)
+                .then_with(|| left.name.cmp(&right.name))
+        });
+        out.push_str(&render_row(&[
+            "Table".to_string(),
+            "Kind".to_string(),
+            "Fields".to_string(),
+            "Missing Field Comments".to_string(),
+            "Table Comment".to_string(),
+        ]));
+        out.push('\n');
+        out.push_str(&render_separator(5));
+        out.push('\n');
+        for item in temporary.iter().take(TOP_TABLE_SUGGESTIONS) {
+            out.push_str(&render_row(&[
+                escape_cell(&item.name),
+                escape_cell(&item.kind),
+                item.fields.to_string(),
+                item.missing_fields.to_string(),
+                dbcanon_export::markdown::encode_cell(item.comment.as_deref()),
+            ]));
+            out.push('\n');
+        }
+        out.push_str(&format!(
+            "\nFound {} suspected temporary object(s); showing top {}.\n",
+            temporary.len(),
+            TOP_TABLE_SUGGESTIONS.min(temporary.len())
+        ));
+    }
+
+    out.push_str("\n## Full Actionable List\n\n");
+    out.push_str(
+        "Lists every actionable gap, including temporary objects and lower-ranked tables.\n\n",
+    );
+    out.push_str(&render_row(&[
+        "Priority".to_string(),
+        "Action".to_string(),
+        "Subject".to_string(),
+        "Temporary".to_string(),
+        "Detail".to_string(),
+    ]));
+    out.push('\n');
+    out.push_str(&render_separator(5));
+    out.push('\n');
+    for entry in &report.actionable {
+        out.push_str(&render_row(&[
+            entry.priority.clone(),
+            escape_cell(&localized_gap_action(
+                &entry.kind,
+                &entry.action,
+                ExportLang::En,
+            )),
+            escape_cell(&entry.subject),
+            if entry.temporary { "Yes" } else { "No" }.to_string(),
+            escape_cell(&localized_gap_detail(entry, ExportLang::En)),
+        ]));
+        out.push('\n');
+    }
+
+    out.push_str("\n## Review Candidates Top 20\n\n");
+    out.push_str(&format!(
+        "Total review candidates: {}; `gaps.json` keeps up to {} per group. See `knowledge/dictionary.md` for all cross-table fields and `registry.yaml` for all semantic issues.\n\n",
+        report.summary.review_total, REVIEW_CANDIDATE_LIMIT
+    ));
+    let mut same_name: Vec<&GapEntry> = report
+        .review
+        .iter()
+        .filter(|entry| entry.kind == GAP_CROSS_TABLE_FIELD)
+        .collect();
+    same_name.sort_by(|left, right| {
+        right
+            .count
+            .cmp(&left.count)
+            .then_with(|| left.subject.cmp(&right.subject))
+    });
+    out.push_str("### Cross-Table Same-Name Fields\n\n");
+    if same_name.is_empty() {
+        out.push_str("None.\n");
+    } else {
+        out.push_str(&render_row(&[
+            "Action".to_string(),
+            "Field Name".to_string(),
+            "Table Count".to_string(),
+            "Tables".to_string(),
+        ]));
+        out.push('\n');
+        out.push_str(&render_separator(4));
+        out.push('\n');
+        for entry in same_name.iter().take(TOP_FIELD_SUGGESTIONS) {
+            out.push_str(&render_row(&[
+                escape_cell(&localized_gap_action(
+                    &entry.kind,
+                    &entry.action,
+                    ExportLang::En,
+                )),
+                escape_cell(&entry.subject),
+                entry.count.to_string(),
+                escape_cell(&entry.related.join(", ")),
+            ]));
+            out.push('\n');
+        }
+    }
+    out.push_str("\n### Semantic Conflict Candidates\n\n");
+    let semantic: Vec<&GapEntry> = report
+        .review
+        .iter()
+        .filter(|entry| entry.kind != GAP_CROSS_TABLE_FIELD)
+        .collect();
+    if semantic.is_empty() {
+        out.push_str("None.\n");
+    } else {
+        out.push_str(&render_row(&[
+            "Action".to_string(),
+            "Kind".to_string(),
+            "Subject".to_string(),
+            "Detail".to_string(),
+        ]));
+        out.push('\n');
+        out.push_str(&render_separator(4));
+        out.push('\n');
+        for entry in semantic.iter().take(TOP_FIELD_SUGGESTIONS) {
+            out.push_str(&render_row(&[
+                escape_cell(&localized_gap_action(
+                    &entry.kind,
+                    &entry.action,
+                    ExportLang::En,
+                )),
+                escape_cell(&entry.kind),
+                escape_cell(&entry.subject),
+                escape_cell(&entry.detail),
+            ]));
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn render_gaps_markdown_zh(
     report: &GapReport,
     snapshot: &ScanSnapshot,
     include_temporary: bool,
@@ -802,7 +1361,7 @@ pub fn render_gaps_markdown(
     if p0.is_empty() {
         out.push_str("无。\n");
     } else {
-        out.push_str(&gap_rows(&p0));
+        out.push_str(&gap_rows(&p0, ExportLang::Zh));
     }
 
     out.push_str("\n## P1 优先补齐\n\n");
@@ -871,7 +1430,7 @@ pub fn render_gaps_markdown(
     if p1_refs.is_empty() {
         out.push_str("无。\n");
     } else {
-        out.push_str(&gap_rows(&p1_refs));
+        out.push_str(&gap_rows(&p1_refs, ExportLang::Zh));
     }
 
     out.push_str("\n## 疑似临时对象\n\n");
@@ -1070,10 +1629,7 @@ fn asset_counts(
     }
 }
 
-pub fn build_semantic_annotations(
-    catalog: &Catalog,
-    entries: &[AnnotationEntry],
-) -> AnnotationMap {
+pub fn build_semantic_annotations(catalog: &Catalog, entries: &[AnnotationEntry]) -> AnnotationMap {
     let mut source_commented: BTreeSet<(String, String)> = BTreeSet::new();
     for table in &catalog.tables {
         for column in &table.columns {
@@ -1111,10 +1667,7 @@ pub fn build_semantic_annotations(
     map
 }
 
-fn confirmed_table_comments(
-    catalog: &Catalog,
-    entries: &[AnnotationEntry],
-) -> BTreeSet<String> {
+fn confirmed_table_comments(catalog: &Catalog, entries: &[AnnotationEntry]) -> BTreeSet<String> {
     let mut human_tables: BTreeMap<String, &AnnotationEntry> = BTreeMap::new();
     let mut ai_tables: BTreeMap<String, &AnnotationEntry> = BTreeMap::new();
     for entry in entries {
@@ -1164,21 +1717,22 @@ pub fn generate_assets(
         crate::annotations::apply_annotations(&request.snapshot.catalog, request.annotations);
     let enriched = &enriched_snapshot;
     let counts = knowledge_counts(&enriched.catalog);
-    let confirmed_tables =
-        confirmed_table_comments(&request.snapshot.catalog, request.annotations);
+    let confirmed_tables = confirmed_table_comments(&request.snapshot.catalog, request.annotations);
     let gaps = analyze_gaps_with_confirmed_tables(
         enriched,
         &registry,
         request.include_temporary,
         &confirmed_tables,
     );
-    let gaps_markdown = render_gaps_markdown(&gaps, enriched, request.include_temporary);
+    let gaps_markdown =
+        render_gaps_markdown_with_lang(&gaps, enriched, request.include_temporary, request.lang);
     let generated_at = now_iso8601();
-    let knowledge = render_knowledge(
+    let knowledge = render_knowledge_with_lang(
         &enriched.catalog,
         &gaps_markdown,
         request.source_label,
         &generated_at,
+        request.lang,
     );
 
     let mut unrepresentable: Vec<UnrepresentableItem> = knowledge.unrepresentable.clone();
@@ -1186,34 +1740,74 @@ pub fn generate_assets(
         unrepresentable.push(UnrepresentableItem {
             kind: UNREPRESENTABLE_ROUTINE.to_string(),
             subject: routine.name.clone(),
-            reason: "知识库不携带视图与存储过程 SQL".to_string(),
+            reason: match request.lang {
+                ExportLang::En => "knowledge base excludes view and routine SQL".to_string(),
+                ExportLang::Zh => "知识库不携带视图与存储过程 SQL".to_string(),
+            },
         });
     }
     for profile in &request.snapshot.profiles {
         unrepresentable.push(UnrepresentableItem {
             kind: UNREPRESENTABLE_PROFILE.to_string(),
             subject: profile.table.clone(),
-            reason: "知识库不携带列画像".to_string(),
+            reason: match request.lang {
+                ExportLang::En => "knowledge base excludes column profiles".to_string(),
+                ExportLang::Zh => "知识库不携带列画像".to_string(),
+            },
         });
     }
 
     let mut notes: Vec<String> = request.notes.clone();
     notes.extend(knowledge.notes.clone());
-    notes.push(format!(
-        "{MANIFEST_FILE} 自身不在 files 列表内；registry.yaml 是机器真相，knowledge/ 是同一份数据的 Markdown 交换格式"
-    ));
+    notes.push(match request.lang {
+        ExportLang::En => format!(
+            "{MANIFEST_FILE} is excluded from the files list; registry.yaml is the canonical machine registry and knowledge/ is its Markdown interchange format"
+        ),
+        ExportLang::Zh => format!(
+            "{MANIFEST_FILE} 自身不在 files 列表内；registry.yaml 是机器真相，knowledge/ 是同一份数据的 Markdown 交换格式"
+        ),
+    });
 
-    let mut files: Vec<(String, String)> = Vec::new();
-    files.push((REGISTRY_YAML_FILE.to_string(), to_yaml(&registry)?));
-    files.push((REGISTRY_JSON_FILE.to_string(), to_json(&registry)?));
+    let source = AssetSource {
+        kind: request.source_kind.to_string(),
+        label: request.source_label.to_string(),
+        dialect: request.routine_dialect.to_string(),
+    };
+    let unparseable_views: Vec<String> = view_inventory(enriched)
+        .into_iter()
+        .filter(|view| view.definition_status == VIEW_DEFINITION_UNPARSEABLE)
+        .map(|view| view.name)
+        .collect();
+    let empty_semantics = SemanticMap::new();
+    let schema_doc = build_schema_document(&ContextExportInput {
+        tool_version: env!("CARGO_PKG_VERSION"),
+        generated_at: &generated_at,
+        lang: request.lang,
+        source: source.clone(),
+        snapshot: enriched,
+        registry: &registry,
+        semantics: &empty_semantics,
+        unparseable_views: &unparseable_views,
+    })?;
+    let llms_txt = render_llms_txt(&schema_doc, LlmsTxtOptions::default());
+    let traps_md = render_traps_markdown(&schema_doc);
+    let schema_json = to_json(&schema_doc)?;
+
+    let mut files: Vec<(String, String)> = vec![
+        (LLMS_TXT_FILE.to_string(), llms_txt),
+        (TRAPS_MD_FILE.to_string(), traps_md),
+        (SCHEMA_JSON_FILE.to_string(), schema_json),
+        (REGISTRY_YAML_FILE.to_string(), to_yaml(&registry)?),
+        (REGISTRY_JSON_FILE.to_string(), to_json(&registry)?),
+    ];
     let inventory_rows = field_inventory(enriched);
     files.push((
         FIELD_INVENTORY_CSV_FILE.to_string(),
-        render_field_inventory_csv(&inventory_rows),
+        render_field_inventory_csv_with_lang(&inventory_rows, request.lang),
     ));
     files.push((
         FIELD_INVENTORY_MD_FILE.to_string(),
-        render_field_inventory_markdown(enriched, &counts),
+        render_field_inventory_markdown_with_lang(enriched, &counts, request.lang),
     ));
     files.push((
         FIELD_INVENTORY_JSON_FILE.to_string(),
@@ -1222,7 +1816,7 @@ pub fn generate_assets(
     let dictionary_entries = same_name_fields(&enriched.catalog);
     files.push((
         DICTIONARY_CSV_FILE.to_string(),
-        render_dictionary_csv(&dictionary_entries),
+        render_dictionary_csv_with_lang(&dictionary_entries, request.lang),
     ));
     files.push((
         DICTIONARY_JSON_FILE.to_string(),
@@ -1244,13 +1838,24 @@ pub fn generate_assets(
             to_json(&ProjectMeta::new(db_type))?,
         ));
     } else {
-        notes.push(format!(
-            "无法从方言 {} 推断数据库类型，未写 {PROJECT_META_FILE}",
-            request.routine_dialect
-        ));
+        notes.push(match request.lang {
+            ExportLang::En => format!(
+                "could not infer driver kind from dialect {}; skipped {PROJECT_META_FILE}",
+                request.routine_dialect
+            ),
+            ExportLang::Zh => format!(
+                "无法从方言 {} 推断数据库类型，未写 {PROJECT_META_FILE}",
+                request.routine_dialect
+            ),
+        });
     }
     for (name, content) in &knowledge.files {
         files.push((format!("{KNOWLEDGE_DIR}/{name}"), content.clone()));
+    }
+    if !request.targets.is_empty() {
+        let agent_files =
+            render_agent_integration_files(&schema_doc, &request.targets, "knowledge/tables", ".")?;
+        files.extend(agent_files);
     }
 
     let manifest = AssetManifest {
@@ -1258,11 +1863,7 @@ pub fn generate_assets(
         tool_version: env!("CARGO_PKG_VERSION").to_string(),
         generated_at,
         elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        source: AssetSource {
-            kind: request.source_kind.to_string(),
-            label: request.source_label.to_string(),
-            dialect: request.routine_dialect.to_string(),
-        },
+        source,
         counts: asset_counts(&counts, &registry, &gaps, enriched),
         files: files
             .iter()
@@ -1291,7 +1892,18 @@ pub fn generate_assets(
     })
 }
 
-pub fn import_knowledge(knowledge_dir: &Path, out_dir: &Path) -> Result<AssetGeneration, DbCanonError> {
+pub fn import_knowledge(
+    knowledge_dir: &Path,
+    out_dir: &Path,
+) -> Result<AssetGeneration, DbCanonError> {
+    import_knowledge_with_lang(knowledge_dir, out_dir, None)
+}
+
+pub fn import_knowledge_with_lang(
+    knowledge_dir: &Path,
+    out_dir: &Path,
+    lang: Option<ExportLang>,
+) -> Result<AssetGeneration, DbCanonError> {
     let parsed = parse_knowledge(knowledge_dir)?;
     let snapshot = ScanSnapshot {
         catalog: parsed.catalog,
@@ -1308,7 +1920,7 @@ pub fn import_knowledge(knowledge_dir: &Path, out_dir: &Path) -> Result<AssetGen
         notes: parsed.notes.clone(),
         include_temporary: false,
         annotations: &[],
-        lang: ExportLang::En,
+        lang: lang.unwrap_or(parsed.lang),
         targets: Vec::new(),
     };
     generate_assets(&request, out_dir)
@@ -1391,8 +2003,10 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("dbcanon-assets-{label}-{}-{nanos}", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "dbcanon-assets-{label}-{}-{nanos}",
+            std::process::id()
+        ));
         path
     }
 
@@ -1448,7 +2062,7 @@ mod tests {
     fn csv_escapes_pipes_newlines_and_formula_triggers() {
         let text = render_field_inventory_csv(&field_inventory(&snapshot()));
         assert!(text.starts_with(csv::UTF8_BOM));
-        assert!(text.contains("\"表名\",\"对象类型\""));
+        assert!(text.contains("\"Table\",\"Object Type\""));
         assert!(text.contains("金额|含税"));
         assert!(text.contains("金额\n多行"));
         assert_eq!(text.matches(csv::LINE_ENDING).count(), 7);
@@ -1546,6 +2160,9 @@ mod tests {
         let out = temp_dir("generate");
         let generation = generate_assets(&request(&snapshot, &[]), &out).unwrap();
         for name in [
+            LLMS_TXT_FILE,
+            TRAPS_MD_FILE,
+            SCHEMA_JSON_FILE,
             REGISTRY_YAML_FILE,
             REGISTRY_JSON_FILE,
             FIELD_INVENTORY_CSV_FILE,
@@ -1559,6 +2176,10 @@ mod tests {
         ] {
             assert!(out.join(name).is_file(), "missing {name}");
         }
+        assert!(
+            !out.join("tables").exists(),
+            "tables/ must stay under knowledge/"
+        );
         assert!(out.join(KNOWLEDGE_DIR).join("README.md").is_file());
         assert!(out.join(KNOWLEDGE_DIR).join("NAVIGATION.md").is_file());
         assert!(out.join(KNOWLEDGE_DIR).join("dictionary.md").is_file());
@@ -1694,21 +2315,19 @@ mod tests {
         assert_eq!(field_inventory(&snapshot).len(), 6);
         let inventory = std::fs::read_to_string(first.join(FIELD_INVENTORY_CSV_FILE)).unwrap();
         assert!(inventory.starts_with(csv::UTF8_BOM));
-        assert!(inventory.contains("\"表名\",\"对象类型\",\"表注释\",\"字段序号\""));
+        assert!(inventory.contains("\"Table\",\"Object Type\",\"Table Comment\",\"Ordinal\""));
         assert!(inventory.contains("\"orders\",\"table\",\"订单\",\"1\",\"id\""));
         let second = temp_dir("kb-second");
         let imported = import_knowledge(&first.join(KNOWLEDGE_DIR), &second).unwrap();
         assert_eq!(imported.manifest.counts.tables, 2);
         assert_eq!(imported.manifest.counts.views, 1);
         assert_eq!(imported.manifest.counts.fields, 6);
-        let original = std::fs::read_to_string(
-            first.join(KNOWLEDGE_DIR).join("tables").join("orders.md"),
-        )
-        .unwrap();
-        let reimported = std::fs::read_to_string(
-            second.join(KNOWLEDGE_DIR).join("tables").join("orders.md"),
-        )
-        .unwrap();
+        let original =
+            std::fs::read_to_string(first.join(KNOWLEDGE_DIR).join("tables").join("orders.md"))
+                .unwrap();
+        let reimported =
+            std::fs::read_to_string(second.join(KNOWLEDGE_DIR).join("tables").join("orders.md"))
+                .unwrap();
         assert_eq!(original, reimported);
         std::fs::remove_dir_all(&first).unwrap();
         std::fs::remove_dir_all(&second).unwrap();
@@ -1767,9 +2386,9 @@ mod tests {
             .any(|subject| subject.starts_with("tmp_orders_2026")));
         let markdown = render_gaps_markdown(&default_report, &snapshot, false);
         let priority_section = markdown
-            .split("## P1 优先补齐")
+            .split("## P1 Priority Backfill")
             .nth(1)
-            .and_then(|rest| rest.split("## 疑似临时对象").next())
+            .and_then(|rest| rest.split("## Suspected Temporary Objects").next())
             .unwrap_or_default();
         assert!(!priority_section.contains("tmp_orders_2026"));
         assert!(markdown.contains("tmp_orders_2026"));
@@ -1925,9 +2544,10 @@ mod tests {
         assert!(generation.manifest.counts.primary_key_fields >= 1);
         let csv = std::fs::read_to_string(out.join(FIELD_INVENTORY_CSV_FILE)).unwrap();
         assert!(csv.contains("人工备注"), "{csv}");
-        assert!(csv.contains("AI建议"), "{csv}");
+        assert!(csv.contains("AI Suggestion"), "{csv}");
         let json = std::fs::read_to_string(out.join(FIELD_INVENTORY_JSON_FILE)).unwrap();
-        let rows: Vec<dbcanon_types::assets::FieldInventoryRow> = serde_json::from_str(&json).unwrap();
+        let rows: Vec<dbcanon_types::assets::FieldInventoryRow> =
+            serde_json::from_str(&json).unwrap();
         assert_eq!(rows.len(), field_inventory(&snapshot).len());
         let ai = rows
             .iter()
@@ -2037,11 +2657,12 @@ mod tests {
                 .registry
                 .concepts
                 .iter()
-                .any(|concept| concept.name == "AI商品编号")
-            , "AI suggestion must not become a factual concept"
+                .any(|concept| concept.name == "AI商品编号"),
+            "AI suggestion must not become a factual concept"
         );
         let json = std::fs::read_to_string(out.join(FIELD_INVENTORY_JSON_FILE)).unwrap();
-        let rows: Vec<dbcanon_types::assets::FieldInventoryRow> = serde_json::from_str(&json).unwrap();
+        let rows: Vec<dbcanon_types::assets::FieldInventoryRow> =
+            serde_json::from_str(&json).unwrap();
         let sku = rows
             .iter()
             .find(|row| row.table == "items" && row.column == "sku")
@@ -2050,5 +2671,102 @@ mod tests {
         assert_eq!(sku.comment_status, COMMENT_MISSING);
         assert_eq!(sku.column_comment.as_deref(), Some("AI商品编号"));
         std::fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn bilingual_export_import_preserves_language_and_writes_schema_context_and_agent_files() {
+        use dbcanon_export::context::{
+            AGENTS_MD_FILE, CLAUDE_MD_FILE, CURSOR_RULE_FILE, MCP_EXAMPLE_FILE,
+        };
+        use dbcanon_types::schema::{SchemaDocument, SCHEMA_JSON_VERSION};
+
+        let mut snap = snapshot();
+        snap.catalog.tables.push(table(
+            "tmp_orders_bak",
+            "table",
+            None,
+            vec![column("amount", "DECIMAL", true, None)],
+        ));
+        let out_en = temp_dir("ctx-en");
+        let req_en = AssetRequest {
+            snapshot: &snap,
+            documents: &[],
+            routine_dialect: "sqlite",
+            source_kind: dbcanon_types::assets::SOURCE_SNAPSHOT_FILE,
+            source_label: "snapshot.json",
+            notes: Vec::new(),
+            include_temporary: false,
+            annotations: &[],
+            lang: ExportLang::En,
+            targets: vec![
+                AgentTarget::Claude,
+                AgentTarget::Cursor,
+                AgentTarget::Agents,
+            ],
+        };
+        generate_assets(&req_en, &out_en).unwrap();
+        let schema_en: SchemaDocument =
+            serde_json::from_str(&std::fs::read_to_string(out_en.join(SCHEMA_JSON_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(schema_en.schema_version, SCHEMA_JSON_VERSION);
+        assert_eq!(schema_en.schema_version, "v0.01");
+        assert_eq!(schema_en.lang, ExportLang::En);
+        schema_en.validate().unwrap();
+        let llms_en = std::fs::read_to_string(out_en.join(LLMS_TXT_FILE)).unwrap();
+        assert!(llms_en.contains("[orders](knowledge/tables/orders.md)"));
+        let traps_en = std::fs::read_to_string(out_en.join(TRAPS_MD_FILE)).unwrap();
+        assert!(traps_en.contains("tmp_orders_bak"));
+        assert!(out_en.join(CURSOR_RULE_FILE).is_file());
+        assert!(out_en.join(CLAUDE_MD_FILE).is_file());
+        assert!(out_en.join(AGENTS_MD_FILE).is_file());
+        assert!(out_en.join(MCP_EXAMPLE_FILE).is_file());
+        assert!(!out_en.join("tables").exists());
+        for path in [
+            LLMS_TXT_FILE,
+            TRAPS_MD_FILE,
+            SCHEMA_JSON_FILE,
+            CURSOR_RULE_FILE,
+            CLAUDE_MD_FILE,
+            AGENTS_MD_FILE,
+            MCP_EXAMPLE_FILE,
+        ] {
+            let body = std::fs::read_to_string(out_en.join(path)).unwrap();
+            assert!(!body.to_ascii_lowercase().contains("password"));
+        }
+
+        let out_zh = temp_dir("ctx-zh");
+        let req_zh = AssetRequest {
+            lang: ExportLang::Zh,
+            targets: Vec::new(),
+            ..req_en
+        };
+        generate_assets(&req_zh, &out_zh).unwrap();
+        let nav_zh =
+            std::fs::read_to_string(out_zh.join(KNOWLEDGE_DIR).join("NAVIGATION.md")).unwrap();
+        assert!(nav_zh.contains("- 对象:"));
+
+        let reimported_zh = temp_dir("reimport-zh");
+        import_knowledge_with_lang(&out_zh.join(KNOWLEDGE_DIR), &reimported_zh, None).unwrap();
+        let reimported_nav_zh =
+            std::fs::read_to_string(reimported_zh.join(KNOWLEDGE_DIR).join("NAVIGATION.md"))
+                .unwrap();
+        assert!(reimported_nav_zh.contains("- 对象:"));
+
+        let reimported_en = temp_dir("reimport-en");
+        import_knowledge_with_lang(
+            &out_zh.join(KNOWLEDGE_DIR),
+            &reimported_en,
+            Some(ExportLang::En),
+        )
+        .unwrap();
+        let reimported_nav_en =
+            std::fs::read_to_string(reimported_en.join(KNOWLEDGE_DIR).join("NAVIGATION.md"))
+                .unwrap();
+        assert!(reimported_nav_en.contains("- Objects:"));
+
+        std::fs::remove_dir_all(&out_en).unwrap();
+        std::fs::remove_dir_all(&out_zh).unwrap();
+        std::fs::remove_dir_all(&reimported_zh).unwrap();
+        std::fs::remove_dir_all(&reimported_en).unwrap();
     }
 }

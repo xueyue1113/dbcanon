@@ -41,7 +41,7 @@ pub fn escape_html(text: &str) -> String {
 
 pub fn render_registry_html(registry: &RegistryDocument) -> String {
     let mut out = String::new();
-    push_head(&mut out, "gov 离线语义字典");
+    push_head(&mut out, "dbcanon 离线语义字典");
     push_summary(&mut out, registry);
     push_concepts(&mut out, &registry.concepts);
     push_features(&mut out, &registry.field_mappings);
@@ -54,7 +54,7 @@ pub fn render_registry_html(registry: &RegistryDocument) -> String {
 
 pub fn render_issues_html(document: &IssueDocument) -> String {
     let mut out = String::new();
-    push_head(&mut out, "gov 问题台账");
+    push_head(&mut out, "dbcanon 问题台账");
     push_issues(&mut out, &document.issues);
     push_foot(&mut out);
     out
@@ -62,7 +62,7 @@ pub fn render_issues_html(document: &IssueDocument) -> String {
 
 pub fn render_coverage_html(document: &CoverageDocument) -> String {
     let mut out = String::new();
-    push_head(&mut out, "gov 覆盖范围说明");
+    push_head(&mut out, "dbcanon 覆盖范围说明");
     push_sources_and_coverage(&mut out, &document.coverage, &document.sources);
     push_foot(&mut out);
     out
@@ -81,7 +81,7 @@ fn push_head(out: &mut String, title: &str) {
 }
 
 fn push_foot(out: &mut String) {
-    out.push_str("</main><footer>由 gov-export 纯渲染生成；内容均来自本地输入，未执行数据库访问。</footer></body></html>\n");
+    out.push_str("</main><footer>由 dbcanon-export 纯渲染生成；内容均来自本地输入，未执行数据库访问。</footer></body></html>\n");
 }
 
 fn push_summary(out: &mut String, registry: &RegistryDocument) {

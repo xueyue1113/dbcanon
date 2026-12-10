@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-and-architecture:
+    name: Rust & Architecture (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run workspace tests (default features)
+        run: cargo test --workspace --exclude dbcanon-desktop
+
+      - name: Run CLI tests (all features)
+        run: cargo test -p dbcanon-cli --all-features
+
+      - name: Run Clippy (workspace excluding desktop)
+        run: cargo clippy --workspace --exclude dbcanon-desktop --all-targets -- -D warnings
+
+      - name: Run Clippy (CLI all features)
+        run: cargo clippy -p dbcanon-cli --all-features --all-targets -- -D warnings
+
+      - name: Check no-comments guardrail
+        run: node tests/architecture/no-comments.test.mjs
+
+      - name: Check crate dependency DAG & zero-OpenSSL guardrail
+        run: node tests/architecture/dependency-check.mjs
+
+  desktop-frontend:
+    name: Desktop Frontend (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm --prefix apps/desktop ci
+
+      - name: Run frontend tests
+        run: npm --prefix apps/desktop test
+
+      - name: Build frontend bundle
+        run: npm --prefix apps/desktop run build
+
+  desktop-rust:
+    name: Desktop Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install and build frontend bundle
+        run: |
+          npm --prefix apps/desktop ci
+          npm --prefix apps/desktop run build
+
+      - name: Run dbcanon-desktop Rust tests (default features)
+        run: cargo test -p dbcanon-desktop
+
+      - name: Run dbcanon-desktop Rust tests (all drivers)
+        run: cargo test -p dbcanon-desktop --features "sqlite mysql postgres doris"

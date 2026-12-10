@@ -7,16 +7,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures_util::TryStreamExt;
 use dbcanon_driver::{
     DatabaseCancelFuture, DatabaseCancelHook, Driver, DriverFactory, QueryExecutionContext,
 };
 use dbcanon_sql::{check_readonly_sql, dialect::SqlDialect};
 use dbcanon_types::{
-    Catalog, CellValue, ColumnMeta, ColumnProfile, ConnectionStatus, ConnectionTarget, DriverInfo,
-    DriverKind, DbCanonError, ProfileRequest, QueryColumn, QueryLimits, QueryResult, QueryResultView,
-    Routine, TableMeta, TableProfile, TruncationReason,
+    Catalog, CellValue, ColumnMeta, ColumnProfile, ConnectionStatus, ConnectionTarget,
+    DbCanonError, DriverInfo, DriverKind, ProfileRequest, QueryColumn, QueryLimits, QueryResult,
+    QueryResultView, Routine, TableMeta, TableProfile, TruncationReason,
 };
+use futures_util::TryStreamExt;
 use sqlx::mysql::{MySqlConnection, MySqlRow};
 use sqlx::{Column, Connection, Row, TypeInfo, ValueRef};
 
@@ -395,7 +395,10 @@ impl DorisDriver {
         }
     }
 
-    pub async fn read_profile(&self, request: &ProfileRequest) -> Result<TableProfile, DbCanonError> {
+    pub async fn read_profile(
+        &self,
+        request: &ProfileRequest,
+    ) -> Result<TableProfile, DbCanonError> {
         let database = self.settings.database().to_string();
         let table = request.table.trim().to_string();
         if table.is_empty() {
@@ -671,9 +674,17 @@ impl DriverFactory for DorisDriverFactory {
     }
 
     fn create(&self, target: &ConnectionTarget) -> Result<Arc<dyn Driver>, DbCanonError> {
+        self.create_with_password(target, None)
+    }
+
+    fn create_with_password(
+        &self,
+        target: &ConnectionTarget,
+        password: Option<&str>,
+    ) -> Result<Arc<dyn Driver>, DbCanonError> {
         dbcanon_driver::ensure_target_kind(target, DriverKind::Doris)?;
         Ok(Arc::new(DorisDriver::new(
-            DorisConnectSettings::from_target(target)?,
+            DorisConnectSettings::from_target_with_password(target, password)?,
         )))
     }
 }
@@ -826,7 +837,7 @@ fn is_numeric_type(type_name: &str) -> bool {
     )
 }
 
-fn field<'a>(row: &'a [Option<String>], index: usize) -> Option<&'a str> {
+fn field(row: &[Option<String>], index: usize) -> Option<&str> {
     row.get(index).and_then(|value| value.as_deref())
 }
 
@@ -964,8 +975,7 @@ mod tests {
             let error = driver
                 .read_only_query(statement, QueryLimits::default())
                 .await
-                .err()
-                .expect("write statement must be rejected");
+                .expect_err("write statement must be rejected");
             assert!(
                 matches!(error, DbCanonError::InvalidInput(_)),
                 "unexpected error for {statement}: {error}"
@@ -1038,5 +1048,42 @@ mod tests {
                 .await,
             Err(DbCanonError::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn create_with_password_uses_supplied_password_without_env() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = ENV_LOCK.lock().unwrap();
+        let saved = std::env::var(PASSWORD_ENV).ok();
+        let saved_legacy = std::env::var(LEGACY_PASSWORD_ENV).ok();
+        std::env::remove_var(PASSWORD_ENV);
+        std::env::remove_var(LEGACY_PASSWORD_ENV);
+
+        let target = ConnectionTarget {
+            config: dbcanon_types::ConnectionConfig {
+                name: "url-doris".to_string(),
+                db_type: DriverKind::Doris,
+                database: Some("sales".to_string()),
+                host: Some("fe.internal".to_string()),
+                port: Some(9030),
+                username: Some("reader".to_string()),
+            },
+        };
+        let created = DorisDriverFactory.create_with_password(&target, Some("url_s3cr3t"));
+        let err_without_pw = DorisDriverFactory
+            .create(&target)
+            .err()
+            .unwrap()
+            .to_string();
+
+        if let Some(value) = saved {
+            std::env::set_var(PASSWORD_ENV, value);
+        }
+        if let Some(value) = saved_legacy {
+            std::env::set_var(LEGACY_PASSWORD_ENV, value);
+        }
+
+        assert!(created.is_ok());
+        assert!(err_without_pw.contains(PASSWORD_ENV), "{err_without_pw}");
     }
 }

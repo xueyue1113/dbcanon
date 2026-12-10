@@ -84,7 +84,7 @@ test("dirty tabs require confirmation before close and drafts restore without re
   assert.equal(session.tabs.length, 1);
   session.cancelClose();
   assert.equal(session.pendingClose.value, null);
-  const draft = JSON.parse(localStorage.getItem("gov.desktop.query.drafts"));
+  const draft = JSON.parse(localStorage.getItem("dbcanon.desktop.query.drafts"));
   assert.equal(draft.length, 1);
   assert.equal(draft[0].sql, "SELECT 1");
   assert.equal("result" in draft[0], false);

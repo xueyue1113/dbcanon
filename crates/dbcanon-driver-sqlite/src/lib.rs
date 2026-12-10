@@ -10,8 +10,8 @@ use dbcanon_driver::{
 use dbcanon_sql::{check_readonly_sql, dialect::SqlDialect};
 use dbcanon_types::{
     Catalog, CellValue, ColumnMeta, ColumnProfile, ConnectionConfig, ConnectionStatus,
-    ConnectionTarget, DriverInfo, DriverKind, DbCanonError, ProfileRequest, QueryColumn, QueryLimits,
-    QueryResult, QueryResultView, Routine, TableMeta, TableProfile, TruncationReason,
+    ConnectionTarget, DbCanonError, DriverInfo, DriverKind, ProfileRequest, QueryColumn,
+    QueryLimits, QueryResult, QueryResultView, Routine, TableMeta, TableProfile, TruncationReason,
 };
 use rusqlite::{params, types::Value, Connection, OpenFlags, OptionalExtension};
 
@@ -25,7 +25,9 @@ pub fn database_path(config: &ConnectionConfig) -> Result<String, DbCanonError> 
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| DbCanonError::InvalidInput("sqlite database path is required".to_string()))?;
+        .ok_or_else(|| {
+            DbCanonError::InvalidInput("sqlite database path is required".to_string())
+        })?;
 
     if raw == ":memory:" {
         let diagnostic =
@@ -139,7 +141,11 @@ impl SqliteDriver {
         read_profile_from(&conn, request)
     }
 
-    pub fn read_only_query(&self, sql: &str, limits: QueryLimits) -> Result<QueryResult, DbCanonError> {
+    pub fn read_only_query(
+        &self,
+        sql: &str,
+        limits: QueryLimits,
+    ) -> Result<QueryResult, DbCanonError> {
         Ok(self
             .read_only_query_with(sql, limits, &QueryExecutionContext::new())?
             .into_legacy())
@@ -151,8 +157,9 @@ impl SqliteDriver {
         limits: QueryLimits,
         context: &QueryExecutionContext,
     ) -> Result<QueryResultView, DbCanonError> {
-        check_readonly_sql(sql, SqlDialect::Sqlite)
-            .map_err(|e| DbCanonError::InvalidInput(format!("read-only SQL validation failed: {e}")))?;
+        check_readonly_sql(sql, SqlDialect::Sqlite).map_err(|e| {
+            DbCanonError::InvalidInput(format!("read-only SQL validation failed: {e}"))
+        })?;
         let connection = self.connect()?;
         let lease = Arc::new(SqliteInterrupt::new(connection.get_interrupt_handle()));
         context.register_database_cancel(interrupt_hook(Arc::clone(&lease)));
@@ -490,12 +497,12 @@ fn run_safe_query_with(
         }
         let mut values = Vec::with_capacity(column_count);
         let mut row_bytes = 0usize;
-        for index in 0..column_count {
+        for (index, column) in columns.iter_mut().enumerate().take(column_count) {
             let value = row.get::<_, Value>(index).map_err(sqlite_error)?;
-            if columns[index].data_type.is_empty() {
-                columns[index].data_type = value_type_name(&value).to_string();
+            if column.data_type.is_empty() {
+                column.data_type = value_type_name(&value).to_string();
             }
-            let cell = cell_from_value(value, &columns[index].data_type);
+            let cell = cell_from_value(value, &column.data_type);
             row_bytes += cell.byte_len() + 1;
             values.push(cell);
         }

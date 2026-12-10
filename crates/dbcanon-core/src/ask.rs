@@ -257,10 +257,8 @@ pub fn build_prompt_context(
     }
     for registry_source in &registry.sources {
         let detail = format!(
-            "source:{} [{}] ({})",
-            registry_source.name,
-            registry_source.status,
-            format!("{:?}", registry_source.kind)
+            "source:{} [{}] ({:?})",
+            registry_source.name, registry_source.status, registry_source.kind
         );
         if !sources.contains(&detail) {
             sources.push(detail);

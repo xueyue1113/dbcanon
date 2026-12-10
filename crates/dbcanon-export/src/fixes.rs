@@ -279,8 +279,17 @@ mod tests {
     fn assert_no_write_sql(text: &str) {
         let upper = text.to_ascii_uppercase();
         for keyword in [
-            "ALTER ", "COMMENT ON", "CREATE ", "DROP ", "INSERT ", "UPDATE ", "DELETE ",
-            "TRUNCATE ", "GRANT ", "REVOKE ", "PRAGMA ",
+            "ALTER ",
+            "COMMENT ON",
+            "CREATE ",
+            "DROP ",
+            "INSERT ",
+            "UPDATE ",
+            "DELETE ",
+            "TRUNCATE ",
+            "GRANT ",
+            "REVOKE ",
+            "PRAGMA ",
         ] {
             assert!(
                 !upper.contains(keyword),
@@ -343,10 +352,7 @@ mod tests {
             failures: Vec::new(),
         };
         let report = fixes_for_coverage(&coverage, FixDialect::Sqlite);
-        assert!(report
-            .suggestions
-            .iter()
-            .any(|s| s.subject == "refunds"));
+        assert!(report.suggestions.iter().any(|s| s.subject == "refunds"));
         assert_no_write_sql(&render_fixes_markdown(&report));
     }
 

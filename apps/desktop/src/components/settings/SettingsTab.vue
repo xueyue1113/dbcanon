@@ -182,7 +182,7 @@ const currentProfile = computed(() => props.profiles.find((item) => item.id === 
 
       <section v-show="activeGroup === 'about'" class="settings-section">
         <h2>关于</h2>
-        <p>gov 是只读数据治理工作台：连接数据库、读取结构、生成可交付的资产与知识库。</p>
+        <p>dbcanon 是只读数据治理工作台与 Git 原生语义上下文层：连接数据库、读取结构、生成可交付的资产与知识库。</p>
         <UpdatePanel />
       </section>
     </div>

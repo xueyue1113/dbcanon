@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "gov",
+  "productName": "dbcanon",
   "version": "0.0.1",
-  "identifier": "store.zckj.gov",
+  "identifier": "dev.dbcanon.desktop",
   "build": {
     "frontendDist": "../../apps/desktop/dist",
     "devUrl": "http://localhost:1420"
@@ -10,7 +10,7 @@
   "app": {
     "windows": [
       {
-        "title": "gov",
+        "title": "dbcanon",
         "width": 1440,
         "height": 900,
         "minWidth": 1100,
@@ -18,7 +18,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: https://asset.localhost; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost"
     }
   },
   "bundle": {
@@ -27,8 +27,8 @@
     "icon": ["icons/icon.ico"],
     "publisher": "xueyue",
     "copyright": "Copyright 2026 xueyue",
-    "shortDescription": "gov",
-    "longDescription": "gov 是只读数据治理工作台：连接数据库、读取结构、生成可交付的资产与知识库。",
+    "shortDescription": "dbcanon",
+    "longDescription": "dbcanon: read-only database governance workbench and Git-native AI semantic context layer.",
     "createUpdaterArtifacts": true,
     "windows": {
       "nsis": {
@@ -40,7 +40,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/xueyue88888888-arch/gov/releases/latest/download/latest.json"
+        "https://github.com/xueyue88888888-arch/dbcanon/releases/latest/download/latest.json"
       ],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDkwNjk5QzA3MzcxNTJCNkYKUldSdkt4VTNCNXhwa0FyRFhSUHNxY0VQWjYrNE1ZVGl4dUNrU1NRRlNQVEtuakZOaXY0Zy9GUmYK",
       "windows": {

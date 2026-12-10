@@ -110,7 +110,10 @@ mod tests {
             AnnotationSource::Human,
             AnnotationSource::Ai,
         ] {
-            assert_eq!(AnnotationSource::from_label(source.label_zh()), Some(source));
+            assert_eq!(
+                AnnotationSource::from_label(source.label_zh()),
+                Some(source)
+            );
             assert_eq!(AnnotationSource::from_code(source.as_str()), Some(source));
         }
         assert_eq!(AnnotationSource::from_label("unknown"), None);

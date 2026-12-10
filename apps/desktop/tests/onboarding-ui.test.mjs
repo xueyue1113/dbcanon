@@ -45,6 +45,13 @@ function makeInvoke(registry) {
 
 async function withApp(registry, run) {
   for (const key of [
+    "dbcanon.desktop.connections",
+    "dbcanon.desktop.activeConnection",
+    "dbcanon.desktop.connection",
+    "dbcanon.desktop.query.drafts",
+    "dbcanon.desktop.settings",
+    "dbcanon.desktop.query.limits",
+    "dbcanon.desktop.query.context",
     "gov.desktop.connections",
     "gov.desktop.activeConnection",
     "gov.desktop.connection",

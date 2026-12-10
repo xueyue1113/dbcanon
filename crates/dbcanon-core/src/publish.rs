@@ -3,14 +3,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use dbcanon_export::knowledge::{
-    render_knowledge_with_semantics, FieldSemantic, KnowledgeBundle, SemanticMap, KNOWLEDGE_DIR,
+use dbcanon_export::context::{
+    build_schema_document, render_llms_txt, render_traps_markdown, ContextExportInput,
+    LlmsTxtOptions, LLMS_TXT_FILE, SCHEMA_JSON_FILE, TRAPS_MD_FILE,
 };
-use dbcanon_export::registry::RegistryDocument;
+use dbcanon_export::knowledge::{
+    render_knowledge_with_semantics_and_lang, FieldSemantic, SemanticMap, KNOWLEDGE_DIR,
+};
+use dbcanon_export::registry::{to_json, to_yaml, RegistryDocument};
+use dbcanon_types::assets::{AssetSource, SOURCE_KNOWLEDGE_BASE, VIEW_DEFINITION_UNPARSEABLE};
 use dbcanon_types::time::now_iso8601;
 use dbcanon_types::{AssetStatus, Catalog, DbCanonError, ExportLang, ScanSnapshot};
 
-use crate::assets::{analyze_gaps, render_gaps_markdown};
+use crate::assets::{analyze_gaps, render_gaps_markdown_with_lang, view_inventory};
 use crate::issue::{is_resolved, resolution_note};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,14 +34,19 @@ pub fn knowledge_dir(project_root: &Path) -> PathBuf {
 
 fn field_ref(text: &str, known: &HashSet<(String, String)>) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
-    for token in text.split(|c: char| {
-        c.is_whitespace() || "，。；、（）()【】[]{}:：,;".contains(c)
-    }) {
-        let Some((table, column)) = token.split_once('.') else {
+    for token in
+        text.split(|c: char| c.is_whitespace() || "，。；、（）()【】[]{}:：,;".contains(c))
+    {
+        let cleaned = token.trim_matches(|c: char| matches!(c, '`' | '"' | '\''));
+        let Some((table, column)) = cleaned.rsplit_once('.') else {
             continue;
         };
-        let table = table.trim();
-        let column = column.trim();
+        let table = table
+            .trim_matches(|c: char| matches!(c, '`' | '"' | '\''))
+            .trim();
+        let column = column
+            .trim_matches(|c: char| matches!(c, '`' | '"' | '\''))
+            .trim();
         if table.is_empty() || column.is_empty() {
             continue;
         }
@@ -122,11 +132,12 @@ fn gaps_markdown_adjusted(
     snapshot: &ScanSnapshot,
     registry: &RegistryDocument,
     include_temporary: bool,
+    lang: ExportLang,
 ) -> String {
     let mut scoped = registry.clone();
     scoped.issues.retain(|issue| !is_resolved(issue));
     let gaps = analyze_gaps(snapshot, &scoped, include_temporary);
-    let mut markdown = render_gaps_markdown(&gaps, snapshot, include_temporary);
+    let mut markdown = render_gaps_markdown_with_lang(&gaps, snapshot, include_temporary, lang);
     let resolved: Vec<&dbcanon_types::Issue> = registry
         .issues
         .iter()
@@ -135,24 +146,41 @@ fn gaps_markdown_adjusted(
     if resolved.is_empty() {
         return markdown;
     }
-    markdown.push_str("\n## 已处置的语义冲突\n\n");
-    markdown.push_str("这些问题已由人给出处置，从缺口清单移出，备注随知识库一起发布。\n\n");
-    for issue in resolved {
-        let note = resolution_note(issue).unwrap_or_default();
-        markdown.push_str(&format!(
-            "- {} {}（{}）：{}\n",
-            issue.kind,
-            issue.id,
-            issue.severity,
-            note
-        ));
+    match lang {
+        ExportLang::En => {
+            markdown.push_str("\n## Resolved Semantic Issues\n\n");
+            markdown.push_str(
+                "These issues have been resolved manually and removed from open gaps; resolution notes are published with the knowledge base.\n\n",
+            );
+            for issue in resolved {
+                let note = resolution_note(issue).unwrap_or_default();
+                markdown.push_str(&format!(
+                    "- {} {} ({}): {}\n",
+                    issue.kind, issue.id, issue.severity, note
+                ));
+            }
+        }
+        ExportLang::Zh => {
+            markdown.push_str("\n## 已处置的语义冲突\n\n");
+            markdown.push_str("这些问题已由人给出处置，从缺口清单移出，备注随知识库一起发布。\n\n");
+            for issue in resolved {
+                let note = resolution_note(issue).unwrap_or_default();
+                markdown.push_str(&format!(
+                    "- {} {}（{}）：{}\n",
+                    issue.kind, issue.id, issue.severity, note
+                ));
+            }
+        }
     }
     markdown
 }
 
 fn staged_directory(root: &Path) -> Result<PathBuf, DbCanonError> {
     let parent = root.parent().ok_or_else(|| {
-        DbCanonError::InvalidInput(format!("knowledge directory has no parent: {}", root.display()))
+        DbCanonError::InvalidInput(format!(
+            "knowledge directory has no parent: {}",
+            root.display()
+        ))
     })?;
     fs::create_dir_all(parent).map_err(|error| DbCanonError::Io(error.to_string()))?;
     let name = root
@@ -163,20 +191,16 @@ fn staged_directory(root: &Path) -> Result<PathBuf, DbCanonError> {
         .duration_since(UNIX_EPOCH)
         .map(|value| value.as_nanos())
         .unwrap_or(0);
-    Ok(parent.join(format!(
-        "{name}.staging.{}.{}",
-        std::process::id(),
-        nanos
-    )))
+    Ok(parent.join(format!("{name}.staging.{}.{}", std::process::id(), nanos)))
 }
 
-fn write_staged(root: &Path, bundle: &KnowledgeBundle) -> Result<Vec<PathBuf>, DbCanonError> {
+fn write_staged(root: &Path, files: &[(String, String)]) -> Result<Vec<PathBuf>, DbCanonError> {
     let staging = staged_directory(root)?;
     if staging.exists() {
         fs::remove_dir_all(&staging).map_err(|error| DbCanonError::Io(error.to_string()))?;
     }
     fs::create_dir_all(&staging).map_err(|error| DbCanonError::Io(error.to_string()))?;
-    for (name, content) in &bundle.files {
+    for (name, content) in files {
         let path = staging.join(name);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|error| DbCanonError::Io(error.to_string()))?;
@@ -187,13 +211,20 @@ fn write_staged(root: &Path, bundle: &KnowledgeBundle) -> Result<Vec<PathBuf>, D
         fs::remove_dir_all(root).map_err(|error| DbCanonError::Io(error.to_string()))?;
     }
     fs::rename(&staging, root).map_err(|error| DbCanonError::Io(error.to_string()))?;
-    let mut files: Vec<PathBuf> = bundle
-        .files
+    let mut written: Vec<PathBuf> = files.iter().map(|(name, _)| root.join(name)).collect();
+    written.sort();
+    Ok(written)
+}
+
+fn infer_dialect(registry: &RegistryDocument) -> String {
+    registry
+        .sources
         .iter()
-        .map(|(name, _)| root.join(name))
-        .collect();
-    files.sort();
-    Ok(files)
+        .find_map(|source| source.dialect.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("unknown")
+        .to_string()
 }
 
 pub fn publish_knowledge(
@@ -221,27 +252,77 @@ pub fn publish_knowledge_with_lang(
     include_temporary: bool,
     lang: ExportLang,
 ) -> Result<PublishOutcome, DbCanonError> {
-    let _ = lang;
     let catalog = &snapshot.catalog;
     let semantics = build_semantics(registry, catalog);
     let confirmed_fields = semantics.len();
-    let gaps_markdown = gaps_markdown_adjusted(snapshot, registry, include_temporary);
-    let bundle = render_knowledge_with_semantics(
+    let gaps_markdown = gaps_markdown_adjusted(snapshot, registry, include_temporary, lang);
+    let generated_at = now_iso8601();
+    let bundle = render_knowledge_with_semantics_and_lang(
         catalog,
         &gaps_markdown,
         source_label,
-        &now_iso8601(),
+        &generated_at,
         &semantics,
+        lang,
     );
+    let unparseable_views: Vec<String> = view_inventory(snapshot)
+        .into_iter()
+        .filter(|view| view.definition_status == VIEW_DEFINITION_UNPARSEABLE)
+        .map(|view| view.name)
+        .collect();
+    let schema_doc = build_schema_document(&ContextExportInput {
+        tool_version: env!("CARGO_PKG_VERSION"),
+        generated_at: &generated_at,
+        lang,
+        source: AssetSource {
+            kind: SOURCE_KNOWLEDGE_BASE.to_string(),
+            label: if source_label.trim().is_empty() {
+                "knowledge".to_string()
+            } else {
+                source_label.to_string()
+            },
+            dialect: infer_dialect(registry),
+        },
+        snapshot,
+        registry,
+        semantics: &semantics,
+        unparseable_views: &unparseable_views,
+    })?;
+    let llms_txt = render_llms_txt(
+        &schema_doc,
+        LlmsTxtOptions {
+            table_link_prefix: "tables",
+            navigation_link: Some("NAVIGATION.md"),
+            dictionary_link: Some("dictionary.md"),
+        },
+    );
+    let traps_md = render_traps_markdown(&schema_doc);
+    let schema_json = to_json(&schema_doc)?;
+    let registry_yaml = to_yaml(registry)?;
+
+    let mut all_files = bundle.files;
+    all_files.push((LLMS_TXT_FILE.to_string(), llms_txt));
+    all_files.push((TRAPS_MD_FILE.to_string(), traps_md));
+    all_files.push((SCHEMA_JSON_FILE.to_string(), schema_json));
+    all_files.push((crate::assets::REGISTRY_YAML_FILE.to_string(), registry_yaml));
+
     let directory = knowledge_dir(project_root);
-    let files = write_staged(&directory, &bundle)?;
+    let files = write_staged(&directory, &all_files)?;
     let mut notes = bundle.notes;
-    notes.push(format!(
-        "已确认口径 {} 个字段，已处置冲突 {} 个，仍待处置 {} 个",
-        confirmed_fields,
-        resolved_issue_count(registry),
-        open_issue_count(registry)
-    ));
+    notes.push(match lang {
+        ExportLang::En => format!(
+            "{} field(s) with confirmed semantics, {} resolved issue(s), {} open issue(s)",
+            confirmed_fields,
+            resolved_issue_count(registry),
+            open_issue_count(registry)
+        ),
+        ExportLang::Zh => format!(
+            "已确认口径 {} 个字段，已处置冲突 {} 个，仍待处置 {} 个",
+            confirmed_fields,
+            resolved_issue_count(registry),
+            open_issue_count(registry)
+        ),
+    });
     Ok(PublishOutcome {
         directory,
         files,
@@ -255,6 +336,7 @@ pub fn publish_knowledge_with_lang(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dbcanon_types::schema::{SchemaDocument, SCHEMA_JSON_VERSION};
     use dbcanon_types::{ColumnMeta, ColumnRef, Concept, Evidence, FieldMapping, Issue, TableMeta};
 
     fn column(name: &str) -> ColumnMeta {
@@ -370,25 +452,72 @@ mod tests {
     }
 
     #[test]
-    fn publishing_writes_dictionary_and_table_semantics_together() {
+    fn field_ref_resolves_schema_qualified_postgres_column_references() {
+        let mut known = HashSet::new();
+        known.insert(("analytics.orders".to_string(), "amount".to_string()));
+        known.insert(("orders".to_string(), "total".to_string()));
+        let refs = field_ref(
+            "Use analytics.orders.amount and `orders.total` rather than missing.col.",
+            &known,
+        );
+        assert_eq!(
+            refs,
+            vec![
+                ("analytics.orders".to_string(), "amount".to_string()),
+                ("orders".to_string(), "total".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn publishing_defaults_to_english_and_writes_context_artifacts() {
         let root = temp_root("bundle");
         let snapshot = snapshot();
         let registry = registry_with(AssetStatus::Confirmed, true);
         let outcome = publish_knowledge(&root, &snapshot, &registry, "test", false).unwrap();
         assert!(outcome.directory.ends_with("knowledge"));
         let dictionary = fs::read_to_string(outcome.directory.join("dictionary.md")).unwrap();
-        assert!(dictionary.contains("已确认口径"));
+        assert!(dictionary.contains("Confirmed Concept"));
         assert!(dictionary.contains("订单金额"));
         let table = fs::read_to_string(outcome.directory.join("tables").join("orders.md")).unwrap();
-        assert!(table.contains("已确认口径"));
+        assert!(table.contains("Confirmed Concept"));
         assert!(table.contains("订单金额"));
-        let refunds = fs::read_to_string(outcome.directory.join("tables").join("refunds.md")).unwrap();
+        let refunds =
+            fs::read_to_string(outcome.directory.join("tables").join("refunds.md")).unwrap();
         assert!(!refunds.contains("订单金额"));
         let gaps = fs::read_to_string(outcome.directory.join("gaps.md")).unwrap();
-        assert!(gaps.contains("已处置的语义冲突"));
+        assert!(gaps.contains("Resolved Semantic Issues"));
+
+        let llms = fs::read_to_string(outcome.directory.join("llms.txt")).unwrap();
+        assert!(llms.contains("[orders](tables/orders.md)"));
+        assert!(!llms.contains("knowledge/tables/"));
+        assert!(outcome.directory.join("traps.md").is_file());
+        assert!(outcome.directory.join("registry.yaml").is_file());
+        let schema_text = fs::read_to_string(outcome.directory.join("schema.json")).unwrap();
+        let schema: SchemaDocument = serde_json::from_str(&schema_text).unwrap();
+        assert_eq!(schema.schema_version, SCHEMA_JSON_VERSION);
+        schema.validate().unwrap();
+
         assert_eq!(outcome.confirmed_fields, 1);
         assert_eq!(outcome.resolved_issues, 1);
         assert_eq!(outcome.open_issues, 0);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn publishing_supports_zh_lang() {
+        let root = temp_root("bundle-zh");
+        let snapshot = snapshot();
+        let registry = registry_with(AssetStatus::Confirmed, true);
+        let outcome =
+            publish_knowledge_with_lang(&root, &snapshot, &registry, "test", false, ExportLang::Zh)
+                .unwrap();
+        let dictionary = fs::read_to_string(outcome.directory.join("dictionary.md")).unwrap();
+        assert!(dictionary.contains("已确认口径"));
+        let gaps = fs::read_to_string(outcome.directory.join("gaps.md")).unwrap();
+        assert!(gaps.contains("已处置的语义冲突"));
+        let llms = fs::read_to_string(outcome.directory.join("llms.txt")).unwrap();
+        assert!(llms.contains("表与视图索引"));
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -422,10 +551,8 @@ mod tests {
         let registry = registry_with(AssetStatus::Confirmed, true);
         let outcome = publish_knowledge(&root, &snapshot, &registry, "test", false).unwrap();
         let parsed = dbcanon_export::knowledge::parse_knowledge(&outcome.directory).unwrap();
-        assert_eq!(
-            parsed.catalog.tables.len(),
-            snapshot.catalog.tables.len()
-        );
+        assert_eq!(parsed.lang, ExportLang::En);
+        assert_eq!(parsed.catalog.tables.len(), snapshot.catalog.tables.len());
         fs::remove_dir_all(&root).unwrap();
     }
 }

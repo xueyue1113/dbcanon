@@ -15,7 +15,11 @@ pub const MAX_HISTORY_LIMIT: u32 = 500;
 pub trait QueryHistoryStore: Send + Sync {
     fn append(&self, entry: &QueryAuditEntry) -> Result<(), DbCanonError>;
 
-    fn list(&self, limit: u32, cursor: Option<&str>) -> Result<QueryHistoryListResult, DbCanonError>;
+    fn list(
+        &self,
+        limit: u32,
+        cursor: Option<&str>,
+    ) -> Result<QueryHistoryListResult, DbCanonError>;
 
     fn location(&self) -> Option<&Path> {
         None
@@ -99,7 +103,11 @@ impl QueryHistoryStore for FileQueryHistoryStore {
         })
     }
 
-    fn list(&self, limit: u32, cursor: Option<&str>) -> Result<QueryHistoryListResult, DbCanonError> {
+    fn list(
+        &self,
+        limit: u32,
+        cursor: Option<&str>,
+    ) -> Result<QueryHistoryListResult, DbCanonError> {
         let entries = self.read_entries()?;
         Ok(page_of(entries, limit, cursor))
     }

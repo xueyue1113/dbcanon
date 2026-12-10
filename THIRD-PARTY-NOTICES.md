@@ -1,28 +1,26 @@
-# 第三方声明
+# Third-Party Notices
 
-本仓库以 MIT 许可证发布（见 LICENSE）。以下说明设计参考与依赖的许可证边界。
+This repository is licensed under the MIT License (see [LICENSE](LICENSE)). The sections below document architectural references and dependency license boundaries.
 
 ## DBX
 
-- 项目：[t8y2/dbx](https://github.com/t8y2/dbx)
-- 许可证：Apache License 2.0（见 DBX 仓库的 LICENSE 与 NOTICE）
+- Project: [t8y2/dbx](https://github.com/t8y2/dbx)
+- License: Apache License 2.0 (see `LICENSE` and `NOTICE` in the DBX repository)
 
-gov 在以下方面参考了 DBX 的公开设计与契约，**未复制其源文件**：
+`dbcanon` references the public design patterns of DBX without copying its source files:
 
-- 分层原则：单一核心（core）、独立驱动（driver）、单向依赖；
-- 连接目录的字段模型（按类型生成表单、默认端口、保存密码开关、只读默认）；
-- 凭据存储方式：数据库密码用 AES-256-GCM 信封加密，主密钥存放在操作系统凭据库（Windows Credential Manager 等），明文只在内存中短暂存在。
+- Layering principles: a single core (`dbcanon-core`), isolated drivers (`dbcanon-driver*`), and unidirectional dependencies.
+- Connection catalog field descriptors (form generation by driver type, default ports, password-saving flag, read-only defaults).
+- Credential storage pattern: database passwords encrypted with AES-256-GCM envelope encryption, with the master key stored in the OS credential store (Windows Credential Manager / macOS Keychain / Linux Secret Service) and plaintext held only briefly in memory.
 
-gov 的凭据实现（`crates/gov-desktop/src/secrets.rs`、`crates/gov-desktop/src/connections.rs`）是按上述方式独立编写的，未包含 DBX 的源代码，因此不构成对 DBX 代码的分发。
+The `dbcanon` credential and connection implementations (`crates/dbcanon-desktop/src/secrets.rs`, `crates/dbcanon-desktop/src/connections.rs`) were authored independently from those design concepts and contain no DBX source code. If DBX source files are ever copied or adapted in the future, Apache-2.0 Section 4 attribution, modification notices, and license/NOTICE propagation rules apply. `dbcanon` does not use DBX's PL/SQL debugging components.
 
-若今后直接复制或改写 DBX 的源文件，必须同时满足 Apache-2.0 第 4 条：保留版权与许可证声明、在修改过的文件中标注修改、并随分发附带 Apache-2.0 许可证文本与本声明。
+## Rust & Frontend Dependencies
 
-DBX 的 NOTICE 记载了其 PL/SQL 调试相关贡献（来自 OceanBase ODC，Apache-2.0）。gov 未使用该部分代码。
+Dependency licenses are declared by their respective Cargo crates and npm packages (primarily MIT or MIT OR Apache-2.0). When redistributing compiled binaries, review transitive dependency licenses (for example via `cargo deny check licenses`).
 
-## Rust 与前端依赖
+Database network drivers (`dbcanon-driver-mysql`, `dbcanon-driver-postgres`, `dbcanon-driver-doris`) and the AI adapter (`dbcanon-ai`) use pure-Rust `rustls` TLS (`tls-rustls-ring` / `rustls`) with zero `openssl` or `openssl-sys` dependency.
 
-依赖的许可证由各自 crate / npm 包声明，常见为 MIT 或 MIT OR Apache-2.0。发布二进制或再分发时，请自行核对其许可证与归属要求；建议在 CI 中加入许可证审计（例如 `cargo deny check licenses`）。
+## Synthetic Fixtures Only
 
-## 数据与内容
-
-本仓库不包含任何客户数据、真实库结构、字段注释、快照、连接信息或凭据。示例夹具 `fixtures/messy-demo/` 为完全虚构的合成数据。
+This repository contains no customer data, real schemas, column comments, snapshots, connection profiles, or credentials. `fixtures/messy-demo/` consists solely of synthetic data.

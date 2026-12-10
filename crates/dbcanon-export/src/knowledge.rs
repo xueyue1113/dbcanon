@@ -2,10 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use dbcanon_types::assets::UnrepresentableItem;
-use dbcanon_types::{Catalog, ColumnMeta, DbCanonError, TableMeta};
 use dbcanon_types::annotations::AnnotationSource;
-use dbcanon_types::assets::SameNameField;
+use dbcanon_types::assets::{SameNameField, UnrepresentableItem};
+use dbcanon_types::{Catalog, ColumnMeta, DbCanonError, ExportLang, TableMeta};
 
 use crate::markdown::{
     decode_cell, encode_cell, escape_cell, is_separator_row, parse_field_line, render_field_line,
@@ -23,7 +22,6 @@ const MAX_DOCUMENT_STEM_BYTES: usize = 200;
 const MAX_REPORTED_PROBLEMS: usize = 20;
 const DICTIONARY_COMMENT_LIMIT: usize = 3;
 const SEMANTIC_EMPTY: &str = "∅";
-const SEMANTIC_COLUMN_TITLE: &str = "已确认口径";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct KnowledgeCounts {
@@ -52,6 +50,7 @@ pub struct ParsedKnowledge {
     pub counts: KnowledgeCounts,
     pub unrepresentable: Vec<UnrepresentableItem>,
     pub notes: Vec<String>,
+    pub lang: ExportLang,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -63,6 +62,21 @@ pub struct FieldSemantic {
 
 pub type SemanticMap = BTreeMap<(String, String), FieldSemantic>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KnowledgeRenderOptions {
+    pub lang: ExportLang,
+}
+
+pub fn annotation_source_label(source: AnnotationSource, lang: ExportLang) -> &'static str {
+    match (lang, source) {
+        (ExportLang::En, AnnotationSource::SourceDb) => "Source DB",
+        (ExportLang::En, AnnotationSource::Human) => "Human",
+        (ExportLang::En, AnnotationSource::Ai) => "AI Suggestion",
+        (ExportLang::Zh, AnnotationSource::SourceDb) => "源库",
+        (ExportLang::Zh, AnnotationSource::Human) => "人工",
+        (ExportLang::Zh, AnnotationSource::Ai) => "AI建议",
+    }
+}
 
 pub fn has_comment(comment: Option<&str>) -> bool {
     comment
@@ -178,17 +192,12 @@ fn sorted_tables(catalog: &Catalog) -> Vec<&TableMeta> {
     tables
 }
 
-fn assign_documents(catalog: &Catalog) -> (Vec<Option<String>>, Vec<UnrepresentableItem>) {
-    let mut assigned: Vec<Option<String>> = Vec::new();
-    let mut unrepresentable: Vec<UnrepresentableItem> = Vec::new();
+pub fn document_paths_for_sorted_names(names: &[&str]) -> Vec<Option<String>> {
+    let mut assigned: Vec<Option<String>> = Vec::with_capacity(names.len());
     let mut used: BTreeSet<String> = BTreeSet::new();
-    for table in sorted_tables(catalog) {
-        let Some(stem) = encode_document_stem(&table.name) else {
-            unrepresentable.push(UnrepresentableItem {
-                kind: dbcanon_types::assets::UNREPRESENTABLE_TABLE.to_string(),
-                subject: table.name.clone(),
-                reason: "表名无法映射为安全文件名".to_string(),
-            });
+    for name in names {
+        let Some(stem) = encode_document_stem(name) else {
+            assigned.push(None);
             continue;
         };
         let mut candidate = stem.clone();
@@ -200,21 +209,51 @@ fn assign_documents(catalog: &Catalog) -> (Vec<Option<String>>, Vec<Unrepresenta
         used.insert(candidate.to_ascii_lowercase());
         assigned.push(Some(format!("{TABLES_DIR}/{candidate}.md")));
     }
+    assigned
+}
+
+fn assign_documents(
+    catalog: &Catalog,
+    lang: ExportLang,
+) -> (Vec<Option<String>>, Vec<UnrepresentableItem>) {
+    let tables = sorted_tables(catalog);
+    let names: Vec<&str> = tables.iter().map(|table| table.name.as_str()).collect();
+    let paths = document_paths_for_sorted_names(&names);
+    let mut assigned: Vec<Option<String>> = Vec::new();
+    let mut unrepresentable: Vec<UnrepresentableItem> = Vec::new();
+    for (table, path) in tables.into_iter().zip(paths) {
+        match path {
+            Some(path) => assigned.push(Some(path)),
+            None => {
+                unrepresentable.push(UnrepresentableItem {
+                    kind: dbcanon_types::assets::UNREPRESENTABLE_TABLE.to_string(),
+                    subject: table.name.clone(),
+                    reason: match lang {
+                        ExportLang::En => {
+                            "table name cannot be mapped to a safe filename".to_string()
+                        }
+                        ExportLang::Zh => "表名无法映射为安全文件名".to_string(),
+                    },
+                });
+            }
+        }
+    }
     (assigned, unrepresentable)
 }
 
-fn nullable_label(nullable: bool) -> &'static str {
-    if nullable {
-        "是"
-    } else {
-        "否"
+fn nullable_label(nullable: bool, lang: ExportLang) -> &'static str {
+    match (lang, nullable) {
+        (ExportLang::En, true) => "Yes",
+        (ExportLang::En, false) => "No",
+        (ExportLang::Zh, true) => "是",
+        (ExportLang::Zh, false) => "否",
     }
 }
 
 fn parse_nullable(raw: &str) -> Option<bool> {
-    match raw.trim() {
-        "是" => Some(true),
-        "否" => Some(false),
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "是" | "yes" | "true" => Some(true),
+        "否" | "no" | "false" => Some(false),
         _ => None,
     }
 }
@@ -240,13 +279,19 @@ fn table_key_text(table: &TableMeta, primary: bool) -> Option<String> {
     }
 }
 
-fn column_key_text(column: &ColumnMeta) -> String {
+fn column_key_text(column: &ColumnMeta, lang: ExportLang) -> String {
     let mut parts: Vec<&str> = Vec::new();
     if column.primary_key {
-        parts.push("主键");
+        parts.push(match lang {
+            ExportLang::En => "PK",
+            ExportLang::Zh => "主键",
+        });
     }
     if column.unique {
-        parts.push("唯一");
+        parts.push(match lang {
+            ExportLang::En => "Unique",
+            ExportLang::Zh => "唯一",
+        });
     }
     if parts.is_empty() {
         encode_cell(None)
@@ -255,18 +300,21 @@ fn column_key_text(column: &ColumnMeta) -> String {
     }
 }
 
-fn comment_source_label(column: &ColumnMeta) -> String {
+fn comment_source_label(column: &ColumnMeta, lang: ExportLang) -> String {
     match column
         .comment_source
         .as_deref()
         .and_then(AnnotationSource::from_code)
     {
-        Some(source) => source.label_zh().to_string(),
+        Some(source) => annotation_source_label(source, lang).to_string(),
         None => {
             if has_comment(column.comment.as_deref()) {
-                "源库".to_string()
+                annotation_source_label(AnnotationSource::SourceDb, lang).to_string()
             } else {
-                "无".to_string()
+                match lang {
+                    ExportLang::En => "None".to_string(),
+                    ExportLang::Zh => "无".to_string(),
+                }
             }
         }
     }
@@ -274,10 +322,17 @@ fn comment_source_label(column: &ColumnMeta) -> String {
 
 fn parse_comment_source_label(label: &str) -> Option<String> {
     match label.trim() {
-        "源库" => Some(AnnotationSource::SourceDb.as_str().to_string()),
-        "人工" => Some(AnnotationSource::Human.as_str().to_string()),
-        "AI建议" => Some(AnnotationSource::Ai.as_str().to_string()),
+        "源库" | "Source DB" => Some(AnnotationSource::SourceDb.as_str().to_string()),
+        "人工" | "Human" => Some(AnnotationSource::Human.as_str().to_string()),
+        "AI建议" | "AI Suggestion" => Some(AnnotationSource::Ai.as_str().to_string()),
         _ => None,
+    }
+}
+
+fn semantic_column_title(lang: ExportLang) -> &'static str {
+    match lang {
+        ExportLang::En => "Confirmed Concept",
+        ExportLang::Zh => "已确认口径",
     }
 }
 
@@ -287,51 +342,88 @@ fn render_table_document(
     same_name_tables: &BTreeMap<String, usize>,
     table_occurrences: usize,
     semantics: &SemanticMap,
+    lang: ExportLang,
 ) -> String {
+    let (k_table, k_kind, k_comment, k_field_count, k_same_name_tables, k_pk, k_uk, k_doc, headers) =
+        match lang {
+            ExportLang::En => (
+                "Table",
+                "Kind",
+                "Table Comment",
+                "Field Count",
+                "Same-Name Tables",
+                "Primary Key",
+                "Unique Key",
+                "Document",
+                [
+                    "#",
+                    "Column",
+                    "Data Type",
+                    "Nullable",
+                    "Comment",
+                    "Same-Name Tables",
+                    "Keys",
+                    "Comment Source",
+                    "Confirmed Concept",
+                ],
+            ),
+            ExportLang::Zh => (
+                "表名",
+                "类型",
+                "表注释",
+                "字段数",
+                "同名表数",
+                "主键",
+                "唯一键",
+                "文档",
+                [
+                    "序号",
+                    "字段名",
+                    "数据类型",
+                    "可空",
+                    "字段注释",
+                    "同名表数",
+                    "键",
+                    "注释来源",
+                    "已确认口径",
+                ],
+            ),
+        };
     let mut out = String::new();
     out.push_str(&format!("# {}\n\n", escape_cell(&table.name)));
-    out.push_str(&render_field_line("表名", &escape_cell(&table.name)));
+    out.push_str(&render_field_line(k_table, &escape_cell(&table.name)));
     out.push('\n');
-    out.push_str(&render_field_line("类型", &escape_cell(&table.kind)));
+    out.push_str(&render_field_line(k_kind, &escape_cell(&table.kind)));
     out.push('\n');
     out.push_str(&render_field_line(
-        "表注释",
+        k_comment,
         &encode_cell(table.comment.as_deref()),
     ));
     out.push('\n');
     out.push_str(&render_field_line(
-        "字段数",
+        k_field_count,
         &table.columns.len().to_string(),
     ));
     out.push('\n');
     out.push_str(&render_field_line(
-        "同名表数",
+        k_same_name_tables,
         &table_occurrences.to_string(),
     ));
     out.push('\n');
     out.push_str(&render_field_line(
-        "主键",
+        k_pk,
         &encode_cell(table_key_text(table, true).as_deref()),
     ));
     out.push('\n');
     out.push_str(&render_field_line(
-        "唯一键",
+        k_uk,
         &encode_cell(table_key_text(table, false).as_deref()),
     ));
     out.push('\n');
-    out.push_str(&render_field_line("文档", document));
+    out.push_str(&render_field_line(k_doc, document));
     out.push_str("\n\n");
-    out.push_str(&render_row(&[
-        "序号".to_string(),
-        "字段名".to_string(),
-        "数据类型".to_string(),
-        "可空".to_string(),
-        "字段注释".to_string(),
-        "同名表数".to_string(),
-        "键".to_string(),
-        "注释来源".to_string(),
-        "已确认口径".to_string(),
-    ]));
+    let header_row: Vec<String> = headers.iter().map(|value| (*value).to_string()).collect();
+    out.push_str(&render_row(&header_row));
     out.push('\n');
     out.push_str(&render_separator(9));
     out.push('\n');
@@ -345,12 +437,15 @@ fn render_table_document(
             (index + 1).to_string(),
             escape_cell(&column.name),
             escape_cell(&column.data_type),
-            nullable_label(column.nullable).to_string(),
+            nullable_label(column.nullable, lang).to_string(),
             encode_cell(column.comment.as_deref()),
             same_name,
-            column_key_text(column),
-            escape_cell(&comment_source_label(column)),
-            semantic_cell(semantics.get(&(table.name.clone(), column.name.clone()))),
+            column_key_text(column, lang),
+            escape_cell(&comment_source_label(column, lang)),
+            semantic_cell(
+                semantics.get(&(table.name.clone(), column.name.clone())),
+                lang,
+            ),
         ]));
         out.push('\n');
     }
@@ -363,57 +458,105 @@ fn render_navigation(
     counts: &KnowledgeCounts,
     source_label: &str,
     generated_at: &str,
+    lang: ExportLang,
 ) -> String {
-    let mut out = String::from("# 数字资产导航\n\n");
-    out.push_str(&render_field_line("来源", &escape_cell(source_label)));
+    let (
+        title,
+        k_source,
+        k_generated,
+        k_objects,
+        k_tables,
+        k_views,
+        k_fields,
+        k_commented_fields,
+        k_missing_field_comments,
+        k_commented_tables,
+        k_missing_table_comments,
+        k_distinct_fields,
+        k_cross_table,
+        section_heading,
+        headers,
+    ) = match lang {
+        ExportLang::En => (
+            "# Digital Asset Navigation\n\n",
+            "Source",
+            "Generated",
+            "Objects",
+            "Tables",
+            "Views",
+            "Fields",
+            "Commented Fields",
+            "Missing Field Comments",
+            "Commented Tables",
+            "Missing Table Comments",
+            "Distinct Field Names",
+            "Cross-Table Field Names",
+            "\n\n## Table Index\n\n",
+            ["Table", "Kind", "Field Count", "Table Comment", "Document"],
+        ),
+        ExportLang::Zh => (
+            "# 数字资产导航\n\n",
+            "来源",
+            "生成时间",
+            "对象",
+            "表",
+            "视图",
+            "字段",
+            "已注释字段",
+            "缺注释字段",
+            "已注释表",
+            "缺表注释",
+            "字段名去重",
+            "同名跨表字段名",
+            "\n\n## 表清单\n\n",
+            ["表名", "类型", "字段数", "表注释", "文档"],
+        ),
+    };
+    let mut out = String::from(title);
+    out.push_str(&render_field_line(k_source, &escape_cell(source_label)));
     out.push('\n');
-    out.push_str(&render_field_line("生成时间", &escape_cell(generated_at)));
+    out.push_str(&render_field_line(k_generated, &escape_cell(generated_at)));
     out.push('\n');
-    out.push_str(&render_field_line("对象", &counts.objects.to_string()));
+    out.push_str(&render_field_line(k_objects, &counts.objects.to_string()));
     out.push('\n');
-    out.push_str(&render_field_line("表", &counts.tables.to_string()));
+    out.push_str(&render_field_line(k_tables, &counts.tables.to_string()));
     out.push('\n');
-    out.push_str(&render_field_line("视图", &counts.views.to_string()));
+    out.push_str(&render_field_line(k_views, &counts.views.to_string()));
     out.push('\n');
-    out.push_str(&render_field_line("字段", &counts.fields.to_string()));
+    out.push_str(&render_field_line(k_fields, &counts.fields.to_string()));
     out.push('\n');
     out.push_str(&render_field_line(
-        "已注释字段",
+        k_commented_fields,
         &counts.commented_fields.to_string(),
     ));
     out.push('\n');
     out.push_str(&render_field_line(
-        "缺注释字段",
+        k_missing_field_comments,
         &counts.missing_field_comments.to_string(),
     ));
     out.push('\n');
     out.push_str(&render_field_line(
-        "已注释表",
+        k_commented_tables,
         &counts.commented_tables.to_string(),
     ));
     out.push('\n');
     out.push_str(&render_field_line(
-        "缺表注释",
+        k_missing_table_comments,
         &counts.missing_table_comments.to_string(),
     ));
     out.push('\n');
     out.push_str(&render_field_line(
-        "字段名去重",
+        k_distinct_fields,
         &counts.distinct_field_names.to_string(),
     ));
     out.push('\n');
     out.push_str(&render_field_line(
-        "同名跨表字段名",
+        k_cross_table,
         &counts.cross_table_field_names.to_string(),
     ));
-    out.push_str("\n\n## 表清单\n\n");
-    out.push_str(&render_row(&[
-        "表名".to_string(),
-        "类型".to_string(),
-        "字段数".to_string(),
-        "表注释".to_string(),
-        "文档".to_string(),
-    ]));
+    out.push_str(section_heading);
+    let header_row: Vec<String> = headers.iter().map(|value| (*value).to_string()).collect();
+    out.push_str(&render_row(&header_row));
     out.push('\n');
     out.push_str(&render_separator(5));
     out.push('\n');
@@ -475,18 +618,30 @@ pub fn same_name_fields(catalog: &Catalog) -> Vec<SameNameField> {
     entries
 }
 
-fn dictionary_comment_text(values: &[String]) -> String {
+fn dictionary_comment_text(values: &[String], lang: ExportLang) -> String {
+    let sep = match lang {
+        ExportLang::En => "; ",
+        ExportLang::Zh => "；",
+    };
     if values.len() > DICTIONARY_COMMENT_LIMIT {
-        format!(
-            "{} …等{}种",
-            values[..DICTIONARY_COMMENT_LIMIT].join("；"),
-            values.len()
-        )
+        match lang {
+            ExportLang::En => format!(
+                "{} ... ({} total)",
+                values[..DICTIONARY_COMMENT_LIMIT].join(sep),
+                values.len()
+            ),
+            ExportLang::Zh => format!(
+                "{} …等{}种",
+                values[..DICTIONARY_COMMENT_LIMIT].join(sep),
+                values.len()
+            ),
+        }
     } else {
-        values.join("；")
+        values.join(sep)
     }
 }
-fn semantic_cell(entry: Option<&FieldSemantic>) -> String {
+
+fn semantic_cell(entry: Option<&FieldSemantic>, lang: ExportLang) -> String {
     let Some(entry) = entry else {
         return escape_cell(SEMANTIC_EMPTY);
     };
@@ -498,16 +653,27 @@ fn semantic_cell(entry: Option<&FieldSemantic>) -> String {
     }
     if let Some(note) = entry.note.as_deref() {
         if !note.trim().is_empty() {
-            parts.push(format!("备注：{}", note));
+            parts.push(match lang {
+                ExportLang::En => format!("Note: {note}"),
+                ExportLang::Zh => format!("备注：{note}"),
+            });
         }
     }
     if parts.is_empty() {
         return escape_cell(SEMANTIC_EMPTY);
     }
-    encode_cell(Some(parts.join("；").as_str()))
+    let sep = match lang {
+        ExportLang::En => "; ",
+        ExportLang::Zh => "；",
+    };
+    encode_cell(Some(parts.join(sep).as_str()))
 }
 
-fn dictionary_semantic_text(entry: &SameNameField, semantics: &SemanticMap) -> Option<String> {
+fn dictionary_semantic_text(
+    entry: &SameNameField,
+    semantics: &SemanticMap,
+    lang: ExportLang,
+) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     for table in &entry.tables {
         let Some(semantic) = semantics.get(&(table.clone(), entry.column.clone())) else {
@@ -524,20 +690,47 @@ fn dictionary_semantic_text(entry: &SameNameField, semantics: &SemanticMap) -> O
     if parts.is_empty() {
         return None;
     }
+    let sep = match lang {
+        ExportLang::En => "; ",
+        ExportLang::Zh => "；",
+    };
     if parts.len() > DICTIONARY_COMMENT_LIMIT {
-        Some(format!(
-            "{} …等{}处",
-            parts[..DICTIONARY_COMMENT_LIMIT].join("；"),
-            parts.len()
-        ))
+        Some(match lang {
+            ExportLang::En => format!(
+                "{} ... ({} total)",
+                parts[..DICTIONARY_COMMENT_LIMIT].join(sep),
+                parts.len()
+            ),
+            ExportLang::Zh => format!(
+                "{} …等{}处",
+                parts[..DICTIONARY_COMMENT_LIMIT].join(sep),
+                parts.len()
+            ),
+        })
     } else {
-        Some(parts.join("；"))
+        Some(parts.join(sep))
     }
 }
 
-
 pub fn render_dictionary_csv(entries: &[SameNameField]) -> String {
-    let header = ["字段名", "出现表数", "数据类型", "注释", "涉及表"];
+    render_dictionary_csv_with_lang(entries, ExportLang::En)
+}
+
+pub fn render_dictionary_csv_with_lang(entries: &[SameNameField], lang: ExportLang) -> String {
+    let header = match lang {
+        ExportLang::En => [
+            "Field Name",
+            "Table Count",
+            "Data Types",
+            "Comments",
+            "Tables",
+        ],
+        ExportLang::Zh => ["字段名", "出现表数", "数据类型", "注释", "涉及表"],
+    };
+    let comment_sep = match lang {
+        ExportLang::En => "; ",
+        ExportLang::Zh => "；",
+    };
     let cells: Vec<Vec<String>> = entries
         .iter()
         .map(|entry| {
@@ -545,7 +738,7 @@ pub fn render_dictionary_csv(entries: &[SameNameField]) -> String {
                 entry.column.clone(),
                 entry.table_count.to_string(),
                 entry.data_types.join(", "),
-                entry.comments.join("；"),
+                entry.comments.join(comment_sep),
                 entry.tables.join(", "),
             ]
         })
@@ -553,38 +746,66 @@ pub fn render_dictionary_csv(entries: &[SameNameField]) -> String {
     crate::csv::render_csv(&header, &cells)
 }
 
-fn render_dictionary(catalog: &Catalog, counts: &KnowledgeCounts, semantics: &SemanticMap) -> String {
+fn render_dictionary(
+    catalog: &Catalog,
+    counts: &KnowledgeCounts,
+    semantics: &SemanticMap,
+    lang: ExportLang,
+) -> String {
     let entries = same_name_fields(catalog);
     let with_semantics = !semantics.is_empty();
-    let mut out = String::from("# 字段字典\n\n");
-    out.push_str(&render_field_line("字段总数", &counts.fields.to_string()));
+    let (title, k_total, k_distinct, k_cross, intro, mut header) = match lang {
+        ExportLang::En => (
+            "# Field Dictionary\n\n",
+            "Total Fields",
+            "Distinct Field Names",
+            "Cross-Table Field Names",
+            "\n\nRows with Table Count > 1 appear across multiple tables; field name matching is case-sensitive.\n\n",
+            vec![
+                "Field Name".to_string(),
+                "Table Count".to_string(),
+                "Data Types".to_string(),
+                "Comments".to_string(),
+                "Tables".to_string(),
+            ],
+        ),
+        ExportLang::Zh => (
+            "# 字段字典\n\n",
+            "字段总数",
+            "字段名去重",
+            "同名跨表字段名",
+            "\n\n出现表数大于 1 的行即同名跨表字段；字段名按大小写敏感比较。\n\n",
+            vec![
+                "字段名".to_string(),
+                "出现表数".to_string(),
+                "数据类型".to_string(),
+                "注释".to_string(),
+                "涉及表".to_string(),
+            ],
+        ),
+    };
+    let mut out = String::from(title);
+    out.push_str(&render_field_line(k_total, &counts.fields.to_string()));
     out.push('\n');
     out.push_str(&render_field_line(
-        "字段名去重",
+        k_distinct,
         &counts.distinct_field_names.to_string(),
     ));
     out.push('\n');
     out.push_str(&render_field_line(
-        "同名跨表字段名",
+        k_cross,
         &counts.cross_table_field_names.to_string(),
     ));
-    out.push_str("\n\n出现表数大于 1 的行即同名跨表字段；字段名按大小写敏感比较。\n\n");
-    let mut header = vec![
-        "字段名".to_string(),
-        "出现表数".to_string(),
-        "数据类型".to_string(),
-        "注释".to_string(),
-        "涉及表".to_string(),
-    ];
+    out.push_str(intro);
     if with_semantics {
-        header.push(SEMANTIC_COLUMN_TITLE.to_string());
+        header.push(semantic_column_title(lang).to_string());
     }
     out.push_str(&render_row(&header));
     out.push('\n');
     out.push_str(&render_separator(header.len()));
     out.push('\n');
     for entry in &entries {
-        let comment_text = dictionary_comment_text(&entry.comments);
+        let comment_text = dictionary_comment_text(&entry.comments, lang);
         let mut cells = vec![
             escape_cell(&entry.column),
             entry.table_count.to_string(),
@@ -597,7 +818,9 @@ fn render_dictionary(catalog: &Catalog, counts: &KnowledgeCounts, semantics: &Se
             escape_cell(&entry.tables.join(", ")),
         ];
         if with_semantics {
-            cells.push(encode_cell(dictionary_semantic_text(entry, semantics).as_deref()));
+            cells.push(encode_cell(
+                dictionary_semantic_text(entry, semantics, lang).as_deref(),
+            ));
         }
         out.push_str(&render_row(&cells));
         out.push('\n');
@@ -611,9 +834,111 @@ fn render_readme(
     generated_at: &str,
     unrepresentable: &[UnrepresentableItem],
     with_semantics: bool,
+    lang: ExportLang,
+) -> String {
+    match lang {
+        ExportLang::En => render_readme_en(
+            counts,
+            source_label,
+            generated_at,
+            unrepresentable,
+            with_semantics,
+        ),
+        ExportLang::Zh => render_readme_zh(
+            counts,
+            source_label,
+            generated_at,
+            unrepresentable,
+            with_semantics,
+        ),
+    }
+}
+
+fn render_readme_en(
+    counts: &KnowledgeCounts,
+    source_label: &str,
+    generated_at: &str,
+    unrepresentable: &[UnrepresentableItem],
+    with_semantics: bool,
+) -> String {
+    let mut out = String::from("# Database Semantic Knowledge Base\n\n");
+    out.push_str(
+        "This directory is a Markdown knowledge base generated by dbcanon for both humans and AI coding tools to read, search, and import.\n\n",
+    );
+    out.push_str(&render_field_line("Source", &escape_cell(source_label)));
+    out.push('\n');
+    out.push_str(&render_field_line("Generated", &escape_cell(generated_at)));
+    out.push('\n');
+    out.push_str(&render_field_line("Objects", &counts.objects.to_string()));
+    out.push('\n');
+    out.push_str(&render_field_line("Tables", &counts.tables.to_string()));
+    out.push('\n');
+    out.push_str(&render_field_line("Views", &counts.views.to_string()));
+    out.push('\n');
+    out.push_str(&render_field_line("Fields", &counts.fields.to_string()));
+    out.push('\n');
+    out.push_str(&render_field_line(
+        "Missing Table Comments",
+        &counts.missing_table_comments.to_string(),
+    ));
+    out.push('\n');
+    out.push_str(&render_field_line(
+        "Missing Field Comments",
+        &counts.missing_field_comments.to_string(),
+    ));
+    out.push('\n');
+    out.push_str(&render_field_line(
+        "Cross-Table Field Names",
+        &counts.cross_table_field_names.to_string(),
+    ));
+    out.push_str("\n\n## Files\n\n");
+    out.push_str("- `README.md`: Overview and summary counts.\n");
+    out.push_str("- `NAVIGATION.md`: Object index and per-table documentation links.\n");
+    out.push_str("- `dictionary.md`: Field dictionary grouped by column name, including cross-table fields.\n");
+    out.push_str("- `gaps.md`: Prioritized metadata and semantic gaps.\n");
+    out.push_str("- `tables/<table>.md`: Per-table schema, data types, nullability, comments, keys, and cross-table hints.\n");
+    out.push_str("\n## Conventions\n\n");
+    out.push_str(
+        "- Contains schema metadata only; zero business rows and zero database credentials.\n",
+    );
+    out.push_str(
+        "- Deterministic ordering: objects sorted ascending by name; columns in ordinal order.\n",
+    );
+    out.push_str(
+        "- Cell escaping: `\\|` for pipe, `\\n` for newline, `\\s` for leading/trailing space, `∅` for null/empty.\n",
+    );
+    out.push_str("- `tables/*.md` is the source of truth for columns; counts in `dictionary.md` and `NAVIGATION.md` are cross-checked on import.\n");
+    out.push_str("- View SQL, routines, and column profiles are excluded from this knowledge base and require a rescan after import.\n");
+    if with_semantics {
+        out.push_str(
+            "- The `Confirmed Concept` column in `dictionary.md` and `tables/*.md` comes from confirmed semantic governance; unconfirmed fields show `∅`.\n",
+        );
+    }
+    if !unrepresentable.is_empty() {
+        out.push_str("\n## Unrepresentable Objects\n\n");
+        for item in unrepresentable {
+            out.push_str(&format!(
+                "- {} {}: {}\n",
+                item.kind,
+                escape_cell(&item.subject),
+                escape_cell(&item.reason)
+            ));
+        }
+    }
+    out
+}
+
+fn render_readme_zh(
+    counts: &KnowledgeCounts,
+    source_label: &str,
+    generated_at: &str,
+    unrepresentable: &[UnrepresentableItem],
+    with_semantics: bool,
 ) -> String {
     let mut out = String::from("# 数字资产知识库\n\n");
-    out.push_str("本目录是 gov 一键生成的 Markdown 知识库，供人和 AI 直接阅读、检索与导入。\n\n");
+    out.push_str(
+        "本目录是 dbcanon 一键生成的 Markdown 知识库，供人和 AI 直接阅读、检索与导入。\n\n",
+    );
     out.push_str(&render_field_line("来源", &escape_cell(source_label)));
     out.push('\n');
     out.push_str(&render_field_line("生成时间", &escape_cell(generated_at)));
@@ -679,12 +1004,29 @@ pub fn render_knowledge(
     source_label: &str,
     generated_at: &str,
 ) -> KnowledgeBundle {
-    render_knowledge_with_semantics(
+    render_knowledge_with_lang(
+        catalog,
+        gaps_markdown,
+        source_label,
+        generated_at,
+        ExportLang::En,
+    )
+}
+
+pub fn render_knowledge_with_lang(
+    catalog: &Catalog,
+    gaps_markdown: &str,
+    source_label: &str,
+    generated_at: &str,
+    lang: ExportLang,
+) -> KnowledgeBundle {
+    render_knowledge_with_semantics_and_lang(
         catalog,
         gaps_markdown,
         source_label,
         generated_at,
         &SemanticMap::new(),
+        lang,
     )
 }
 
@@ -695,33 +1037,78 @@ pub fn render_knowledge_with_semantics(
     generated_at: &str,
     semantics: &SemanticMap,
 ) -> KnowledgeBundle {
+    render_knowledge_with_semantics_and_lang(
+        catalog,
+        gaps_markdown,
+        source_label,
+        generated_at,
+        semantics,
+        ExportLang::En,
+    )
+}
+
+pub fn render_knowledge_with_options(
+    catalog: &Catalog,
+    gaps_markdown: &str,
+    source_label: &str,
+    generated_at: &str,
+    semantics: &SemanticMap,
+    options: KnowledgeRenderOptions,
+) -> KnowledgeBundle {
+    render_knowledge_with_semantics_and_lang(
+        catalog,
+        gaps_markdown,
+        source_label,
+        generated_at,
+        semantics,
+        options.lang,
+    )
+}
+
+pub fn render_knowledge_with_semantics_and_lang(
+    catalog: &Catalog,
+    gaps_markdown: &str,
+    source_label: &str,
+    generated_at: &str,
+    semantics: &SemanticMap,
+    lang: ExportLang,
+) -> KnowledgeBundle {
     let counts = knowledge_counts(catalog);
-    let (documents, unrepresentable) = assign_documents(catalog);
+    let (documents, unrepresentable) = assign_documents(catalog, lang);
     let same_name_tables: BTreeMap<String, usize> = field_name_index(catalog)
         .into_iter()
         .map(|(name, tables)| (name, tables.len()))
         .collect();
     let table_occurrences = table_name_counts(catalog);
-    let mut files: Vec<(String, String)> = Vec::new();
-    files.push((
-        README_FILE.to_string(),
-        render_readme(
-            &counts,
-            source_label,
-            generated_at,
-            &unrepresentable,
-            !semantics.is_empty(),
+    let mut files: Vec<(String, String)> = vec![
+        (
+            README_FILE.to_string(),
+            render_readme(
+                &counts,
+                source_label,
+                generated_at,
+                &unrepresentable,
+                !semantics.is_empty(),
+                lang,
+            ),
         ),
-    ));
-    files.push((
-        NAVIGATION_FILE.to_string(),
-        render_navigation(catalog, &documents, &counts, source_label, generated_at),
-    ));
-    files.push((
-        DICTIONARY_FILE.to_string(),
-        render_dictionary(catalog, &counts, semantics),
-    ));
-    files.push((GAPS_FILE.to_string(), gaps_markdown.to_string()));
+        (
+            NAVIGATION_FILE.to_string(),
+            render_navigation(
+                catalog,
+                &documents,
+                &counts,
+                source_label,
+                generated_at,
+                lang,
+            ),
+        ),
+        (
+            DICTIONARY_FILE.to_string(),
+            render_dictionary(catalog, &counts, semantics, lang),
+        ),
+        (GAPS_FILE.to_string(), gaps_markdown.to_string()),
+    ];
     for (index, table) in sorted_tables(catalog).into_iter().enumerate() {
         let Some(document) = documents.get(index).and_then(|value| value.as_ref()) else {
             continue;
@@ -734,21 +1121,31 @@ pub fn render_knowledge_with_semantics(
                 &same_name_tables,
                 table_occurrences.get(&table.name).copied().unwrap_or(1),
                 semantics,
+                lang,
             ),
         ));
     }
     let mut notes = Vec::new();
     if !unrepresentable.is_empty() {
-        notes.push(format!(
-            "{} 个对象未能写入知识库，已记入 manifest.unrepresentable",
-            unrepresentable.len()
-        ));
+        notes.push(match lang {
+            ExportLang::En => format!(
+                "{} object(s) could not be written to knowledge base and were recorded in manifest.unrepresentable",
+                unrepresentable.len()
+            ),
+            ExportLang::Zh => format!(
+                "{} 个对象未能写入知识库，已记入 manifest.unrepresentable",
+                unrepresentable.len()
+            ),
+        });
     }
     if !semantics.is_empty() {
-        notes.push(format!(
-            "{} 个字段带上已确认口径",
-            semantics.len()
-        ));
+        notes.push(match lang {
+            ExportLang::En => format!(
+                "{} field(s) include confirmed semantic concepts",
+                semantics.len()
+            ),
+            ExportLang::Zh => format!("{} 个字段带上已确认口径", semantics.len()),
+        });
     }
     KnowledgeBundle {
         files,
@@ -764,13 +1161,13 @@ fn io_error(error: std::io::Error) -> DbCanonError {
 fn read_required(directory: &Path, name: &str, problems: &mut Vec<String>) -> Option<String> {
     let path = directory.join(name);
     if !path.is_file() {
-        problems.push(format!("缺少文件：{name}"));
+        problems.push(format!("missing file: {name}"));
         return None;
     }
     match fs::read_to_string(&path) {
         Ok(text) => Some(text),
         Err(error) => {
-            problems.push(format!("读取失败：{name}：{error}"));
+            problems.push(format!("failed to read {name}: {error}"));
             None
         }
     }
@@ -786,27 +1183,32 @@ fn field_lines(text: &str) -> BTreeMap<String, String> {
     values
 }
 
-fn declared_count(
+fn get_field_any<'a>(values: &'a BTreeMap<String, String>, keys: &[&str]) -> Option<&'a String> {
+    keys.iter().find_map(|key| values.get(*key))
+}
+
+fn declared_count_any(
     values: &BTreeMap<String, String>,
-    key: &str,
+    keys: &[&str],
     problems: &mut Vec<String>,
 ) -> Option<usize> {
-    match values.get(key) {
-        None => {
-            problems.push(format!("缺少计数字段：{key}"));
+    let Some(raw) = get_field_any(values, keys) else {
+        problems.push(format!("missing count field: {}", keys.join(" / ")));
+        return None;
+    };
+    match raw.trim().parse::<usize>() {
+        Ok(value) => Some(value),
+        Err(_) => {
+            problems.push(format!(
+                "count field is not a non-negative integer: {}={raw}",
+                keys[0]
+            ));
             None
         }
-        Some(raw) => match raw.trim().parse::<usize>() {
-            Ok(value) => Some(value),
-            Err(_) => {
-                problems.push(format!("计数字段不是非负整数：{key}={raw}"));
-                None
-            }
-        },
     }
 }
 
-fn data_rows(text: &str, header_first_cell: &str) -> Vec<Vec<String>> {
+fn data_rows_any(text: &str, header_first_cells: &[&str]) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     let mut seen_header = false;
     for line in text.lines() {
@@ -815,7 +1217,11 @@ fn data_rows(text: &str, header_first_cell: &str) -> Vec<Vec<String>> {
             continue;
         }
         if !seen_header {
-            if cells.first().map(String::as_str) == Some(header_first_cell) {
+            if cells
+                .first()
+                .map(|first| header_first_cells.contains(&first.as_str()))
+                .unwrap_or(false)
+            {
                 seen_header = true;
             }
             continue;
@@ -823,6 +1229,14 @@ fn data_rows(text: &str, header_first_cell: &str) -> Vec<Vec<String>> {
         rows.push(cells);
     }
     rows
+}
+
+fn detect_knowledge_lang(navigation_values: &BTreeMap<String, String>) -> ExportLang {
+    if navigation_values.contains_key("对象") || navigation_values.contains_key("来源") {
+        ExportLang::Zh
+    } else {
+        ExportLang::En
+    }
 }
 
 fn parse_table_document(
@@ -835,71 +1249,79 @@ fn parse_table_document(
     problems: &mut Vec<String>,
 ) -> Option<TableMeta> {
     let values = field_lines(text);
-    let name = match values.get("表名").map(|raw| decode_cell(raw)) {
+    let name = match get_field_any(&values, &["Table", "表名"]).map(|raw| decode_cell(raw)) {
         Some(Some(name)) => name,
         _ => {
-            problems.push(format!("{document}：缺少可解析的表名"));
+            problems.push(format!("{document}: missing parseable table name"));
             return None;
         }
     };
     if name != expected_name {
         problems.push(format!(
-            "{document}：表名 {name} 与导航中的 {expected_name} 不一致"
+            "{document}: table name {name} disagrees with navigation {expected_name}"
         ));
     }
-    let kind = match values.get("类型").map(|raw| decode_cell(raw)) {
+    let kind = match get_field_any(&values, &["Kind", "类型"]).map(|raw| decode_cell(raw)) {
         Some(Some(kind)) => kind,
         _ => {
-            problems.push(format!("{document}：缺少可解析的类型"));
+            problems.push(format!("{document}: missing parseable table kind"));
             return None;
         }
     };
     if kind != expected_kind {
         problems.push(format!(
-            "{document}：类型 {kind} 与导航中的 {expected_kind} 不一致"
+            "{document}: kind {kind} disagrees with navigation {expected_kind}"
         ));
     }
-    let comment = values.get("表注释").and_then(|raw| decode_cell(raw));
+    let comment =
+        get_field_any(&values, &["Table Comment", "表注释"]).and_then(|raw| decode_cell(raw));
     if comment.as_deref() != expected_comment {
-        problems.push(format!("{document}：表注释与导航不一致"));
+        problems.push(format!(
+            "{document}: table comment disagrees with navigation"
+        ));
     }
-    let declared = values
-        .get("字段数")
+    let declared = get_field_any(&values, &["Field Count", "字段数"])
         .and_then(|raw| raw.trim().parse::<usize>().ok());
     if declared != Some(expected_columns) {
         problems.push(format!(
-            "{document}：字段数 {:?} 与导航中的 {expected_columns} 不一致",
+            "{document}: field count {:?} disagrees with navigation {expected_columns}",
             declared
         ));
     }
-    let rows = data_rows(text, "序号");
+    let rows = data_rows_any(text, &["#", "序号"]);
     if rows.len() != expected_columns {
         problems.push(format!(
-            "{document}：解析到 {} 个字段，导航声明 {expected_columns} 个",
+            "{document}: parsed {} column(s), navigation declares {expected_columns}",
             rows.len()
         ));
     }
     let mut columns = Vec::with_capacity(rows.len());
     for (index, cells) in rows.iter().enumerate() {
         if cells.len() < 6 {
-            problems.push(format!("{document}：第 {} 行字段列数不足", index + 1));
+            problems.push(format!(
+                "{document}: row {} has fewer than 6 columns",
+                index + 1
+            ));
             continue;
         }
         let ordinal = cells[0].trim().parse::<usize>().ok();
         if ordinal != Some(index + 1) {
             problems.push(format!(
-                "{document}：第 {} 行序号 {:?} 不连续",
+                "{document}: row {} ordinal {:?} is not contiguous",
                 index + 1,
                 cells[0]
             ));
         }
         let Some(column_name) = decode_cell(&cells[1]) else {
-            problems.push(format!("{document}：第 {} 行字段名为空标记", index + 1));
+            problems.push(format!(
+                "{document}: row {} column name is empty marker",
+                index + 1
+            ));
             continue;
         };
         let Some(nullable) = parse_nullable(&cells[3]) else {
             problems.push(format!(
-                "{document}：第 {} 行可空值 {:?} 不是 是/否",
+                "{document}: row {} nullable value {:?} is not Yes/No or 是/否",
                 index + 1,
                 cells[3]
             ));
@@ -907,7 +1329,7 @@ fn parse_table_document(
         };
         if cells[5].trim().parse::<usize>().is_err() {
             problems.push(format!(
-                "{document}：第 {} 行同名表数 {:?} 不是整数",
+                "{document}: row {} same-name table count {:?} is not an integer",
                 index + 1,
                 cells[5]
             ));
@@ -916,8 +1338,14 @@ fn parse_table_document(
             .get(6)
             .map(|cell| decode_cell(cell).unwrap_or_default())
             .unwrap_or_default();
-        let primary_key = key_text.contains("主键");
-        let unique = key_text.contains("唯一");
+        let primary_key = key_text.contains("主键")
+            || key_text
+                .split(',')
+                .any(|part| part.trim().eq_ignore_ascii_case("PK"));
+        let unique = key_text.contains("唯一")
+            || key_text
+                .split(',')
+                .any(|part| part.trim().eq_ignore_ascii_case("Unique"));
         let comment_source = cells
             .get(7)
             .map(|cell| decode_cell(cell).unwrap_or_default())
@@ -942,14 +1370,14 @@ fn parse_table_document(
 
 fn fail(problems: Vec<String>) -> DbCanonError {
     let total = problems.len();
-    let mut message = format!("知识库校验失败，共 {total} 个问题：");
+    let mut message = format!("knowledge base validation failed with {total} problem(s):");
     for problem in problems.iter().take(MAX_REPORTED_PROBLEMS) {
         message.push_str("\n  - ");
         message.push_str(problem);
     }
     if total > MAX_REPORTED_PROBLEMS {
         message.push_str(&format!(
-            "\n  - …另有 {} 个问题",
+            "\n  - ... and {} more problem(s)",
             total - MAX_REPORTED_PROBLEMS
         ));
     }
@@ -970,21 +1398,48 @@ pub fn parse_knowledge(directory: &Path) -> Result<ParsedKnowledge, DbCanonError
     let gaps = gaps.unwrap_or_default();
 
     let navigation_values = field_lines(&navigation);
-    let declared_objects = declared_count(&navigation_values, "对象", &mut problems);
-    let declared_tables = declared_count(&navigation_values, "表", &mut problems);
-    let declared_views = declared_count(&navigation_values, "视图", &mut problems);
-    let declared_fields = declared_count(&navigation_values, "字段", &mut problems);
-    let declared_commented_fields = declared_count(&navigation_values, "已注释字段", &mut problems);
-    let declared_missing_fields = declared_count(&navigation_values, "缺注释字段", &mut problems);
-    let declared_commented_tables = declared_count(&navigation_values, "已注释表", &mut problems);
-    let declared_missing_tables = declared_count(&navigation_values, "缺表注释", &mut problems);
-    let declared_distinct = declared_count(&navigation_values, "字段名去重", &mut problems);
-    let declared_cross = declared_count(&navigation_values, "同名跨表字段名", &mut problems);
+    let lang = detect_knowledge_lang(&navigation_values);
+    let declared_objects =
+        declared_count_any(&navigation_values, &["Objects", "对象"], &mut problems);
+    let declared_tables = declared_count_any(&navigation_values, &["Tables", "表"], &mut problems);
+    let declared_views = declared_count_any(&navigation_values, &["Views", "视图"], &mut problems);
+    let declared_fields =
+        declared_count_any(&navigation_values, &["Fields", "字段"], &mut problems);
+    let declared_commented_fields = declared_count_any(
+        &navigation_values,
+        &["Commented Fields", "已注释字段"],
+        &mut problems,
+    );
+    let declared_missing_fields = declared_count_any(
+        &navigation_values,
+        &["Missing Field Comments", "缺注释字段"],
+        &mut problems,
+    );
+    let declared_commented_tables = declared_count_any(
+        &navigation_values,
+        &["Commented Tables", "已注释表"],
+        &mut problems,
+    );
+    let declared_missing_tables = declared_count_any(
+        &navigation_values,
+        &["Missing Table Comments", "缺表注释"],
+        &mut problems,
+    );
+    let declared_distinct = declared_count_any(
+        &navigation_values,
+        &["Distinct Field Names", "字段名去重"],
+        &mut problems,
+    );
+    let declared_cross = declared_count_any(
+        &navigation_values,
+        &["Cross-Table Field Names", "同名跨表字段名"],
+        &mut problems,
+    );
 
-    let rows = data_rows(&navigation, "表名");
+    let rows = data_rows_any(&navigation, &["Table", "表名"]);
     if Some(rows.len()) != declared_objects {
         problems.push(format!(
-            "导航表清单有 {} 行，与声明的对象数 {:?} 不一致",
+            "navigation table list has {} row(s), declared Objects={:?}",
             rows.len(),
             declared_objects
         ));
@@ -994,40 +1449,54 @@ pub fn parse_knowledge(directory: &Path) -> Result<ParsedKnowledge, DbCanonError
     let mut referenced: BTreeSet<String> = BTreeSet::new();
     for (index, cells) in rows.iter().enumerate() {
         if cells.len() < 5 {
-            problems.push(format!("导航第 {} 行列数不足", index + 1));
+            problems.push(format!(
+                "navigation row {} has fewer than 5 columns",
+                index + 1
+            ));
             continue;
         }
         let Some(name) = decode_cell(&cells[0]) else {
-            problems.push(format!("导航第 {} 行表名为空标记", index + 1));
+            problems.push(format!(
+                "navigation row {} table name is empty marker",
+                index + 1
+            ));
             continue;
         };
         let kind = decode_cell(&cells[1]).unwrap_or_default();
         let columns = match cells[2].trim().parse::<usize>() {
             Ok(value) => value,
             Err(_) => {
-                problems.push(format!("导航第 {} 行字段数不是整数", index + 1));
+                problems.push(format!(
+                    "navigation row {} field count is not an integer",
+                    index + 1
+                ));
                 continue;
             }
         };
         let comment = decode_cell(&cells[3]);
         let document = cells[4].trim().to_string();
         if !document.starts_with(&format!("{TABLES_DIR}/")) || document.contains("..") {
-            problems.push(format!("导航第 {} 行文档路径非法：{document}", index + 1));
+            problems.push(format!(
+                "navigation row {} invalid document path: {document}",
+                index + 1
+            ));
             continue;
         }
         if !referenced.insert(document.clone()) {
-            problems.push(format!("导航重复引用文档：{document}"));
+            problems.push(format!(
+                "navigation references duplicate document: {document}"
+            ));
             continue;
         }
         let path: PathBuf = directory.join(&document);
         if !path.is_file() {
-            problems.push(format!("缺少表文档：{document}"));
+            problems.push(format!("missing table document: {document}"));
             continue;
         }
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) => {
-                problems.push(format!("读取失败：{document}：{error}"));
+                problems.push(format!("failed to read {document}: {error}"));
                 continue;
             }
         };
@@ -1058,43 +1527,47 @@ pub fn parse_knowledge(directory: &Path) -> Result<ParsedKnowledge, DbCanonError
                 path.file_name().unwrap_or_default().to_string_lossy()
             );
             if !referenced.contains(&relative) {
-                problems.push(format!("表文档未被导航引用：{relative}"));
+                problems.push(format!("unreferenced table document: {relative}"));
             }
         }
     } else {
-        problems.push(format!("缺少目录：{TABLES_DIR}"));
+        problems.push(format!("missing directory: {TABLES_DIR}"));
     }
 
     let catalog = Catalog { tables };
     let counts = knowledge_counts(&catalog);
     let checks: [(&str, Option<usize>, usize); 10] = [
-        ("对象", declared_objects, counts.objects),
-        ("表", declared_tables, counts.tables),
-        ("视图", declared_views, counts.views),
-        ("字段", declared_fields, counts.fields),
+        ("Objects", declared_objects, counts.objects),
+        ("Tables", declared_tables, counts.tables),
+        ("Views", declared_views, counts.views),
+        ("Fields", declared_fields, counts.fields),
         (
-            "已注释字段",
+            "Commented Fields",
             declared_commented_fields,
             counts.commented_fields,
         ),
         (
-            "缺注释字段",
+            "Missing Field Comments",
             declared_missing_fields,
             counts.missing_field_comments,
         ),
         (
-            "已注释表",
+            "Commented Tables",
             declared_commented_tables,
             counts.commented_tables,
         ),
         (
-            "缺表注释",
+            "Missing Table Comments",
             declared_missing_tables,
             counts.missing_table_comments,
         ),
-        ("字段名去重", declared_distinct, counts.distinct_field_names),
         (
-            "同名跨表字段名",
+            "Distinct Field Names",
+            declared_distinct,
+            counts.distinct_field_names,
+        ),
+        (
+            "Cross-Table Field Names",
             declared_cross,
             counts.cross_table_field_names,
         ),
@@ -1102,75 +1575,101 @@ pub fn parse_knowledge(directory: &Path) -> Result<ParsedKnowledge, DbCanonError
     for (key, declared, actual) in checks {
         if let Some(declared) = declared {
             if declared != actual {
-                problems.push(format!("导航声明 {key}={declared}，实际 {actual}"));
+                problems.push(format!(
+                    "navigation declared {key}={declared}, actual {actual}"
+                ));
             }
         }
     }
 
     let dictionary_values = field_lines(&dictionary);
-    let dictionary_fields = declared_count(&dictionary_values, "字段总数", &mut problems);
-    let dictionary_distinct = declared_count(&dictionary_values, "字段名去重", &mut problems);
-    let dictionary_cross = declared_count(&dictionary_values, "同名跨表字段名", &mut problems);
+    let dictionary_fields = declared_count_any(
+        &dictionary_values,
+        &["Total Fields", "字段总数"],
+        &mut problems,
+    );
+    let dictionary_distinct = declared_count_any(
+        &dictionary_values,
+        &["Distinct Field Names", "字段名去重"],
+        &mut problems,
+    );
+    let dictionary_cross = declared_count_any(
+        &dictionary_values,
+        &["Cross-Table Field Names", "同名跨表字段名"],
+        &mut problems,
+    );
     for (key, declared, actual) in [
-        ("字段总数", dictionary_fields, counts.fields),
+        ("Total Fields", dictionary_fields, counts.fields),
         (
-            "字段名去重",
+            "Distinct Field Names",
             dictionary_distinct,
             counts.distinct_field_names,
         ),
         (
-            "同名跨表字段名",
+            "Cross-Table Field Names",
             dictionary_cross,
             counts.cross_table_field_names,
         ),
     ] {
         if let Some(declared) = declared {
             if declared != actual {
-                problems.push(format!("字典声明 {key}={declared}，实际 {actual}"));
+                problems.push(format!(
+                    "dictionary declared {key}={declared}, actual {actual}"
+                ));
             }
         }
     }
-    let dictionary_rows = data_rows(&dictionary, "字段名");
+    let dictionary_rows = data_rows_any(&dictionary, &["Field Name", "字段名"]);
     if dictionary_rows.len() != counts.distinct_field_names {
         problems.push(format!(
-            "字典有 {} 行，与字段名去重数 {} 不一致",
+            "dictionary has {} row(s), actual distinct field names {}",
             dictionary_rows.len(),
             counts.distinct_field_names
         ));
     }
 
     let gaps_values = field_lines(&gaps);
-    for key in [
-        "可行动缺口总数",
-        "待复核候选总数",
-        "缺表注释",
-        "缺字段注释",
-        "同名跨表字段名",
+    for keys in [
+        ["Actionable Gaps", "可行动缺口总数"],
+        ["Review Candidates", "待复核候选总数"],
+        ["Missing Table Comments", "缺表注释"],
+        ["Missing Field Comments", "缺字段注释"],
+        ["Cross-Table Field Names", "同名跨表字段名"],
     ] {
-        if declared_count(&gaps_values, key, &mut problems).is_none() {
-            continue;
-        }
+        let _ = declared_count_any(&gaps_values, &keys, &mut problems);
     }
-    if let Some(declared) = declared_count(&gaps_values, "缺表注释", &mut problems) {
+    if let Some(declared) = declared_count_any(
+        &gaps_values,
+        &["Missing Table Comments", "缺表注释"],
+        &mut problems,
+    ) {
         if declared != counts.missing_table_comments {
             problems.push(format!(
-                "缺口声明 缺表注释={declared}，实际 {}",
+                "gaps declared Missing Table Comments={declared}, actual {}",
                 counts.missing_table_comments
             ));
         }
     }
-    if let Some(declared) = declared_count(&gaps_values, "缺字段注释", &mut problems) {
+    if let Some(declared) = declared_count_any(
+        &gaps_values,
+        &["Missing Field Comments", "缺字段注释"],
+        &mut problems,
+    ) {
         if declared != counts.missing_field_comments {
             problems.push(format!(
-                "缺口声明 缺字段注释={declared}，实际 {}",
+                "gaps declared Missing Field Comments={declared}, actual {}",
                 counts.missing_field_comments
             ));
         }
     }
-    if let Some(declared) = declared_count(&gaps_values, "同名跨表字段名", &mut problems) {
+    if let Some(declared) = declared_count_any(
+        &gaps_values,
+        &["Cross-Table Field Names", "同名跨表字段名"],
+        &mut problems,
+    ) {
         if declared != counts.cross_table_field_names {
             problems.push(format!(
-                "缺口声明 同名跨表字段名={declared}，实际 {}",
+                "gaps declared Cross-Table Field Names={declared}, actual {}",
                 counts.cross_table_field_names
             ));
         }
@@ -1180,13 +1679,19 @@ pub fn parse_knowledge(directory: &Path) -> Result<ParsedKnowledge, DbCanonError
         return Err(fail(problems));
     }
 
+    let note = match lang {
+        ExportLang::En => {
+            "Knowledge base excludes view SQL, routines, and column profiles; rescan to restore metrics and profiles."
+        }
+        ExportLang::Zh => "知识库不携带视图 SQL、存储过程与列画像，导入后指标与画像需要重新扫描",
+    };
+
     Ok(ParsedKnowledge {
         catalog,
         counts,
         unrepresentable: Vec::new(),
-        notes: vec![
-            "知识库不携带视图 SQL、存储过程与列画像，导入后指标与画像需要重新扫描".to_string(),
-        ],
+        notes: vec![note.to_string()],
+        lang,
     })
 }
 
@@ -1212,7 +1717,10 @@ mod tests {
             comment: comment.map(str::to_string),
             primary_key: false,
             unique: false,
-            comment_source: if comment.map(|value| !value.trim().is_empty()).unwrap_or(false) {
+            comment_source: if comment
+                .map(|value| !value.trim().is_empty())
+                .unwrap_or(false)
+            {
                 Some(dbcanon_types::annotations::COMMENT_SOURCE_DB.to_string())
             } else {
                 None
@@ -1268,7 +1776,7 @@ mod tests {
             .unwrap_or_default()
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "gov-knowledge-{label}-{}-{nanos}",
+            "dbcanon-knowledge-{label}-{}-{nanos}",
             std::process::id()
         ));
         fs::create_dir_all(&path).unwrap();
@@ -1285,24 +1793,43 @@ mod tests {
         }
     }
 
-    fn gaps_markdown(counts: &KnowledgeCounts) -> String {
-        let mut out = String::from("# 数据缺口\n\n");
-        out.push_str(&render_field_line("可行动缺口总数", "0"));
+    fn gaps_markdown_with_lang(counts: &KnowledgeCounts, lang: ExportLang) -> String {
+        let mut out = match lang {
+            ExportLang::En => String::from("# Data Gaps\n\n"),
+            ExportLang::Zh => String::from("# 数据缺口\n\n"),
+        };
+        let (k_actionable, k_review, k_tables, k_fields, k_cross) = match lang {
+            ExportLang::En => (
+                "Actionable Gaps",
+                "Review Candidates",
+                "Missing Table Comments",
+                "Missing Field Comments",
+                "Cross-Table Field Names",
+            ),
+            ExportLang::Zh => (
+                "可行动缺口总数",
+                "待复核候选总数",
+                "缺表注释",
+                "缺字段注释",
+                "同名跨表字段名",
+            ),
+        };
+        out.push_str(&render_field_line(k_actionable, "0"));
         out.push('\n');
-        out.push_str(&render_field_line("待复核候选总数", "0"));
+        out.push_str(&render_field_line(k_review, "0"));
         out.push('\n');
         out.push_str(&render_field_line(
-            "缺表注释",
+            k_tables,
             &counts.missing_table_comments.to_string(),
         ));
         out.push('\n');
         out.push_str(&render_field_line(
-            "缺字段注释",
+            k_fields,
             &counts.missing_field_comments.to_string(),
         ));
         out.push('\n');
         out.push_str(&render_field_line(
-            "同名跨表字段名",
+            k_cross,
             &counts.cross_table_field_names.to_string(),
         ));
         out.push('\n');
@@ -1326,7 +1853,10 @@ mod tests {
 
     #[test]
     fn document_names_are_safe_and_stable() {
-        assert_eq!(encode_document_stem("CUSTOMERS").as_deref(), Some("CUSTOMERS"));
+        assert_eq!(
+            encode_document_stem("CUSTOMERS").as_deref(),
+            Some("CUSTOMERS")
+        );
         assert_eq!(encode_document_stem("a b").as_deref(), Some("a~20b"));
         assert_eq!(encode_document_stem("a/b").as_deref(), Some("a~2Fb"));
         assert_eq!(encode_document_stem("CON").as_deref(), Some("~43ON"));
@@ -1340,26 +1870,59 @@ mod tests {
     }
 
     #[test]
-    fn rendering_then_parsing_restores_the_catalog() {
+    fn default_render_is_english_and_round_trips_both_en_and_zh() {
         let catalog = sample_catalog();
         let counts = knowledge_counts(&catalog);
-        let bundle = render_knowledge(
-            &catalog,
-            &gaps_markdown(&counts),
-            "snapshot.json",
-            "2026-12-09T00:00:00Z",
-        );
-        let directory = temp_dir("roundtrip");
-        write_bundle(&directory, &bundle);
-        let parsed = parse_knowledge(&directory).unwrap();
         let mut expected = catalog.clone();
         expected
             .tables
             .sort_by(|left, right| left.name.cmp(&right.name));
-        assert_eq!(parsed.catalog, expected);
-        assert_eq!(parsed.counts, counts);
-        assert!(parsed.unrepresentable.is_empty());
-        fs::remove_dir_all(&directory).unwrap();
+
+        let en_bundle = render_knowledge(
+            &catalog,
+            &gaps_markdown_with_lang(&counts, ExportLang::En),
+            "snapshot.json",
+            "2026-12-09T00:00:00Z",
+        );
+        let en_nav = en_bundle
+            .files
+            .iter()
+            .find(|(name, _)| name == NAVIGATION_FILE)
+            .map(|(_, content)| content.as_str())
+            .unwrap();
+        assert!(en_nav.contains("- Source: snapshot.json"));
+        assert!(en_nav.contains("| Table | Kind | Field Count |"));
+        let en_dir = temp_dir("roundtrip-en");
+        write_bundle(&en_dir, &en_bundle);
+        let parsed_en = parse_knowledge(&en_dir).unwrap();
+        assert_eq!(parsed_en.lang, ExportLang::En);
+        assert_eq!(parsed_en.catalog, expected);
+        assert_eq!(parsed_en.counts, counts);
+        assert!(parsed_en.unrepresentable.is_empty());
+        fs::remove_dir_all(&en_dir).unwrap();
+
+        let zh_bundle = render_knowledge_with_lang(
+            &catalog,
+            &gaps_markdown_with_lang(&counts, ExportLang::Zh),
+            "snapshot.json",
+            "2026-12-09T00:00:00Z",
+            ExportLang::Zh,
+        );
+        let zh_nav = zh_bundle
+            .files
+            .iter()
+            .find(|(name, _)| name == NAVIGATION_FILE)
+            .map(|(_, content)| content.as_str())
+            .unwrap();
+        assert!(zh_nav.contains("- 来源: snapshot.json"));
+        assert!(zh_nav.contains("| 表名 | 类型 | 字段数 |"));
+        let zh_dir = temp_dir("roundtrip-zh");
+        write_bundle(&zh_dir, &zh_bundle);
+        let parsed_zh = parse_knowledge(&zh_dir).unwrap();
+        assert_eq!(parsed_zh.lang, ExportLang::Zh);
+        assert_eq!(parsed_zh.catalog, expected);
+        assert_eq!(parsed_zh.counts, counts);
+        fs::remove_dir_all(&zh_dir).unwrap();
     }
 
     #[test]
@@ -1387,7 +1950,12 @@ mod tests {
             ],
         };
         let counts = knowledge_counts(&catalog);
-        let bundle = render_knowledge(&catalog, &gaps_markdown(&counts), "x", "t");
+        let bundle = render_knowledge(
+            &catalog,
+            &gaps_markdown_with_lang(&counts, ExportLang::En),
+            "x",
+            "t",
+        );
         let documents: Vec<&String> = bundle
             .files
             .iter()
@@ -1411,12 +1979,17 @@ mod tests {
     fn a_missing_table_document_is_reported_instead_of_dropped() {
         let catalog = sample_catalog();
         let counts = knowledge_counts(&catalog);
-        let bundle = render_knowledge(&catalog, &gaps_markdown(&counts), "x", "t");
+        let bundle = render_knowledge(
+            &catalog,
+            &gaps_markdown_with_lang(&counts, ExportLang::En),
+            "x",
+            "t",
+        );
         let directory = temp_dir("missing");
         write_bundle(&directory, &bundle);
         fs::remove_file(directory.join("tables/orders.md")).unwrap();
         let error = parse_knowledge(&directory).unwrap_err().to_string();
-        assert!(error.contains("缺少表文档"), "{error}");
+        assert!(error.contains("missing table document"), "{error}");
         fs::remove_dir_all(&directory).unwrap();
     }
 
@@ -1424,12 +1997,17 @@ mod tests {
     fn a_missing_top_level_file_is_reported() {
         let catalog = sample_catalog();
         let counts = knowledge_counts(&catalog);
-        let bundle = render_knowledge(&catalog, &gaps_markdown(&counts), "x", "t");
+        let bundle = render_knowledge(
+            &catalog,
+            &gaps_markdown_with_lang(&counts, ExportLang::En),
+            "x",
+            "t",
+        );
         let directory = temp_dir("missing-top");
         write_bundle(&directory, &bundle);
         fs::remove_file(directory.join(DICTIONARY_FILE)).unwrap();
         let error = parse_knowledge(&directory).unwrap_err().to_string();
-        assert!(error.contains("缺少文件"), "{error}");
+        assert!(error.contains("missing file"), "{error}");
         fs::remove_dir_all(&directory).unwrap();
     }
 
@@ -1437,14 +2015,19 @@ mod tests {
     fn a_count_drift_between_navigation_and_tables_is_reported() {
         let catalog = sample_catalog();
         let counts = knowledge_counts(&catalog);
-        let bundle = render_knowledge(&catalog, &gaps_markdown(&counts), "x", "t");
+        let bundle = render_knowledge(
+            &catalog,
+            &gaps_markdown_with_lang(&counts, ExportLang::En),
+            "x",
+            "t",
+        );
         let directory = temp_dir("drift");
         write_bundle(&directory, &bundle);
         let navigation = fs::read_to_string(directory.join(NAVIGATION_FILE)).unwrap();
-        let drifted = navigation.replace("- 字段: 6", "- 字段: 7");
+        let drifted = navigation.replace("- Fields: 6", "- Fields: 7");
         fs::write(directory.join(NAVIGATION_FILE), drifted).unwrap();
         let error = parse_knowledge(&directory).unwrap_err().to_string();
-        assert!(error.contains("导航声明 字段=7"), "{error}");
+        assert!(error.contains("navigation declared Fields=7"), "{error}");
         fs::remove_dir_all(&directory).unwrap();
     }
 
@@ -1452,12 +2035,17 @@ mod tests {
     fn an_unreferenced_table_document_is_reported() {
         let catalog = sample_catalog();
         let counts = knowledge_counts(&catalog);
-        let bundle = render_knowledge(&catalog, &gaps_markdown(&counts), "x", "t");
+        let bundle = render_knowledge(
+            &catalog,
+            &gaps_markdown_with_lang(&counts, ExportLang::En),
+            "x",
+            "t",
+        );
         let directory = temp_dir("extra");
         write_bundle(&directory, &bundle);
         fs::write(directory.join("tables/stray.md"), "# stray\n").unwrap();
         let error = parse_knowledge(&directory).unwrap_err().to_string();
-        assert!(error.contains("未被导航引用"), "{error}");
+        assert!(error.contains("unreferenced table document"), "{error}");
         fs::remove_dir_all(&directory).unwrap();
     }
 
@@ -1465,15 +2053,20 @@ mod tests {
     fn a_field_count_drift_inside_a_table_document_is_reported() {
         let catalog = sample_catalog();
         let counts = knowledge_counts(&catalog);
-        let bundle = render_knowledge(&catalog, &gaps_markdown(&counts), "x", "t");
+        let bundle = render_knowledge(
+            &catalog,
+            &gaps_markdown_with_lang(&counts, ExportLang::En),
+            "x",
+            "t",
+        );
         let directory = temp_dir("field-drift");
         write_bundle(&directory, &bundle);
         let path = directory.join("tables/orders.md");
         let text = fs::read_to_string(&path).unwrap();
-        let broken = text.replace("- 字段数: 3", "- 字段数: 2");
+        let broken = text.replace("- Field Count: 3", "- Field Count: 2");
         fs::write(&path, broken).unwrap();
         let error = parse_knowledge(&directory).unwrap_err().to_string();
-        assert!(error.contains("字段数"), "{error}");
+        assert!(error.contains("field count"), "{error}");
         fs::remove_dir_all(&directory).unwrap();
     }
 
@@ -1486,7 +2079,12 @@ mod tests {
             ],
         };
         let counts = knowledge_counts(&catalog);
-        let bundle = render_knowledge(&catalog, &gaps_markdown(&counts), "x", "t");
+        let bundle = render_knowledge(
+            &catalog,
+            &gaps_markdown_with_lang(&counts, ExportLang::En),
+            "x",
+            "t",
+        );
         assert_eq!(bundle.unrepresentable.len(), 1);
         assert_eq!(bundle.unrepresentable[0].subject, "");
         assert!(bundle.files.iter().any(|(name, _)| name == "tables/ok.md"));
@@ -1500,9 +2098,12 @@ mod tests {
         );
         assert_eq!(gap_report().actionable.len() + gap_report().review.len(), 0);
     }
+
     #[test]
-    fn table_document_round_trips_primary_key_and_unique_metadata() {
-        use dbcanon_types::annotations::COMMENT_SOURCE_DB;
+    fn table_document_round_trips_primary_key_and_unique_metadata_in_en_and_zh() {
+        use dbcanon_types::annotations::{
+            COMMENT_SOURCE_AI, COMMENT_SOURCE_DB, COMMENT_SOURCE_HUMAN,
+        };
         let catalog = Catalog {
             tables: vec![table(
                 "orders",
@@ -1525,33 +2126,65 @@ mod tests {
                         comment: Some("编码".to_string()),
                         primary_key: false,
                         unique: true,
-                        comment_source: Some(COMMENT_SOURCE_DB.to_string()),
+                        comment_source: Some(COMMENT_SOURCE_HUMAN.to_string()),
+                    },
+                    ColumnMeta {
+                        name: "hint".to_string(),
+                        data_type: "TEXT".to_string(),
+                        nullable: true,
+                        comment: Some("AI提示".to_string()),
+                        primary_key: true,
+                        unique: true,
+                        comment_source: Some(COMMENT_SOURCE_AI.to_string()),
                     },
                 ],
             )],
         };
         let counts = knowledge_counts(&catalog);
-        let bundle = render_knowledge(&catalog, &gaps_markdown(&counts), "x", "t");
-        let directory = temp_dir("pk-roundtrip");
-        write_bundle(&directory, &bundle);
-        let parsed = parse_knowledge(&directory).unwrap();
-        let orders = parsed
-            .catalog
-            .tables
-            .iter()
-            .find(|table| table.name == "orders")
-            .unwrap();
-        let id = orders.columns.iter().find(|column| column.name == "id").unwrap();
-        let code = orders
-            .columns
-            .iter()
-            .find(|column| column.name == "code")
-            .unwrap();
-        assert!(id.primary_key);
-        assert!(!id.unique);
-        assert!(code.unique);
-        assert!(!code.primary_key);
-        assert_eq!(id.comment_source.as_deref(), Some(COMMENT_SOURCE_DB));
-        fs::remove_dir_all(&directory).unwrap();
+        for lang in [ExportLang::En, ExportLang::Zh] {
+            let bundle = render_knowledge_with_options(
+                &catalog,
+                &gaps_markdown_with_lang(&counts, lang),
+                "x",
+                "t",
+                &SemanticMap::new(),
+                KnowledgeRenderOptions { lang },
+            );
+            let directory = temp_dir(&format!("pk-roundtrip-{}", lang.as_str()));
+            write_bundle(&directory, &bundle);
+            let parsed = parse_knowledge(&directory).unwrap();
+            assert_eq!(parsed.lang, lang);
+            let orders = parsed
+                .catalog
+                .tables
+                .iter()
+                .find(|table| table.name == "orders")
+                .unwrap();
+            let id = orders
+                .columns
+                .iter()
+                .find(|column| column.name == "id")
+                .unwrap();
+            let code = orders
+                .columns
+                .iter()
+                .find(|column| column.name == "code")
+                .unwrap();
+            let hint = orders
+                .columns
+                .iter()
+                .find(|column| column.name == "hint")
+                .unwrap();
+            assert!(id.primary_key);
+            assert!(!id.unique);
+            assert_eq!(id.comment_source.as_deref(), Some(COMMENT_SOURCE_DB));
+            assert!(code.unique);
+            assert!(!code.primary_key);
+            assert_eq!(code.comment_source.as_deref(), Some(COMMENT_SOURCE_HUMAN));
+            assert!(hint.primary_key);
+            assert!(hint.unique);
+            assert_eq!(hint.comment_source.as_deref(), Some(COMMENT_SOURCE_AI));
+            fs::remove_dir_all(&directory).unwrap();
+        }
     }
 }
