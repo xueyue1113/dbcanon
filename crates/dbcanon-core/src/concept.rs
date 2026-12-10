@@ -6,7 +6,9 @@ use dbcanon_types::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::semantics::{classify_comment, compatible, field_class, SemanticClass};
+use crate::semantics::{
+    classify_comment, compatible, field_class, is_verified_translation_pair, SemanticClass,
+};
 
 const GENERIC_WORDS: [&str; 11] = [
     "金额",
@@ -388,6 +390,7 @@ pub fn analyze_concepts(
                 None => meanings.push((normalized, vec![*i])),
             }
         }
+        let meanings = merge_verified_translation_meanings(meanings);
         if meanings.len() < 2 {
             continue;
         }
@@ -432,12 +435,22 @@ pub fn analyze_concepts(
         });
         for (_, members) in &meanings {
             let sample = field_label(&facts[members[0]].field);
-            let raw = facts[members[0]].comment.clone().unwrap_or_else(|| {
-                facts[members[0]]
-                    .normalized_comment
-                    .clone()
-                    .unwrap_or_default()
-            });
+            let mut raws: Vec<String> = Vec::new();
+            let mut seen_forms: Vec<&str> = Vec::new();
+            for i in members {
+                let form = facts[*i].normalized_comment.as_deref().unwrap_or("");
+                if seen_forms.contains(&form) {
+                    continue;
+                }
+                seen_forms.push(form);
+                raws.push(
+                    facts[*i]
+                        .comment
+                        .clone()
+                        .unwrap_or_else(|| form.to_string()),
+                );
+            }
+            let raw = raws.join("」/「");
             evidence.push(Evidence {
                 kind: "comment".to_string(),
                 summary: format!("含义「{}」：{} 个字段（如 {}）", raw, members.len(), sample),
@@ -749,6 +762,33 @@ fn words_of_name(name: &str) -> Vec<String> {
         }
     }
     words
+}
+
+fn merge_verified_translation_meanings(
+    meanings: Vec<(String, Vec<usize>)>,
+) -> Vec<(String, Vec<usize>)> {
+    let count = meanings.len();
+    let mut parent: Vec<usize> = (0..count).collect();
+    for left in 0..count {
+        for right in (left + 1)..count {
+            if is_verified_translation_pair(&meanings[left].0, &meanings[right].0) {
+                union(&mut parent, left, right);
+            }
+        }
+    }
+    let mut merged: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut root_slot: HashMap<usize, usize> = HashMap::new();
+    for (index, (key, members)) in meanings.into_iter().enumerate() {
+        let root = find(&parent, index);
+        match root_slot.get(&root) {
+            Some(slot) => merged[*slot].1.extend(members),
+            None => {
+                root_slot.insert(root, merged.len());
+                merged.push((key, members));
+            }
+        }
+    }
+    merged
 }
 
 fn normalize_comment(c: &str) -> String {
@@ -1236,6 +1276,124 @@ mod tests {
             .any(|e| e.kind == "data_features" && !e.data_verified));
         let concept = report.concepts.first().expect("concept exists");
         assert_eq!(concept.confidence, Some(CONFIDENCE_DATA_UNKNOWN));
+    }
+
+    #[test]
+    fn verified_translation_pair_is_not_a_conflict() {
+        let catalog = Catalog {
+            tables: vec![
+                TableMeta {
+                    name: "bseg".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![col("mandt", "VARCHAR", "Client")],
+                },
+                TableMeta {
+                    name: "vbrp".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![col("mandt", "VARCHAR", "客户端")],
+                },
+            ],
+        };
+        let report = analyze_concepts(&catalog, &[], &AnnotationMap::new());
+        assert!(!report
+            .issues
+            .iter()
+            .any(|i| i.kind == "same_name_different_meaning"));
+    }
+
+    #[test]
+    fn unverified_translation_pair_is_still_a_conflict() {
+        let catalog = Catalog {
+            tables: vec![
+                TableMeta {
+                    name: "t001".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![col("werks", "VARCHAR", "WERKS")],
+                },
+                TableMeta {
+                    name: "t002".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![col("werks", "VARCHAR", "工厂")],
+                },
+            ],
+        };
+        let report = analyze_concepts(&catalog, &[], &AnnotationMap::new());
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.kind == "same_name_different_meaning"));
+    }
+
+    #[test]
+    fn non_translation_comments_still_conflict() {
+        let catalog = Catalog {
+            tables: vec![
+                TableMeta {
+                    name: "bseg".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![col("mandt", "VARCHAR", "Client")],
+                },
+                TableMeta {
+                    name: "kna1".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![col("mandt", "VARCHAR", "集团")],
+                },
+            ],
+        };
+        let report = analyze_concepts(&catalog, &[], &AnnotationMap::new());
+        let same_name: Vec<_> = report
+            .issues
+            .iter()
+            .filter(|i| i.kind == "same_name_different_meaning")
+            .collect();
+        assert_eq!(same_name.len(), 1);
+        assert!(same_name[0].evidence[0].summary.contains("2 种含义"));
+    }
+
+    #[test]
+    fn merged_meaning_lists_every_comment_form() {
+        let catalog = Catalog {
+            tables: vec![
+                TableMeta {
+                    name: "bseg".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![col("mandt", "VARCHAR", "Client")],
+                },
+                TableMeta {
+                    name: "vbrp".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![col("mandt", "VARCHAR", "客户端")],
+                },
+                TableMeta {
+                    name: "kna1".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![col("mandt", "VARCHAR", "集团")],
+                },
+            ],
+        };
+        let report = analyze_concepts(&catalog, &[], &AnnotationMap::new());
+        let issue = report
+            .issues
+            .iter()
+            .find(|i| i.kind == "same_name_different_meaning")
+            .expect("issue exists");
+        assert!(issue.evidence[0].summary.contains("2 种含义"));
+        assert!(issue.evidence.iter().any(|e| e.kind == "comment"
+            && e.summary.contains("Client")
+            && e.summary.contains("客户端")));
+        assert!(issue
+            .evidence
+            .iter()
+            .any(|e| e.kind == "comment" && e.summary.contains("集团")));
     }
 
     #[test]

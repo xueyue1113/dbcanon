@@ -863,6 +863,24 @@ pub fn translate(english: &str) -> Option<GlossaryEntry> {
     let key = normalize(english);
     GLOSSARY.iter().copied().find(|entry| entry.key == key)
 }
+pub fn is_verified_translation_pair(left: &str, right: &str) -> bool {
+    let left_key = normalize(left);
+    let right_key = normalize(right);
+    if left_key.is_empty() || right_key.is_empty() || left_key == right_key {
+        return false;
+    }
+    if let Some(entry) = translate(&left_key) {
+        if entry.verified && normalize(entry.zh) == right_key {
+            return true;
+        }
+    }
+    if let Some(entry) = translate(&right_key) {
+        if entry.verified && normalize(entry.zh) == left_key {
+            return true;
+        }
+    }
+    false
+}
 
 #[cfg(test)]
 mod tests {
@@ -919,5 +937,25 @@ mod tests {
         assert_eq!(translate("BUKRS").map(|entry| entry.zh), Some("公司代码"));
         assert!(!translate("BUKRS").unwrap().verified);
         assert!(translate("Hist.").is_none());
+    }
+
+    #[test]
+    fn verified_translation_pair_is_symmetric() {
+        assert!(is_verified_translation_pair("Client", "客户端"));
+        assert!(is_verified_translation_pair("客户端", "Client"));
+        assert!(is_verified_translation_pair(
+            "Day 1",
+            "现金(提示付款)折扣天数"
+        ));
+        assert!(is_verified_translation_pair("Sales org.", "销售组织"));
+    }
+
+    #[test]
+    fn unverified_or_unrelated_comments_are_not_a_pair() {
+        assert!(!is_verified_translation_pair("BUKRS", "公司代码"));
+        assert!(!is_verified_translation_pair("WERKS", "工厂"));
+        assert!(!is_verified_translation_pair("Client", "集团"));
+        assert!(!is_verified_translation_pair("Client", "client"));
+        assert!(!is_verified_translation_pair("", "客户端"));
     }
 }
