@@ -252,6 +252,23 @@ pub enum AssetsCommand {
         )]
         lang: Option<String>,
     },
+    #[command(
+        about = "Derive field comment drafts from source comments, the abbreviation glossary and same-name propagation; writes JSON rows with rule, prefill and translation state."
+    )]
+    Drafts {
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Scan snapshot.json produced by dbcanon scan or assets generate."
+        )]
+        snapshot: String,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Output JSON file for the derived draft rows."
+        )]
+        out: String,
+    },
 }
 
 pub fn run_assets(runtime: &tokio::runtime::Runtime, command: AssetsCommand) -> CliResult {
@@ -317,6 +334,7 @@ pub fn run_assets(runtime: &tokio::runtime::Runtime, command: AssetsCommand) -> 
         AssetsCommand::Publish { project, lang } => {
             assets_publish_command(&project, lang.as_deref())
         }
+        AssetsCommand::Drafts { snapshot, out } => assets_drafts_command(&snapshot, &out),
     }
 }
 
@@ -627,6 +645,48 @@ fn assets_annotations_command(
         "annotations resolved: {} pending_confirmation: {}",
         rows.len(),
         rows.iter().filter(|row| !row.confirmed).count()
+    );
+    Ok(())
+}
+
+fn assets_drafts_command(snapshot_path: &str, out: &str) -> CliResult {
+    let snapshot = read_snapshot_file(Path::new(snapshot_path))?;
+    let report = dbcanon_core::concept::analyze_concepts(
+        &snapshot.catalog,
+        &snapshot.profiles,
+        &dbcanon_core::concept::AnnotationMap::new(),
+    );
+    let drafts = dbcanon_core::drafts::derive_field_drafts(&snapshot.catalog, &report);
+    let mut rows = Vec::new();
+    for item in &drafts {
+        let Some(draft) = item.draft.clone() else {
+            continue;
+        };
+        rows.push(serde_json::json!({
+            "table": item.table,
+            "column": item.column,
+            "data_type": item.data_type,
+            "comment": item.comment,
+            "draft": draft,
+            "rule": item.rule.label_zh(),
+            "rule_code": item.rule.code(),
+            "prefill": item.prefill,
+            "needs_translation": item.needs_translation,
+            "status": item.status,
+            "confidence": item.confidence,
+            "concept_id": item.concept_id,
+        }));
+    }
+    let body = serde_json::to_string_pretty(&rows)?;
+    write_text_atomic(Path::new(out), &body)?;
+    println!(
+        "drafts written to {out}: {} rows, prefill {}, suggestions {}",
+        rows.len(),
+        drafts.iter().filter(|item| item.prefill).count(),
+        drafts
+            .iter()
+            .filter(|item| !item.prefill && item.draft.is_some())
+            .count()
     );
     Ok(())
 }

@@ -6,6 +6,8 @@ use dbcanon_types::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::semantics::{classify_comment, compatible, field_class, SemanticClass};
+
 const GENERIC_WORDS: [&str; 11] = [
     "金额",
     "状态",
@@ -20,6 +22,8 @@ const GENERIC_WORDS: [&str; 11] = [
     "更新时间",
 ];
 const STRUCTURAL_WORDS: [&str; 1] = ["编号"];
+
+const ALIAS_LIMIT: usize = 16;
 
 pub const CONFIDENCE_DATA_MATCHED: f32 = 0.8;
 pub const CONFIDENCE_DATA_UNKNOWN: f32 = 0.5;
@@ -65,6 +69,7 @@ struct FieldFacts {
     normalized_comment: Option<String>,
     words: Vec<String>,
     eligible: bool,
+    class: SemanticClass,
     aliases: Vec<String>,
     profile: Option<ColumnProfile>,
 }
@@ -77,6 +82,10 @@ pub fn analyze_concepts(
     let mut report = ConceptAnalysisReport::default();
     report.notes.push(
         "通用注释(金额/状态/类型/备注/创建/更新/时间/名称/日期)已降权, 不单独触发自动合并"
+            .to_string(),
+    );
+    report.notes.push(
+        "合并受语义类约束: 人/日期/编码/金额/数量/状态/组织/地点等不同语义类不并入同一概念"
             .to_string(),
     );
     report
@@ -133,6 +142,7 @@ pub fn analyze_concepts(
                     .uncovered
                     .push(format!("no_text_evidence:{}.{}", table.name, col.name));
             }
+            let class = field_class(comment.as_deref(), &col.name);
             facts.push(FieldFacts {
                 field: ColumnRef {
                     table: table.name.clone(),
@@ -142,6 +152,7 @@ pub fn analyze_concepts(
                 normalized_comment,
                 words,
                 eligible: comment_eligible || word_eligible,
+                class,
                 aliases,
                 profile,
             });
@@ -150,20 +161,20 @@ pub fn analyze_concepts(
 
     let n = facts.len();
     let mut parent: Vec<usize> = (0..n).collect();
-    let mut key_groups: HashMap<String, usize> = HashMap::new();
-    let mut comment_groups: HashMap<String, usize> = HashMap::new();
+    let mut key_groups: HashMap<(String, SemanticClass), usize> = HashMap::new();
+    let mut comment_groups: HashMap<(String, SemanticClass), usize> = HashMap::new();
     for (i, fact) in facts.iter().enumerate() {
         if !fact.eligible {
             continue;
         }
         if has_entity_word(&fact.words) {
-            let key = group_key(&fact.words);
+            let key = (group_key(&fact.words), fact.class);
             let entry = key_groups.entry(key).or_insert(i);
             union(&mut parent, i, *entry);
         }
         if let Some(c) = fact.normalized_comment.clone() {
             if !c.is_empty() && !is_generic_comment(&c) {
-                let entry = comment_groups.entry(c).or_insert(i);
+                let entry = comment_groups.entry((c, fact.class)).or_insert(i);
                 union(&mut parent, i, *entry);
             }
         }
@@ -242,19 +253,21 @@ pub fn analyze_concepts(
             }
         }
         let concept_id = unique_concept_id(&canonical, &group_words, &mut used_concept_ids);
+        let concept_class = classify_comment(&canonical);
         let mut aliases: Vec<String> = Vec::new();
         for i in &members {
             if let Some(c) = &facts[*i].comment {
-                if !aliases.contains(c) && c != &canonical {
+                if !aliases.contains(c) && c != &canonical && alias_allowed(concept_class, c) {
                     aliases.push(c.clone());
                 }
             }
             for a in &facts[*i].aliases {
-                if !aliases.contains(a) && a != &canonical {
+                if !aliases.contains(a) && a != &canonical && alias_allowed(concept_class, a) {
                     aliases.push(a.clone());
                 }
             }
         }
+        aliases.truncate(ALIAS_LIMIT);
         let all_matched = members.iter().all(|i| facts[*i].profile.is_some());
         let (concept_status, confidence) = if group_has_conflict {
             (AssetStatus::Conflict, CONFIDENCE_CONFLICT)
@@ -783,6 +796,10 @@ fn canonical_name(facts: &[FieldFacts], members: &[usize]) -> String {
         }
     }
     words.join("")
+}
+
+fn alias_allowed(concept_class: SemanticClass, alias: &str) -> bool {
+    compatible(concept_class, classify_comment(alias))
 }
 
 fn field_label(f: &ColumnRef) -> String {
@@ -1475,5 +1492,53 @@ mod tests {
             .evidence
             .iter()
             .any(|e| e.kind == "manual_confirmation" && e.summary == "Verified by owner"));
+    }
+
+    #[test]
+    fn semantic_class_blocks_cross_family_merge() {
+        let catalog = Catalog {
+            tables: vec![
+                TableMeta {
+                    name: "a".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![
+                        col("created", "DATETIME", "创建日期"),
+                        col("shop_code", "VARCHAR", "门店编码"),
+                    ],
+                },
+                TableMeta {
+                    name: "b".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![
+                        col("created", "VARCHAR", "创建人"),
+                        col("shop_code", "VARCHAR", "门店名称"),
+                    ],
+                },
+            ],
+        };
+        let report = analyze_concepts(&catalog, &[], &AnnotationMap::new());
+        let created_date = find_mapping(&report, "a", "created");
+        let created_person = find_mapping(&report, "b", "created");
+        assert_ne!(created_date.concept_id, created_person.concept_id);
+        let shop_code = find_mapping(&report, "a", "shop_code");
+        let shop_name = find_mapping(&report, "b", "shop_code");
+        assert_ne!(shop_code.concept_id, shop_name.concept_id);
+        for concept in &report.concepts {
+            let classes: HashSet<&str> = concept
+                .aliases
+                .iter()
+                .map(|alias| classify_comment(alias))
+                .filter(|class| class.is_known())
+                .map(|class| class.label())
+                .collect();
+            assert!(
+                classes.len() <= 1,
+                "concept {} mixes classes: {:?}",
+                concept.name,
+                classes
+            );
+        }
     }
 }
