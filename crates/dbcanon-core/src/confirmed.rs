@@ -358,7 +358,10 @@ mod tests {
         let mut report = report_with_field();
         let mut baseline = contract_rows_from_registry_for_test(&report);
         apply_saved_times(&mut baseline, &BTreeMap::new());
-        let text = render_confirmed_contract(&[row("orders.amount", "订单金额", "含税")]);
+        let text = render_confirmed_contract(
+            &[row("orders.amount", "订单金额", "含税")],
+            dbcanon_types::ExportLang::Zh,
+        );
         let parsed = dbcanon_export::confirmed::parse_confirmed_contract(&text).unwrap();
         let outcome = ingest_confirmed_contract(&mut report, &parsed, "now");
         assert_eq!(outcome.changed.len(), 1);

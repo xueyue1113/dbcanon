@@ -1,5 +1,5 @@
 pub const SQL_DRAFT_BANNER: &str = "未执行 · 需人工审核";
-pub const SQL_DRAFT_DIR: &str = "sql草稿";
+pub const SQL_DRAFT_DIR: &str = "05-口径确认/SQL草稿";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmedDraftItem {
@@ -179,8 +179,12 @@ mod tests {
 
     #[test]
     fn ai_prompt_carries_path_and_requirements() {
-        let prompt = render_ai_prompt("报告/已确认口径.md", "doris", "报告/sql草稿/confirmed.sql");
-        assert!(prompt.contains("报告/已确认口径.md"));
+        let prompt = render_ai_prompt(
+            "报告/05-口径确认/05-1-已确认口径.md",
+            "doris",
+            "报告/05-口径确认/SQL草稿/confirmed.sql",
+        );
+        assert!(prompt.contains("报告/05-口径确认/05-1-已确认口径.md"));
         assert!(prompt.contains(SQL_DRAFT_BANNER));
         assert!(prompt.contains("绝对不要执行"));
     }

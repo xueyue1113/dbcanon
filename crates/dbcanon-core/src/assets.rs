@@ -1745,9 +1745,7 @@ fn generate_assets_impl(
     let mut registry = output.registry;
     let mut readback_notes: Vec<String> = Vec::new();
     let mut saved_times: BTreeMap<String, String> = BTreeMap::new();
-    let contract_path = out_dir
-        .join(crate::reports::ASSET_REPORT_DIR)
-        .join(dbcanon_export::confirmed::CONFIRMED_CONTRACT_FILE);
+    let contract_path = crate::reports::locate_confirmed_contract(out_dir);
     if contract_path.is_file() {
         let text = std::fs::read_to_string(&contract_path)
             .map_err(|error| DbCanonError::Io(error.to_string()))?;
@@ -1928,11 +1926,15 @@ fn generate_assets_impl(
         generated_at: &generated_at,
         lang: request.lang,
         dialect,
+        changeset: None,
+        sql_documents: request.documents.len(),
+        sql_failures: 0,
     });
     files.extend(report_files);
     let mut contract_rows = crate::confirmed::contract_rows_from_registry(&registry);
     crate::confirmed::apply_saved_times(&mut contract_rows, &saved_times);
-    let (contract_rel, contract_body) = crate::reports::render_contract_file(&contract_rows);
+    let (contract_rel, contract_body) =
+        crate::reports::render_contract_file(&contract_rows, request.lang);
     files.push((contract_rel, contract_body));
     if !request.targets.is_empty() {
         let agent_files =

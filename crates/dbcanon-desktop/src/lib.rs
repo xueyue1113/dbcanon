@@ -737,7 +737,10 @@ fn assets_generate(input: AssetsGenerateInput) -> Result<AssetsGenerateResult, S
             .iter()
             .map(|path| path.to_string_lossy().into_owned())
             .collect();
-        let project_root_dir = out_dir.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+        let project_root_dir = out_dir
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
         if let Some(changeset) = write_changeset_into(&project_root_dir, &out_dir) {
             files.push(changeset.to_string_lossy().into_owned());
         }
@@ -880,14 +883,15 @@ fn confirm_contract(input: ExportReportInput) -> Result<ConfirmContractResult, S
     command_result(|| {
         let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
         let mut registry = load_registry_from_dir(&root).ok_or_else(|| {
-            DbCanonError::InvalidInput(format!("找不到注册表 registry.yaml/json：{}", root.display()))
+            DbCanonError::InvalidInput(format!(
+                "找不到注册表 registry.yaml/json：{}",
+                root.display()
+            ))
         })?;
-        let contract_path = root
-            .join(dbcanon_core::reports::ASSET_REPORT_DIR)
-            .join(dbcanon_export::confirmed::CONFIRMED_CONTRACT_FILE);
+        let contract_path = dbcanon_core::reports::locate_confirmed_contract(&root);
         if !contract_path.is_file() {
             return Err(DbCanonError::InvalidInput(format!(
-                "口径文件不存在：{}（先发布或生成资产，编辑 报告/已确认口径.md 后读回）",
+                "口径文件不存在：{}（先发布或生成资产，编辑 报告/05-口径确认/05-1-已确认口径.md 后读回）",
                 contract_path.display()
             )));
         }
@@ -909,11 +913,23 @@ fn confirm_contract(input: ExportReportInput) -> Result<ConfirmContractResult, S
         paths.save_registry_replace(&registry)?;
         let mut contract_rows = dbcanon_core::confirmed::contract_rows_from_registry(&registry);
         dbcanon_core::confirmed::apply_saved_times(&mut contract_rows, &saved_times);
-        let body = dbcanon_export::confirmed::render_confirmed_contract(&contract_rows);
-        fs::write(&contract_path, body).map_err(|error| DbCanonError::Io(error.to_string()))?;
+        let body = dbcanon_export::confirmed::render_confirmed_contract(
+            &contract_rows,
+            dbcanon_types::ExportLang::Zh,
+        );
+        let canonical = dbcanon_core::reports::confirmed_contract_path();
+        let write_path = if contract_path.ends_with(&canonical) {
+            contract_path.clone()
+        } else {
+            root.join(&canonical)
+        };
+        if let Some(parent) = write_path.parent() {
+            fs::create_dir_all(parent).map_err(|error| DbCanonError::Io(error.to_string()))?;
+        }
+        fs::write(&write_path, body).map_err(|error| DbCanonError::Io(error.to_string()))?;
         Ok(ConfirmContractResult {
             project_root: root.to_string_lossy().into_owned(),
-            contract_path: contract_path.to_string_lossy().into_owned(),
+            contract_path: write_path.to_string_lossy().into_owned(),
             confirmed: outcome.confirmed,
             added: outcome.added,
             changed: outcome.changed,
@@ -929,7 +945,10 @@ fn sql_draft(input: SqlDraftInput) -> Result<SqlDraftResult, String> {
     command_result(|| {
         let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
         let registry = load_registry_from_dir(&root).ok_or_else(|| {
-            DbCanonError::InvalidInput(format!("找不到注册表 registry.yaml/json：{}", root.display()))
+            DbCanonError::InvalidInput(format!(
+                "找不到注册表 registry.yaml/json：{}",
+                root.display()
+            ))
         })?;
         let rows = dbcanon_core::confirmed::contract_rows_from_registry(&registry);
         if rows.is_empty() {
@@ -941,7 +960,8 @@ fn sql_draft(input: SqlDraftInput) -> Result<SqlDraftResult, String> {
         let dialect_label = input.dialect.as_deref().unwrap_or("mysql").to_string();
         let mut items = Vec::new();
         for row in &rows {
-            let Some((table, column)) = dbcanon_export::confirmed::split_field_ref(&row.field) else {
+            let Some((table, column)) = dbcanon_export::confirmed::split_field_ref(&row.field)
+            else {
                 continue;
             };
             items.push(dbcanon_export::sqldraft::ConfirmedDraftItem {
@@ -964,16 +984,12 @@ fn sql_draft(input: SqlDraftInput) -> Result<SqlDraftResult, String> {
         );
         let out_dir = match input.out_dir.as_deref() {
             Some(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
-            _ => root
-                .join(dbcanon_core::reports::ASSET_REPORT_DIR)
-                .join(dbcanon_export::sqldraft::SQL_DRAFT_DIR),
+            _ => dbcanon_core::reports::sql_draft_path(&root),
         };
         fs::create_dir_all(&out_dir).map_err(|error| DbCanonError::Io(error.to_string()))?;
         let draft_path = out_dir.join(format!("confirmed-{dialect_label}.sql"));
         fs::write(&draft_path, draft).map_err(|error| DbCanonError::Io(error.to_string()))?;
-        let contract_path = root
-            .join(dbcanon_core::reports::ASSET_REPORT_DIR)
-            .join(dbcanon_export::confirmed::CONFIRMED_CONTRACT_FILE);
+        let contract_path = dbcanon_core::reports::locate_confirmed_contract(&root);
         let prompt = dbcanon_export::sqldraft::render_ai_prompt(
             &contract_path.to_string_lossy(),
             &dialect_label,
@@ -2489,14 +2505,13 @@ mod tests {
             source: dbcanon_export::confirmed::SOURCE_HUMAN.to_string(),
             confirmed_at: String::new(),
         }];
-        let contract = dbcanon_export::confirmed::render_confirmed_contract(&rows);
-        let report_dir = out.join(dbcanon_core::reports::ASSET_REPORT_DIR);
-        fs::create_dir_all(&report_dir).unwrap();
-        fs::write(
-            report_dir.join(dbcanon_export::confirmed::CONFIRMED_CONTRACT_FILE),
-            contract,
-        )
-        .unwrap();
+        let contract = dbcanon_export::confirmed::render_confirmed_contract(
+            &rows,
+            dbcanon_types::ExportLang::Zh,
+        );
+        let contract_path = out.join(dbcanon_core::reports::confirmed_contract_path());
+        fs::create_dir_all(contract_path.parent().unwrap()).unwrap();
+        fs::write(&contract_path, contract).unwrap();
 
         let result = confirm_contract(ExportReportInput {
             project_root: out.to_string_lossy().into_owned(),
@@ -2577,14 +2592,13 @@ mod tests {
             source: dbcanon_export::confirmed::SOURCE_HUMAN.to_string(),
             confirmed_at: String::new(),
         }];
-        let contract = dbcanon_export::confirmed::render_confirmed_contract(&rows);
-        let report_dir = out.join(dbcanon_core::reports::ASSET_REPORT_DIR);
-        fs::create_dir_all(&report_dir).unwrap();
-        fs::write(
-            report_dir.join(dbcanon_export::confirmed::CONFIRMED_CONTRACT_FILE),
-            contract,
-        )
-        .unwrap();
+        let contract = dbcanon_export::confirmed::render_confirmed_contract(
+            &rows,
+            dbcanon_types::ExportLang::Zh,
+        );
+        let contract_path = out.join(dbcanon_core::reports::confirmed_contract_path());
+        fs::create_dir_all(contract_path.parent().unwrap()).unwrap();
+        fs::write(&contract_path, contract).unwrap();
         let confirmed = confirm_contract(ExportReportInput {
             project_root: out.to_string_lossy().into_owned(),
         })

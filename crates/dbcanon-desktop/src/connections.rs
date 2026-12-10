@@ -479,10 +479,12 @@ pub fn migrate_legacy_connections(data_dir: &Path) -> Result<usize, DbCanonError
                 .map_err(sql_error)?;
         }
     }
-    if let Ok(mut statement) = legacy_conn.prepare("SELECT connection_id, last_used_at FROM connect_history") {
-        if let Ok(rows) = statement
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
-        {
+    if let Ok(mut statement) =
+        legacy_conn.prepare("SELECT connection_id, last_used_at FROM connect_history")
+    {
+        if let Ok(rows) = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }) {
             for row in rows.flatten() {
                 let _ = primary.execute(
                     "INSERT OR IGNORE INTO connect_history (connection_id, last_used_at) VALUES (?1, ?2)",
@@ -493,7 +495,6 @@ pub fn migrate_legacy_connections(data_dir: &Path) -> Result<usize, DbCanonError
     }
     Ok(imported)
 }
-
 
 fn sql_error(error: rusqlite::Error) -> DbCanonError {
     DbCanonError::Database(error.to_string())
