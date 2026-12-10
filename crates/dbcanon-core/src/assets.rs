@@ -1877,6 +1877,15 @@ pub fn generate_assets(
     for (name, content) in &knowledge.files {
         files.push((format!("{KNOWLEDGE_DIR}/{name}"), content.clone()));
     }
+    let knowledge_llms = render_llms_txt(
+        &schema_doc,
+        LlmsTxtOptions {
+            table_link_prefix: "tables",
+            navigation_link: Some("NAVIGATION.md"),
+            dictionary_link: Some("dictionary.md"),
+        },
+    );
+    files.push((format!("{KNOWLEDGE_DIR}/{LLMS_TXT_FILE}"), knowledge_llms));
     let report_files = crate::reports::render_asset_reports(&crate::reports::ReportInput {
         snapshot: enriched,
         catalog: &enriched.catalog,
@@ -2222,6 +2231,7 @@ mod tests {
             "tables/ must stay under knowledge/"
         );
         assert!(out.join(KNOWLEDGE_DIR).join("README.md").is_file());
+        assert!(out.join(KNOWLEDGE_DIR).join(LLMS_TXT_FILE).is_file());
         assert!(out.join(KNOWLEDGE_DIR).join("NAVIGATION.md").is_file());
         assert!(out.join(KNOWLEDGE_DIR).join("dictionary.md").is_file());
         assert!(out.join(KNOWLEDGE_DIR).join("gaps.md").is_file());
