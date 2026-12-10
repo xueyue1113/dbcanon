@@ -102,6 +102,7 @@ function metaOf(item: GovItem | null): string {
 const issueItems = computed<GovItem[]>(() => {
   const result: GovItem[] = [];
   for (const issue of issues.value) {
+    if (result.length >= 300) break;
     if (RESOLVED.includes(issue.status)) continue;
     if (!["metric_conflict", "same_comment_different_data", "same_name_different_meaning"].includes(issue.kind)) continue;
     if (isDeferred("issue", issue.id)) continue;
@@ -210,10 +211,19 @@ const conceptGroups = computed(() => {
     group.items.push(item);
     by.set(item.concept_id, group);
   }
-  return [...by.values()].sort((a, b) => b.items.length - a.items.length);
+  return [...by.values()].sort((a, b) => b.items.length - a.items.length).slice(0, 300);
 });
 
-const decisionCount = computed(() => issueItems.value.length + lowCount.value);
+const governmentIssueCount = computed(
+  () =>
+    issues.value.filter(
+      (issue) =>
+        !RESOLVED.includes(issue.status) &&
+        ["metric_conflict", "same_comment_different_data", "same_name_different_meaning"].includes(issue.kind) &&
+        !isDeferred("issue", issue.id),
+    ).length,
+);
+const decisionCount = computed(() => governmentIssueCount.value + lowCount.value);
 const pendingCount = computed(() => decisionCount.value + batchCount.value);
 
 const familyItems = computed(() => issueItems.value.filter((item) => item.group === "family"));
