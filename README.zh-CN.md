@@ -94,6 +94,30 @@ Windows 上 GNU windres 无法在含中文的路径下工作（`-I` 参数会被
 
 `[profile.release]` 使用 `opt-level="s"` + `lto="thin"` + `codegen-units=16` + `panic="unwind"` + `strip="symbols"`：单文件约 15 MB、NSIS 安装包约 4.5 MB。不要改回 `lto=true` + `codegen-units=1` + `panic="abort"`，那组配置构建慢，且在这台机器上它的构建会死在 Windows 资源编译这一步。
 
+## 发布更新
+
+桌面端内置 Tauri 更新插件。启动时（以及运行中每隔几小时）检查
+`https://xueyue.zckj.store/dl/dbcanon/latest.json`，发现新版本就弹出提示，显示版本号与更新说明，并提供**立即更新 / 稍后**。
+升级会下载安装包、校验签名后静默安装并重启，`%APPDATA%\dbcanon` 里的本地数据库（连接、已确认口径）都会保留。
+
+更新分发走项目自己的服务器（`https://xueyue.zckj.store/dl/dbcanon/`，static host 当静态文件服务），GitHub 只作为代码开源 home。发布一个新版本：
+
+1. 改 `crates/dbcanon-desktop/tauri.conf.json` 里的 `version`。
+2. 构建带签名的安装包和更新清单：
+   ```bash
+   bash scripts/package-app.sh --release
+   ```
+   产物在 `dist-release/`：`dbcanon_<版本>_x64-setup.exe`、它的 `.exe.sig`、以及更新器读取的 `latest.json`。
+3. 把产物推上服务器（走 VPN 内网）：
+   ```bash
+   bash scripts/publish-release.sh
+   ```
+   它把安装包、签名和 `latest.json` scp 到 `root@10.0.0.1`（密钥 `~/.ssh/deploy_key`）的 `/srv/updates/app/`，
+   并校验公网地址已能取到新版本。static host 的 `/dl/dbcanon/*` 路由映射该目录；`latest.json` 走 `no-cache`，安装包走一年 immutable 缓存。
+
+更新包格式：Windows 上 Tauri v2 的 NSIS 更新器直接接受带签名的 `-setup.exe`（把它写到临时文件后用 `/UPDATE` 静默安装），
+不需要 `.nsis.zip`。更新器会先用 `tauri.conf.json` 里的公钥校验安装包签名，校验不过就拒绝安装。
+
 ## 常用开发与验证命令
 
 ```bash

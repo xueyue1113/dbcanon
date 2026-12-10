@@ -118,6 +118,34 @@ On Windows, GNU windres cannot handle non-ASCII paths: the `-I` argument is mang
 
 `[profile.release]` uses `opt-level="s"` + `lto="thin"` + `codegen-units=16` + `panic="unwind"` + `strip="symbols"`: roughly 15 MB for the binary and 4.5 MB for the NSIS installer. Do not revert to `lto=true` + `codegen-units=1` + `panic="abort"`: it builds slowly, and on this toolchain those builds died in the Windows resource step.
 
+## Releasing an update
+
+The desktop app ships with the Tauri updater plugin. On launch (and every few hours while running) it checks
+`https://xueyue.zckj.store/dl/dbcanon/latest.json` and, when a newer version exists, shows the version and release notes with
+**立即更新 / 稍后 (Update now / Later)**. Updating downloads the installer, verifies its signature, installs silently, and restarts
+the app — the local database in `%APPDATA%\dbcanon` is kept.
+
+Updates are distributed from the project's own server (`https://xueyue.zckj.store/dl/dbcanon/`), served by static host as static
+files; GitHub hosts the source code only. Publish a new version:
+
+1. Bump `version` in `crates/dbcanon-desktop/tauri.conf.json`.
+2. Build the signed installer and update manifest:
+   ```bash
+   bash scripts/package-app.sh --release
+   ```
+   This writes `dist-release/`: `dbcanon_<version>_x64-setup.exe`, its `.exe.sig`, and `latest.json` (the manifest the updater reads).
+3. Push the artifacts to the server over the VPN tunnel:
+   ```bash
+   bash scripts/publish-release.sh
+   ```
+   It copies the installer, its signature and `latest.json` to `/srv/updates/app/` on `root@10.0.0.1` (key `~/.ssh/deploy_key`)
+   and then verifies the public URL serves the new version. The static host route `/dl/dbcanon/*` maps that directory; `latest.json` is
+   sent with `no-cache`, installers with a one-year immutable cache.
+
+Update-package format: on Windows the Tauri v2 NSIS updater accepts the signed `-setup.exe` directly — it writes it to a temp file
+and runs it with `/UPDATE`; a `.nsis.zip` wrapper is not required. The updater verifies the installer against the public key in
+`tauri.conf.json` before running it, so a tampered download is rejected before anything is installed.
+
 ## Development & Verification
 
 ```bash

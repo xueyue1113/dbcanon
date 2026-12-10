@@ -40,7 +40,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/xueyue88888888-arch/dbcanon/releases/latest/download/latest.json"
+        "https://xueyue.zckj.store/dl/dbcanon/latest.json"
       ],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDkwNjk5QzA3MzcxNTJCNkYKUldSdkt4VTNCNXhwa0FyRFhSUHNxY0VQWjYrNE1ZVGl4dUNrU1NRRlNQVEtuakZOaXY0Zy9GUmYK",
       "windows": {
