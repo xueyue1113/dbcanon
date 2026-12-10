@@ -2237,7 +2237,7 @@ mod tests {
         assert_eq!(conflict.meanings, Some(2));
         let forms = conflict.meaning_forms.expect("meaning forms");
         assert_eq!(forms.len(), 2);
-        assert!(forms.iter().all(|(text, count)| *count == 1));
+        assert!(forms.iter().all(|(_, count)| *count == 1));
         let none = by_name("note");
         assert_eq!(none.status.as_deref(), Some("none"));
         let summary = index.summary("ready", "", "root", Some("doris".to_string()), false, None);
