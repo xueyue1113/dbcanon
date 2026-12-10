@@ -340,7 +340,8 @@ export function createWorkbenchStore() {
       Object.assign(form, profile.form);
       loadDeferred();
       persistActive();
-      if (form.project_root.trim()) await runLoad();
+      activeTab.value = "overview";
+      if (form.project_root.trim()) await runLoad(true);
     } else {
       activeConnectionId.value = null;
     }
