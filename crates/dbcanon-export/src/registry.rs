@@ -326,6 +326,7 @@ mod tests {
                 status: AssetStatus::Inferred,
                 confidence: Some(0.8),
                 evidence: vec![evidence],
+                draft: None,
             }],
             metrics: vec![Metric {
                 id: "metric-sales".to_string(),

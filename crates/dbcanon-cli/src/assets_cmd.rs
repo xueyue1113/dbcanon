@@ -672,6 +672,7 @@ fn assets_drafts_command(snapshot_path: &str, out: &str) -> CliResult {
             "rule_code": item.rule.code(),
             "prefill": item.prefill,
             "needs_translation": item.needs_translation,
+            "glossary_verified": item.glossary_verified,
             "status": item.status,
             "confidence": item.confidence,
             "concept_id": item.concept_id,

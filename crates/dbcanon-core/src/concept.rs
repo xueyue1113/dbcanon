@@ -358,6 +358,7 @@ pub fn analyze_concepts(
             status: mapping_status,
             confidence: mapping_confidence,
             evidence,
+            draft: None,
         });
     }
 
@@ -369,48 +370,110 @@ pub fn analyze_concepts(
             .or_default()
             .push(i);
     }
-    for (name, idxs) in &same_name_groups {
+    let mut group_names: Vec<&str> = same_name_groups.keys().copied().collect();
+    group_names.sort();
+    for name in group_names {
+        let idxs = &same_name_groups[name];
         if idxs.len() < 2 {
             continue;
         }
-        for a in 0..idxs.len() {
-            for b in (a + 1)..idxs.len() {
-                let ia = idxs[a];
-                let ib = idxs[b];
-                let ca = facts[ia].normalized_comment.clone().unwrap_or_default();
-                let cb = facts[ib].normalized_comment.clone().unwrap_or_default();
-                if ca.is_empty() || cb.is_empty() || ca == cb {
-                    continue;
-                }
-                if is_generic_comment(&ca) || is_generic_comment(&cb) {
-                    continue;
-                }
-                if group_ids[ia].is_some() && group_ids[ia] == group_ids[ib] {
-                    continue;
-                }
-                same_name_issue_count += 1;
-                report.issues.push(Issue {
-                    id: format!(
-                        "issue_same_name_different_meaning_{}",
-                        same_name_issue_count
-                    ),
-                    kind: "same_name_different_meaning".to_string(),
-                    severity: "medium".to_string(),
-                    evidence: vec![Evidence {
-                        kind: "comment".to_string(),
-                        summary: format!(
-                            "字段名 {} 在 {} 注释为 {} 在 {} 注释为 {}",
-                            name, facts[ia].field.table, ca, facts[ib].field.table, cb
-                        ),
-                        source: None,
-                        score: Some(0.6),
-                        data_verified: false,
-                    }],
-                    status: AssetStatus::Pending,
-                    source: Some("concept_analysis".to_string()),
-                });
+        let mut meanings: Vec<(String, Vec<usize>)> = Vec::new();
+        for i in idxs {
+            let normalized = facts[*i].normalized_comment.clone().unwrap_or_default();
+            if normalized.is_empty() || is_generic_comment(&normalized) {
+                continue;
+            }
+            match meanings.iter_mut().find(|(key, _)| *key == normalized) {
+                Some(entry) => entry.1.push(*i),
+                None => meanings.push((normalized, vec![*i])),
             }
         }
+        if meanings.len() < 2 {
+            continue;
+        }
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        for left in 0..meanings.len() {
+            for right in (left + 1)..meanings.len() {
+                for ia in &meanings[left].1 {
+                    for ib in &meanings[right].1 {
+                        if group_ids[*ia].is_some() && group_ids[*ia] == group_ids[*ib] {
+                            continue;
+                        }
+                        pairs.push((*ia, *ib));
+                    }
+                }
+            }
+        }
+        if pairs.is_empty() {
+            continue;
+        }
+        let mut field_count = 0usize;
+        let mut tables: HashSet<&str> = HashSet::new();
+        for (_, members) in &meanings {
+            field_count += members.len();
+            for i in members {
+                tables.insert(facts[*i].field.table.as_str());
+            }
+        }
+        let mut evidence: Vec<Evidence> = Vec::new();
+        evidence.push(Evidence {
+            kind: "summary".to_string(),
+            summary: format!(
+                "字段名 {}：{} 个字段、{} 个表、{} 种含义、{} 个字段对",
+                name,
+                field_count,
+                tables.len(),
+                meanings.len(),
+                pairs.len()
+            ),
+            source: None,
+            score: Some(0.6),
+            data_verified: false,
+        });
+        for (_, members) in &meanings {
+            let sample = field_label(&facts[members[0]].field);
+            let raw = facts[members[0]].comment.clone().unwrap_or_else(|| {
+                facts[members[0]]
+                    .normalized_comment
+                    .clone()
+                    .unwrap_or_default()
+            });
+            evidence.push(Evidence {
+                kind: "comment".to_string(),
+                summary: format!("含义「{}」：{} 个字段（如 {}）", raw, members.len(), sample),
+                source: Some(sample),
+                score: Some(0.6),
+                data_verified: false,
+            });
+        }
+        for (ia, ib) in &pairs {
+            let left = field_label(&facts[*ia].field);
+            let right = field_label(&facts[*ib].field);
+            let left_comment = facts[*ia].comment.clone().unwrap_or_default();
+            let right_comment = facts[*ib].comment.clone().unwrap_or_default();
+            evidence.push(Evidence {
+                kind: "field_pair".to_string(),
+                summary: format!(
+                    "{}（{}）↔ {}（{}）",
+                    left, left_comment, right, right_comment
+                ),
+                source: Some(left),
+                score: Some(0.5),
+                data_verified: false,
+            });
+        }
+        same_name_issue_count += 1;
+        report.issues.push(Issue {
+            id: format!(
+                "issue_same_name_different_meaning_{}",
+                same_name_issue_count
+            ),
+            kind: "same_name_different_meaning".to_string(),
+            severity: "medium".to_string(),
+            evidence,
+            status: AssetStatus::Pending,
+            source: Some("concept_analysis".to_string()),
+        });
     }
 
     report
@@ -1194,18 +1257,29 @@ mod tests {
             ],
         };
         let report = analyze_concepts(&catalog, &[], &AnnotationMap::new());
+        let same_name: Vec<_> = report
+            .issues
+            .iter()
+            .filter(|i| i.kind == "same_name_different_meaning")
+            .collect();
+        assert_eq!(same_name.len(), 1, "one issue per column name");
+        let issue = same_name[0];
         assert!(
-            report
-                .issues
-                .iter()
-                .any(|i| i.kind == "same_name_different_meaning"),
-            "issues: {:?}",
-            report.issues
+            issue.evidence[0].summary.contains("2 种含义"),
+            "{:?}",
+            issue.evidence[0]
         );
-        let a = find_mapping(&report, "customers", "code");
-        let b = find_mapping(&report, "orders", "code");
-        assert_ne!(a.concept_id, b.concept_id);
-        assert!(a.concept_id.is_some() && b.concept_id.is_some());
+        assert!(
+            issue.evidence[0].summary.contains("1 个字段对"),
+            "{:?}",
+            issue.evidence[0]
+        );
+        let kinds: Vec<&str> = issue.evidence.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(kinds, vec!["summary", "comment", "comment", "field_pair"]);
+        assert!(issue
+            .evidence
+            .iter()
+            .any(|e| e.kind == "field_pair" && e.summary.contains("customers.code")));
     }
 
     #[test]

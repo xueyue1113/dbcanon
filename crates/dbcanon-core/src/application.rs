@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::collections::HashSet;
 
 use dbcanon_export::registry::{
@@ -35,6 +36,21 @@ pub struct PipelineOutput {
     pub merge_notes: Vec<String>,
 }
 
+fn attach_draft_states(catalog: &dbcanon_types::Catalog, report: &mut ConceptAnalysisReport) {
+    let drafts = crate::drafts::derive_field_drafts(catalog, report);
+    let mut by_field: HashMap<(String, String), dbcanon_types::FieldDraftState> = HashMap::new();
+    for draft in drafts {
+        let key = (draft.table.clone(), draft.column.clone());
+        by_field.insert(key, draft.state());
+    }
+    for mapping in &mut report.field_mappings {
+        let key = (mapping.field.table.clone(), mapping.field.column.clone());
+        if let Some(state) = by_field.remove(&key) {
+            mapping.draft = Some(state);
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ApplicationService;
 
@@ -67,6 +83,7 @@ impl ApplicationService {
         if let Some(previous) = previous {
             merge_notes.extend(merge_preserving_confirmed(&mut concept_report, previous));
         }
+        attach_draft_states(&snapshot.catalog, &mut concept_report);
 
         let mut extraction_reports = Vec::new();
         let mut failed_documents = Vec::new();
@@ -618,6 +635,11 @@ mod tests {
             mapping.field.table == "customers"
                 && mapping.field.column == "cust_id"
                 && mapping.concept_id.is_some()
+                && mapping
+                    .draft
+                    .as_ref()
+                    .map(|draft| draft.state == "prefill")
+                    .unwrap_or(false)
         }));
 
         assert!(output.registry.metrics.iter().any(|metric| {

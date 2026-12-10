@@ -351,6 +351,7 @@ mod tests {
             status: AssetStatus::Confirmed,
             confidence: None,
             evidence: Vec::new(),
+            draft: None,
         });
         paths
             .save_scan_inputs(

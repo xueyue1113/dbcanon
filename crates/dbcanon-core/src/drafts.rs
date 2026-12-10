@@ -51,6 +51,7 @@ pub struct FieldDraft {
     pub rule: DraftRule,
     pub prefill: bool,
     pub needs_translation: bool,
+    pub glossary_verified: Option<bool>,
     pub concept_id: Option<String>,
     pub confidence: Option<f32>,
     pub status: String,
@@ -64,6 +65,25 @@ impl FieldDraft {
             }
             DraftRule::SameNamePropagation | DraftRule::ConceptName => "B",
             DraftRule::None => "C",
+        }
+    }
+
+    pub fn state(&self) -> dbcanon_types::FieldDraftState {
+        let state = if self.draft.is_none() {
+            "none"
+        } else if self.prefill {
+            "prefill"
+        } else if self.needs_translation {
+            "translation_pending"
+        } else {
+            "suggestion"
+        };
+        dbcanon_types::FieldDraftState {
+            state: state.to_string(),
+            rule: self.rule.code().to_string(),
+            comment: self.draft.clone(),
+            prefill: self.prefill,
+            needs_translation: self.needs_translation,
         }
     }
 }
@@ -211,15 +231,20 @@ impl<'a> ConceptFacts<'a> {
     }
 }
 
-fn translated_draft(text: &str) -> Option<(String, bool, bool)> {
+fn translated_draft(text: &str) -> Option<(String, bool, bool, Option<bool>)> {
     if has_han(text) {
-        return Some((text.to_string(), true, false));
+        return Some((text.to_string(), true, false, None));
     }
     if let Some(entry) = translate(text) {
-        return Some((entry.zh.to_string(), entry.verified, false));
+        return Some((
+            entry.zh.to_string(),
+            entry.verified,
+            false,
+            Some(entry.verified),
+        ));
     }
     if has_latin(text) {
-        return Some((text.to_string(), false, true));
+        return Some((text.to_string(), false, true, None));
     }
     None
 }
@@ -256,6 +281,7 @@ pub fn derive_field_drafts(catalog: &Catalog, report: &ConceptAnalysisReport) ->
             let mut rule = DraftRule::None;
             let mut prefill = false;
             let mut needs_translation = false;
+            let mut glossary_verified: Option<bool> = None;
             let mut confidence = mapping.and_then(|item| item.confidence);
             let status = mapping
                 .map(|item| format!("{:?}", item.status))
@@ -263,7 +289,8 @@ pub fn derive_field_drafts(catalog: &Catalog, report: &ConceptAnalysisReport) ->
 
             if let Some(text) = source.as_deref() {
                 match translated_draft(text) {
-                    Some((value, verified, untranslated)) => {
+                    Some((value, verified, untranslated, glossary)) => {
+                        glossary_verified = glossary;
                         draft = Some(value);
                         rule = if untranslated {
                             DraftRule::EnglishEcho
@@ -285,7 +312,8 @@ pub fn derive_field_drafts(catalog: &Catalog, report: &ConceptAnalysisReport) ->
                     let informative = has_han(&text) || translate(&text).is_some();
                     let echoes_column = canon(&text) == canon(&column.name);
                     if informative && !echoes_column {
-                        if let Some((value, _, untranslated)) = translated_draft(&text) {
+                        if let Some((value, _, untranslated, glossary)) = translated_draft(&text) {
+                            glossary_verified = glossary;
                             let class = classify_comment(&value);
                             let allowed = classes.is_empty()
                                 || class == SemanticClass::Unknown
@@ -331,6 +359,7 @@ pub fn derive_field_drafts(catalog: &Catalog, report: &ConceptAnalysisReport) ->
                 rule,
                 prefill,
                 needs_translation,
+                glossary_verified,
                 concept_id: mapping.and_then(|item| item.concept_id.clone()),
                 confidence,
                 status,
@@ -518,5 +547,66 @@ mod tests {
         ]);
         let drafts = drafts_for(&catalog);
         assert_eq!(find(&drafts, "c", "member_id").draft, None);
+    }
+
+    #[test]
+    fn unverified_glossary_never_prefills() {
+        let catalog = catalog(vec![TableMeta {
+            name: "t".to_string(),
+            kind: "table".to_string(),
+            comment: None,
+            columns: vec![col("bukrs", Some("BUKRS"))],
+        }]);
+        let drafts = drafts_for(&catalog);
+        let row = find(&drafts, "t", "bukrs");
+        assert_eq!(row.draft.as_deref(), Some("公司代码"));
+        assert_eq!(row.glossary_verified, Some(false));
+        assert!(!row.prefill);
+        assert!(!row.needs_translation);
+    }
+
+    #[test]
+    fn verified_glossary_prefills() {
+        let catalog = catalog(vec![TableMeta {
+            name: "t".to_string(),
+            kind: "table".to_string(),
+            comment: None,
+            columns: vec![col("bukrs", Some("CoCode"))],
+        }]);
+        let drafts = drafts_for(&catalog);
+        let row = find(&drafts, "t", "bukrs");
+        assert_eq!(row.draft.as_deref(), Some("公司编码"));
+        assert_eq!(row.glossary_verified, Some(true));
+        assert!(row.prefill);
+    }
+
+    #[test]
+    fn draft_state_is_readable_for_every_field() {
+        let catalog = catalog(vec![TableMeta {
+            name: "t".to_string(),
+            kind: "table".to_string(),
+            comment: None,
+            columns: vec![
+                col("shop_code", Some("门店编码")),
+                col("hist", Some("Hist.")),
+                col("cust_id", Some("客户编号")),
+                col("customer_no", None),
+                col("zsyzk", None),
+            ],
+        }]);
+        let drafts = drafts_for(&catalog);
+        assert_eq!(find(&drafts, "t", "shop_code").state().state, "prefill");
+        assert_eq!(
+            find(&drafts, "t", "hist").state().state,
+            "translation_pending"
+        );
+        assert_eq!(
+            find(&drafts, "t", "customer_no").state().state,
+            "suggestion"
+        );
+        let none = find(&drafts, "t", "zsyzk").state();
+        assert_eq!(none.state, "none");
+        assert!(none.comment.is_none());
+        assert!(!none.prefill);
     }
 }
