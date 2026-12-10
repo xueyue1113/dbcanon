@@ -19,12 +19,14 @@ use dbcanon_export::registry::{
     parse_registry_json, parse_registry_yaml, to_json, RegistryDocument,
 };
 use dbcanon_export::write_text_atomic;
+use dbcanon_sql::dialect::SqlDialect;
 use dbcanon_types::assets::{
     AssetSource, SOURCE_CONNECTION, SOURCE_SNAPSHOT_FILE, VIEW_DEFINITION_UNPARSEABLE,
 };
 use dbcanon_types::time::now_iso8601;
 use dbcanon_types::{
-    AgentTarget, ConnectionTarget, DbCanonError, ExportLang, ScanSnapshot, SourceKind, SqlDocument,
+    AgentTarget, ConnectionTarget, DbCanonError, DriverKind, ExportLang, ScanSnapshot, SourceKind,
+    SqlDocument,
 };
 
 use crate::connection_args::{
@@ -43,7 +45,7 @@ pub enum AssetsCommand {
         #[arg(
             long,
             value_name = "FILE",
-            conflicts_with_all = ["url", "driver", "database", "host", "port", "username", "connection", "connection_profile", "sql_dir", "all_columns", "with_profile"],
+            conflicts_with_all = ["url", "database", "host", "port", "username", "connection", "connection_profile", "sql_dir", "all_columns", "with_profile"],
             help = "Scan snapshot JSON written by dbcanon scan; use it when no database connection is available."
         )]
         snapshot: Option<String>,
@@ -58,7 +60,7 @@ pub enum AssetsCommand {
         #[arg(
             long,
             value_name = "DRIVER",
-            help = "Database type for a live scan: sqlite, mysql, postgres or doris."
+            help = "Database type for a live scan, or the SQL dialect of the routine statements inside --snapshot: sqlite, mysql, postgres or doris."
         )]
         driver: Option<String>,
         #[arg(
@@ -332,11 +334,14 @@ pub fn maybe_export_project_context(
         .map(|meta| meta.dialect_name().to_string())
         .unwrap_or_else(|_| "sqlite".to_string());
     let semantics = build_semantics(registry, &snapshot.catalog);
-    let unparseable_views: Vec<String> = view_inventory(snapshot)
-        .into_iter()
-        .filter(|view| view.definition_status == VIEW_DEFINITION_UNPARSEABLE)
-        .map(|view| view.name)
-        .collect();
+    let unparseable_views: Vec<String> = view_inventory(
+        snapshot,
+        SqlDialect::from_name(&dialect).unwrap_or(SqlDialect::Generic),
+    )
+    .into_iter()
+    .filter(|view| view.definition_status == VIEW_DEFINITION_UNPARSEABLE)
+    .map(|view| view.name)
+    .collect();
     let (table_link_prefix, navigation_link, dictionary_link) =
         if paths.root.join("knowledge").join("tables").is_dir() {
             (
@@ -444,13 +449,14 @@ pub fn assets_generate_command(
     let (snapshot, documents, dialect, source_kind, source_label) = match snapshot_path {
         Some(path) => {
             let snapshot = read_snapshot_file(Path::new(&path))?;
-            (
-                snapshot,
-                Vec::new(),
-                "sqlite".to_string(),
-                SOURCE_SNAPSHOT_FILE,
-                path,
-            )
+            let dialect = match connection.driver.as_deref() {
+                Some(value) => DriverKind::parse(value)
+                    .map_err(|error| error.to_string())?
+                    .as_str()
+                    .to_string(),
+                None => "sqlite".to_string(),
+            };
+            (snapshot, Vec::new(), dialect, SOURCE_SNAPSHOT_FILE, path)
         }
         None => {
             let (target, password) = match connection_profile.as_deref() {
@@ -838,6 +844,13 @@ pub(crate) fn read_sql_documents(
     Ok(stored)
 }
 
+fn project_dialect(paths: &ProjectPaths) -> SqlDialect {
+    paths
+        .load_meta()
+        .map(|meta| SqlDialect::from_name(meta.dialect_name()).unwrap_or(SqlDialect::Generic))
+        .unwrap_or(SqlDialect::Generic)
+}
+
 fn assets_publish_command(project: &str, lang: Option<&str>) -> CliResult {
     if project.trim().is_empty() {
         return Err("assets publish requires <project>".to_string().into());
@@ -845,6 +858,7 @@ fn assets_publish_command(project: &str, lang: Option<&str>) -> CliResult {
     let paths = ProjectPaths::new(project);
     let snapshot = read_snapshot_file(&paths.snapshot_path())?;
     let registry = load_registry_in_dir(Path::new(project))?;
+    let dialect = project_dialect(&paths);
     let export_lang = match lang {
         Some(value) => ExportLang::parse(value)?,
         None => ExportLang::Zh,
@@ -882,6 +896,7 @@ fn assets_publish_command(project: &str, lang: Option<&str>) -> CliResult {
             source_label: &label,
             generated_at: &generated_at,
             lang: export_lang,
+            dialect,
         });
     let mut contract_rows = dbcanon_core::confirmed::contract_rows_from_registry(&registry);
     let contract_path = paths

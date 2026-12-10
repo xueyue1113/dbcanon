@@ -6,7 +6,6 @@ use sqlparser::ast::{
     Expr, FunctionArg, FunctionArgExpr, FunctionArguments, Query, Select, SelectItem, SetExpr,
     Statement, TableFactor, TableWithJoins,
 };
-use sqlparser::parser::Parser;
 
 use crate::dialect::SqlDialect;
 
@@ -77,18 +76,8 @@ pub fn extract_document(
             document.source_name
         ))
     })?;
-    let parser_dialect = dialect.parser_dialect();
-    let statements =
-        Parser::parse_sql(parser_dialect.as_ref(), &document.text).map_err(|error| {
-            dbcanon_types::DbCanonError::Parse(format!(
-                "source {} ({}): {error}",
-                document.source_name,
-                document
-                    .relative_path
-                    .as_deref()
-                    .unwrap_or("no relative path")
-            ))
-        })?;
+    let statements = crate::dialect::parse_statements(&document.text, dialect)
+        .map_err(dbcanon_types::DbCanonError::Parse)?;
     let mut metrics = Vec::new();
     let mut tables = Vec::new();
     let mut relations = Vec::new();
@@ -123,7 +112,11 @@ pub fn extract_document(
 pub fn find_metric_conflicts(reports: &[ExtractionReport]) -> Vec<MetricConflict> {
     let mut grouped: BTreeMap<String, Vec<MetricCandidate>> = BTreeMap::new();
     for report in reports {
-        for metric in &report.metrics {
+        for metric in report
+            .metrics
+            .iter()
+            .filter(|metric| metric.aggregate_function.is_some())
+        {
             grouped
                 .entry(metric.name.to_ascii_lowercase())
                 .or_default()
@@ -133,6 +126,13 @@ pub fn find_metric_conflicts(reports: &[ExtractionReport]) -> Vec<MetricConflict
     grouped
         .into_iter()
         .filter_map(|(key, candidates)| {
+            let sources: std::collections::BTreeSet<&str> = candidates
+                .iter()
+                .map(|candidate| candidate.source_name.as_str())
+                .collect();
+            if sources.len() < 2 {
+                return None;
+            }
             let signatures: Vec<String> = candidates.iter().map(candidate_signature).collect();
             if signatures.iter().all(|sig| *sig == signatures[0]) {
                 return None;
@@ -579,10 +579,14 @@ mod tests {
     use dbcanon_types::SourceKind;
 
     fn document(dialect: &str, text: &str) -> SqlDocument {
+        named_document("test", dialect, text)
+    }
+
+    fn named_document(name: &str, dialect: &str, text: &str) -> SqlDocument {
         SqlDocument {
             source_kind: SourceKind::SqlFile,
-            source_name: "test".to_string(),
-            relative_path: Some("queries/test.sql".to_string()),
+            source_name: name.to_string(),
+            relative_path: Some(format!("queries/{name}.sql")),
             dialect: dialect.to_string(),
             text: text.to_string(),
         }
@@ -730,12 +734,12 @@ mod tests {
     }
 
     #[test]
-    fn returns_parse_error_with_source() {
+    fn returns_parse_error_without_repeating_the_source() {
         let error = extract_document(&document("sqlite", "SELECT FROM WHERE")).unwrap_err();
         match &error {
             dbcanon_types::DbCanonError::Parse(message) => {
-                assert!(message.contains("source test"));
-                assert!(message.contains("queries/test.sql"));
+                assert!(!message.contains("source test"), "{message}");
+                assert!(message.contains("Expected") || message.contains("found"));
             }
             other => panic!("expected parse error, got {other:?}"),
         }
@@ -793,12 +797,14 @@ mod tests {
 
     #[test]
     fn conflict_when_expression_differs_with_same_table() {
-        let a = extract_document(&document(
+        let a = extract_document(&named_document(
+            "monthly_report",
             "sqlite",
             "SELECT SUM(amount) AS sales_amount FROM orders",
         ))
         .unwrap();
-        let b = extract_document(&document(
+        let b = extract_document(&named_document(
+            "adhoc_report",
             "sqlite",
             "SELECT SUM(amount + fee) AS sales_amount FROM orders",
         ))
@@ -824,5 +830,35 @@ mod tests {
         assert_eq!(sales.name, "sales_amount");
         assert_eq!(sales.source_table.as_deref(), Some("orders"));
         assert!(monthly.uncovered.is_empty());
+    }
+
+    #[test]
+    fn doris_view_with_tight_line_comments_extracts_tables() {
+        let report = extract_document(&document(
+            "doris",
+            "SELECT pt, sum(sale_amt) AS sale_amt FROM ads_shop group by pt\n--部门口径说明\nUNION ALL SELECT pt, sum(sale_amt) AS sale_amt FROM dwd_trade group by pt",
+        ))
+        .unwrap();
+        assert!(report.tables.iter().any(|table| table.name == "ads_shop"));
+        assert!(report.tables.iter().any(|table| table.name == "dwd_trade"));
+    }
+
+    #[test]
+    fn doris_view_with_ordering_before_union_extracts_both_branches() {
+        let sql = "WITH t AS (SELECT a FROM ads_shop ORDER BY a\nUNION SELECT a FROM dwd_trade) SELECT a, COUNT(*) AS n FROM t GROUP BY a";
+        let report = extract_document(&document("doris", &sql)).unwrap();
+        assert!(report.tables.iter().any(|table| table.name == "ads_shop"));
+        assert!(report.tables.iter().any(|table| table.name == "dwd_trade"));
+        assert!(report.metrics.iter().any(|metric| metric.name == "n"));
+    }
+
+    #[test]
+    fn single_source_aliases_are_not_metric_conflicts() {
+        let report = extract_document(&document(
+            "doris",
+            "SELECT pt, sum(sale_amt) AS sale_amt FROM ads_shop group by pt\nUNION ALL SELECT pt, sum(other_amt) AS sale_amt FROM dwd_trade group by pt",
+        ))
+        .unwrap();
+        assert!(find_metric_conflicts(&[report]).is_empty());
     }
 }
