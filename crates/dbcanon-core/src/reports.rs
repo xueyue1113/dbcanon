@@ -652,6 +652,11 @@ fn render_readme(input: &ReportInput) -> String {
                     ASSETS_SCHEMA_VERSION
                 ),
             ),
+            ("作者".to_string(), "薛岳".to_string()),
+            (
+                "联系".to_string(),
+                "xueyue88888888@gmail.com".to_string(),
+            ),
         ],
         ExportLang::En => vec![
             (
@@ -688,6 +693,11 @@ fn render_readme(input: &ReportInput) -> String {
                     env!("CARGO_PKG_VERSION"),
                     ASSETS_SCHEMA_VERSION
                 ),
+            ),
+            ("Author".to_string(), "Xue Yue".to_string()),
+            (
+                "Contact".to_string(),
+                "xueyue88888888@gmail.com".to_string(),
             ),
         ],
     };

@@ -397,6 +397,8 @@ fn project_registry_outcome(root: &Path) -> Result<ProjectRegistryOutcome, DbCan
             has_snapshot,
         });
     }
+    let message = if has_snapshot {
+        "这个项目里还没有资产清单（registry 缺失），但上次扫描的快照还在：可以一键重新生成，不用连库。".to_string()
     } else {
         "这个项目里还没有生成数据资产（registry 缺失）。用已保存的数据库连接一键生成即可恢复（只读，不改库）。".to_string()
     };
