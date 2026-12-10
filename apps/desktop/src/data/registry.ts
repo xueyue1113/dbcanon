@@ -114,6 +114,8 @@ export interface RegistryRow {
   translation_pending?: boolean;
   suggestion?: string;
   meanings?: number;
+  meaning_forms?: [string, number][] | null;
+  comment_forms?: number;
   key?: string;
   kind?: string;
   group?: string;
