@@ -737,7 +737,10 @@ fn assets_generate(input: AssetsGenerateInput) -> Result<AssetsGenerateResult, S
             .iter()
             .map(|path| path.to_string_lossy().into_owned())
             .collect();
-        let project_root_dir = out_dir.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+        let project_root_dir = out_dir
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
         if let Some(changeset) = write_changeset_into(&project_root_dir, &out_dir) {
             files.push(changeset.to_string_lossy().into_owned());
         }
@@ -880,7 +883,10 @@ fn confirm_contract(input: ExportReportInput) -> Result<ConfirmContractResult, S
     command_result(|| {
         let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
         let mut registry = load_registry_from_dir(&root).ok_or_else(|| {
-            DbCanonError::InvalidInput(format!("找不到注册表 registry.yaml/json：{}", root.display()))
+            DbCanonError::InvalidInput(format!(
+                "找不到注册表 registry.yaml/json：{}",
+                root.display()
+            ))
         })?;
         let contract_path = root
             .join(dbcanon_core::reports::ASSET_REPORT_DIR)
@@ -929,7 +935,10 @@ fn sql_draft(input: SqlDraftInput) -> Result<SqlDraftResult, String> {
     command_result(|| {
         let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
         let registry = load_registry_from_dir(&root).ok_or_else(|| {
-            DbCanonError::InvalidInput(format!("找不到注册表 registry.yaml/json：{}", root.display()))
+            DbCanonError::InvalidInput(format!(
+                "找不到注册表 registry.yaml/json：{}",
+                root.display()
+            ))
         })?;
         let rows = dbcanon_core::confirmed::contract_rows_from_registry(&registry);
         if rows.is_empty() {
@@ -941,7 +950,8 @@ fn sql_draft(input: SqlDraftInput) -> Result<SqlDraftResult, String> {
         let dialect_label = input.dialect.as_deref().unwrap_or("mysql").to_string();
         let mut items = Vec::new();
         for row in &rows {
-            let Some((table, column)) = dbcanon_export::confirmed::split_field_ref(&row.field) else {
+            let Some((table, column)) = dbcanon_export::confirmed::split_field_ref(&row.field)
+            else {
                 continue;
             };
             items.push(dbcanon_export::sqldraft::ConfirmedDraftItem {
