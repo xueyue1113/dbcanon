@@ -1,4 +1,4 @@
-import type { Concept, Evidence, FieldMapping, Registry } from "../types";
+import type { Evidence } from "../types";
 
 export type DictStatus = "confirmed" | "suggest" | "conflict" | "none";
 
@@ -30,6 +30,8 @@ export interface DictGroup {
   tables: string[];
   status: DictStatus;
   caliber: string;
+  translationPending: boolean;
+  suggestion: string;
   meanings: DictMeaning[];
   members: DictMember[];
   conceptIds: string[];
@@ -79,36 +81,52 @@ function commentOf(evidence: Evidence[]): string {
   return summary;
 }
 
-function isConfirmed(mapping: FieldMapping): boolean {
+function normalizeToken(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9一-龥]/g, "");
+}
+
+export function isEchoOfName(comment: string, column: string): boolean {
+  const a = normalizeToken(comment);
+  const b = normalizeToken(column);
+  return a.length > 0 && a === b;
+}
+
+export function isLatinOnly(text: string): boolean {
+  return /[a-zA-Z]/.test(text) && !/[一-龥]/.test(text);
+}
+
+function isConfirmed(mapping: MappingRowLike): boolean {
   const status = (mapping.status ?? "").toLowerCase();
   return CONFIDENT.some((token) => status.includes(token));
 }
 
-function explicitConflict(mapping: FieldMapping): boolean {
+function explicitConflict(mapping: MappingRowLike): boolean {
   const status = (mapping.status ?? "").toLowerCase();
   return CONFLICT.some((token) => status.includes(token));
 }
 
-function meaningOf(mapping: FieldMapping, concept: Concept | null): string {
-  return commentOf(mapping.evidence ?? []);
+function meaningOf(mapping: MappingRowLike): string {
+  if (mapping.draft?.state === "prefill" && mapping.draft.comment) return mapping.draft.comment.trim();
+  const comment = commentOf(mapping.evidence ?? []);
+  if (!comment || isEchoOfName(comment, mapping.column)) return "";
+  return comment;
 }
 
-function buildGroup(
-  name: string,
-  display: string,
-  members: FieldMapping[],
-  concepts: Map<string, Concept>,
-): DictGroup {
+function buildGroup(name: string, display: string, members: MappingRowLike[], conflictNames: Set<string>): DictGroup {
   const resolved: DictMember[] = members.map((mapping) => {
-    const concept = mapping.concept_id ? concepts.get(mapping.concept_id) ?? null : null;
     return {
-      table: mapping.field.table,
-      column: mapping.field.column,
+      table: mapping.table,
+      column: mapping.column,
       conceptId: mapping.concept_id,
-      meaning: meaningOf(mapping, concept),
+      meaning: meaningOf(mapping),
       verified: (mapping.evidence ?? []).some((entry) => entry.data_verified),
     };
   });
+
+  const facts = resolved.filter((member, index) => members[index]?.draft?.state === "prefill" && member.meaning);
+  const pendingTranslation = members.some((mapping) => mapping.draft?.state === "translation_pending");
+  const suggestionText = (members.find((mapping) => mapping.draft?.state === "suggestion" && mapping.draft?.comment)?.draft?.comment ?? "").trim();
+  const caliber = facts.length ? facts[0].meaning : "";
 
   const meaningMap = new Map<string, { count: number; conceptId: string | null }>();
   for (const member of resolved) {
@@ -127,12 +145,12 @@ function buildGroup(
   const conceptIds = [...new Set(resolved.map((member) => member.conceptId).filter((id): id is string => Boolean(id)))];
 
   let status: DictStatus;
-  if (meanings.length >= 2) {
+  if (conflictNames.has(name)) {
     status = "conflict";
-  } else if (meanings.length === 1) {
-    status = members.every(isConfirmed) ? "confirmed" : "suggest";
-  } else if (members.some(explicitConflict)) {
-    status = "conflict";
+  } else if (members.length && facts.length === members.length) {
+    status = "confirmed";
+  } else if (facts.length || pendingTranslation || suggestionText) {
+    status = "suggest";
   } else {
     status = "none";
   }
@@ -144,7 +162,9 @@ function buildGroup(
     tableCount: tables.length,
     tables,
     status,
-    caliber: meanings.length === 1 ? meanings[0].value : "",
+    caliber,
+    translationPending: pendingTranslation && !caliber,
+    suggestion: suggestionText,
     meanings,
     members: resolved,
     conceptIds,
@@ -152,20 +172,26 @@ function buildGroup(
   };
 }
 
-export function buildDictionary(registry: Registry | null): DictModel {
-  const concepts = new Map<string, Concept>();
-  for (const concept of registry?.concepts ?? []) concepts.set(concept.id, concept);
+export interface MappingRowLike {
+  table: string;
+  column: string;
+  concept_id: string | null;
+  status: string | null;
+  confidence: number | null;
+  evidence: Evidence[];
+  draft?: { state: string; comment: string | null } | null;
+}
 
-  const groups = new Map<string, { display: string; members: FieldMapping[] }>();
-  for (const mapping of registry?.field_mappings ?? []) {
-    const name = mapping.field.column.toLowerCase();
-    if (!groups.has(name)) groups.set(name, { display: mapping.field.column, members: [] });
+export function buildGroups(rows: MappingRowLike[], conflictNames: Set<string> = new Set()): DictModel {
+  const groups = new Map<string, { display: string; members: MappingRowLike[] }>();
+  for (const mapping of rows) {
+    const name = mapping.column.toLowerCase();
+    if (!groups.has(name)) groups.set(name, { display: mapping.column, members: [] });
     groups.get(name)!.members.push(mapping);
   }
-
   const built: DictGroup[] = [];
   for (const [name, entry] of groups) {
-    built.push(buildGroup(name, entry.display, entry.members, concepts));
+    built.push(buildGroup(name, entry.display, entry.members, conflictNames));
   }
   built.sort((left, right) => {
     if (right.fieldCount !== left.fieldCount) return right.fieldCount - left.fieldCount;
@@ -187,6 +213,18 @@ export function buildDictionary(registry: Registry | null): DictModel {
     { key: "confirmed", label: "已确认", ...facetTotals("confirmed") },
   ];
   return { groups: built, totals: { groups: built.length, fields }, facets };
+}
+
+export function buildDictionary(registry: { field_mappings: { field: { table: string; column: string }; concept_id: string | null; status: string | null; confidence: number | null; evidence: Evidence[]; draft?: { state: string; comment: string | null } | null }[] } | null, conflictNames: Set<string> = new Set()): DictModel {
+  return buildGroups((registry?.field_mappings ?? []).map((mapping) => ({
+    table: mapping.field.table,
+    column: mapping.field.column,
+    concept_id: mapping.concept_id,
+    status: mapping.status,
+    confidence: mapping.confidence,
+    evidence: mapping.evidence ?? [],
+    draft: mapping.draft ?? null,
+  })), conflictNames);
 }
 
 export function facetOf(group: DictGroup): DictFacetKey {

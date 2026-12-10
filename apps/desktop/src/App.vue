@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { workbench } from "./stores/workbench";
-import { filterConcepts, filterIssues, filterMappings, filterMetrics } from "./lib/filter";
+import type { RegistryRow } from "./data/registry";
+import type { Concept, FieldMapping, Metric, Issue } from "./types";
 import AppSidebar from "./components/layout/AppSidebar.vue";
 import ModeBar from "./components/layout/ModeBar.vue";
 import TodayTab from "./components/workbench/TodayTab.vue";
@@ -25,10 +26,80 @@ import type { ActionableIssue } from "./lib/issues";
 let stopTheme: (() => void) | undefined;
 const verificationNotice = ref("");
 
-const filteredConcepts = computed(() => filterConcepts(workbench.concepts.value, workbench.conceptFilter.value));
-const filteredMappings = computed(() => filterMappings(workbench.mappings.value, workbench.mappingFilter.value));
-const filteredMetrics = computed(() => filterMetrics(workbench.metrics.value, workbench.metricFilter.value));
-const filteredIssues = computed(() => filterIssues(workbench.issues.value, workbench.issueFilter.value));
+const registryView = workbench.registryView;
+const viewTerm = ref("");
+
+function rowToConcept(row: RegistryRow): Concept {
+  return {
+    id: row.id ?? row.key ?? "",
+    name: row.name ?? "",
+    kind: row.kind ?? row.kind_text ?? "",
+    entity: row.entity ?? null,
+    definition: row.description ?? null,
+    aliases: [],
+    status: row.status ?? "",
+    confidence: row.confidence ?? null,
+  };
+}
+
+function rowToMapping(row: RegistryRow): FieldMapping {
+  return {
+    field: { table: row.table ?? "", column: row.column ?? "" },
+    concept_id: row.concept_id ?? null,
+    status: row.status ?? "",
+    confidence: row.confidence ?? null,
+    evidence: row.evidence ?? [],
+    draft: row.draft ? { state: row.draft.state, comment: row.draft.comment } : null,
+  } as FieldMapping;
+}
+
+function rowToMetric(row: RegistryRow): Metric {
+  return {
+    id: row.id ?? row.key ?? "",
+    name: row.name ?? "",
+    definition: row.description ?? null,
+    expression: row.expression ?? "",
+    sources: row.sources ?? [],
+    status: row.status ?? "",
+    confidence: row.confidence ?? null,
+  };
+}
+
+function rowToIssue(row: RegistryRow): Issue {
+  return {
+    id: row.id ?? row.key ?? "",
+    kind: row.kind_text ?? row.kind ?? "",
+    severity: row.severity ?? row.sev ?? "",
+    evidence: row.evidence ?? [],
+    status: row.status ?? "",
+    source: null,
+  };
+}
+
+function viewRows(view: "concepts" | "mappings" | "metrics" | "issues"): RegistryRow[] {
+  return registryView.stateFor(view).rows;
+}
+
+const viewConcepts = computed(() => viewRows("concepts").map(rowToConcept));
+const viewMappings = computed(() => viewRows("mappings").map(rowToMapping));
+const viewMetrics = computed(() => viewRows("metrics").map(rowToMetric));
+const viewIssues = computed(() => viewRows("issues").map(rowToIssue));
+
+function ensureViewPage(view: "concepts" | "mappings" | "metrics" | "issues"): void {
+  const state = registryView.stateFor(view);
+  if (!state.rows.length && !state.loading) void registryView.loadPage(view, 0, 50);
+}
+
+watch(
+  () => workbench.activeTab.value,
+  (tab) => {
+    if (tab === "concepts") ensureViewPage("concepts");
+    else if (tab === "mappings") ensureViewPage("mappings");
+    else if (tab === "metrics") ensureViewPage("metrics");
+    else if (tab === "issues") ensureViewPage("issues");
+  },
+  { immediate: true },
+);
 
 const tabCounts = computed(() => ({
   concepts: workbench.concepts.value.length,
@@ -226,45 +297,53 @@ onUnmounted(() => {
         />
         <ConceptsTab
           v-else-if="workbench.activeTab.value === 'concepts'"
-          :concepts="workbench.concepts.value"
-          :filtered="filteredConcepts"
-          :term="workbench.conceptFilter.value"
+          :concepts="viewConcepts"
+          :filtered="viewConcepts"
+          :total-override="registryView.stateFor('concepts').matched"
+          :term="viewTerm"
           :selected-id="selectedConceptId"
           :show-confidence="workbench.settings.value.showConfidence"
           :busy="workbench.busy.value === 'scan' || workbench.busy.value === 'load'"
-          @update:term="workbench.conceptFilter.value = $event"
+          @update:term="viewTerm = $event; registryView.setQuery($event)"
+          :load-more="() => registryView.loadMore('concept')"
           @select="workbench.select({ type: 'concept', id: $event.id })"
         />
         <MappingsTab
           v-else-if="workbench.activeTab.value === 'mappings'"
-          :mappings="workbench.mappings.value"
-          :filtered="filteredMappings"
-          :term="workbench.mappingFilter.value"
+          :mappings="viewMappings"
+          :filtered="viewMappings"
+          :total-override="registryView.stateFor('mappings').matched"
+          :term="viewTerm"
           :selected-key="selectedMappingKey"
           :show-confidence="workbench.settings.value.showConfidence"
           :busy="workbench.busy.value === 'scan' || workbench.busy.value === 'load'"
-          @update:term="workbench.mappingFilter.value = $event"
+          @update:term="viewTerm = $event; registryView.setQuery($event)"
+          :load-more="() => registryView.loadMore('mapping')"
           @select="workbench.select({ type: 'mapping', table: $event.field.table, column: $event.field.column })"
         />
         <MetricsTab
           v-else-if="workbench.activeTab.value === 'metrics'"
-          :metrics="workbench.metrics.value"
-          :filtered="filteredMetrics"
-          :term="workbench.metricFilter.value"
+          :metrics="viewMetrics"
+          :filtered="viewMetrics"
+          :total-override="registryView.stateFor('metrics').matched"
+          :term="viewTerm"
           :selected-id="selectedMetricId"
           :show-confidence="workbench.settings.value.showConfidence"
           :busy="workbench.busy.value === 'scan' || workbench.busy.value === 'load'"
-          @update:term="workbench.metricFilter.value = $event"
+          @update:term="viewTerm = $event; registryView.setQuery($event)"
+          :load-more="() => registryView.loadMore('metric')"
           @select="workbench.select({ type: 'metric', id: $event.id })"
         />
         <IssuesTab
           v-else-if="workbench.activeTab.value === 'issues'"
-          :issues="workbench.issues.value"
-          :filtered="filteredIssues"
-          :term="workbench.issueFilter.value"
+          :issues="viewIssues"
+          :filtered="viewIssues"
+          :total-override="registryView.stateFor('issues').matched"
+          :term="viewTerm"
           :selected-id="selectedIssueId"
           :busy="workbench.busy.value === 'scan' || workbench.busy.value === 'load'"
-          @update:term="workbench.issueFilter.value = $event"
+          @update:term="viewTerm = $event; registryView.setQuery($event)"
+          :load-more="() => registryView.loadMore('issue')"
           @select="workbench.select({ type: 'issue', id: $event.id })"
         />
         <SettingsTab

@@ -81,7 +81,16 @@ export interface RegistryRowMember {
   [key: string]: unknown;
 }
 
+export interface RegistryRowDraft {
+  state: string;
+  rule: string;
+  comment: string | null;
+  prefill: boolean;
+  needs_translation: boolean;
+}
+
 export interface RegistryRow {
+  draft?: RegistryRowDraft | null;
   key?: string;
   kind?: string;
   group?: string;

@@ -1,18 +1,107 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
-import { buildDictionary } from "../../lib/dictionary";
+import { computed, ref, watch } from "vue";
+import { registryPage } from "../../data/registry";
+import { buildGroups, type DictModel, type MappingRowLike } from "../../lib/dictionary";
+import type { RegistryRow } from "../../data/registry";
 import DictionaryPage from "./DictionaryPage.vue";
 import AskPage from "./AskPage.vue";
 
 const props = defineProps<{ workbench: any }>();
 
-const model = computed(() => buildDictionary(props.workbench.registry.value));
+const views = props.workbench.registryView;
+const model = ref<DictModel | null>(null);
+const indexLoading = ref(false);
+const indexError = ref("");
+const indexLoaded = ref(0);
+const indexTotal = ref(0);
+
+const projectRoot = computed(() => String(props.workbench.form.project_root ?? "").trim());
+
+function toRowLike(row: RegistryRow): MappingRowLike {
+  return {
+    table: row.table ?? "",
+    column: row.column ?? "",
+    concept_id: row.concept_id ?? null,
+    status: row.status ?? null,
+    confidence: row.confidence ?? null,
+    evidence: row.evidence ?? [],
+  };
+}
+
+async function fetchConflictNames(root: string): Promise<Set<string>> {
+  const names = new Set<string>();
+  try {
+    const first = await registryPage({ project_root: root, view: "issues", offset: 0, limit: 500 });
+    const total = first.total;
+    for (const row of first.rows) collectConflictName(row, names);
+    let offset = first.rows.length;
+    while (offset < total) {
+      const page = await registryPage({ project_root: root, view: "issues", offset, limit: 500 });
+      for (const row of page.rows) collectConflictName(row, names);
+      offset += page.rows.length;
+    }
+  } catch {
+    return names;
+  }
+  return names;
+}
+
+function collectConflictName(row: RegistryRow, names: Set<string>): void {
+  const summary = row.evidence?.[0]?.summary ?? "";
+  const match = /字段名\s*([A-Za-z0-9_]+)/.exec(summary);
+  if (match) names.add(match[1].toLowerCase());
+}
+
+async function loadIndex(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) {
+    model.value = null;
+    indexError.value = "";
+    return;
+  }
+  indexLoading.value = true;
+  indexError.value = "";
+  model.value = null;
+  void views.loadSummary();
+  try {
+    const PAGE = 500;
+    const first = await registryPage({ project_root: root, view: "mappings", offset: 0, limit: PAGE });
+    indexTotal.value = first.total;
+    const rows: MappingRowLike[] = first.rows.map(toRowLike);
+    indexLoaded.value = rows.length;
+    let offset = first.rows.length;
+    while (offset < first.total) {
+      const starts: number[] = [];
+      for (let i = 0; i < 6 && offset < first.total; i += 1) {
+        starts.push(offset);
+        offset += PAGE;
+      }
+      const pages = await Promise.all(
+        starts.map((start) => registryPage({ project_root: root, view: "mappings", offset: start, limit: PAGE })),
+      );
+      for (const page of pages) {
+        for (const row of page.rows) rows.push(toRowLike(row));
+        indexLoaded.value = rows.length;
+      }
+    }
+    const conflictNames = await fetchConflictNames(root);
+    model.value = buildGroups(rows, conflictNames);
+  } catch {
+    indexError.value = "读取数据字典没有成功。请检查连接后重试，数据不会因此被改动。";
+    model.value = null;
+  } finally {
+    indexLoading.value = false;
+  }
+}
+
+watch(projectRoot, () => void loadIndex(), { immediate: true });
+
 const progress = computed(() => {
-  const totals = model.value.totals;
-  const noneFields = model.value.facets.find((item) => item.key === "none")?.fieldCount ?? 0;
-  const withBasis = totals.fields - noneFields;
-  const percent = totals.fields ? Math.round((withBasis / totals.fields) * 100) : 0;
-  return { withBasis, total: totals.fields, percent };
+  const summary = views.summary.value;
+  const total = summary?.total_fields ?? model.value?.totals.fields ?? 0;
+  const confirmed = summary?.confirmed ?? 0;
+  const percent = total ? Math.round((confirmed / total) * 100) : 0;
+  return { confirmed, total, percent };
 });
 
 const askDraft = ref("");
@@ -63,7 +152,7 @@ function toggleTheme(): void {
 const projectName = computed(() => {
   const label = String(props.workbench.projectLabel.value || "").trim();
   if (!label || label === "未选择项目") return "未选择项目";
-  const parts = label.split(/[\\/]/).filter(Boolean);
+  const parts = label.split(/[\/]/).filter(Boolean);
   return parts.length ? parts[parts.length - 1] : label;
 });
 
@@ -106,8 +195,8 @@ const connected = computed(() => props.workbench.isLive.value);
           </span>
         </div>
 
-        <div class="canon-progress" :title="`有依据 ${progress.withBasis} / ${progress.total}`">
-          <span class="canon-progress-text">有依据 <b>{{ progress.withBasis }}</b> / {{ progress.total }}</span>
+        <div class="canon-progress" :title="`已确认 ${progress.confirmed} / 总字段 ${progress.total}`">
+          <span class="canon-progress-text">已确认 <b>{{ progress.confirmed }}</b> / 总字段 {{ progress.total }}</span>
           <span class="canon-progress-bar" aria-hidden="true"><i :style="{ width: progress.percent + '%' }"></i></span>
         </div>
 
@@ -122,7 +211,16 @@ const connected = computed(() => props.workbench.isLive.value);
       </header>
 
       <div class="canon-content">
-        <DictionaryPage v-if="activePage === 'dictionary'" :workbench="workbench" :model="model" />
+        <DictionaryPage
+          v-if="activePage === 'dictionary'"
+          :workbench="workbench"
+          :model="model"
+          :loading="indexLoading"
+          :loaded="indexLoaded"
+          :total="indexTotal"
+          :error="indexError"
+          :retry="loadIndex"
+        />
         <AskPage v-else-if="activePage === 'ask'" :workbench="workbench" :model="model" :initial-question="question" />
       </div>
     </div>

@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { registryConfirm, registryUndo } from "../../data/registry";
+import VirtualTable from "../ui/VirtualTable.vue";
 import {
   filterGroups,
+  isLatinOnly,
   findGroup,
   statusMeta,
   NONE_CALIBER,
@@ -11,16 +14,25 @@ import {
   type DictStatus,
 } from "../../lib/dictionary";
 
-const props = defineProps<{ workbench: any; model: DictModel }>();
+const props = defineProps<{
+  workbench: any;
+  model: DictModel | null;
+  loading: boolean;
+  loaded: number;
+  total: number;
+  error: string;
+  retry: () => void;
+}>();
 
-const GRACE = 8000;
-const PAGE = 50;
+const EMPTY_MODEL: DictModel = { groups: [], totals: { groups: 0, fields: 0 }, facets: [] };
+const model = computed<DictModel>(() => props.model ?? EMPTY_MODEL);
+
+const GRACE = 10000;
 const BATCH_CAP = 200;
 
 const facet = ref<DictFacetKey>("conflict");
 const search = ref("");
 const selectedKey = ref<string | null>(null);
-const rowLimit = ref(PAGE);
 const evidenceOpen = ref(true);
 const previewOpen = ref(false);
 const editingKey = ref<string | null>(null);
@@ -29,17 +41,21 @@ const toast = ref("");
 const searchEl = ref<HTMLInputElement | null>(null);
 
 const overrides = reactive<Record<string, { status?: DictStatus; caliber?: string }>>({});
-const pendingTimers = new Map<string, number>();
-let undoId = 0;
-const undoStack = ref<{ id: number; label: string; undo: () => void }[]>([]);
+const lastAction = ref<{ label: string; keys: string[] } | null>(null);
+const undoTimer = ref<number | null>(null);
 
 const meta = statusMeta;
 const LEGEND: DictStatus[] = ["confirmed", "suggest", "conflict", "none"];
 
-const visible = computed(() => filterGroups(props.model, search.value, facet.value));
-const pageRows = computed(() => visible.value.slice(0, rowLimit.value));
-const selected = computed<DictGroup | null>(() => findGroup(props.model, selectedKey.value));
+const visible = computed(() => filterGroups(model.value, search.value, facet.value));
+const selected = computed<DictGroup | null>(() => findGroup(model.value, selectedKey.value));
 const busy = computed(() => props.workbench.busy.value !== null);
+
+function rowKey(group: DictGroup): string {
+  return group.key;
+}
+
+function onRange(): void {}
 
 function statusOf(group: DictGroup): DictStatus {
   return overrides[group.key]?.status ?? group.status;
@@ -50,7 +66,7 @@ function caliberOf(group: DictGroup): string {
 }
 
 const queueRemaining = computed(() =>
-  props.model.groups.reduce(
+  model.value.groups.reduce(
     (sum, group) => (statusOf(group) === "conflict" || statusOf(group) === "none" ? sum + group.fieldCount : sum),
     0,
   ),
@@ -68,28 +84,39 @@ function showToast(message: string): void {
   (showToast as any)._t = window.setTimeout(() => (toast.value = ""), 3200);
 }
 
-function pushUndo(label: string, undo: () => void): void {
-  const id = ++undoId;
-  undoStack.value.push({ id, label, undo });
-  window.setTimeout(() => {
-    undoStack.value = undoStack.value.filter((entry) => entry.id !== id);
+function armUndo(label: string, keys: string[]): void {
+  lastAction.value = { label, keys };
+  if (undoTimer.value !== null) window.clearTimeout(undoTimer.value);
+  undoTimer.value = window.setTimeout(() => {
+    lastAction.value = null;
+    undoTimer.value = null;
   }, GRACE);
 }
 
-function cancelCommit(id: string): void {
-  const timer = pendingTimers.get(id);
-  if (timer !== undefined) {
-    window.clearTimeout(timer);
-    pendingTimers.delete(id);
+function revertLast(): void {
+  const action = lastAction.value;
+  if (!action) return;
+  for (const key of action.keys) delete overrides[key];
+  lastAction.value = null;
+  if (undoTimer.value !== null) {
+    window.clearTimeout(undoTimer.value);
+    undoTimer.value = null;
   }
+  showToast("已撤销");
 }
 
-function scheduleCommit(id: string, run: () => Promise<void>): void {
-  const timer = window.setTimeout(async () => {
-    pendingTimers.delete(id);
-    await run();
-  }, GRACE);
-  pendingTimers.set(id, timer);
+function projectRoot(): string {
+  return String(props.workbench.form.project_root ?? "").trim();
+}
+
+async function persist(confirmations: { table: string; column: string; concept_id: string; note?: string | null }[]): Promise<boolean> {
+  if (!confirmations.length) return true;
+  try {
+    await registryConfirm(projectRoot(), confirmations);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function stopEdit(): void {
@@ -114,7 +141,7 @@ function ensureSelection(): void {
   }
 }
 
-watch([visible, () => props.model], ensureSelection, { immediate: true });
+watch([visible, model], ensureSelection, { immediate: true });
 
 function pendingAfter(key: string | null): string | null {
   const pending = visible.value.filter((group) => statusOf(group) !== "confirmed");
@@ -124,7 +151,7 @@ function pendingAfter(key: string | null): string | null {
   return pending[(index + 1) % pending.length].key;
 }
 
-function applyPropagate(group: DictGroup, caliber: string): void {
+async function applyPropagate(group: DictGroup, caliber: string): Promise<void> {
   const chosen = group.meanings.find((meaning) => meaning.value === caliber) ?? null;
   const fallbackConcept = chosen?.conceptId ?? group.conceptIds[0] ?? null;
   const confirmations = group.members
@@ -137,24 +164,21 @@ function applyPropagate(group: DictGroup, caliber: string): void {
     }));
   const previous = overrides[group.key];
   overrides[group.key] = { status: "confirmed", caliber };
-  const id = `propagate:${group.key}:${Date.now()}`;
-  pushUndo(`传播「${group.name}」到 ${confirmations.length} 处`, () => {
-    cancelCommit(id);
+  const ok = await persist(confirmations);
+  if (!ok) {
     if (previous) overrides[group.key] = previous;
     else delete overrides[group.key];
-    showToast("已撤销");
-  });
-  showToast(`定义一次，传播到 ${confirmations.length} 处 · 10 秒内可撤销`);
-  scheduleCommit(id, async () => {
-    if (confirmations.length) await props.workbench.confirmMappingsBatch(confirmations);
-    delete overrides[group.key];
-  });
+    showToast("保存没有成功，请稍后重试。");
+    return;
+  }
+  armUndo(`传播「${group.name}」到 ${confirmations.length} 处`, [group.key]);
+  showToast(`已传播到 ${confirmations.length} 处 · 10 秒内可撤销`);
   const next = pendingAfter(group.key);
   if (next) selectedKey.value = next;
 }
 
 function chooseMeaning(group: DictGroup, value: string): void {
-  applyPropagate(group, value);
+  void applyPropagate(group, value);
 }
 
 function startDefine(group: DictGroup): void {
@@ -171,17 +195,17 @@ function commitDefine(group: DictGroup): void {
     return;
   }
   if (text === current) return;
-  applyPropagate(group, text);
+  void applyPropagate(group, text);
 }
 
-function acceptAllPropagate(): void {
+async function acceptAllPropagate(): Promise<void> {
   const targets = batchTargets.value;
   if (!targets.length) {
     showToast("没有可接受的建议");
     return;
   }
   const backups: Record<string, { status?: DictStatus; caliber?: string } | undefined> = {};
-  const confirmations: { table: string; column: string; concept_id: string; note: string | null }[] = [];
+  const confirmations: { table: string; column: string; concept_id: string; note?: string | null }[] = [];
   for (const group of targets) {
     backups[group.key] = overrides[group.key];
     overrides[group.key] = { status: "confirmed", caliber: caliberOf(group) };
@@ -192,30 +216,28 @@ function acceptAllPropagate(): void {
       confirmations.push({ table: member.table, column: member.column, concept_id: conceptId, note: group.caliber || null });
     }
   }
-  const id = `batch:${Date.now()}`;
-  pushUndo(`接受 ${targets.length} 组建议`, () => {
-    cancelCommit(id);
+  const ok = await persist(confirmations);
+  if (!ok) {
     for (const group of targets) {
       const backup = backups[group.key];
       if (backup) overrides[group.key] = backup;
       else delete overrides[group.key];
     }
-    showToast("已撤销");
-  });
+    showToast("保存没有成功，请稍后重试。");
+    return;
+  }
+  armUndo(`接受 ${targets.length} 组建议`, targets.map((group) => group.key));
   showToast(`已接受 ${targets.length} 组建议 · 10 秒内可撤销`);
-  scheduleCommit(id, async () => {
-    if (confirmations.length) await props.workbench.confirmMappingsBatch(confirmations);
-    for (const group of targets) delete overrides[group.key];
-  });
 }
 
-function undo(): void {
-  const entry = undoStack.value.pop();
-  if (!entry) {
+async function undo(): Promise<void> {
+  if (!lastAction.value) {
     showToast("没有可撤销的操作");
     return;
   }
-  entry.undo();
+  const result = await registryUndo(projectRoot());
+  if (result.ok) revertLast();
+  else showToast(result.reason ? `撤销没有成功：${result.reason}` : "撤销没有成功，可能已超过 10 秒。");
 }
 
 async function publish(): Promise<void> {
@@ -282,7 +304,7 @@ function onKey(event: KeyboardEvent): void {
     return;
   }
 
-  const rows = pageRows.value;
+  const rows = visible.value;
   if (!rows.length) return;
   const index = rows.findIndex((group) => group.key === selectedKey.value);
 
@@ -323,14 +345,26 @@ function onKey(event: KeyboardEvent): void {
 onMounted(() => window.addEventListener("keydown", onKey));
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKey);
-  for (const timer of pendingTimers.values()) window.clearTimeout(timer);
-  pendingTimers.clear();
+  if (undoTimer.value !== null) window.clearTimeout(undoTimer.value);
 });
 </script>
 
 <template>
   <div class="dict" :class="{ 'no-evidence': !evidenceOpen }">
-    <div v-if="!props.model.totals.groups" class="dict-empty">
+    <div v-if="loading" class="dict-empty">
+      <div class="dict-empty-card">
+        <h2>正在读取数据字典</h2>
+        <p>按分页拉取全部字段并按字段名归组：{{ loaded }} / {{ total }}。</p>
+      </div>
+    </div>
+    <div v-else-if="error" class="dict-empty">
+      <div class="dict-empty-card">
+        <h2>读取没有成功</h2>
+        <p>{{ error }}</p>
+        <button type="button" class="canon-btn primary" @click="retry()">重试</button>
+      </div>
+    </div>
+    <div v-else-if="!model.totals.groups" class="dict-empty">
       <div class="dict-empty-card">
         <h2>还没有可看的数据字典</h2>
         <p>先连接一个数据源并读取结构，这里会把全部字段按「字段名」归组，同名同义的定义一次、传播到所有表。</p>
@@ -345,12 +379,12 @@ onBeforeUnmount(() => {
         </div>
         <div class="dict-facets">
           <button
-            v-for="item in props.model.facets"
+            v-for="item in model.facets"
             :key="item.key"
             type="button"
             class="dict-facet"
             :class="{ on: facet === item.key }"
-            @click="facet = item.key; rowLimit = PAGE"
+            @click="facet = item.key"
           >
             <span class="dict-facet-label">{{ item.label }}</span>
             <span class="dict-facet-counts"><b>{{ item.groupCount }}</b> 组 · {{ item.fieldCount }} 字段</span>
@@ -362,45 +396,45 @@ onBeforeUnmount(() => {
       <section class="dict-fields" aria-label="字段名组">
         <div class="dict-fields-head">
           <h2 class="dict-fields-title">字段名组</h2>
-          <span class="dict-fields-sub">当前队列 {{ visible.length }} 组 · 每屏最多 {{ PAGE }} 行</span>
+          <span class="dict-fields-sub">当前队列 {{ visible.length }} 组 · 虚拟滚动恒定渲染</span>
         </div>
         <div class="dict-table-wrap">
-          <table class="dict-grid">
-            <thead>
-              <tr>
-                <th class="col-name">字段名</th>
-                <th class="col-count">出现表数</th>
-                <th class="col-caliber">口径</th>
-                <th class="col-status">状态</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="group in pageRows"
-                :key="group.key"
-                class="dict-row"
-                :class="{ on: group.key === selectedKey }"
-                @click="selectGroup(group)"
-              >
-                <td class="col-name"><span class="dict-col-name">{{ group.name }}</span></td>
-                <td class="col-count"><span class="dict-count">{{ group.tableCount }}</span><span class="dict-count-sub">表 · {{ group.fieldCount }} 处</span></td>
-                <td class="col-caliber">
-                  <span v-if="statusOf(group) === 'conflict'" class="dict-conflict-hint">{{ group.meanings.length }} 种说法 · 二选一</span>
-                  <span v-else-if="caliberOf(group)" class="dict-caliber">{{ caliberOf(group) }}</span>
-                  <span v-else class="dict-none">{{ NONE_CALIBER }}</span>
-                </td>
-                <td class="col-status">
-                  <span class="dict-status" :style="{ color: meta(statusOf(group)).token }">
-                    <span class="dict-status-mark" aria-hidden="true">{{ meta(statusOf(group)).mark }}</span>
-                    {{ meta(statusOf(group)).label }}
-                  </span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-          <div v-if="visible.length > rowLimit" class="dict-more">
-            <button type="button" class="canon-btn" @click="rowLimit += PAGE">加载更多（已显示 {{ Math.min(rowLimit, visible.length) }} / {{ visible.length }}）</button>
+          <div class="dict-grid-head" aria-hidden="true">
+            <span class="hc col-name">字段名</span>
+            <span class="hc col-count">出现表数</span>
+            <span class="hc col-caliber">口径</span>
+            <span class="hc col-status">状态</span>
           </div>
+          <VirtualTable
+            class="dict-vtable"
+            :rows="visible"
+            :total="visible.length"
+            :row-height="44"
+            :height="560"
+            :row-key="rowKey"
+            @select="selectGroup"
+            @range="onRange"
+          >
+            <template #default="{ row }">
+              <div class="dict-vrow" :class="{ on: row.key === selectedKey }">
+                <span class="col-name"><span class="dict-col-name">{{ row.name }}</span></span>
+                <span class="col-count"><span class="dict-count">{{ row.tableCount }}</span><span class="dict-count-sub">表 · {{ row.fieldCount }} 处</span></span>
+                <span class="col-caliber">
+                  <span v-if="statusOf(row) === 'conflict'" class="dict-conflict-hint">{{ row.meanings.length }} 种说法 · 二选一</span>
+                  <span v-else-if="caliberOf(row)" class="dict-caliber">{{ caliberOf(row) }}</span>
+                  <span v-else-if="row.suggestion" class="dict-sug">建议：{{ row.suggestion }}</span>
+                  <span v-else-if="row.translationPending" class="dict-tag">待翻译</span>
+                  <span v-else class="dict-none">{{ NONE_CALIBER }}</span>
+                </span>
+                <span class="col-status">
+                  <span class="dict-status" :style="{ color: meta(statusOf(row)).token }">
+                    <span class="dict-status-mark" aria-hidden="true">{{ meta(statusOf(row)).mark }}</span>
+                    {{ meta(statusOf(row)).label }}
+                  </span>
+                </span>
+              </div>
+            </template>
+          </VirtualTable>
         </div>
       </section>
 
@@ -496,7 +530,7 @@ onBeforeUnmount(() => {
           </span>
         </div>
         <div class="dict-foot-actions">
-          <button v-if="undoStack.length" type="button" class="canon-btn" @click="undo">撤销（Z）</button>
+          <button v-if="lastAction" type="button" class="canon-btn" @click="undo">撤销（Z）</button>
           <button
             v-if="facet === 'propagate'"
             type="button"

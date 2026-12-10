@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use dbcanon_export::registry::{CoverageEntry, RegistryDocument};
-use dbcanon_types::{AssetStatus, Concept, Evidence, FieldMapping, Issue, Metric};
+use dbcanon_types::{AssetStatus, Concept, Evidence, FieldDraftState, FieldMapping, Issue, Metric};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -83,6 +83,8 @@ pub struct RowMember {
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct RowView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft: Option<FieldDraftState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1059,6 +1061,7 @@ impl RegistryIndex {
                 table: Some(mapping.field.table.clone()),
                 column: Some(mapping.field.column.clone()),
                 concept_id: mapping.concept_id.clone(),
+                draft: mapping.draft.clone(),
                 status: Some(status_str(mapping.status).to_string()),
                 confidence: mapping.confidence,
                 evidence_count: Some(mapping.evidence.len()),

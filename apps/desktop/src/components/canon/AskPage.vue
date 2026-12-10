@@ -16,7 +16,7 @@ const thinking = ref(false);
 const todos = ref<string[]>([]);
 const scroller = ref<HTMLElement | null>(null);
 
-const hasData = computed(() => props.model.totals.fields > 0);
+const hasData = computed(() => (props.model?.totals.fields ?? 0) > 0);
 const EXAMPLES = ["会员编码是什么意思", "哪些字段还没有注释", "create_time 在不同表里是什么口径"];
 
 function lookup(question: string): { group: DictGroup; text: string } | null {
@@ -24,7 +24,7 @@ function lookup(question: string): { group: DictGroup; text: string } | null {
   if (!q) return null;
   let best: DictGroup | null = null;
   let bestScore = 0;
-  for (const group of props.model.groups) {
+  for (const group of props.model?.groups ?? []) {
     let score = 0;
     const name = group.name.toLowerCase();
     const caliber = group.caliber.toLowerCase();
@@ -108,9 +108,6 @@ function removeTodo(item: string): void {
             <span v-else-if="message.role === 'answer'" class="ask-tag ok">有依据</span>
           </div>
         </div>
-        <div v-if="thinking" class="ask-msg answer">
-          <div class="ask-bubble ask-loading"><span class="ask-role">助手</span><p class="ask-text">正在依据字典检索…</p></div>
-        </div>
       </div>
 
       <aside class="ask-todo" aria-label="待办">
@@ -126,7 +123,7 @@ function removeTodo(item: string): void {
 
       <form class="ask-composer" @submit.prevent="submit(draft)">
         <input v-model="draft" type="text" class="ask-input" placeholder="问一句，例如：会员编码是什么意思" aria-label="提问输入" />
-        <button type="submit" class="canon-btn primary" :disabled="thinking || !draft.trim()">发送</button>
+        <button type="submit" class="canon-btn primary" :disabled="thinking || !draft.trim()">{{ thinking ? "检索中…" : "发送" }}</button>
       </form>
     </template>
   </div>
