@@ -887,6 +887,8 @@ mod tests {
     use super::*;
     use dbcanon_types::{ConnectionConfig, ConnectionTarget};
 
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn network_target(db_type: DriverKind, name: &str, port: Option<u16>) -> ConnectionTarget {
         ConnectionTarget {
             config: ConnectionConfig {
@@ -928,7 +930,6 @@ mod tests {
         let factory = DorisDriverFactory;
         assert_eq!(factory.kind(), DriverKind::Doris);
         assert_eq!(factory.info().default_port, Some(DORIS_FE_PORT));
-        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _guard = ENV_LOCK.lock().unwrap();
         std::env::set_var(PASSWORD_ENV, "test-password");
         for port in [
@@ -1052,7 +1053,6 @@ mod tests {
 
     #[test]
     fn create_with_password_uses_supplied_password_without_env() {
-        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _guard = ENV_LOCK.lock().unwrap();
         let saved = std::env::var(PASSWORD_ENV).ok();
         let saved_legacy = std::env::var(LEGACY_PASSWORD_ENV).ok();
