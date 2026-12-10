@@ -17,6 +17,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${RELEASE_DIR:-$ROOT/dist-release}"
+case "$OUT_DIR" in /*) ;; *) OUT_DIR="$ROOT/$OUT_DIR" ;; esac
+if command -v cygpath >/dev/null 2>&1; then OUT_DIR="$(cygpath -m "$OUT_DIR")"; fi
 SERVER_HOST="${SERVER_HOST:-root@10.0.0.1}"
 SERVER_KEY="${SERVER_KEY:-$HOME/.ssh/deploy_key}"
 SERVER_UPDATES_DIR="${SERVER_UPDATES_DIR:-/srv/updates/app}"
