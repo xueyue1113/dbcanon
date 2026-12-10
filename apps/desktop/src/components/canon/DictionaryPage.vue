@@ -39,7 +39,7 @@ const FACETS: { key: "all" | DictStatus; label: string }[] = [
   { key: "prefill", label: "有依据·可预填" },
   { key: "suggest", label: "建议" },
   { key: "none", label: "无依据" },
-  { key: "confirmed", label: "已确认" },
+  { key: "confirmed", label: "已确认（整组）" },
 ];
 
 function facetCount(key: "all" | DictStatus, kind: "groups" | "fields"): number {
@@ -421,40 +421,6 @@ function commitDefine(group: GroupRowView): void {
   void applyPropagate(group, text);
 }
 
-async function acceptVisibleSuggestions(): Promise<void> {
-  const targets = visible.value.filter((group) => statusOf(group) === "suggest").slice(0, PAGE);
-  if (!targets.length) {
-    showToast("没有可接受的建议");
-    return;
-  }
-  const backups: Record<string, { status?: DictStatus; caliber?: string } | undefined> = {};
-  for (const group of targets) {
-    backups[group.key] = overrides[group.key];
-    overrides[group.key] = { status: "confirmed", caliber: caliberOf(group) || group.suggestion };
-  }
-  const memberMap = await fetchMembersFor(targets.map((group) => group.key));
-  const confirmations: { table: string; column: string; concept_id: string; note?: string | null }[] = [];
-  for (const group of targets) {
-    const fallback = (memberMap.get(group.key) ?? []).find((member) => member.conceptId)?.conceptId ?? null;
-    for (const member of memberMap.get(group.key) ?? []) {
-      const conceptId = member.conceptId ?? fallback;
-      if (!conceptId) continue;
-      confirmations.push({ table: member.table, column: member.column, concept_id: conceptId, note: caliberOf(group) || group.suggestion || null });
-    }
-  }
-  const ok = await persistConfirmations(confirmations);
-  if (!ok) {
-    for (const group of targets) {
-      const backup = backups[group.key];
-      if (backup) overrides[group.key] = backup;
-      else delete overrides[group.key];
-    }
-    showToast("保存没有成功，请稍后重试。");
-    return;
-  }
-  armUndo(targets.map((group) => group.key));
-  showToast(`已接受 ${targets.length} 组建议 · 10 秒内可撤销`);
-}
 
 async function publish(): Promise<void> {
   await props.workbench.runPublish();
@@ -798,13 +764,6 @@ watch(search, () => {
         <div class="dict-foot-actions">
           <button type="button" class="canon-btn" @click="workbench.setTab('query')">只读查询</button>
           <button v-if="lastAction" type="button" class="canon-btn" @click="undo">撤销（Z）</button>
-          <button
-            v-if="facet === 'propagate'"
-            type="button"
-            class="canon-btn"
-            :disabled="busy"
-            @click="acceptVisibleSuggestions"
-          >接受本页全部建议</button>
           <button type="button" class="canon-btn primary" :disabled="busy" @click="publish">发布字典/口径</button>
         </div>
       </footer>

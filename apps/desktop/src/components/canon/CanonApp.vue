@@ -50,6 +50,8 @@ const progress = computed(() => {
   return { confirmed, total, percent };
 });
 
+const progressTitle = computed(() => `已确认字段 ${progress.confirmed} / 总字段 ${progress.total}（分面「已确认」按整组计）`);
+
 const projectName = computed(() => {
   const label = String(props.workbench.projectLabel.value || "").trim();
   if (!label || label === "未选择项目") return "未选择项目";
@@ -120,8 +122,8 @@ onMounted(() => {
           </span>
         </div>
 
-        <div class="canon-progress" :title="`已确认 ${progress.confirmed} / 总字段 ${progress.total}`">
-          <span class="canon-progress-text">已确认 <b>{{ progress.confirmed }}</b> / 总字段 {{ progress.total }}</span>
+        <div class="canon-progress" :title="progressTitle">
+          <span class="canon-progress-text">已确认字段 <b>{{ progress.confirmed }}</b> / 总字段 {{ progress.total }}</span>
           <span class="canon-progress-bar" aria-hidden="true"><i :style="{ width: progress.percent + '%' }"></i></span>
         </div>
 

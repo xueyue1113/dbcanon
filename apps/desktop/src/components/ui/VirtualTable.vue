@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="T extends Record<string, unknown>">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 
 const props = withDefaults(defineProps<{
   rows: T[];
@@ -34,10 +34,21 @@ function onScroll(event: Event): void {
   scrollTop.value = target.scrollTop;
   emit("range", start.value, end.value);
 }
+
+const scroller = ref<HTMLElement | null>(null);
+
+watch(
+  () => props.rows,
+  () => {
+    scrollTop.value = 0;
+    if (scroller.value) scroller.value.scrollTop = 0;
+    emit("range", 0, Math.min(props.rows.length, visibleCount.value));
+  },
+);
 </script>
 
 <template>
-  <div class="virtual-table" :style="{ height: height + 'px' }" @scroll="onScroll">
+  <div ref="scroller" class="virtual-table" :style="{ height: height + 'px' }" @scroll="onScroll">
     <div class="virtual-pad" :style="{ height: padTop + 'px' }"></div>
     <div
       v-for="row in visible"
