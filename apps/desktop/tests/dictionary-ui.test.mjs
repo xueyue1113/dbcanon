@@ -105,10 +105,14 @@ test("dictionary page: render, keyboard propagate+undo, and ask answers honestly
     await new Promise((resolve) => setTimeout(resolve, 60));
     await waitFor(ui, "同名不同义");
 
+    const pagesBefore = invoke.calls.filter((command) => command === "registry_page").length;
     await pressKey(ui, "1");
     await waitFor(ui, "传播到 2 处");
     assert.ok(ui.text().includes("已确认"));
     assert.ok(invoke.calls.includes("registry_confirm"));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const pagesAfter = invoke.calls.filter((command) => command === "registry_page").length;
+    assert.ok(pagesAfter > pagesBefore);
 
     await pressKey(ui, "z");
     await waitFor(ui, "已撤销");

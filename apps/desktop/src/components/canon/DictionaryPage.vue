@@ -19,6 +19,8 @@ interface GroupRowView {
   translationPending: boolean;
   suggestion: string;
   meanings: number;
+  meaningForms: [string, number][];
+  commentForms: number;
 }
 
 interface MemberRow {
@@ -100,6 +102,8 @@ function toGroupRow(row: RegistryRow): GroupRowView {
     translationPending: Boolean(row.translation_pending),
     suggestion: row.suggestion ?? "",
     meanings: row.meanings ?? 0,
+    meaningForms: row.meaning_forms ?? [],
+    commentForms: row.comment_forms ?? 0,
   };
 }
 
@@ -254,6 +258,7 @@ async function undo(): Promise<void> {
   if (result.ok) {
     revertLast();
     void props.workbench.registryView.loadSummary();
+    if (facet.value !== "all") void loadFacet(facet.value);
   } else {
     showToast(result.reason ? `撤销没有成功：${result.reason}` : "撤销没有成功，可能已超过 10 秒。");
   }
@@ -311,9 +316,15 @@ function memberMeaning(row: RegistryRow): string {
   return text;
 }
 
-function memberOptions(name: string): { value: string; count: number }[] {
+function meaningOptions(group: GroupRowView): { value: string; count: number }[] {
+  if (group.meaningForms.length) {
+    return group.meaningForms
+      .map(([value, count]) => ({ value, count }))
+      .sort((left, right) => right.count - left.count)
+      .slice(0, 4);
+  }
   const map = new Map<string, number>();
-  for (const member of memberCache.get(name) ?? []) {
+  for (const member of memberCache.get(group.key) ?? []) {
     if (!member.meaning) continue;
     map.set(member.meaning, (map.get(member.meaning) ?? 0) + 1);
   }
@@ -382,6 +393,7 @@ async function applyPropagate(group: GroupRowView, caliber: string): Promise<voi
     return;
   }
   armUndo([group.key]);
+  if (facet.value !== "all") void loadFacet(facet.value);
   showToast(`定义一次，传播到 ${confirmations.length} 处 · 10 秒内可撤销`);
   const next = pendingAfter(group.key);
   if (next) {
@@ -500,7 +512,7 @@ function onKey(event: KeyboardEvent): void {
     if (!group) return;
     event.preventDefault();
     if (statusOf(group) === "conflict" && group.meanings > 1) {
-      const options = memberOptions(group.key);
+      const options = meaningOptions(group);
       if (options.length) void applyPropagate(group, options[0].value);
       return;
     }
@@ -510,7 +522,7 @@ function onKey(event: KeyboardEvent): void {
   if (/^[1-9]$/.test(event.key)) {
     const group = selected.value;
     if (!group) return;
-    const options = memberOptions(group.key);
+    const options = meaningOptions(group);
     const option = options[Number(event.key) - 1];
     if (option) {
       event.preventDefault();
@@ -648,7 +660,11 @@ watch(search, () => {
                 <span class="col-name"><span class="dict-col-name">{{ row.name }}</span></span>
                 <span class="col-count"><span class="dict-count">{{ row.tableCount }}</span><span class="dict-count-sub">表 · {{ row.fieldCount }} 处</span></span>
                 <span class="col-caliber">
-                  <span v-if="statusOf(row) === 'conflict'" class="dict-conflict-hint">{{ row.meanings }} 种说法 · {{ row.meanings > 2 ? "选一条" : "二选一" }}</span>
+                  <span
+                    v-if="statusOf(row) === 'conflict'"
+                    class="dict-conflict-hint"
+                    :title="row.commentForms > row.meanings ? `源库注释共 ${row.commentForms} 种写法，按已验证译名归并为 ${row.meanings} 种含义` : undefined"
+                  >{{ row.meanings }} 种说法 · {{ row.meanings > 2 ? "选一条" : "二选一" }}</span>
                   <span v-else-if="caliberOf(row)" class="dict-caliber">{{ caliberOf(row) }}</span>
                   <span v-else-if="row.suggestion" class="dict-sug">建议：{{ row.suggestion }}</span>
                   <span v-else-if="row.translationPending" class="dict-tag">待翻译</span>
@@ -679,11 +695,11 @@ watch(search, () => {
         <div v-if="selected" class="dict-ev-body">
           <div v-if="membersLoading" class="dict-ev-note">正在取该字段的逐条依据…</div>
           <template v-else>
-            <section v-if="statusOf(selected) === 'conflict' && memberOptions(selected.key).length" class="dict-ev-block">
+            <section v-if="statusOf(selected) === 'conflict' && meaningOptions(selected).length" class="dict-ev-block">
               <h3 class="dict-ev-h3">同名不同义 · 选一条并传播</h3>
               <div class="dict-meanings">
                 <button
-                  v-for="(option, i) in memberOptions(selected.key)"
+                  v-for="(option, i) in meaningOptions(selected)"
                   :key="option.value"
                   type="button"
                   class="dict-meaning"

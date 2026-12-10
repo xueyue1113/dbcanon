@@ -100,6 +100,10 @@ pub struct RowView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meanings: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub meaning_forms: Option<Vec<(String, usize)>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment_forms: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
@@ -218,6 +222,8 @@ pub struct GroupRow {
     pub translation_pending: bool,
     pub suggestion: String,
     pub meanings: usize,
+    pub meaning_forms: Vec<(String, usize)>,
+    pub comment_forms: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -1049,6 +1055,17 @@ impl RegistryIndex {
                         }
                     }
                 }
+                let comment_forms = meanings_set.len();
+                let raw_meanings: Vec<(String, Vec<usize>)> = meanings_set
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, text)| (text, vec![index]))
+                    .collect();
+                let merged_meanings = dbcanon_core::concept::merge_meanings(&name, raw_meanings);
+                let meaning_forms: Vec<(String, usize)> = merged_meanings
+                    .iter()
+                    .map(|(text, indexes)| (text.clone(), indexes.len()))
+                    .collect();
                 let tables: HashSet<&str> =
                     members.iter().map(|m| m.field.table.as_str()).collect();
                 let status = group_status(
@@ -1095,7 +1112,9 @@ impl RegistryIndex {
                     caliber,
                     translation_pending: translation_pending && caliber_empty,
                     suggestion,
-                    meanings: meanings_set.len(),
+                    meanings: meaning_forms.len(),
+                    meaning_forms,
+                    comment_forms,
                 }
             })
             .collect();
@@ -1323,6 +1342,8 @@ impl RegistryIndex {
                 translation_pending: Some(group.translation_pending),
                 suggestion: Some(group.suggestion.clone()),
                 meanings: Some(group.meanings),
+                meaning_forms: Some(group.meaning_forms.clone()),
+                comment_forms: Some(group.comment_forms),
                 ..Default::default()
             })
             .collect();
@@ -2214,6 +2235,9 @@ mod tests {
         let conflict = by_name("create_time");
         assert_eq!(conflict.status.as_deref(), Some("conflict"));
         assert_eq!(conflict.meanings, Some(2));
+        let forms = conflict.meaning_forms.expect("meaning forms");
+        assert_eq!(forms.len(), 2);
+        assert!(forms.iter().all(|(text, count)| *count == 1));
         let none = by_name("note");
         assert_eq!(none.status.as_deref(), Some("none"));
         let summary = index.summary("ready", "", "root", Some("doris".to_string()), false, None);

@@ -791,7 +791,10 @@ fn is_generic_identifier_comment(normalized: &str) -> bool {
     GENERIC_IDENTIFIER_COMMENTS.contains(&normalized)
 }
 
-fn merge_meanings(name: &str, meanings: Vec<(String, Vec<usize>)>) -> Vec<(String, Vec<usize>)> {
+pub fn merge_meanings(
+    name: &str,
+    meanings: Vec<(String, Vec<usize>)>,
+) -> Vec<(String, Vec<usize>)> {
     let count = meanings.len();
     let mut parent: Vec<usize> = (0..count).collect();
     let generic_identifier = is_generic_identifier_name(name);
