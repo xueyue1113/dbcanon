@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 
-use dbcanon_types::DbCanonError;
+use dbcanon_types::{DbCanonError, ExportLang};
 
 use crate::markdown::{decode_cell, escape_cell, is_separator_row, render_row, split_row};
 
 pub const CONFIRMED_CONTRACT_FILE: &str = "已确认口径.md";
+pub const REPORT_FORMAT_VERSION: &str = "v1.0";
 
 pub const SOURCE_HUMAN: &str = "人工";
 pub const SOURCE_AI: &str = "AI建议";
@@ -36,22 +37,84 @@ pub fn split_field_ref(field: &str) -> Option<(String, String)> {
     }
 }
 
-pub fn render_confirmed_contract(rows: &[ConfirmedFieldRow]) -> String {
+fn contract_header(confirmed: usize, lang: ExportLang) -> String {
+    match lang {
+        ExportLang::Zh => format!(
+            "# 05-1 · 已确认口径\n\n> **文档**　05-1 已确认口径　｜　**报告**　数据资产报告 {REPORT_FORMAT_VERSION}\n> **数据**　人工确认清单 {confirmed} 个字段　｜　唯一人工编辑入口\n> **密级**　内部 · 含客户数据库结构与字段口径，仅在项目内流转\n\n"
+        ),
+        ExportLang::En => format!(
+            "# 05-1 · Confirmed semantics\n\n> **Document**　05-1 Confirmed semantics　｜　**Report**　Data asset report {REPORT_FORMAT_VERSION}\n> **Data**　{confirmed} human-confirmed fields　｜　the only human editing entry\n> **Classification**　Internal · contains customer schema and field semantics, keep it inside the project\n\n"
+        ),
+    }
+}
+
+fn contract_toc(confirmed: usize, lang: ExportLang) -> String {
+    match lang {
+        ExportLang::Zh => format!(
+            "**目录**\n\n1. 这是什么\n2. 怎么填\n3. 当前状态：{confirmed} 条\n4. 填写示例（非本版数据，仅示范格式）\n5. 确认之后会发生什么\n\n"
+        ),
+        ExportLang::En => format!(
+            "**Contents**\n\n1. What this is\n2. How to fill it in\n3. Current state: {confirmed} rows\n4. Format example (not this release's data)\n5. What happens after a confirmation\n\n"
+        ),
+    }
+}
+
+fn contract_intro(lang: ExportLang) -> String {
+    match lang {
+        ExportLang::Zh => "## 这是什么\n\n这是「已确认口径」的**唯一人工编辑入口**。你在这里写的东西，会被应用读回、作为人工确认写进下一版报告；重新扫描或发布时会给出变更对比，不会静默覆盖。\n\n优先级是：**源库注释 > 人工确认 > AI 建议**。源库已有的注释不会被这里改掉；这里只补「源库没有」和「要给个统一说法」的部分。\n\n".to_string(),
+        ExportLang::En => "## What this is\n\nThis is the **only human editing entry** for confirmed semantics. Whatever is written here is read back by the tool and lands in the next report as a human confirmation; a rescan or publish shows a change diff instead of silently overwriting it.\n\nThe precedence is: **source comment > human confirmation > AI suggestion**. Comments that already exist in the source are never rewritten here; this file only fills in what the source lacks and gives shared wording one home.\n\n".to_string(),
+    }
+}
+
+fn contract_how_to(lang: ExportLang) -> String {
+    match lang {
+        ExportLang::Zh => "## 怎么填\n\n1. 一行为一个字段，「字段」列写 `表名.字段名`（例：`DWD_MEMBER_NEWREORT.CODE_ID`）。\n2. 「中文含义」写给业务看的人话；「口径」写清怎么算、包含/排除什么（例：仅统计已支付订单、金额含税）。\n3. 「来源」填 `人工`；「确认时间」用 ISO8601（例 `2026-12-10T03:00:00Z`），可留空。\n4. 删掉整行**不会**自动取消确认，会在下一版变更对比里提示——避免误删，取消请显式改写。\n\n".to_string(),
+        ExportLang::En => "## How to fill it in\n\n1. One row per field; the field column holds `table.column` (for example `DWD_MEMBER_NEWREORT.CODE_ID`).\n2. Meaning is plain language for the business; the definition says how it is computed and what is included or excluded (for example: paid orders only, amounts include tax).\n3. Source is `人工` (human); the confirmation time is ISO8601 (for example `2026-12-10T03:00:00Z`) and may stay empty.\n4. Deleting a whole row does **not** withdraw a confirmation; the next change diff flags it. To withdraw on purpose, rewrite the row explicitly.\n\n".to_string(),
+    }
+}
+
+fn contract_status(rows: &[ConfirmedFieldRow], lang: ExportLang) -> String {
     let mut out = String::new();
-    out.push_str("# 已确认口径\n\n");
-    out.push_str("> 本文件是「已确认口径」的唯一人工编辑入口，应用会把它读回作为人工确认。\n");
-    out.push_str("> 直接改「中文含义 / 口径 / 来源」即可；重新扫描或发布时会把修改摄入为人工确认，并给出变更对比，不会静默覆盖。\n");
-    out.push_str("> 字段列格式为 `表名.字段名`。删除整行不会自动取消确认（会在变更对比里提示），以免误删。\n");
-    out.push_str(
-        "> 来源列建议填「人工」。确认时间建议用 ISO8601（如 2026-12-10T03:00:00Z），可留空。\n\n",
-    );
-    out.push_str(&render_row(&[
-        HEADER_FIELD.to_string(),
-        HEADER_MEANING.to_string(),
-        HEADER_DEFINITION.to_string(),
-        HEADER_SOURCE.to_string(),
-        HEADER_CONFIRMED_AT.to_string(),
-    ]));
+    match lang {
+        ExportLang::Zh => {
+            out.push_str(&format!("## 当前状态：{} 条\n\n", rows.len()));
+            if rows.is_empty() {
+                out.push_str(
+                    "本版采集时，还没有任何字段经过人工确认。下表为空，直接从下一行开始填：\n\n",
+                );
+            } else {
+                out.push_str("本版这些字段已经过人工确认，可以直接改写或续填：\n\n");
+            }
+            out.push_str(&render_row(
+                &[
+                    HEADER_FIELD,
+                    HEADER_MEANING,
+                    HEADER_DEFINITION,
+                    HEADER_SOURCE,
+                    HEADER_CONFIRMED_AT,
+                ]
+                .iter()
+                .map(|cell| cell.to_string())
+                .collect::<Vec<String>>(),
+            ));
+        }
+        ExportLang::En => {
+            out.push_str(&format!("## Current state: {} rows\n\n", rows.len()));
+            if rows.is_empty() {
+                out.push_str("No field has been confirmed by a human at scan time. The table below is empty; start filling from the next row:\n\n");
+            } else {
+                out.push_str(
+                    "These fields are already confirmed; edit them in place or keep appending:\n\n",
+                );
+            }
+            out.push_str(&render_row(
+                &["Field", "Meaning", "Definition", "Source", "Confirmed at"]
+                    .iter()
+                    .map(|cell| cell.to_string())
+                    .collect::<Vec<String>>(),
+            ));
+        }
+    }
     out.push('\n');
     out.push_str("| --- | --- | --- | --- | --- |\n");
     let mut sorted: Vec<&ConfirmedFieldRow> = rows.iter().collect();
@@ -66,6 +129,33 @@ pub fn render_confirmed_contract(rows: &[ConfirmedFieldRow]) -> String {
         ]));
         out.push('\n');
     }
+    out.push('\n');
+    out
+}
+
+fn contract_example(lang: ExportLang) -> String {
+    match lang {
+        ExportLang::Zh => "## 填写示例（非本版数据，仅示范格式）\n\n下面两行示范一行应该长什么样，**不属于本版数据**，不要直接照抄进正式报告：\n\n- `DWD_MEMBER_NEWREORT.CODE_ID`　｜　会员编码　｜　会员唯一编码　｜　人工　｜　2026-12-10T06:10:00Z\n- `DWD_MEMBER_NEWREORT.NUM_ID`　｜　会员ID　｜　会员主键　｜　人工　｜　2026-12-10T06:40:00Z\n\n".to_string(),
+        ExportLang::En => "## Format example (not this release's data)\n\nThe two lines below show what a filled row looks like. They are **not part of this release**; do not copy them into a real report:\n\n- `DWD_MEMBER_NEWREORT.CODE_ID`　｜　member code　｜　the unique member code　｜　人工　｜　2026-12-10T06:10:00Z\n- `DWD_MEMBER_NEWREORT.NUM_ID`　｜　member id　｜　the member primary key　｜　人工　｜　2026-12-10T06:40:00Z\n\n".to_string(),
+    }
+}
+
+fn contract_after(lang: ExportLang) -> String {
+    match lang {
+        ExportLang::Zh => "## 确认之后会发生什么\n\n- 重新生成报告时，这些字段在字段字典 CSV 的后四列（已确认口径 / 口径说明 / 来源 / 确认时间）被填上。\n- `knowledge/` 里对应表文档的「已确认口径」列同步更新，AI 读到的是确认后的版本。\n- 与上一版不一致的地方会在变更记录里列出，供你复核。\n".to_string(),
+        ExportLang::En => "## What happens after a confirmation\n\n- On regeneration the last four columns of the field dictionary CSV (confirmed meaning / definition / source / confirmed at) are filled in for those fields.\n- The confirmed-meaning column of the matching table documents under `knowledge/` is updated, so AI reads the confirmed version.\n- Anything that differs from the previous release is listed in the change log for review.\n".to_string(),
+    }
+}
+
+pub fn render_confirmed_contract(rows: &[ConfirmedFieldRow], lang: ExportLang) -> String {
+    let mut out = String::new();
+    out.push_str(&contract_header(rows.len(), lang));
+    out.push_str(&contract_toc(rows.len(), lang));
+    out.push_str(&contract_intro(lang));
+    out.push_str(&contract_how_to(lang));
+    out.push_str(&contract_status(rows, lang));
+    out.push_str(&contract_example(lang));
+    out.push_str(&contract_after(lang));
     out
 }
 
@@ -141,7 +231,7 @@ mod tests {
     #[test]
     fn contract_round_trips_through_parse() {
         let rows = sample();
-        let text = render_confirmed_contract(&rows);
+        let text = render_confirmed_contract(&rows, ExportLang::Zh);
         let parsed = parse_confirmed_contract(&text).unwrap();
         assert_eq!(parsed.len(), 2);
         let amount = parsed
@@ -157,6 +247,31 @@ mod tests {
             .unwrap();
         assert_eq!(note.meaning, "备注|说明");
         assert!(note.definition.is_empty());
+    }
+
+    #[test]
+    fn contract_carries_the_standard_sections() {
+        let rows = sample();
+        let zh = render_confirmed_contract(&rows, ExportLang::Zh);
+        assert!(zh.starts_with("# 05-1 · 已确认口径"));
+        assert!(zh.contains("> **文档**"));
+        assert!(zh.contains("> **数据**"));
+        assert!(zh.contains("> **密级**"));
+        assert!(zh.contains("## 这是什么"));
+        assert!(zh.contains("## 怎么填"));
+        assert!(zh.contains("## 当前状态：2 条"));
+        assert!(zh.contains("## 填写示例"));
+        assert!(zh.contains("## 确认之后会发生什么"));
+        let en = render_confirmed_contract(&rows, ExportLang::En);
+        assert!(en.starts_with("# 05-1 · Confirmed semantics"));
+        assert!(en.contains("## What this is"));
+    }
+
+    #[test]
+    fn empty_contract_still_parses_to_no_rows() {
+        let text = render_confirmed_contract(&[], ExportLang::Zh);
+        assert!(text.contains("## 当前状态：0 条"));
+        assert!(parse_confirmed_contract(&text).unwrap().is_empty());
     }
 
     #[test]

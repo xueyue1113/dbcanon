@@ -210,12 +210,12 @@ pub enum AssetsCommand {
         #[arg(
             long,
             value_name = "FILE",
-            help = "Contract Markdown path; defaults to <project>/报告/已确认口径.md."
+            help = "Contract Markdown path; defaults to <project>/报告/05-口径确认/05-1-已确认口径.md."
         )]
         contract: Option<String>,
     },
     #[command(
-        about = "Turn the confirmed fields into a COMMENT/ALTER SQL draft plus a copyable AI prompt under 报告/sql草稿/. The draft is never executed."
+        about = "Turn the confirmed fields into a COMMENT/ALTER SQL draft plus a copyable AI prompt under 报告/05-口径确认/SQL草稿/. The draft is never executed."
     )]
     SqlDraft {
         #[arg(
@@ -226,7 +226,7 @@ pub enum AssetsCommand {
         #[arg(
             long,
             value_name = "DIR",
-            help = "Output directory; defaults to <project>/报告/sql草稿."
+            help = "Output directory; defaults to <project>/报告/05-口径确认/SQL草稿."
         )]
         out: Option<String>,
         #[arg(
@@ -237,7 +237,7 @@ pub enum AssetsCommand {
         dialect: Option<String>,
     },
     #[command(
-        about = "Publish the confirmed registry into the double projection: knowledge/ (for AI) and 报告/ (for humans), including 已确认口径.md and 02-字段字典.csv."
+        about = "Publish the confirmed registry into the double projection: knowledge/ (for AI) and 报告/ (for humans), including 05-1-已确认口径.md and 03-1-字段字典.csv."
     )]
     Publish {
         #[arg(
@@ -668,14 +668,11 @@ fn assets_confirm_command(project: &str, contract: Option<&str>) -> CliResult {
     let mut registry = load_registry_in_dir(Path::new(project))?;
     let contract_path = match contract {
         Some(value) => std::path::PathBuf::from(value),
-        None => paths
-            .root
-            .join(dbcanon_core::reports::ASSET_REPORT_DIR)
-            .join(dbcanon_export::confirmed::CONFIRMED_CONTRACT_FILE),
+        None => dbcanon_core::reports::locate_confirmed_contract(&paths.root),
     };
     if !contract_path.is_file() {
         return Err(format!(
-            "合同文件不存在：{}（先在 assets generate 产物里编辑 报告/已确认口径.md）",
+            "合同文件不存在：{}（先在 assets generate 产物里编辑 报告/05-口径确认/05-1-已确认口径.md）",
             contract_path.display()
         )
         .into());
@@ -696,9 +693,20 @@ fn assets_confirm_command(project: &str, contract: Option<&str>) -> CliResult {
     paths.save_registry_replace(&registry)?;
     let mut contract_rows = dbcanon_core::confirmed::contract_rows_from_registry(&registry);
     dbcanon_core::confirmed::apply_saved_times(&mut contract_rows, &saved_times);
-    let body = dbcanon_export::confirmed::render_confirmed_contract(&contract_rows);
-    write_text_atomic(&contract_path, &body)?;
+    let body = dbcanon_export::confirmed::render_confirmed_contract(&contract_rows, ExportLang::Zh);
+    let write_path = if contract.is_some() {
+        contract_path.clone()
+    } else {
+        paths
+            .root
+            .join(dbcanon_core::reports::confirmed_contract_path())
+    };
+    if let Some(parent) = write_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    write_text_atomic(&write_path, &body)?;
     println!("已摄入口径文件：{}", contract_path.display());
+    println!("口径文件已更新：{}", write_path.display());
     println!(
         "确认字段 {} 个：新增 {}，修改 {}，未找到字段 {}，仅注册表存在 {} 处（已保留）",
         outcome.confirmed,
@@ -752,18 +760,12 @@ fn assets_sql_draft_command(project: &str, out: Option<&str>, dialect: Option<&s
         dbcanon_export::sqldraft::render_confirmed_sql_draft(dialect_label, &generated_at, &items);
     let out_dir = match out {
         Some(value) => std::path::PathBuf::from(value),
-        None => paths
-            .root
-            .join(dbcanon_core::reports::ASSET_REPORT_DIR)
-            .join(dbcanon_export::sqldraft::SQL_DRAFT_DIR),
+        None => dbcanon_core::reports::sql_draft_path(&paths.root),
     };
     fs::create_dir_all(&out_dir)?;
     let draft_path = out_dir.join(format!("confirmed-{dialect_label}.sql"));
     write_text_atomic(&draft_path, &draft)?;
-    let contract_path = paths
-        .root
-        .join(dbcanon_core::reports::ASSET_REPORT_DIR)
-        .join(dbcanon_export::confirmed::CONFIRMED_CONTRACT_FILE);
+    let contract_path = dbcanon_core::reports::locate_confirmed_contract(&paths.root);
     let prompt = dbcanon_export::sqldraft::render_ai_prompt(
         &contract_path.to_string_lossy(),
         dialect_label,
@@ -897,12 +899,12 @@ fn assets_publish_command(project: &str, lang: Option<&str>) -> CliResult {
             generated_at: &generated_at,
             lang: export_lang,
             dialect,
+            changeset: None,
+            sql_documents: 0,
+            sql_failures: 0,
         });
     let mut contract_rows = dbcanon_core::confirmed::contract_rows_from_registry(&registry);
-    let contract_path = paths
-        .root
-        .join(dbcanon_core::reports::ASSET_REPORT_DIR)
-        .join(dbcanon_export::confirmed::CONFIRMED_CONTRACT_FILE);
+    let contract_path = dbcanon_core::reports::locate_confirmed_contract(&paths.root);
     if contract_path.is_file() {
         if let Ok(text) = fs::read_to_string(&contract_path) {
             if let Ok(existing) = dbcanon_export::confirmed::parse_confirmed_contract(&text) {
@@ -916,7 +918,9 @@ fn assets_publish_command(project: &str, lang: Option<&str>) -> CliResult {
             }
         }
     }
-    let (contract_rel, contract_body) = dbcanon_core::reports::render_contract_file(&contract_rows);
+    let (contract_rel, contract_body) =
+        dbcanon_core::reports::render_contract_file(&contract_rows, export_lang);
+    dbcanon_core::reports::remove_legacy_report_files(&paths.root);
     let mut written = Vec::new();
     for (rel, body) in report_files
         .into_iter()

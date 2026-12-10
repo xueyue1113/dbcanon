@@ -371,12 +371,13 @@ pub fn publish_assets(
         generated_at: &generated_at,
         lang,
         dialect,
+        changeset: None,
+        sql_documents: 0,
+        sql_failures: 0,
     });
 
     let mut contract_rows = crate::confirmed::contract_rows_from_registry(registry);
-    let contract_path = project_root
-        .join(crate::reports::ASSET_REPORT_DIR)
-        .join(dbcanon_export::confirmed::CONFIRMED_CONTRACT_FILE);
+    let contract_path = crate::reports::locate_confirmed_contract(project_root);
     if contract_path.is_file() {
         if let Ok(text) = fs::read_to_string(&contract_path) {
             if let Ok(existing) = dbcanon_export::confirmed::parse_confirmed_contract(&text) {
@@ -390,8 +391,9 @@ pub fn publish_assets(
             }
         }
     }
-    let (contract_rel, contract_body) = crate::reports::render_contract_file(&contract_rows);
+    let (contract_rel, contract_body) = crate::reports::render_contract_file(&contract_rows, lang);
 
+    crate::reports::remove_legacy_report_files(project_root);
     let mut written: Vec<PathBuf> = Vec::new();
     for (rel, body) in report_files
         .into_iter()
@@ -644,14 +646,12 @@ mod tests {
         let registry = registry_with(AssetStatus::Confirmed, false);
         let outcome = publish_assets(&root, &snapshot, &registry, "test", ExportLang::Zh).unwrap();
         assert!(
-            root.join(crate::reports::ASSET_REPORT_DIR)
-                .join(crate::reports::ONE_PAGER_FILE)
+            root.join(crate::reports::report_path("01-资产总览.md"))
                 .is_file(),
             "human report projection missing"
         );
         assert!(
-            root.join(crate::reports::ASSET_REPORT_DIR)
-                .join(dbcanon_export::confirmed::CONFIRMED_CONTRACT_FILE)
+            root.join(crate::reports::confirmed_contract_path())
                 .is_file(),
             "confirmed contract missing"
         );
@@ -665,7 +665,7 @@ mod tests {
         assert!(outcome
             .files
             .iter()
-            .any(|path| path.ends_with(crate::reports::ONE_PAGER_FILE)));
+            .any(|path| path.ends_with("01-资产总览.md")));
         fs::remove_dir_all(&root).unwrap();
     }
 }
