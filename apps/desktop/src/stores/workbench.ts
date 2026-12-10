@@ -191,11 +191,14 @@ export function createWorkbenchStore() {
   const confirmDraft = ref("");
   const confirmTarget = ref<{ table: string; column: string; conceptId: string | null } | null>(null);
   const querySession = createQuerySession();
+  let registrySource = "";
   const assets = createAssetsStore(
     () => form,
     () => activeConnectionId.value,
     () => settings.value.lang,
     async (outDir: string) => {
+      const root = form.project_root.trim();
+      if (root && registrySource === root) return;
       try {
         registry.value = await api.loadRegistry(outDir);
         selection.value = null;
@@ -337,6 +340,7 @@ export function createWorkbenchStore() {
       Object.assign(form, profile.form);
       loadDeferred();
       persistActive();
+      if (form.project_root.trim()) await runLoad();
     } else {
       activeConnectionId.value = null;
     }
@@ -554,6 +558,7 @@ export function createWorkbenchStore() {
     busy.value = "load";
     error.value = "";
     exportResult.value = null;
+    registrySource = form.project_root.trim();
     try {
       registry.value = await api.loadRegistry(form.project_root);
       snapshot.value = null;
@@ -563,6 +568,7 @@ export function createWorkbenchStore() {
       persistActive("已加载");
       activeTab.value = "overview";
     } catch (reason) {
+      registrySource = "";
       if (!quiet) error.value = describeError(reason);
       persistActive("打开失败");
     } finally {
