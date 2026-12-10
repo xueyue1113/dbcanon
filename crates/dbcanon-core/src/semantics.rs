@@ -56,7 +56,7 @@ pub fn compatible(left: SemanticClass, right: SemanticClass) -> bool {
     left == right || !left.is_known() || !right.is_known()
 }
 
-const SYNONYMS: [(&str, &str); 24] = [
+const SYNONYMS: [(&str, &str); 27] = [
     ("修改", "更新"),
     ("更改", "更新"),
     ("合计", "累计"),
@@ -81,6 +81,9 @@ const SYNONYMS: [(&str, &str); 24] = [
     ("批次号", "批次"),
     ("手机", "电话"),
     ("内码", "编码"),
+    ("更改日期", "更新日期"),
+    ("销售凭证类型", "单据类型"),
+    ("项目号", "行项目"),
 ];
 
 const PLACEHOLDERS: [&str; 12] = [
@@ -863,6 +866,24 @@ pub fn translate(english: &str) -> Option<GlossaryEntry> {
     let key = normalize(english);
     GLOSSARY.iter().copied().find(|entry| entry.key == key)
 }
+pub fn is_verified_translation_pair(left: &str, right: &str) -> bool {
+    let left_key = normalize(left);
+    let right_key = normalize(right);
+    if left_key.is_empty() || right_key.is_empty() || left_key == right_key {
+        return false;
+    }
+    if let Some(entry) = translate(&left_key) {
+        if entry.verified && canon(entry.zh) == canon(&right_key) {
+            return true;
+        }
+    }
+    if let Some(entry) = translate(&right_key) {
+        if entry.verified && canon(entry.zh) == canon(&left_key) {
+            return true;
+        }
+    }
+    false
+}
 
 #[cfg(test)]
 mod tests {
@@ -919,5 +940,48 @@ mod tests {
         assert_eq!(translate("BUKRS").map(|entry| entry.zh), Some("公司代码"));
         assert!(!translate("BUKRS").unwrap().verified);
         assert!(translate("Hist.").is_none());
+    }
+
+    #[test]
+    fn verified_translation_pair_is_symmetric() {
+        assert!(is_verified_translation_pair("Client", "客户端"));
+        assert!(is_verified_translation_pair("客户端", "Client"));
+        assert!(is_verified_translation_pair(
+            "Day 1",
+            "现金(提示付款)折扣天数"
+        ));
+        assert!(is_verified_translation_pair("Sales org.", "销售组织"));
+    }
+
+    #[test]
+    fn unverified_or_unrelated_comments_are_not_a_pair() {
+        assert!(!is_verified_translation_pair("BUKRS", "公司代码"));
+        assert!(!is_verified_translation_pair("WERKS", "工厂"));
+        assert!(!is_verified_translation_pair("Client", "集团"));
+        assert!(!is_verified_translation_pair("Client", "client"));
+        assert!(!is_verified_translation_pair("", "客户端"));
+    }
+    #[test]
+    fn canon_synonyms_connect_verified_glossary_entries() {
+        assert!(is_verified_translation_pair("Changed on", "更改日期"));
+        assert!(is_verified_translation_pair("Order Type", "销售凭证类型"));
+        assert!(is_verified_translation_pair("SalesDocTy", "销售凭证类型"));
+        assert!(is_verified_translation_pair("Item No.", "项目号"));
+        assert!(is_verified_translation_pair("Item", "项目号"));
+    }
+
+    #[test]
+    fn canon_synonyms_do_not_widen_beyond_the_listed_pairs() {
+        assert!(!is_verified_translation_pair("Item", "交货项目"));
+        assert!(!is_verified_translation_pair("Item", "销售凭证项目"));
+        assert!(!is_verified_translation_pair("Item", "行项目号"));
+        assert!(!is_verified_translation_pair("Order Type", "销售凭证"));
+    }
+
+    #[test]
+    fn canon_keeps_the_three_new_synonyms() {
+        assert_eq!(canon("更改日期"), canon("更新日期"));
+        assert_eq!(canon("销售凭证类型"), canon("单据类型"));
+        assert_eq!(canon("项目号"), canon("行项目"));
     }
 }
