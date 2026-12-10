@@ -390,7 +390,7 @@ pub fn analyze_concepts(
                 None => meanings.push((normalized, vec![*i])),
             }
         }
-        let meanings = merge_verified_translation_meanings(meanings);
+        let meanings = merge_meanings(name, meanings);
         if meanings.len() < 2 {
             continue;
         }
@@ -764,14 +764,45 @@ fn words_of_name(name: &str) -> Vec<String> {
     words
 }
 
-fn merge_verified_translation_meanings(
-    meanings: Vec<(String, Vec<usize>)>,
-) -> Vec<(String, Vec<usize>)> {
+const GENERIC_IDENTIFIER_NAMES: [&str; 3] = ["id", "pk", "主键"];
+
+const GENERIC_IDENTIFIER_COMMENTS: [&str; 11] = [
+    "主键",
+    "主键id",
+    "自增id",
+    "id",
+    "自增id唯一标识",
+    "明细id",
+    "明细表自增id",
+    "记录id",
+    "反馈唯一id",
+    "唯一主键uuid",
+    "计划结果表主键id",
+];
+
+fn is_generic_identifier_name(name: &str) -> bool {
+    let normalized = normalize_comment(name);
+    GENERIC_IDENTIFIER_NAMES
+        .iter()
+        .any(|candidate| normalize_comment(candidate) == normalized)
+}
+
+fn is_generic_identifier_comment(normalized: &str) -> bool {
+    GENERIC_IDENTIFIER_COMMENTS.contains(&normalized)
+}
+
+fn merge_meanings(name: &str, meanings: Vec<(String, Vec<usize>)>) -> Vec<(String, Vec<usize>)> {
     let count = meanings.len();
     let mut parent: Vec<usize> = (0..count).collect();
+    let generic_identifier = is_generic_identifier_name(name);
     for left in 0..count {
         for right in (left + 1)..count {
-            if is_verified_translation_pair(&meanings[left].0, &meanings[right].0) {
+            let same_identifier = generic_identifier
+                && is_generic_identifier_comment(&meanings[left].0)
+                && is_generic_identifier_comment(&meanings[right].0);
+            if same_identifier
+                || is_verified_translation_pair(&meanings[left].0, &meanings[right].0)
+            {
                 union(&mut parent, left, right);
             }
         }
@@ -1394,6 +1425,127 @@ mod tests {
             .evidence
             .iter()
             .any(|e| e.kind == "comment" && e.summary.contains("集团")));
+    }
+
+    #[test]
+    fn generic_identifier_comments_share_one_meaning() {
+        let catalog = Catalog {
+            tables: vec![
+                TableMeta {
+                    name: "t1".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![col("id", "BIGINT", "主键")],
+                },
+                TableMeta {
+                    name: "t2".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![col("id", "BIGINT", "自增ID")],
+                },
+                TableMeta {
+                    name: "t3".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![col("id", "BIGINT", "唯一主键 UUID")],
+                },
+            ],
+        };
+        let report = analyze_concepts(&catalog, &[], &AnnotationMap::new());
+        assert!(!report
+            .issues
+            .iter()
+            .any(|i| i.kind == "same_name_different_meaning"));
+    }
+
+    #[test]
+    fn generic_identifier_keeps_other_comments_apart() {
+        let catalog = Catalog {
+            tables: vec![
+                TableMeta {
+                    name: "t1".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![col("id", "BIGINT", "主键")],
+                },
+                TableMeta {
+                    name: "t2".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![col("id", "BIGINT", "序号")],
+                },
+            ],
+        };
+        let report = analyze_concepts(&catalog, &[], &AnnotationMap::new());
+        let same_name: Vec<_> = report
+            .issues
+            .iter()
+            .filter(|i| i.kind == "same_name_different_meaning")
+            .collect();
+        assert_eq!(same_name.len(), 1);
+        assert!(same_name[0].evidence[0].summary.contains("2 种含义"));
+    }
+
+    #[test]
+    fn non_generic_name_keeps_identifier_comments_apart() {
+        let meanings = vec![
+            (normalize_comment("主键"), vec![0usize]),
+            (normalize_comment("自增ID"), vec![1usize]),
+        ];
+        assert_eq!(merge_meanings("order_id", meanings.clone()).len(), 2);
+        assert_eq!(merge_meanings("ID", meanings.clone()).len(), 1);
+        assert_eq!(merge_meanings("pk", meanings.clone()).len(), 1);
+        assert_eq!(merge_meanings("主键", meanings).len(), 1);
+    }
+
+    #[test]
+    fn generic_identifier_evidence_lists_every_form() {
+        let catalog = Catalog {
+            tables: vec![
+                TableMeta {
+                    name: "t1".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![col("id", "BIGINT", "主键")],
+                },
+                TableMeta {
+                    name: "t2".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![col("id", "BIGINT", "自增ID")],
+                },
+                TableMeta {
+                    name: "t3".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![col("id", "BIGINT", "序号")],
+                },
+            ],
+        };
+        let report = analyze_concepts(&catalog, &[], &AnnotationMap::new());
+        let issue = report
+            .issues
+            .iter()
+            .find(|i| i.kind == "same_name_different_meaning")
+            .expect("issue exists");
+        assert!(issue.evidence[0].summary.contains("2 种含义"));
+        assert!(issue.evidence.iter().any(|e| e.kind == "comment"
+            && e.summary.contains("主键")
+            && e.summary.contains("自增ID")));
+        assert!(issue
+            .evidence
+            .iter()
+            .any(|e| e.kind == "comment" && e.summary.contains("序号")));
+    }
+
+    #[test]
+    fn identifier_whitelist_is_stored_normalized() {
+        for entry in GENERIC_IDENTIFIER_COMMENTS {
+            assert_eq!(normalize_comment(entry), entry);
+        }
+        for entry in GENERIC_IDENTIFIER_NAMES {
+            assert_eq!(normalize_comment(entry), entry);
+        }
     }
 
     #[test]
