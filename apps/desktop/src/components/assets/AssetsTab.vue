@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { filterTableDocs, formatBytes, gapKindLabel, gapsCopyText, humanAssetFiles, manifestGapBrief, severityLabel } from "../../lib/assets";
 import { translate, type UiLang } from "../../lib/i18n";
 import type { AssetsStore } from "../../stores/assets";
@@ -108,6 +108,13 @@ async function openKnowledge(): Promise<void> {
 onMounted(() => {
   void props.assets.restore();
 });
+
+watch(
+  () => props.assets.effectiveOutDir,
+  () => {
+    void props.assets.restore();
+  },
+);
 </script>
 
 <template>
