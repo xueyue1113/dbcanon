@@ -33,6 +33,24 @@ interface MemberRow {
 const meta = statusMeta;
 const LEGEND: DictStatus[] = ["confirmed", "prefill", "suggest", "conflict", "none"];
 
+const FACETS: { key: "all" | DictStatus; label: string }[] = [
+  { key: "all", label: "全部" },
+  { key: "conflict", label: "冲突" },
+  { key: "prefill", label: "有依据·可预填" },
+  { key: "suggest", label: "建议" },
+  { key: "none", label: "无依据" },
+  { key: "confirmed", label: "已确认" },
+];
+
+function facetCount(key: "all" | DictStatus, kind: "groups" | "fields"): number {
+  const f = facets.value;
+  if (!f) return 0;
+  if (key === "all") return kind === "groups" ? f.all_groups : f.all_fields;
+  const suffix = kind === "groups" ? "_groups" : "_fields";
+  const record = f as unknown as Record<string, number>;
+  return record[`${key}${suffix}`] ?? 0;
+}
+
 const facet = ref<"all" | DictStatus>("conflict");
 const search = ref("");
 const rows = ref<(GroupRowView | null)[]>([]);
@@ -233,8 +251,12 @@ async function undo(): Promise<void> {
     return;
   }
   const result = await registryUndo(projectRoot());
-  if (result.ok) revertLast();
-  else showToast(result.reason ? `撤销没有成功：${result.reason}` : "撤销没有成功，可能已超过 10 秒。");
+  if (result.ok) {
+    revertLast();
+    void props.workbench.registryView.loadSummary();
+  } else {
+    showToast(result.reason ? `撤销没有成功：${result.reason}` : "撤销没有成功，可能已超过 10 秒。");
+  }
 }
 
 function stopEdit(): void {
@@ -551,7 +573,11 @@ watch(
   () => [projectRoot(), Boolean(props.workbench.isLive.value)] as const,
   ([root, live], previous) => {
     const changed = !previous || root !== previous[0] || live !== previous[1];
-    if (root && live && changed && (firstError.value || rows.value.length === 0)) void loadFirst();
+    if (root && live && changed && (firstError.value || rows.value.length === 0 || facetRows.value.length === 0)) {
+      void loadFirst()
+        .then(() => loadFacet(facet.value))
+        .then(() => ensureSelection());
+    }
   },
 );
 
@@ -609,22 +635,15 @@ watch(search, () => {
         </div>
         <div class="dict-facets">
           <button
-            v-for="item in [
-              { key: 'all', label: '全部', groupCount: facets?.all_groups ?? 0, fieldCount: facets?.all_fields ?? 0 },
-              { key: 'conflict', label: '冲突', groupCount: facets?.conflict_groups ?? 0, fieldCount: facets?.conflict_fields ?? 0 },
-              { key: 'propagate', label: '可传播', groupCount: facets?.propagate_groups ?? 0, fieldCount: facets?.propagate_fields ?? 0 },
-              { key: 'single', label: '单字段', groupCount: facets?.single_groups ?? 0, fieldCount: facets?.single_fields ?? 0 },
-              { key: 'none', label: '无依据', groupCount: facets?.none_groups ?? 0, fieldCount: facets?.none_fields ?? 0 },
-              { key: 'confirmed', label: '已确认', groupCount: facets?.confirmed_groups ?? 0, fieldCount: facets?.confirmed_fields ?? 0 },
-            ]"
+            v-for="item in FACETS"
             :key="item.key"
             type="button"
             class="dict-facet"
             :class="{ on: facet === item.key }"
-            @click="facet = item.key as any; void loadFacet(item.key as any)"
+            @click="facet = item.key"
           >
             <span class="dict-facet-label">{{ item.label }}</span>
-            <span class="dict-facet-counts"><b>{{ item.groupCount }}</b> 组 · {{ item.fieldCount }} 字段</span>
+            <span class="dict-facet-counts"><b>{{ facetCount(item.key, 'groups') }}</b> 组 · {{ facetCount(item.key, 'fields') }} 字段</span>
           </button>
         </div>
         <div class="dict-dir-foot">还剩 <b>{{ queueRemaining }}</b> 个字段需要你处理</div>
