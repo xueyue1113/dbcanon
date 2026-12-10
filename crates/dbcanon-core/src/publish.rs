@@ -594,6 +594,7 @@ mod tests {
         assert!(outcome.directory.join("registry.yaml").is_file());
         let schema_text = fs::read_to_string(outcome.directory.join("schema.json")).unwrap();
         let schema: SchemaDocument = serde_json::from_str(&schema_text).unwrap();
+
         assert_eq!(schema.schema_version, SCHEMA_JSON_VERSION);
         schema.validate().unwrap();
         assert!(outcome.directory.join("comment-index.md").is_file());
@@ -609,6 +610,9 @@ mod tests {
 "
             )
         );
+        let machine_paths =
+            crate::assets::generated_absolute_path_problems(&[&outcome.directory], &[]);
+        assert!(machine_paths.is_empty(), "{}", machine_paths.join("\n"));
         let traps = fs::read_to_string(outcome.directory.join("traps.md")).unwrap();
         for line in traps.lines() {
             assert!(
@@ -768,6 +772,32 @@ mod tests {
 
         let dictionary = fs::read_to_string(outcome.directory.join("dictionary.md")).unwrap();
         assert!(!dictionary.contains("Guess"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn publishing_with_an_absolute_source_label_never_writes_the_path() {
+        let root = temp_root("abs-source");
+        let snapshot = snapshot();
+        let registry = registry_with(AssetStatus::Confirmed, true);
+        let outcome = publish_knowledge(
+            &root,
+            &snapshot,
+            &registry,
+            "E:/secret/project/snapshot.json",
+            false,
+        )
+        .unwrap();
+        let machine = crate::assets::generated_absolute_path_problems(&[&outcome.directory], &[]);
+        assert!(
+            machine.is_empty(),
+            "{}",
+            machine.join(
+                "
+"
+            )
+        );
+        let schema = fs::read_to_string(outcome.directory.join("schema.json")).unwrap();
+        assert!(schema.contains("database snapshot (file not inside this folder)"));
         fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -2189,8 +2189,84 @@ pub(crate) fn knowledge_absolute_paths(text: &str) -> Vec<String> {
                 found.push(token.to_string());
             }
         }
+        for prefix in ["/home/", "/Users/", "/root/"] {
+            let mut search = line;
+            while let Some(at) = search.find(prefix) {
+                let boundary = at == 0
+                    || !search[..at]
+                        .chars()
+                        .next_back()
+                        .map(|c| c.is_alphanumeric())
+                        .unwrap_or(false);
+                if boundary {
+                    let tail = &search[at..];
+                    let end = tail
+                        .find(|c: char| {
+                            c.is_whitespace()
+                                || matches!(
+                                    c,
+                                    '`' | '('
+                                        | ')'
+                                        | '['
+                                        | ']'
+                                        | '"'
+                                        | '，'
+                                        | '。'
+                                        | '；'
+                                        | '（'
+                                        | '）'
+                                )
+                        })
+                        .unwrap_or(tail.len());
+                    found.push(tail[..end].to_string());
+                }
+                search = &search[at + prefix.len()..];
+            }
+        }
     }
     found
+}
+
+#[cfg(test)]
+pub(crate) fn generated_absolute_path_problems(
+    directories: &[&Path],
+    files: &[&Path],
+) -> Vec<String> {
+    use std::fs;
+    let mut problems: Vec<String> = Vec::new();
+    let mut targets: Vec<PathBuf> = Vec::new();
+    for directory in directories {
+        let mut stack = vec![(*directory).to_path_buf()];
+        while let Some(current) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&current) else {
+                problems.push(format!("cannot read directory {}", current.display()));
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    targets.push(path);
+                }
+            }
+        }
+    }
+    targets.extend(files.iter().map(|file| (*file).to_path_buf()));
+    for path in targets {
+        let Ok(bytes) = fs::read(&path) else {
+            problems.push(format!("cannot read {}", path.display()));
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        for absolute in knowledge_absolute_paths(&text) {
+            problems.push(format!(
+                "{} contains an absolute path: {absolute}",
+                path.display()
+            ));
+        }
+    }
+    problems
 }
 
 #[cfg(test)]
@@ -3280,6 +3356,52 @@ mod tests {
                 .any(|problem| problem.contains("absolute path")),
             "{broken:?}"
         );
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn every_generated_file_is_free_of_machine_paths() {
+        use std::fs;
+        let snapshot = snapshot();
+        let out = temp_dir("full-scan");
+        generate_assets(&request(&snapshot, &[]), &out).unwrap();
+        let knowledge = out.join(KNOWLEDGE_DIR);
+        let root_schema = out.join(SCHEMA_JSON_FILE);
+        let problems = generated_absolute_path_problems(&[&knowledge], &[&root_schema]);
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+
+        let schema = fs::read_to_string(knowledge.join(SCHEMA_JSON_FILE)).unwrap();
+        assert!(
+            schema.contains("database snapshot (file not inside this folder)"),
+            "schema.json source label must describe the source instead of a path"
+        );
+
+        let table_doc = knowledge.join("tables").join("orders.md");
+        let original = fs::read_to_string(&table_doc).unwrap();
+        fs::write(
+            &table_doc,
+            format!("{original}\n- leaked: E:/secret/project/snapshot.json\n"),
+        )
+        .unwrap();
+        fs::write(
+            knowledge.join(SCHEMA_JSON_FILE),
+            format!("{{\"source\":{{\"label\":\"/home/alice/db/snapshot.json\"}}}}\n"),
+        )
+        .unwrap();
+        fs::write(
+            &root_schema,
+            "{\"source\":{\"label\":\"C:\\\\Users\\\\alice\\\\snapshot.json\"}}\n",
+        )
+        .unwrap();
+        let broken = generated_absolute_path_problems(&[&knowledge], &[&root_schema]);
+        assert_eq!(broken.len(), 3, "{broken:?}");
+        assert!(broken.iter().any(|problem| problem.contains("orders.md")));
+        assert!(broken
+            .iter()
+            .any(|problem| problem.contains("/home/alice/db/snapshot.json")));
+        assert!(broken
+            .iter()
+            .any(|problem| problem.contains("Users\\\\alice")));
         fs::remove_dir_all(&out).unwrap();
     }
 }
