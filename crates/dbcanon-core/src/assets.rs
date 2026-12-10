@@ -4,9 +4,11 @@ use std::time::Instant;
 
 use dbcanon_export::context::{
     build_schema_document, render_agent_integration_files, render_llms_txt, render_traps_markdown,
-    ContextExportInput, LlmsTxtOptions,
+    split_confirmed_schema, ContextExportInput, LlmsTxtOptions,
 };
-pub use dbcanon_export::context::{LLMS_TXT_FILE, SCHEMA_JSON_FILE, TRAPS_MD_FILE};
+pub use dbcanon_export::context::{
+    INFERRED_CONCEPTS_FILE, LLMS_TXT_FILE, SCHEMA_JSON_FILE, TRAPS_MD_FILE,
+};
 use dbcanon_export::knowledge::{
     annotation_source_label, column_comment_confirmed, field_name_index, has_comment,
     knowledge_counts, parse_knowledge, render_dictionary_csv_with_lang,
@@ -993,7 +995,7 @@ pub fn render_gaps_markdown(
     snapshot: &ScanSnapshot,
     include_temporary: bool,
 ) -> String {
-    render_gaps_markdown_with_lang(report, snapshot, include_temporary, ExportLang::En)
+    render_gaps_markdown_with_lang(report, snapshot, include_temporary, ExportLang::En, false)
 }
 
 pub fn render_gaps_markdown_with_lang(
@@ -1001,10 +1003,15 @@ pub fn render_gaps_markdown_with_lang(
     snapshot: &ScanSnapshot,
     include_temporary: bool,
     lang: ExportLang,
+    knowledge_relative: bool,
 ) -> String {
     match lang {
-        ExportLang::En => render_gaps_markdown_en(report, snapshot, include_temporary),
-        ExportLang::Zh => render_gaps_markdown_zh(report, snapshot, include_temporary),
+        ExportLang::En => {
+            render_gaps_markdown_en(report, snapshot, include_temporary, knowledge_relative)
+        }
+        ExportLang::Zh => {
+            render_gaps_markdown_zh(report, snapshot, include_temporary, knowledge_relative)
+        }
     }
 }
 
@@ -1012,10 +1019,15 @@ fn render_gaps_markdown_en(
     report: &GapReport,
     snapshot: &ScanSnapshot,
     include_temporary: bool,
+    knowledge_relative: bool,
 ) -> String {
     let mut out = String::from("# Data Gaps\n\n");
     out.push_str(
-        "The summary lists actionable gaps first; cross-table fields and semantic conflicts are review candidates excluded from the actionable headline. Full structured details are in `gaps.json`.\n\n",
+        if knowledge_relative {
+            "The summary lists actionable gaps first; cross-table fields and semantic conflicts are review candidates excluded from the actionable headline. Full structured details are in `registry.yaml` and `traps.md`.\n\n"
+        } else {
+            "The summary lists actionable gaps first; cross-table fields and semantic conflicts are review candidates excluded from the actionable headline. Full structured details are in `gaps.json`.\n\n"
+        }
     );
     out.push_str(&render_field_line(
         "Actionable Gaps",
@@ -1226,10 +1238,17 @@ fn render_gaps_markdown_en(
     }
 
     out.push_str("\n## Review Candidates Top 20\n\n");
-    out.push_str(&format!(
-        "Total review candidates: {}; `gaps.json` keeps up to {} per group. See `knowledge/dictionary.md` for all cross-table fields and `registry.yaml` for all semantic issues.\n\n",
-        report.summary.review_total, REVIEW_CANDIDATE_LIMIT
-    ));
+    out.push_str(&if knowledge_relative {
+        format!(
+            "Total review candidates: {}; this file keeps up to {} per group. See `dictionary.md` for all cross-table fields and `traps.md` for all semantic issues.\n\n",
+            report.summary.review_total, REVIEW_CANDIDATE_LIMIT
+        )
+    } else {
+        format!(
+            "Total review candidates: {}; `gaps.json` keeps up to {} per group. See `knowledge/dictionary.md` for all cross-table fields and `registry.yaml` for all semantic issues.\n\n",
+            report.summary.review_total, REVIEW_CANDIDATE_LIMIT
+        )
+    });
     let mut same_name: Vec<&GapEntry> = report
         .review
         .iter()
@@ -1307,10 +1326,15 @@ fn render_gaps_markdown_zh(
     report: &GapReport,
     snapshot: &ScanSnapshot,
     include_temporary: bool,
+    knowledge_relative: bool,
 ) -> String {
     let mut out = String::from("# 数据缺口\n\n");
     out.push_str(
-        "首屏只列可行动缺口；同名跨表字段与语义冲突是待复核候选，不计入缺口总数。完整结构化清单见 `gaps.json`。\n\n",
+        if knowledge_relative {
+            "首屏只列可行动缺口；同名跨表字段与语义冲突是待复核候选，不计入缺口总数。完整结构化清单见 `registry.yaml` 与 `traps.md`。\n\n"
+        } else {
+            "首屏只列可行动缺口；同名跨表字段与语义冲突是待复核候选，不计入缺口总数。完整结构化清单见 `gaps.json`。\n\n"
+        }
     );
     out.push_str(&render_field_line(
         "可行动缺口总数",
@@ -1513,10 +1537,17 @@ fn render_gaps_markdown_zh(
     }
 
     out.push_str("\n## 待复核候选 Top 20\n\n");
-    out.push_str(&format!(
-        "待复核候选共 {} 个；`gaps.json` 的 review 组每类保留前 {} 个，完整同名字段见 `knowledge/dictionary.md`，完整语义冲突见 `registry.yaml`。\n\n",
-        report.summary.review_total, REVIEW_CANDIDATE_LIMIT
-    ));
+    out.push_str(&if knowledge_relative {
+        format!(
+            "待复核候选共 {} 个；本文件每类保留前 {} 个，完整同名字段见 `dictionary.md`，完整语义冲突见 `traps.md`。\n\n",
+            report.summary.review_total, REVIEW_CANDIDATE_LIMIT
+        )
+    } else {
+        format!(
+            "待复核候选共 {} 个；`gaps.json` 的 review 组每类保留前 {} 个，完整同名字段见 `knowledge/dictionary.md`，完整语义冲突见 `registry.yaml`。\n\n",
+            report.summary.review_total, REVIEW_CANDIDATE_LIMIT
+        )
+    });
     let mut same_name: Vec<&GapEntry> = report
         .review
         .iter()
@@ -1776,8 +1807,13 @@ fn generate_assets_impl(
         request.include_temporary,
         &confirmed_tables,
     );
-    let gaps_markdown =
-        render_gaps_markdown_with_lang(&gaps, enriched, request.include_temporary, request.lang);
+    let gaps_markdown = render_gaps_markdown_with_lang(
+        &gaps,
+        enriched,
+        request.include_temporary,
+        request.lang,
+        false,
+    );
     let generated_at = now_iso8601();
     let semantics = crate::publish::build_semantics(&registry, &enriched.catalog);
     let knowledge = render_knowledge_with_semantics_and_lang(
@@ -1843,14 +1879,25 @@ fn generate_assets_impl(
         semantics: &semantics,
         unparseable_views: &unparseable_views,
     })?;
-    let llms_txt = render_llms_txt(&schema_doc, LlmsTxtOptions::default());
+    let split = split_confirmed_schema(&schema_doc);
+    let llms_txt = render_llms_txt(
+        &split.confirmed,
+        LlmsTxtOptions {
+            inferred_concepts_link: Some(INFERRED_CONCEPTS_FILE),
+            unconfirmed_concepts: split.inferred.concepts.len(),
+            unconfirmed_metrics: split.inferred.metrics.len(),
+            ..LlmsTxtOptions::default()
+        },
+    );
     let traps_md = render_traps_markdown(&schema_doc);
-    let schema_json = to_json(&schema_doc)?;
+    let schema_json = to_json(&split.confirmed)?;
+    let inferred_json = to_json(&split.inferred)?;
 
     let mut files: Vec<(String, String)> = vec![
         (LLMS_TXT_FILE.to_string(), llms_txt),
         (TRAPS_MD_FILE.to_string(), traps_md),
         (SCHEMA_JSON_FILE.to_string(), schema_json),
+        (INFERRED_CONCEPTS_FILE.to_string(), inferred_json),
         (REGISTRY_YAML_FILE.to_string(), to_yaml(&registry)?),
         (REGISTRY_JSON_FILE.to_string(), to_json(&registry)?),
     ];
@@ -1907,11 +1954,15 @@ fn generate_assets_impl(
         files.push((format!("{KNOWLEDGE_DIR}/{name}"), content.clone()));
     }
     let knowledge_llms = render_llms_txt(
-        &schema_doc,
+        &split.confirmed,
         LlmsTxtOptions {
             table_link_prefix: "tables",
             navigation_link: Some("NAVIGATION.md"),
             dictionary_link: Some("dictionary.md"),
+            comment_index_link: Some("comment-index.md"),
+            inferred_concepts_link: Some("../concepts.inferred.json"),
+            unconfirmed_concepts: split.inferred.concepts.len(),
+            unconfirmed_metrics: split.inferred.metrics.len(),
         },
     );
     files.push((format!("{KNOWLEDGE_DIR}/{LLMS_TXT_FILE}"), knowledge_llms));
@@ -1937,8 +1988,12 @@ fn generate_assets_impl(
         crate::reports::render_contract_file(&contract_rows, request.lang);
     files.push((contract_rel, contract_body));
     if !request.targets.is_empty() {
-        let agent_files =
-            render_agent_integration_files(&schema_doc, &request.targets, "knowledge/tables", ".")?;
+        let agent_files = render_agent_integration_files(
+            &split.confirmed,
+            &request.targets,
+            "knowledge/tables",
+            ".",
+        )?;
         files.extend(agent_files);
     }
 

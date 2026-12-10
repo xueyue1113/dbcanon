@@ -1,13 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as FmtWrite;
 
+use dbcanon_types::annotations::COMMENT_SOURCE_DB;
 use dbcanon_types::assets::{is_temporary_object, AssetSource};
 use dbcanon_types::schema::{
     SchemaColumn, SchemaDocument, SchemaTable, SchemaTrap, SCHEMA_JSON_VERSION,
 };
 use dbcanon_types::{
-    AgentTarget, AssetStatus, DbCanonError, ExportLang, FieldMapping, Issue, ScanSnapshot,
+    AgentTarget, AssetStatus, Concept, DbCanonError, ExportLang, FieldMapping, Issue, Metric,
+    ScanSnapshot,
 };
+use serde::Serialize;
 
 use crate::knowledge::{
     column_comment_confirmed, document_paths_for_sorted_names, has_comment, same_name_fields,
@@ -18,6 +21,7 @@ use crate::registry::RegistryDocument;
 pub const LLMS_TXT_FILE: &str = "llms.txt";
 pub const TRAPS_MD_FILE: &str = "traps.md";
 pub const SCHEMA_JSON_FILE: &str = "schema.json";
+pub const INFERRED_CONCEPTS_FILE: &str = "concepts.inferred.json";
 pub const CURSOR_RULE_FILE: &str = ".cursor/rules/db-context.mdc";
 pub const CLAUDE_MD_FILE: &str = "CLAUDE.md";
 pub const AGENTS_MD_FILE: &str = "AGENTS.md";
@@ -52,6 +56,10 @@ pub struct LlmsTxtOptions<'a> {
     pub table_link_prefix: &'a str,
     pub navigation_link: Option<&'a str>,
     pub dictionary_link: Option<&'a str>,
+    pub comment_index_link: Option<&'a str>,
+    pub inferred_concepts_link: Option<&'a str>,
+    pub unconfirmed_concepts: usize,
+    pub unconfirmed_metrics: usize,
 }
 
 impl Default for LlmsTxtOptions<'_> {
@@ -60,7 +68,107 @@ impl Default for LlmsTxtOptions<'_> {
             table_link_prefix: "knowledge/tables",
             navigation_link: Some("knowledge/NAVIGATION.md"),
             dictionary_link: Some("knowledge/dictionary.md"),
+            comment_index_link: Some("knowledge/comment-index.md"),
+            inferred_concepts_link: Some("knowledge/concepts.inferred.json"),
+            unconfirmed_concepts: 0,
+            unconfirmed_metrics: 0,
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct InferredConcept {
+    #[serde(flatten)]
+    pub concept: Concept,
+    pub mapped_columns: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct InferredConceptsDocument {
+    pub schema_version: String,
+    pub tool_version: String,
+    pub generated_at: String,
+    pub lang: ExportLang,
+    pub warning: String,
+    pub concepts: Vec<InferredConcept>,
+    pub metrics: Vec<Metric>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SchemaSplit {
+    pub confirmed: SchemaDocument,
+    pub inferred: InferredConceptsDocument,
+}
+
+pub fn unconfirmed_warning(lang: ExportLang) -> &'static str {
+    match lang {
+        ExportLang::En => "Every concept and metric in this file is UNCONFIRMED: they are machine inferences, not human-approved meanings. Use them only as leads. Never answer a meaning question from this file; take confirmed meanings from schema.json, the `Confirmed Concept` column of dictionary.md and tables/*.md, and the raw source comments.",
+        ExportLang::Zh => "本文件中的概念与指标全部未经人工确认，属于机器推断，不是口径。只能当线索使用，不得作为答案依据；需要口径时请以 schema.json 中已确认的概念、dictionary.md 与 tables/*.md 的「已确认口径」列，以及源库注释原文为准。",
+    }
+}
+
+pub fn split_confirmed_schema(doc: &SchemaDocument) -> SchemaSplit {
+    let mut inferred_columns: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for table in &doc.tables {
+        for column in &table.columns {
+            if column.semantic_status == "confirmed" {
+                continue;
+            }
+            if let Some(concept_id) = column.concept_id.as_deref() {
+                inferred_columns
+                    .entry(concept_id.to_string())
+                    .or_default()
+                    .push(format!("{}.{}", table.name, column.name));
+            }
+        }
+    }
+
+    let mut confirmed = doc.clone();
+    confirmed
+        .concepts
+        .retain(|concept| concept.status == AssetStatus::Confirmed);
+    confirmed
+        .metrics
+        .retain(|metric| metric.status == AssetStatus::Confirmed);
+    for table in &mut confirmed.tables {
+        for column in &mut table.columns {
+            if column.semantic_status != "confirmed" {
+                column.concept_id = None;
+                column.concept_name = None;
+            }
+        }
+    }
+
+    let concepts: Vec<InferredConcept> = doc
+        .concepts
+        .iter()
+        .filter(|concept| concept.status != AssetStatus::Confirmed)
+        .map(|concept| InferredConcept {
+            concept: concept.clone(),
+            mapped_columns: inferred_columns
+                .get(&concept.id)
+                .cloned()
+                .unwrap_or_default(),
+        })
+        .collect();
+    let metrics: Vec<Metric> = doc
+        .metrics
+        .iter()
+        .filter(|metric| metric.status != AssetStatus::Confirmed)
+        .cloned()
+        .collect();
+
+    SchemaSplit {
+        confirmed,
+        inferred: InferredConceptsDocument {
+            schema_version: doc.schema_version.clone(),
+            tool_version: doc.tool_version.clone(),
+            generated_at: doc.generated_at.clone(),
+            lang: doc.lang,
+            warning: unconfirmed_warning(doc.lang).to_string(),
+            concepts,
+            metrics,
+        },
     }
 }
 
@@ -167,14 +275,12 @@ fn issue_subjects(issue: &Issue) -> Vec<String> {
             }
         }
     }
-    if let Some(source) = issue.source.as_deref() {
-        let source = source.trim();
-        if !source.is_empty()
-            && source != "application"
-            && source != "manual"
-            && !subjects.iter().any(|item| item == source)
-        {
-            subjects.push(source.to_string());
+    if subjects.is_empty() {
+        if let Some(source) = issue.source.as_deref() {
+            let source = source.trim();
+            if !source.is_empty() && source != "application" && source != "manual" {
+                subjects.push(source.to_string());
+            }
         }
     }
     if subjects.is_empty() {
@@ -254,7 +360,10 @@ pub fn build_schema_document(
                     primary_key: column.primary_key,
                     unique: column.unique,
                     comment: column.comment.clone(),
-                    comment_source: column.comment_source.clone(),
+                    comment_source: column.comment_source.clone().or_else(|| {
+                        has_comment(column.comment.as_deref())
+                            .then(|| COMMENT_SOURCE_DB.to_string())
+                    }),
                     concept_id,
                     concept_name,
                     semantic_status,
@@ -533,6 +642,12 @@ pub fn render_llms_txt(doc: &SchemaDocument, options: LlmsTxtOptions<'_>) -> Str
         .filter(|metric| metric.status == AssetStatus::Confirmed)
         .collect();
     let open_traps = doc.traps.iter().filter(|trap| !trap.resolved).count();
+    let confirmed_columns = doc
+        .tables
+        .iter()
+        .flat_map(|table| table.columns.iter())
+        .filter(|column| column.semantic_status == "confirmed")
+        .count();
 
     let mut out = String::new();
     match doc.lang {
@@ -540,7 +655,7 @@ pub fn render_llms_txt(doc: &SchemaDocument, options: LlmsTxtOptions<'_>) -> Str
             let _ = writeln!(out, "# dbcanon Database Context: {}\n", doc.source.label);
             let _ = writeln!(
                 out,
-                "> Read-only semantic context for AI coding tools. Schema version `{}` | Dialect `{}` | {} tables, {} views, {} columns ({} commented) | {} confirmed concepts | {} confirmed metrics | {} open traps.\n",
+                "> Read-only semantic context for AI coding tools. Schema version `{}` | Dialect `{}` | {} tables, {} views, {} columns ({} commented) | {} confirmed concept(s) covering {} column(s) | {} confirmed metric(s) | {} open traps.\n",
                 doc.schema_version,
                 doc.source.dialect,
                 table_count,
@@ -548,8 +663,18 @@ pub fn render_llms_txt(doc: &SchemaDocument, options: LlmsTxtOptions<'_>) -> Str
                 field_count,
                 coverage,
                 confirmed_concepts.len(),
+                confirmed_columns,
                 confirmed_metrics.len(),
                 open_traps
+            );
+            let _ = writeln!(
+                out,
+                "> WARNING: only human-confirmed meanings are facts. `schema.json` carries confirmed concepts and metrics only; {} unconfirmed inferred concept(s) and {} unconfirmed metric(s) are isolated in `{}` and must NOT be used as answers. Field comments are raw source-database text, not meanings.\n",
+                options.unconfirmed_concepts,
+                options.unconfirmed_metrics,
+                options
+                    .inferred_concepts_link
+                    .unwrap_or(INFERRED_CONCEPTS_FILE)
             );
             let _ = writeln!(out, "## Entry Points\n");
             let _ = writeln!(
@@ -574,13 +699,25 @@ pub fn render_llms_txt(doc: &SchemaDocument, options: LlmsTxtOptions<'_>) -> Str
                     "- [dictionary.md]({dict}): Field dictionary grouped by column name."
                 );
             }
+            if let Some(index) = options.comment_index_link {
+                let _ = writeln!(
+                    out,
+                    "- [comment-index.md]({index}): Reverse index from each raw comment or confirmed meaning to the field names using it, with field and table counts."
+                );
+            }
+            if let Some(inferred) = options.inferred_concepts_link {
+                let _ = writeln!(
+                    out,
+                    "- [concepts.inferred.json]({inferred}): UNCONFIRMED inferred concepts and metrics; leads only, never an answer source."
+                );
+            }
             let _ = writeln!(out, "\n## Tables & Views\n");
         }
         ExportLang::Zh => {
             let _ = writeln!(out, "# dbcanon 数据库语义上下文：{}\n", doc.source.label);
             let _ = writeln!(
                 out,
-                "> 面向 AI 编程工具的只读语义上下文。Schema 版本 `{}` | 方言 `{}` | {} 张表、{} 个视图、{} 个字段（注释覆盖率 {}） | {} 个已确认概念 | {} 个已确认指标 | {} 个未处置陷阱。\n",
+                "> 面向 AI 编程工具的只读语义上下文。Schema 版本 `{}` | 方言 `{}` | {} 张表、{} 个视图、{} 个字段（注释覆盖率 {}） | {} 个已确认概念（共覆盖 {} 个字段） | {} 个已确认指标 | {} 个未处置陷阱。\n",
                 doc.schema_version,
                 doc.source.dialect,
                 table_count,
@@ -588,8 +725,18 @@ pub fn render_llms_txt(doc: &SchemaDocument, options: LlmsTxtOptions<'_>) -> Str
                 field_count,
                 coverage,
                 confirmed_concepts.len(),
+                confirmed_columns,
                 confirmed_metrics.len(),
                 open_traps
+            );
+            let _ = writeln!(
+                out,
+                "> 重要：只有人工确认过的口径才是事实。`schema.json` 只含已确认的概念与指标；{} 个未经确认的推断概念与 {} 个未经确认的指标已隔离到 `{}`，仅作线索，不得作为答案依据。字段注释是源库原文，不等于口径。\n",
+                options.unconfirmed_concepts,
+                options.unconfirmed_metrics,
+                options
+                    .inferred_concepts_link
+                    .unwrap_or(INFERRED_CONCEPTS_FILE)
             );
             let _ = writeln!(out, "## 快速入口\n");
             let _ = writeln!(
@@ -607,6 +754,18 @@ pub fn render_llms_txt(doc: &SchemaDocument, options: LlmsTxtOptions<'_>) -> Str
             }
             if let Some(dict) = options.dictionary_link {
                 let _ = writeln!(out, "- [dictionary.md]({dict})：按字段名归并的字段字典。");
+            }
+            if let Some(index) = options.comment_index_link {
+                let _ = writeln!(
+                    out,
+                    "- [comment-index.md]({index})：注释/口径 → 字段名 → 字段数与表数 的反向索引。"
+                );
+            }
+            if let Some(inferred) = options.inferred_concepts_link {
+                let _ = writeln!(
+                    out,
+                    "- [concepts.inferred.json]({inferred})：未经人工确认的推断概念与指标，仅作线索，不得作为答案依据。"
+                );
             }
             let _ = writeln!(out, "\n## 表与视图索引\n");
         }
@@ -675,8 +834,11 @@ pub fn render_llms_txt(doc: &SchemaDocument, options: LlmsTxtOptions<'_>) -> Str
             if confirmed_concepts.is_empty() {
                 let _ = writeln!(
                     out,
-                    "- (none confirmed yet; {} inferred/pending concept(s) in `registry.yaml`)",
-                    doc.concepts.len()
+                    "- (none confirmed yet; {} unconfirmed inferred concept(s) are isolated in `{}` and are not answers)",
+                    options.unconfirmed_concepts,
+                    options
+                        .inferred_concepts_link
+                        .unwrap_or(INFERRED_CONCEPTS_FILE)
                 );
             } else {
                 for concept in &confirmed_concepts {
@@ -700,8 +862,11 @@ pub fn render_llms_txt(doc: &SchemaDocument, options: LlmsTxtOptions<'_>) -> Str
             if confirmed_metrics.is_empty() {
                 let _ = writeln!(
                     out,
-                    "- (none confirmed yet; {} total metric(s) in `registry.yaml`)",
-                    doc.metrics.len()
+                    "- (none confirmed yet; {} unconfirmed metric(s) are isolated in `{}` and are not answers)",
+                    options.unconfirmed_metrics,
+                    options
+                        .inferred_concepts_link
+                        .unwrap_or(INFERRED_CONCEPTS_FILE)
                 );
             } else {
                 for metric in &confirmed_metrics {
@@ -726,10 +891,15 @@ pub fn render_llms_txt(doc: &SchemaDocument, options: LlmsTxtOptions<'_>) -> Str
                 }
             }
             let _ = writeln!(out, "\n## Traps & Warnings\n");
+            let temp_total = doc
+                .traps
+                .iter()
+                .filter(|trap| !trap.resolved && trap.kind == TRAP_TEMPORARY_OBJECT)
+                .count();
             let _ = writeln!(
                 out,
-                "- Open traps: {} (see [traps.md](traps.md) before writing SQL or metrics).",
-                open_traps
+                "- Open traps: {} (see [traps.md](traps.md) before writing SQL or metrics); {} of them are temporary/backup objects, which gaps.md does not count as review candidates.",
+                open_traps, temp_total
             );
             let temp_count = doc.tables.iter().filter(|table| table.temporary).count();
             if temp_count > 0 {
@@ -745,8 +915,11 @@ pub fn render_llms_txt(doc: &SchemaDocument, options: LlmsTxtOptions<'_>) -> Str
             if confirmed_concepts.is_empty() {
                 let _ = writeln!(
                     out,
-                    "- （暂无已确认概念；`registry.yaml` 中共有 {} 个待确认/推断概念）",
-                    doc.concepts.len()
+                    "- （暂无已确认概念；{} 个未经确认的推断概念已隔离到 `{}`，仅作线索，不是答案）",
+                    options.unconfirmed_concepts,
+                    options
+                        .inferred_concepts_link
+                        .unwrap_or(INFERRED_CONCEPTS_FILE)
                 );
             } else {
                 for concept in &confirmed_concepts {
@@ -770,8 +943,11 @@ pub fn render_llms_txt(doc: &SchemaDocument, options: LlmsTxtOptions<'_>) -> Str
             if confirmed_metrics.is_empty() {
                 let _ = writeln!(
                     out,
-                    "- （暂无已确认指标；`registry.yaml` 中共有 {} 个指标）",
-                    doc.metrics.len()
+                    "- （暂无已确认指标；{} 个未经确认的指标已隔离到 `{}`，仅作线索，不是答案）",
+                    options.unconfirmed_metrics,
+                    options
+                        .inferred_concepts_link
+                        .unwrap_or(INFERRED_CONCEPTS_FILE)
                 );
             } else {
                 for metric in &confirmed_metrics {
@@ -796,10 +972,15 @@ pub fn render_llms_txt(doc: &SchemaDocument, options: LlmsTxtOptions<'_>) -> Str
                 }
             }
             let _ = writeln!(out, "\n## 陷阱提示\n");
+            let temp_total = doc
+                .traps
+                .iter()
+                .filter(|trap| !trap.resolved && trap.kind == TRAP_TEMPORARY_OBJECT)
+                .count();
             let _ = writeln!(
                 out,
-                "- 未处置陷阱共 {} 项（编写 SQL 或指标前请先阅读 [traps.md](traps.md)）。",
-                open_traps
+                "- 未处置陷阱共 {} 项（编写 SQL 或指标前请先阅读 [traps.md](traps.md)），其中 {} 项是临时/备份对象，gaps.md 的待复核候选不含它们。",
+                open_traps, temp_total
             );
             let temp_count = doc.tables.iter().filter(|table| table.temporary).count();
             if temp_count > 0 {
@@ -1377,15 +1558,23 @@ mod tests {
         assert!(llms.contains("SUM(orders.amount)"));
         assert!(llms.contains("[traps.md](traps.md)"));
 
+        let split = split_confirmed_schema(&doc);
         let llms_pub = render_llms_txt(
-            &doc,
+            &split.confirmed,
             LlmsTxtOptions {
                 table_link_prefix: "tables",
                 navigation_link: Some("NAVIGATION.md"),
                 dictionary_link: Some("dictionary.md"),
+                comment_index_link: Some("comment-index.md"),
+                inferred_concepts_link: Some(INFERRED_CONCEPTS_FILE),
+                unconfirmed_concepts: split.inferred.concepts.len(),
+                unconfirmed_metrics: split.inferred.metrics.len(),
             },
         );
         assert!(llms_pub.contains("[orders](tables/orders.md)"));
+        assert!(llms_pub.contains("must NOT be used as answers"));
+        assert!(llms_pub.contains("[concepts.inferred.json](concepts.inferred.json)"));
+        assert!(llms_pub.contains("[comment-index.md](comment-index.md)"));
 
         let traps = render_traps_markdown(&doc);
         assert!(traps.contains("## Metric Conflicts"));
@@ -1454,5 +1643,187 @@ mod tests {
         assert!(merged_once.contains(DBCANON_CONTEXT_END));
         let merged_twice = upsert_delimited_markdown(Some(&merged_once), claude_block);
         assert_eq!(merged_once, merged_twice);
+    }
+    #[test]
+    fn split_confirmed_schema_isolates_unconfirmed_concepts_and_metrics() {
+        let snapshot = sample_snapshot();
+        let mut registry = sample_registry();
+        registry.concepts.push(Concept {
+            id: "c_store_code".to_string(),
+            name: "Store Code".to_string(),
+            kind: "dimension".to_string(),
+            entity: None,
+            definition: None,
+            aliases: vec!["shop id".to_string(), "store no".to_string()],
+            status: AssetStatus::Inferred,
+            confidence: Some(0.5),
+        });
+        registry.field_mappings.push(FieldMapping {
+            field: ColumnRef {
+                table: "orders".to_string(),
+                column: "id".to_string(),
+            },
+            concept_id: Some("c_store_code".to_string()),
+            status: AssetStatus::Inferred,
+            confidence: Some(0.5),
+            evidence: Vec::new(),
+            draft: None,
+        });
+        registry.metrics.push(Metric {
+            id: "m_guess".to_string(),
+            name: "Guess".to_string(),
+            definition: None,
+            expression: "COUNT(orders.id)".to_string(),
+            sources: Vec::new(),
+            status: AssetStatus::Inferred,
+            confidence: Some(0.5),
+        });
+
+        let doc = build_schema_document(&ContextExportInput {
+            tool_version: "0.1.0",
+            generated_at: "2026-12-10T00:00:00Z",
+            lang: ExportLang::En,
+            source: AssetSource {
+                kind: "snapshot_file".to_string(),
+                label: "demo".to_string(),
+                dialect: "postgres".to_string(),
+            },
+            snapshot: &snapshot,
+            registry: &registry,
+            semantics: &SemanticMap::new(),
+            unparseable_views: &[],
+        })
+        .unwrap();
+
+        let split = split_confirmed_schema(&doc);
+        assert!(split
+            .confirmed
+            .concepts
+            .iter()
+            .all(|concept| concept.status == AssetStatus::Confirmed));
+        assert!(split
+            .confirmed
+            .concepts
+            .iter()
+            .any(|concept| concept.id == "c_paid_amount"));
+        assert!(split
+            .confirmed
+            .metrics
+            .iter()
+            .all(|metric| metric.status == AssetStatus::Confirmed));
+        let orders = split
+            .confirmed
+            .tables
+            .iter()
+            .find(|table| table.name == "orders")
+            .unwrap();
+        let id = orders.columns.iter().find(|c| c.name == "id").unwrap();
+        assert_eq!(id.semantic_status, "inferred");
+        assert!(id.concept_id.is_none());
+        assert!(id.concept_name.is_none());
+        let amount = orders.columns.iter().find(|c| c.name == "amount").unwrap();
+        assert_eq!(amount.concept_id.as_deref(), Some("c_paid_amount"));
+
+        assert_eq!(split.inferred.concepts.len(), 1);
+        let inferred = &split.inferred.concepts[0];
+        assert_eq!(inferred.concept.id, "c_store_code");
+        assert_eq!(inferred.mapped_columns, vec!["orders.id".to_string()]);
+        assert_eq!(split.inferred.metrics.len(), 1);
+        assert!(split.inferred.warning.contains("UNCONFIRMED"));
+        split.confirmed.validate().unwrap();
+    }
+    #[test]
+    fn trap_subjects_never_contain_the_producer_label_of_the_issue() {
+        let snapshot = sample_snapshot();
+        let mut registry = sample_registry();
+        registry.issues.push(Issue {
+            id: "issue_same_name_different_meaning_1".to_string(),
+            kind: TRAP_SAME_NAME_DIFFERENT_MEANING.to_string(),
+            severity: "medium".to_string(),
+            evidence: vec![
+                Evidence {
+                    kind: "summary".to_string(),
+                    summary: "字段名 id：2 个字段、2 个表、2 种含义、1 个字段对".to_string(),
+                    source: None,
+                    score: None,
+                    data_verified: false,
+                },
+                Evidence {
+                    kind: "field_pair".to_string(),
+                    summary: "orders.id（主键）↔ tmp_orders_bak.id（序号）".to_string(),
+                    source: Some("orders.id".to_string()),
+                    score: None,
+                    data_verified: false,
+                },
+            ],
+            status: AssetStatus::Pending,
+            source: Some("concept_analysis".to_string()),
+        });
+
+        let doc = build_schema_document(&ContextExportInput {
+            tool_version: "0.1.0",
+            generated_at: "2026-12-10T00:00:00Z",
+            lang: ExportLang::En,
+            source: AssetSource {
+                kind: "snapshot_file".to_string(),
+                label: "demo".to_string(),
+                dialect: "postgres".to_string(),
+            },
+            snapshot: &snapshot,
+            registry: &registry,
+            semantics: &SemanticMap::new(),
+            unparseable_views: &[],
+        })
+        .unwrap();
+
+        let trap = doc
+            .traps
+            .iter()
+            .find(|trap| trap.kind == TRAP_SAME_NAME_DIFFERENT_MEANING)
+            .unwrap();
+        assert_eq!(trap.subjects, vec!["orders.id".to_string()]);
+    }
+
+    #[test]
+    fn schema_columns_carry_the_same_comment_source_as_the_table_documents() {
+        let mut snapshot = sample_snapshot();
+        for table in &mut snapshot.catalog.tables {
+            for column in &mut table.columns {
+                if column.comment.is_some() {
+                    column.comment_source = None;
+                }
+            }
+        }
+        let registry = sample_registry();
+        let registry = sample_registry();
+        let doc = build_schema_document(&ContextExportInput {
+            tool_version: "0.1.0",
+            generated_at: "2026-12-10T00:00:00Z",
+            lang: ExportLang::En,
+            source: AssetSource {
+                kind: "snapshot_file".to_string(),
+                label: "demo".to_string(),
+                dialect: "postgres".to_string(),
+            },
+            snapshot: &snapshot,
+            registry: &registry,
+            semantics: &SemanticMap::new(),
+            unparseable_views: &[],
+        })
+        .unwrap();
+        for table in &doc.tables {
+            for column in &table.columns {
+                match column.comment.as_deref() {
+                    Some(_) => assert_eq!(
+                        column.comment_source.as_deref(),
+                        Some(COMMENT_SOURCE_DB),
+                        "{}.{}",
+                        table.name,
+                        column.name
+                    ),
+                    None => assert!(column.comment_source.is_none()),
+                }
+            }
+        }
     }
 }

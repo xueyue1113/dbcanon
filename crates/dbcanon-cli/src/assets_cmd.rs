@@ -12,8 +12,9 @@ use dbcanon_core::publish::{build_semantics, publish_knowledge_with_lang};
 use dbcanon_drivers::dialect_name;
 use dbcanon_export::context::{
     build_schema_document, render_agent_integration_files, render_llms_txt, render_traps_markdown,
-    upsert_delimited_markdown, ContextExportInput, LlmsTxtOptions, AGENTS_MD_FILE, CLAUDE_MD_FILE,
-    LLMS_TXT_FILE, SCHEMA_JSON_FILE, TRAPS_MD_FILE,
+    split_confirmed_schema, upsert_delimited_markdown, ContextExportInput, LlmsTxtOptions,
+    AGENTS_MD_FILE, CLAUDE_MD_FILE, INFERRED_CONCEPTS_FILE, LLMS_TXT_FILE, SCHEMA_JSON_FILE,
+    TRAPS_MD_FILE,
 };
 use dbcanon_export::registry::{
     parse_registry_json, parse_registry_yaml, to_json, RegistryDocument,
@@ -392,24 +393,31 @@ pub fn maybe_export_project_context(
         semantics: &semantics,
         unparseable_views: &unparseable_views,
     })?;
+    let split = split_confirmed_schema(&schema_doc);
     let llms_txt = render_llms_txt(
-        &schema_doc,
+        &split.confirmed,
         LlmsTxtOptions {
             table_link_prefix,
             navigation_link,
             dictionary_link,
+            comment_index_link: None,
+            inferred_concepts_link: Some(INFERRED_CONCEPTS_FILE),
+            unconfirmed_concepts: split.inferred.concepts.len(),
+            unconfirmed_metrics: split.inferred.metrics.len(),
         },
     );
     let traps_md = render_traps_markdown(&schema_doc);
-    let schema_json = to_json(&schema_doc)?;
+    let schema_json = to_json(&split.confirmed)?;
+    let inferred_json = to_json(&split.inferred)?;
 
     write_text_atomic(&paths.root.join(LLMS_TXT_FILE), &llms_txt)?;
     write_text_atomic(&paths.root.join(TRAPS_MD_FILE), &traps_md)?;
     write_text_atomic(&paths.root.join(SCHEMA_JSON_FILE), &schema_json)?;
+    write_text_atomic(&paths.root.join(INFERRED_CONCEPTS_FILE), &inferred_json)?;
 
     if !targets.is_empty() {
         let agent_files =
-            render_agent_integration_files(&schema_doc, targets, table_link_prefix, ".")?;
+            render_agent_integration_files(&split.confirmed, targets, table_link_prefix, ".")?;
         for (rel_path, content) in agent_files {
             let dest = paths.root.join(&rel_path);
             if let Some(parent) = dest.parent() {

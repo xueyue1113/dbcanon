@@ -17,6 +17,7 @@ pub const NAVIGATION_FILE: &str = "NAVIGATION.md";
 pub const DICTIONARY_FILE: &str = "dictionary.md";
 pub const GAPS_FILE: &str = "gaps.md";
 pub const TABLES_DIR: &str = "tables";
+pub const COMMENT_INDEX_FILE: &str = "comment-index.md";
 
 const MAX_DOCUMENT_STEM_BYTES: usize = 200;
 const MAX_REPORTED_PROBLEMS: usize = 20;
@@ -64,6 +65,7 @@ pub type SemanticMap = BTreeMap<(String, String), FieldSemantic>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct KnowledgeRenderOptions {
     pub lang: ExportLang,
+    pub context_files: bool,
 }
 
 pub fn annotation_source_label(source: AnnotationSource, lang: ExportLang) -> &'static str {
@@ -575,24 +577,41 @@ fn render_navigation(
     out
 }
 
+pub fn field_comment_counts(catalog: &Catalog) -> BTreeMap<String, Vec<(String, usize)>> {
+    let mut counts: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+    for table in &catalog.tables {
+        for column in &table.columns {
+            if has_comment(column.comment.as_deref()) {
+                *counts
+                    .entry(column.name.clone())
+                    .or_default()
+                    .entry(column.comment.clone().unwrap_or_default())
+                    .or_insert(0) += 1;
+            }
+        }
+    }
+    counts
+        .into_iter()
+        .map(|(name, values)| {
+            let mut list: Vec<(String, usize)> = values.into_iter().collect();
+            list.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+            (name, list)
+        })
+        .collect()
+}
+
 pub fn same_name_fields(catalog: &Catalog) -> Vec<SameNameField> {
     let index = field_name_index(catalog);
     let mut types: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut comments: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for table in &catalog.tables {
         for column in &table.columns {
             types
                 .entry(column.name.clone())
                 .or_default()
                 .insert(column.data_type.clone());
-            if has_comment(column.comment.as_deref()) {
-                comments
-                    .entry(column.name.clone())
-                    .or_default()
-                    .insert(column.comment.clone().unwrap_or_default());
-            }
         }
     }
+    let comment_counts = field_comment_counts(catalog);
     let mut entries: Vec<SameNameField> = index
         .into_iter()
         .map(|(name, tables)| SameNameField {
@@ -601,9 +620,9 @@ pub fn same_name_fields(catalog: &Catalog) -> Vec<SameNameField> {
                 .get(&name)
                 .map(|values| values.iter().cloned().collect())
                 .unwrap_or_default(),
-            comments: comments
+            comments: comment_counts
                 .get(&name)
-                .map(|values| values.iter().cloned().collect())
+                .map(|values| values.iter().map(|(text, _)| text.clone()).collect())
                 .unwrap_or_default(),
             column: name,
             tables,
@@ -617,26 +636,36 @@ pub fn same_name_fields(catalog: &Catalog) -> Vec<SameNameField> {
     entries
 }
 
-fn dictionary_comment_text(values: &[String], lang: ExportLang) -> String {
+fn dictionary_comment_text(values: &[(String, usize)], lang: ExportLang) -> String {
     let sep = match lang {
         ExportLang::En => "; ",
         ExportLang::Zh => "；",
+    };
+    let render = |items: &[(String, usize)]| -> String {
+        items
+            .iter()
+            .map(|(text, count)| match lang {
+                ExportLang::En => format!("{text} ({count})"),
+                ExportLang::Zh => format!("{text}（{count}）"),
+            })
+            .collect::<Vec<String>>()
+            .join(sep)
     };
     if values.len() > DICTIONARY_COMMENT_LIMIT {
         match lang {
             ExportLang::En => format!(
                 "{} ... ({} total)",
-                values[..DICTIONARY_COMMENT_LIMIT].join(sep),
+                render(&values[..DICTIONARY_COMMENT_LIMIT]),
                 values.len()
             ),
             ExportLang::Zh => format!(
                 "{} …等{}种",
-                values[..DICTIONARY_COMMENT_LIMIT].join(sep),
+                render(&values[..DICTIONARY_COMMENT_LIMIT]),
                 values.len()
             ),
         }
     } else {
-        values.join(sep)
+        render(values)
     }
 }
 
@@ -752,6 +781,7 @@ fn render_dictionary(
     lang: ExportLang,
 ) -> String {
     let entries = same_name_fields(catalog);
+    let comment_counts = field_comment_counts(catalog);
     let with_semantics = !semantics.is_empty();
     let (title, k_total, k_distinct, k_cross, intro, mut header) = match lang {
         ExportLang::En => (
@@ -759,7 +789,7 @@ fn render_dictionary(
             "Total Fields",
             "Distinct Field Names",
             "Cross-Table Field Names",
-            "\n\nRows with Table Count > 1 appear across multiple tables; field name matching is case-sensitive.\n\n",
+            "\n\nRows with Table Count > 1 appear across multiple tables; field name matching is case-sensitive, so `id` and `ID` are two separate rows.\n\nThe Comments cell lists the distinct raw source comments of that field name, most used first, each followed by the number of fields using it, e.g. `create_time (110); task create time (2) ... (8 total)` (format example only). Comments are raw source text, not meanings; the full list of wordings is in `comment-index.md`.\n\nThe Confirmed Concept cell uses the inline form `table:concept`, several entries separated by `; `, e.g. `orders:Order Amount; refunds:Refund Amount` (format example only, not data from this database); `—` means no confirmed meaning exists for that field name.\n\n",
             vec![
                 "Field Name".to_string(),
                 "Table Count".to_string(),
@@ -773,7 +803,7 @@ fn render_dictionary(
             "字段总数",
             "字段名去重",
             "同名跨表字段名",
-            "\n\n出现表数大于 1 的行即同名跨表字段；字段名按大小写敏感比较。\n\n",
+            "\n\n出现表数大于 1 的行即同名跨表字段；字段名按大小写敏感比较，`id` 与 `ID` 是两行。\n\n「注释」列列出该字段名的各种源库注释原文，按出现次数从多到少排序，每种后面的括号是使用该写法的字段数，例如 `创建时间（110）；任务创建时间（2）…等8种`（仅是格式示例，不是本库数据）；注释是源库原文，不是口径，完整写法清单见 `comment-index.md`。\n\n「已确认口径」列用 `表名:口径` 的内嵌格式，多个之间用 `；` 分隔，例如 `orders:订单金额；refunds:退款金额`（仅是格式示例，不是本库数据）；`—` 表示该字段名没有任何已确认口径。\n\n",
             vec![
                 "字段名".to_string(),
                 "出现表数".to_string(),
@@ -804,7 +834,10 @@ fn render_dictionary(
     out.push_str(&render_separator(header.len()));
     out.push('\n');
     for entry in &entries {
-        let comment_text = dictionary_comment_text(&entry.comments, lang);
+        let comment_text = comment_counts
+            .get(&entry.column)
+            .map(|values| dictionary_comment_text(values, lang))
+            .unwrap_or_default();
         let mut cells = vec![
             escape_cell(&entry.column),
             entry.table_count.to_string(),
@@ -827,12 +860,114 @@ fn render_dictionary(
     out
 }
 
+fn render_comment_index(catalog: &Catalog, semantics: &SemanticMap, lang: ExportLang) -> String {
+    let mut by_comment: BTreeMap<String, BTreeMap<String, (usize, BTreeSet<String>)>> =
+        BTreeMap::new();
+    for table in &catalog.tables {
+        for column in &table.columns {
+            if !has_comment(column.comment.as_deref()) {
+                continue;
+            }
+            let comment = column.comment.clone().unwrap_or_default();
+            let entry = by_comment
+                .entry(comment)
+                .or_default()
+                .entry(column.name.clone())
+                .or_insert((0, BTreeSet::new()));
+            entry.0 += 1;
+            entry.1.insert(table.name.clone());
+        }
+    }
+
+    let mut by_concept: BTreeMap<String, BTreeMap<String, (usize, BTreeSet<String>)>> =
+        BTreeMap::new();
+    for ((table, column), semantic) in semantics {
+        let Some(concept) = semantic.concept.as_deref() else {
+            continue;
+        };
+        if concept.trim().is_empty() {
+            continue;
+        }
+        let entry = by_concept
+            .entry(concept.to_string())
+            .or_default()
+            .entry(column.clone())
+            .or_insert((0, BTreeSet::new()));
+        entry.0 += 1;
+        entry.1.insert(table.clone());
+    }
+
+    let (title, intro, comment_heading, comment_headers, concept_heading, concept_headers, empty) =
+        match lang {
+            ExportLang::En => (
+                "# Comment & Meaning Reverse Index\n\n",
+                "For one wording, which field names use it. Field names are compared case-sensitively, so `id` and `ID` are separate rows.\n\nComments are raw source-database text matched exactly; they locate field names but are not meanings. Only the Confirmed Concept section carries human-confirmed meanings. The same wording can appear in both sections with different counts, so read the section heading first.\n\nField Count = number of columns with that field name and that exact wording; Table Count = number of distinct tables holding them.\n\n",
+                "## By Source Comment\n\n",
+                ["Comment", "Field Name", "Field Count", "Table Count"],
+                "## By Confirmed Concept\n\n",
+                ["Confirmed Concept", "Field Name", "Field Count", "Table Count"],
+                "- (none)\n",
+            ),
+            ExportLang::Zh => (
+                "# 注释与口径反向索引\n\n",
+                "同一个说法对应哪些字段名。字段名按大小写敏感比较，`id` 与 `ID` 是两行。\n\n注释是源库原文、逐字匹配，只用来定位字段名，不代表口径；只有「已确认口径」一节是人工确认过的口径。同一行文字可能同时出现在两个小节里且数字不同，请先看小节标题。\n\n字段数 = 该字段名使用该写法的列数；表数 = 这些列分布的表数。\n\n",
+                "## 按源库注释\n\n",
+                ["注释", "字段名", "字段数", "表数"],
+                "## 按已确认口径\n\n",
+                ["已确认口径", "字段名", "字段数", "表数"],
+                "- （无）\n",
+            ),
+        };
+
+    let mut out = String::from(title);
+    out.push_str(intro);
+    out.push_str(comment_heading);
+    let render_section =
+        |out: &mut String,
+         source: &BTreeMap<String, BTreeMap<String, (usize, BTreeSet<String>)>>,
+         headers: [&str; 4]| {
+            if source.is_empty() {
+                out.push_str(empty);
+                return;
+            }
+            out.push_str(&render_row(
+                &headers
+                    .iter()
+                    .map(|value| value.to_string())
+                    .collect::<Vec<String>>(),
+            ));
+            out.push('\n');
+            out.push_str(&render_separator(headers.len()));
+            out.push('\n');
+            for (wording, fields) in source {
+                let mut rows: Vec<(&String, &(usize, BTreeSet<String>))> = fields.iter().collect();
+                rows.sort_by(|left, right| {
+                    right.1 .0.cmp(&left.1 .0).then_with(|| left.0.cmp(right.0))
+                });
+                for (name, (fields_count, tables)) in rows {
+                    out.push_str(&render_row(&[
+                        encode_cell(Some(wording.as_str())),
+                        escape_cell(name),
+                        fields_count.to_string(),
+                        tables.len().to_string(),
+                    ]));
+                    out.push('\n');
+                }
+            }
+        };
+    render_section(&mut out, &by_comment, comment_headers);
+    out.push_str(concept_heading);
+    render_section(&mut out, &by_concept, concept_headers);
+    out
+}
+
 fn render_readme(
     counts: &KnowledgeCounts,
     source_label: &str,
     generated_at: &str,
     unrepresentable: &[UnrepresentableItem],
     with_semantics: bool,
+    context_files: bool,
     lang: ExportLang,
 ) -> String {
     match lang {
@@ -842,13 +977,16 @@ fn render_readme(
             generated_at,
             unrepresentable,
             with_semantics,
+            context_files,
         ),
+
         ExportLang::Zh => render_readme_zh(
             counts,
             source_label,
             generated_at,
             unrepresentable,
             with_semantics,
+            context_files,
         ),
     }
 }
@@ -859,6 +997,7 @@ fn render_readme_en(
     generated_at: &str,
     unrepresentable: &[UnrepresentableItem],
     with_semantics: bool,
+    context_files: bool,
 ) -> String {
     let mut out = String::from("# Database Semantic Knowledge Base\n\n");
     out.push_str(
@@ -896,6 +1035,14 @@ fn render_readme_en(
     out.push_str("- `dictionary.md`: Field dictionary grouped by column name, including cross-table fields.\n");
     out.push_str("- `gaps.md`: Prioritized metadata and semantic gaps.\n");
     out.push_str("- `tables/<table>.md`: Per-table schema, data types, nullability, comments, keys, and cross-table hints.\n");
+    out.push_str("- `comment-index.md`: Reverse index from each raw comment or confirmed meaning to the field names using it, with field and table counts.\n");
+    if context_files {
+        out.push_str("- `llms.txt`: Entry points for AI tools.\n");
+        out.push_str("- `schema.json`: Machine-readable schema with human-confirmed concepts and metrics only.\n");
+        out.push_str("- `concepts.inferred.json`: Unconfirmed inferred concepts and metrics; leads only, never an answer source.\n");
+        out.push_str("- `traps.md`: Metric conflicts, semantic traps, cross-table fields, and temporary objects.\n");
+        out.push_str("- `registry.yaml`: Full governance registry. Confirmed and unconfirmed items are mixed in one list and are NOT separated here; never read a meaning from it, use `schema.json` and the `Confirmed Concept` columns instead.\n");
+    }
     out.push_str("\n## Conventions\n\n");
     out.push_str(
         "- Contains schema metadata only; zero business rows and zero database credentials.\n",
@@ -913,6 +1060,27 @@ fn render_readme_en(
             "- The `Confirmed Concept` column in `dictionary.md` and `tables/*.md` comes from confirmed semantic governance; unconfirmed fields show `—`.\n",
         );
     }
+    out.push_str("\n## How To Read This (read first)\n\n");
+    out.push_str("- A `Comment` column holds raw source-database comment text, not a meaning. The same field name can carry different comments in different tables, and identical comments do not prove the same meaning. Only a `Confirmed Concept` column holds human-confirmed meanings; everything else is a lead.\n");
+    if context_files {
+        out.push_str("- Confirmed vs inferred: the `Confirmed Concept` columns of `dictionary.md` and `tables/*.md`, and `concepts`, `metrics`, `concept_id` and `concept_name` in `schema.json`, carry human-confirmed results only. Unconfirmed inferred concepts and metrics are not in those files; they are isolated in `concepts.inferred.json` and must never be used as answers.\n");
+    } else {
+        out.push_str("- Confirmed vs inferred: this directory carries human-confirmed results only, in the `Confirmed Concept` columns of `dictionary.md` and `tables/*.md`. Unconfirmed inferred concepts and metrics are not written here and must never be used as answers.\n");
+    }
+    out.push_str("- The `Confirmed Concept` cell of `dictionary.md` uses the inline form `table:concept`, several entries separated by `; `, e.g. `orders:Order Amount; refunds:Refund Amount` (format example only, not data from this database); `—` means that field name has no confirmed meaning.\n");
+    out.push_str(
+        "- Field names are compared case-sensitively: `id` and `ID` are two separate rows.\n",
+    );
+    out.push_str("\n## How The Numbers Are Counted\n\n");
+    out.push_str(
+        "- `Table Count` = number of tables containing that field name (case-sensitive).\n",
+    );
+    out.push_str("- `... (N total)` in the dictionary Comments cell = number of distinct raw comment strings of that field name; any character difference, including punctuation or spaces, counts as a different string.\n");
+    out.push_str("- `K meanings` in the same-name conflict summaries of `traps.md` and `gaps.md` = number of distinct normalized comments; normalization drops every non-alphanumeric character and lowercases Latin letters, and fields whose comment is empty or generic (金额, 状态, 类型, 备注, 创建, 更新, 时间, 名称, 日期, 创建时间, 更新时间) are left out. Meanings are therefore never more than comments.\n");
+    out.push_str("- `M fields / M tables / P field pairs` in those summaries count only the fields that entered the semantic check, so they can be smaller than the table count in `dictionary.md`.\n");
+    out.push_str("- `P field pairs` also leaves out pairs that the governance run already merged into one concept, including unconfirmed inferred concepts, so it can be smaller than the plain cross-meaning combination of the fields counted.\n");
+    out.push_str("- Because generic comments are left out, the largest same-name groups (for example a field named `create_time` commented 创建时间 in most tables) are absent from the conflict summaries; a clean summary is not proof that those fields share one meaning.\n");
+    out.push_str("- One table can hold the same field name more than once, so a field count is never smaller than a table count.\n");
     if !unrepresentable.is_empty() {
         out.push_str("\n## Unrepresentable Objects\n\n");
         for item in unrepresentable {
@@ -933,6 +1101,7 @@ fn render_readme_zh(
     generated_at: &str,
     unrepresentable: &[UnrepresentableItem],
     with_semantics: bool,
+    context_files: bool,
 ) -> String {
     let mut out = String::from("# 数字资产知识库\n\n");
     out.push_str(
@@ -970,6 +1139,14 @@ fn render_readme_zh(
     out.push_str("- `dictionary.md`：按字段名归并的字段字典与同名跨表字段。\n");
     out.push_str("- `gaps.md`：缺口清单与先补哪些表的建议。\n");
     out.push_str("- `tables/<表名>.md`：单表字段、类型、可空、注释与同名提示。\n");
+    out.push_str("- `comment-index.md`：注释/口径 → 字段名 → 字段数与表数 的反向索引。\n");
+    if context_files {
+        out.push_str("- `llms.txt`：面向 AI 工具的入口清单。\n");
+        out.push_str("- `schema.json`：结构化 Schema，只含人工确认的概念与指标。\n");
+        out.push_str("- `concepts.inferred.json`：未经人工确认的推断概念与指标，仅作线索，不得作为答案依据。\n");
+        out.push_str("- `traps.md`：指标冲突、语义陷阱、同名跨表字段与需规避的临时表。\n");
+        out.push_str("- `registry.yaml`：完整治理注册表；已确认与未确认内容混在同一份列表里，没有做隔离，不能从它直接取口径，请用 `schema.json` 与「已确认口径」列。\n");
+    }
     out.push_str("\n## 约定\n\n");
     out.push_str("- 只含结构元数据，不含任何业务行、不含连接凭据。\n");
     out.push_str("- 排序确定：对象按表名升序，字段按表内原始序号。\n");
@@ -983,6 +1160,23 @@ fn render_readme_zh(
             "- `dictionary.md` 与 `tables/*.md` 的「已确认口径」列来自语义治理结果，未确认的字段显示 —。\n",
         );
     }
+    out.push_str("\n## 怎么读这份知识库（先看这段）\n\n");
+    out.push_str("- 「字段注释」是源库里的原始注释文本，不是口径。同一个字段名在不同表可以有不同注释，注释相同也不代表同一个意思。只有「已确认口径」列是人工确认过的口径，其余一律只能当线索。\n");
+    if context_files {
+        out.push_str("- 已确认与推断的边界：`dictionary.md` 与 `tables/*.md` 的「已确认口径」列，以及 `schema.json` 里的 concepts、metrics、concept_id、concept_name，只包含人工确认的结果；未经确认的推断概念与指标不在这些文件里，全部隔离在 `concepts.inferred.json`，仅作线索，不得作为答案依据。\n");
+    } else {
+        out.push_str("- 已确认与推断的边界：本目录只写人工确认的结果，即 `dictionary.md` 与 `tables/*.md` 的「已确认口径」列；未经确认的推断概念与指标不写入本目录，也不得作为答案依据。\n");
+    }
+    out.push_str("- `dictionary.md` 的「已确认口径」列用 `表名:口径` 的内嵌格式，多个之间用 `；` 分隔，例如 `orders:订单金额；refunds:退款金额`（仅是格式示例，不是本库数据）；`—` 表示该字段名没有任何已确认口径。\n");
+    out.push_str("- 字段名按大小写敏感比较：`id` 与 `ID` 是两行。\n");
+    out.push_str("\n## 数字怎么算\n\n");
+    out.push_str("- 「出现表数」= 出现该字段名（大小写敏感）的表数。\n");
+    out.push_str("- `dictionary.md` 注释列的 `…等N种` = 该字段名源库注释原文去重后的条数；只要字符串不同（哪怕只差标点或空格）就算不同种。\n");
+    out.push_str("- `traps.md` / `gaps.md` 同名字段冲突汇总里的「K 种含义」= 归一化注释去重后的条数；归一化会去掉所有非字母数字字符并把拉丁字母转小写，注释为空或属于通用词（金额、状态、类型、备注、创建、更新、时间、名称、日期、创建时间、更新时间）的字段不参与，所以含义数不会多于注释种数。\n");
+    out.push_str("- 汇总里的「M 个字段 / M 个表 / P 个字段对」只统计进入语义判定的字段，所以可能小于 `dictionary.md` 里的出现表数。\n");
+    out.push_str("- 「P 个字段对」还会剔除已被归并进同一个概念的组合（包括未经确认的推断概念），所以可能少于按含义两两组合的数目。\n");
+    out.push_str("- 通用词被排除后，最大的几批同名字段（例如注释多为「创建时间」的 `create_time`）不会出现在冲突汇总里；汇总干净不代表这些字段是同一个意思。\n");
+    out.push_str("- 同一张表里可能多次出现同一个字段名，所以字段数不会小于表数。\n");
     if !unrepresentable.is_empty() {
         out.push_str("\n## 未能写入知识库的对象\n\n");
         for item in unrepresentable {
@@ -1054,13 +1248,13 @@ pub fn render_knowledge_with_options(
     semantics: &SemanticMap,
     options: KnowledgeRenderOptions,
 ) -> KnowledgeBundle {
-    render_knowledge_with_semantics_and_lang(
+    render_knowledge_bundle(
         catalog,
         gaps_markdown,
         source_label,
         generated_at,
         semantics,
-        options.lang,
+        options,
     )
 }
 
@@ -1072,6 +1266,28 @@ pub fn render_knowledge_with_semantics_and_lang(
     semantics: &SemanticMap,
     lang: ExportLang,
 ) -> KnowledgeBundle {
+    render_knowledge_bundle(
+        catalog,
+        gaps_markdown,
+        source_label,
+        generated_at,
+        semantics,
+        KnowledgeRenderOptions {
+            lang,
+            context_files: false,
+        },
+    )
+}
+
+fn render_knowledge_bundle(
+    catalog: &Catalog,
+    gaps_markdown: &str,
+    source_label: &str,
+    generated_at: &str,
+    semantics: &SemanticMap,
+    options: KnowledgeRenderOptions,
+) -> KnowledgeBundle {
+    let lang = options.lang;
     let counts = knowledge_counts(catalog);
     let (documents, unrepresentable) = assign_documents(catalog, lang);
     let same_name_tables: BTreeMap<String, usize> = field_name_index(catalog)
@@ -1088,6 +1304,7 @@ pub fn render_knowledge_with_semantics_and_lang(
                 generated_at,
                 &unrepresentable,
                 !semantics.is_empty(),
+                options.context_files,
                 lang,
             ),
         ),
@@ -1107,6 +1324,10 @@ pub fn render_knowledge_with_semantics_and_lang(
             render_dictionary(catalog, &counts, semantics, lang),
         ),
         (GAPS_FILE.to_string(), gaps_markdown.to_string()),
+        (
+            COMMENT_INDEX_FILE.to_string(),
+            render_comment_index(catalog, semantics, lang),
+        ),
     ];
     for (index, table) in sorted_tables(catalog).into_iter().enumerate() {
         let Some(document) = documents.get(index).and_then(|value| value.as_ref()) else {
@@ -2147,7 +2368,10 @@ mod tests {
                 "x",
                 "t",
                 &SemanticMap::new(),
-                KnowledgeRenderOptions { lang },
+                KnowledgeRenderOptions {
+                    lang,
+                    context_files: false,
+                },
             );
             let directory = temp_dir(&format!("pk-roundtrip-{}", lang.as_str()));
             write_bundle(&directory, &bundle);
@@ -2212,5 +2436,124 @@ mod tests {
         assert_eq!(cell, "—");
         assert!(!cell.contains('\u{2205}'));
         assert!(!cell.contains('\\'));
+    }
+    #[test]
+    fn dictionary_comments_are_ordered_by_field_count_and_carry_counts() {
+        let catalog = Catalog {
+            tables: vec![
+                table(
+                    "a",
+                    "table",
+                    None,
+                    vec![
+                        column("id", "BIGINT", false, Some("创建时间")),
+                        column("id", "BIGINT", false, Some("任务创建时间")),
+                    ],
+                ),
+                table(
+                    "b",
+                    "table",
+                    None,
+                    vec![
+                        column("id", "BIGINT", false, Some("创建时间")),
+                        column("id", "BIGINT", false, Some("创建时间")),
+                    ],
+                ),
+            ],
+        };
+        let counts = knowledge_counts(&catalog);
+        let dict = render_dictionary(&catalog, &counts, &SemanticMap::new(), ExportLang::Zh);
+        let row = dict
+            .lines()
+            .find(|line| line.starts_with("| id |"))
+            .expect("dictionary row for id");
+        let comments = row.split('|').nth(4).unwrap().trim();
+        let first = comments.split('；').next().unwrap();
+        assert!(
+            first.starts_with("创建时间（3）"),
+            "most used comment must come first with its field count: {row}"
+        );
+        assert!(comments.contains("任务创建时间（1）"), "{row}");
+        assert!(
+            dict.contains("注释原文"),
+            "dictionary intro explains the comment column"
+        );
+    }
+
+    #[test]
+    fn comment_index_maps_each_wording_to_field_names_with_counts() {
+        let catalog = sample_catalog();
+        let index = render_comment_index(&catalog, &SemanticMap::new(), ExportLang::Zh);
+        assert!(index.contains("## 按源库注释"));
+        let row = index
+            .lines()
+            .find(|line| line.contains("| 主键 |"))
+            .expect("row for comment 主键");
+        assert!(row.contains("| id |"), "{row}");
+        assert!(
+            row.contains("| 2 |"),
+            "field count of id with comment 主键: {row}"
+        );
+        assert!(
+            index.contains("金额\\|含税"),
+            "pipe in a comment must be escaped inside the cell"
+        );
+        let amount_row = index
+            .lines()
+            .find(|line| line.contains("金额\\|含税"))
+            .expect("row for comment 金额|含税");
+        assert!(amount_row.contains("| amount |"), "{amount_row}");
+    }
+
+    #[test]
+    fn readme_states_the_boundaries_and_how_numbers_are_counted() {
+        let catalog = sample_catalog();
+        let counts = knowledge_counts(&catalog);
+        let bundle = render_knowledge_with_options(
+            &catalog,
+            &gaps_markdown_with_lang(&counts, ExportLang::Zh),
+            "x",
+            "t",
+            &SemanticMap::new(),
+            KnowledgeRenderOptions {
+                lang: ExportLang::Zh,
+                context_files: true,
+            },
+        );
+        let readme = bundle
+            .files
+            .iter()
+            .find(|(name, _)| name == README_FILE)
+            .map(|(_, content)| content.as_str())
+            .unwrap();
+        assert!(readme.contains("「字段注释」是源库里的原始注释文本，不是口径"));
+        assert!(readme.contains("表名:口径"));
+        assert!(readme.contains("concepts.inferred.json"));
+        assert!(readme.contains("「K 种含义」"));
+        assert!(readme.contains("`id` 与 `ID` 是两行"));
+        assert!(readme.contains("comment-index.md"));
+        assert!(bundle
+            .files
+            .iter()
+            .any(|(name, _)| name == COMMENT_INDEX_FILE));
+
+        let plain = render_knowledge_with_options(
+            &catalog,
+            &gaps_markdown_with_lang(&counts, ExportLang::Zh),
+            "x",
+            "t",
+            &SemanticMap::new(),
+            KnowledgeRenderOptions {
+                lang: ExportLang::Zh,
+                context_files: false,
+            },
+        );
+        let plain_readme = plain
+            .files
+            .iter()
+            .find(|(name, _)| name == README_FILE)
+            .map(|(_, content)| content.as_str())
+            .unwrap();
+        assert!(!plain_readme.contains("`schema.json`"));
     }
 }
