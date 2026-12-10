@@ -171,6 +171,9 @@ export function createWorkbenchStore() {
   const changesResult = ref<ScanChangesResult | null>(null);
   const busy = ref<BusyTask>(null);
   const error = ref("");
+  const projectStatus = ref<"ready" | "missing_registry" | "">("");
+  const projectNotice = ref("");
+  const canRecover = ref(false);
   const selection = ref<Selection>(null);
   const activeTab = ref<WorkbenchTab>("assets");
   const conceptFilter = ref("");
@@ -200,7 +203,7 @@ export function createWorkbenchStore() {
       const root = form.project_root.trim();
       if (root && registrySource === root) return;
       try {
-        registry.value = await api.loadRegistry(outDir);
+        applyRegistryOutcome(await api.loadRegistry(outDir));
         selection.value = null;
       } catch {
         return;
@@ -559,21 +562,48 @@ export function createWorkbenchStore() {
     busy.value = "load";
     error.value = "";
     exportResult.value = null;
-    registrySource = form.project_root.trim();
     try {
-      registry.value = await api.loadRegistry(form.project_root);
+      applyRegistryOutcome(await api.loadRegistry(form.project_root));
       snapshot.value = null;
       availableDrivers.value = [];
       notes.value = [];
       selection.value = null;
-      persistActive("已加载");
-      activeTab.value = "overview";
+      if (projectStatus.value === "ready") {
+        persistActive("已加载");
+        activeTab.value = "overview";
+      } else {
+        registrySource = "";
+        persistActive("缺少资产清单");
+      }
     } catch (reason) {
       registrySource = "";
       if (!quiet) error.value = describeError(reason);
       persistActive("打开失败");
     } finally {
       busy.value = null;
+    }
+  }
+
+  function applyRegistryOutcome(outcome: Awaited<ReturnType<typeof api.loadRegistry>>): void {
+    projectStatus.value = outcome.status;
+    projectNotice.value = outcome.registry ? "" : outcome.message;
+    canRecover.value = !outcome.registry && outcome.project_root.trim().length > 0;
+    registry.value = outcome.registry;
+  }
+
+  async function regenerateAssets(): Promise<void> {
+    const root = form.project_root.trim();
+    if (!root) return;
+    error.value = "";
+    projectNotice.value = "";
+    assets.outDir = root;
+    activeTab.value = "assets";
+    await assets.run();
+    if (assets.status === "success") {
+      applyRegistryOutcome(await api.loadRegistry(root));
+    } else {
+      projectNotice.value = assets.error;
+      canRecover.value = true;
     }
   }
 
@@ -841,6 +871,10 @@ export function createWorkbenchStore() {
     cancelConfirm,
     runScan,
     runLoad,
+    projectStatus,
+    projectNotice,
+    canRecover,
+    regenerateAssets,
     runConfirm,
     runExport,
     runPublish,

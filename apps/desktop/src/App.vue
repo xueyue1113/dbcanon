@@ -171,6 +171,20 @@ onUnmounted(() => {
         <button type="button" class="btn link" @click="workbench.error.value = ''">关闭</button>
       </div>
 
+      <div v-if="workbench.projectNotice.value" class="notice-banner" role="status">
+        <span>{{ workbench.projectNotice.value }}</span>
+        <span class="notice-actions">
+          <button
+            v-if="workbench.canRecover.value"
+            type="button"
+            class="btn primary"
+            :disabled="busy"
+            @click="workbench.regenerateAssets()"
+          >一键重新生成</button>
+          <button type="button" class="btn link" @click="workbench.projectNotice.value = ''">关闭</button>
+        </span>
+      </div>
+
 
       <div class="workarea" :class="{ compact: workbench.settings.value.density === 'compact', 'wb-flush': workbench.activeTab.value === 'overview' || workbench.activeTab.value === 'triage', 'wb-fill': workbench.activeTab.value === 'triage' }">
         <GovernanceTab

@@ -46,6 +46,15 @@ export interface Metric {
   confidence: number | null;
 }
 
+export interface LoadRegistryOutcome {
+  project_root: string;
+  status: "ready" | "missing_registry";
+  message: string;
+  registry: Registry | null;
+  db_type: string | null;
+  has_snapshot: boolean;
+}
+
 export interface Registry {
   schema_version: string;
   concepts: Concept[];

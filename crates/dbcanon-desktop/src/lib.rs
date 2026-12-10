@@ -369,22 +369,65 @@ fn scan(input: ConnectionInput, state: State<'_, DesktopState>) -> Result<ScanRe
     })
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ProjectRegistryOutcome {
+    pub project_root: String,
+    pub status: String,
+    pub message: String,
+    pub registry: Option<RegistryDocument>,
+    pub db_type: Option<String>,
+    pub has_snapshot: bool,
+}
+
+fn project_registry_outcome(root: &Path) -> Result<ProjectRegistryOutcome, DbCanonError> {
+    let paths = ProjectPaths::new(root);
+    let db_type = paths
+        .load_meta()
+        .ok()
+        .map(|meta| meta.db_type.as_str().to_string());
+    let has_snapshot = paths.has_snapshot();
+    if paths.has_registry() {
+        let registry = paths.load_registry()?;
+        return Ok(ProjectRegistryOutcome {
+            project_root: root.to_string_lossy().into_owned(),
+            status: "ready".to_string(),
+            message: String::new(),
+            registry: Some(registry),
+            db_type,
+            has_snapshot,
+        });
+    }
+    } else {
+        "这个项目里还没有生成数据资产（registry 缺失）。用已保存的数据库连接一键生成即可恢复（只读，不改库）。".to_string()
+    };
+    Ok(ProjectRegistryOutcome {
+        project_root: root.to_string_lossy().into_owned(),
+        status: "missing_registry".to_string(),
+        message,
+        registry: None,
+        db_type,
+        has_snapshot,
+    })
+}
+
 #[tauri::command]
 fn load_registry(
     input: LoadRegistryInput,
     state: State<'_, DesktopState>,
-) -> Result<RegistryDocument, String> {
+) -> Result<ProjectRegistryOutcome, String> {
     command_result(|| {
         let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
-        let paths = ProjectPaths::new(&root);
-        let registry = paths.load_registry()?;
-        let db_type = paths.load_meta()?.db_type;
-        *state.active.lock().map_err(lock_error)? = Some(ActiveWorkspace {
-            root: root.clone(),
-            db_type,
-            registry: registry.clone(),
-        });
-        Ok(registry)
+        let outcome = project_registry_outcome(&root)?;
+        let next = match (outcome.registry.as_ref(), outcome.db_type.as_ref()) {
+            (Some(registry), Some(db_type)) => Some(ActiveWorkspace {
+                root: root.clone(),
+                db_type: DriverKind::parse(db_type)?,
+                registry: registry.clone(),
+            }),
+            _ => None,
+        };
+        *state.active.lock().map_err(lock_error)? = next;
+        Ok(outcome)
     })
 }
 
@@ -1722,6 +1765,28 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn missing_registry_returns_friendly_state_instead_of_io_error() {
+        let dir = temp_dir("missing-registry");
+        let outcome = project_registry_outcome(&dir).unwrap();
+        assert_eq!(outcome.status, "missing_registry");
+        assert!(outcome.registry.is_none());
+        assert!(!outcome.message.contains("no registry file found"));
+        assert!(outcome.message.contains("一键"));
+        assert!(!outcome.has_snapshot);
+    }
+
+    #[test]
+    fn registry_present_reports_ready() {
+        let dir = temp_dir("ready-registry");
+        let paths = ProjectPaths::new(&dir);
+        paths.save_registry(&RegistryDocument::new()).unwrap();
+        let outcome = project_registry_outcome(&dir).unwrap();
+        assert_eq!(outcome.status, "ready");
+        assert!(outcome.registry.is_some());
+        assert!(outcome.message.is_empty());
     }
 
     struct RecordingDriver {

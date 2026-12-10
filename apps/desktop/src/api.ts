@@ -20,6 +20,7 @@ import type {
   ContextPreviewResult,
   DemoBootstrapResult,
   ExportResult,
+  LoadRegistryOutcome,
   PublishResult,
   Registry,
   ScanChangesResult,
@@ -36,8 +37,8 @@ export async function scan(form: ConnectionForm, connectionId?: string | null): 
   return invoke<ScanResult>(commands.scan, scanArgs(form, connectionId));
 }
 
-export async function loadRegistry(projectRoot: string): Promise<Registry> {
-  return invoke<Registry>(commands.loadRegistry, loadRegistryArgs(projectRoot));
+export async function loadRegistry(projectRoot: string): Promise<LoadRegistryOutcome> {
+  return invoke<LoadRegistryOutcome>(commands.loadRegistry, loadRegistryArgs(projectRoot));
 }
 
 export async function confirmConcept(
