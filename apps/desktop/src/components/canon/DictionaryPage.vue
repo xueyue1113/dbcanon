@@ -651,7 +651,7 @@ watch(search, () => {
                 <span class="col-name"><span class="dict-col-name">{{ row.name }}</span></span>
                 <span class="col-count"><span class="dict-count">{{ row.tableCount }}</span><span class="dict-count-sub">表 · {{ row.fieldCount }} 处</span></span>
                 <span class="col-caliber">
-                  <span v-if="statusOf(row) === 'conflict'" class="dict-conflict-hint">{{ row.meanings }} 种说法 · 二选一</span>
+                  <span v-if="statusOf(row) === 'conflict'" class="dict-conflict-hint">{{ row.meanings }} 种说法 · {{ row.meanings > 2 ? "选一条" : "二选一" }}</span>
                   <span v-else-if="caliberOf(row)" class="dict-caliber">{{ caliberOf(row) }}</span>
                   <span v-else-if="row.suggestion" class="dict-sug">建议：{{ row.suggestion }}</span>
                   <span v-else-if="row.translationPending" class="dict-tag">待翻译</span>
