@@ -10,6 +10,8 @@ const props = defineProps<{
   term: string;
   selectedId: string | null;
   busy: boolean;
+  totalOverride?: number;
+  loadMore?: () => void;
 }>();
 
 const emit = defineEmits<{
@@ -32,7 +34,7 @@ const columns = [
     <FilterBar
       :model-value="term"
       placeholder="搜索问题、严重度或证据"
-      :total="issues.length"
+      :total="totalOverride ?? issues.length"
       :shown="filtered.length"
       @update:model-value="emit('update:term', $event)"
     />
@@ -40,7 +42,9 @@ const columns = [
       :rows="filtered"
       :columns="columns"
       :selected-key="selectedId"
-      :row-key="(row) => row.id"
+      :row-key="(row) => row.key"
+      :total="totalOverride"
+      :load-more="loadMore"
       :busy="busy"
       empty-title="没有匹配的问题"
       @select="emit('select', $event)"

@@ -11,6 +11,8 @@ const props = defineProps<{
   selectedId: string | null;
   showConfidence: boolean;
   busy: boolean;
+  totalOverride?: number;
+  loadMore?: () => void;
 }>();
 
 const emit = defineEmits<{
@@ -37,7 +39,7 @@ function confidence(value: number | null): string {
     <FilterBar
       :model-value="term"
       placeholder="搜索名称、表达式或来源"
-      :total="metrics.length"
+      :total="totalOverride ?? metrics.length"
       :shown="filtered.length"
       @update:model-value="emit('update:term', $event)"
     />
@@ -45,7 +47,9 @@ function confidence(value: number | null): string {
       :rows="filtered"
       :columns="columns"
       :selected-key="selectedId"
-      :row-key="(row) => row.id"
+      :row-key="(row) => row.key"
+      :total="totalOverride"
+      :load-more="loadMore"
       :busy="busy"
       empty-title="本次读取未生成指标"
       @select="emit('select', $event)"

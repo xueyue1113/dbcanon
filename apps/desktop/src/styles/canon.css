@@ -1158,3 +1158,58 @@
 .dict-ev-caliber.none {
   color: var(--ink-3);
 }
+
+.dict-vtable {
+  height: 100% !important;
+}
+
+.dict-grid-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 120px minmax(0, 1.4fr) 96px;
+  gap: 10px;
+  padding: 8px 10px;
+  border-bottom: var(--hairline) solid var(--line);
+  background: var(--background);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.dict-grid-head .hc {
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  color: var(--ink-3);
+  letter-spacing: 0.04em;
+}
+
+.dict-vrow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 120px minmax(0, 1.4fr) 96px;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 0 10px;
+  font-size: var(--text-sm);
+}
+
+.dict-vrow.on {
+  background: var(--accent);
+}
+
+.dict-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border: var(--hairline) solid color-mix(in srgb, var(--gold) 45%, var(--line));
+  border-radius: 999px;
+  font-size: var(--text-2xs);
+  color: var(--accent-foreground);
+  background: var(--accent);
+  white-space: nowrap;
+}
+
+.dict-sug {
+  color: var(--sug);
+  font-size: var(--text-xs);
+}

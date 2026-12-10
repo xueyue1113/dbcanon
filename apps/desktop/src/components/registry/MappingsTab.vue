@@ -11,6 +11,8 @@ const props = defineProps<{
   selectedKey: string | null;
   showConfidence: boolean;
   busy: boolean;
+  totalOverride?: number;
+  loadMore?: () => void;
 }>();
 
 const emit = defineEmits<{
@@ -41,7 +43,7 @@ function confidence(value: number | null): string {
     <FilterBar
       :model-value="term"
       placeholder="搜索表、字段、概念或证据"
-      :total="mappings.length"
+      :total="totalOverride ?? mappings.length"
       :shown="filtered.length"
       @update:model-value="emit('update:term', $event)"
     />
@@ -53,6 +55,8 @@ function confidence(value: number | null): string {
       :busy="busy"
       empty-title="没有匹配的字段映射"
       @select="emit('select', $event)"
+          :total="totalOverride"
+      :load-more="loadMore"
     >
       <template #field="{ row }"><span class="mono">{{ row.field.table }}.{{ row.field.column }}</span></template>
       <template #concept="{ value }">{{ value ?? "未映射" }}</template>
