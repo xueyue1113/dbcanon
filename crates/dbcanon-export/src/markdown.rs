@@ -1,4 +1,5 @@
 pub const NONE_MARKER: &str = "∅";
+pub const EMPTY_CELL: &str = "—";
 
 pub fn escape_cell(value: &str) -> String {
     let characters: Vec<char> = value.chars().collect();
@@ -15,7 +16,7 @@ pub fn escape_cell(value: &str) -> String {
             other => out.push(*other),
         }
     }
-    if out == NONE_MARKER {
+    if out == EMPTY_CELL || out == NONE_MARKER {
         out.insert(0, '\\');
     }
     out
@@ -45,14 +46,14 @@ pub fn unescape_cell(value: &str) -> String {
 
 pub fn encode_cell(value: Option<&str>) -> String {
     match value {
-        None => NONE_MARKER.to_string(),
+        None => EMPTY_CELL.to_string(),
         Some(text) => escape_cell(text),
     }
 }
 
 pub fn decode_cell(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed == NONE_MARKER {
+    if trimmed == EMPTY_CELL || trimmed == NONE_MARKER {
         return None;
     }
     Some(unescape_cell(trimmed))
@@ -175,11 +176,34 @@ mod tests {
 
     #[test]
     fn the_none_marker_survives_as_data() {
-        assert_eq!(encode_cell(None), NONE_MARKER);
+        assert_eq!(encode_cell(None), EMPTY_CELL);
+        assert_eq!(decode_cell(EMPTY_CELL), None);
         assert_eq!(decode_cell(NONE_MARKER), None);
         assert_eq!(encode_cell(Some(NONE_MARKER)), "\\∅");
         assert_eq!(decode_cell("\\∅").as_deref(), Some(NONE_MARKER));
+        assert_eq!(encode_cell(Some(EMPTY_CELL)), "\\—");
+        assert_eq!(decode_cell("\\—").as_deref(), Some(EMPTY_CELL));
         round_trip(NONE_MARKER);
+        round_trip(EMPTY_CELL);
+    }
+
+    #[test]
+    fn empty_cells_show_a_clean_placeholder() {
+        let rendered = encode_cell(None);
+        assert_eq!(rendered, EMPTY_CELL);
+        assert!(
+            !rendered.contains('\u{2205}'),
+            "empty cell must not leak the null marker: {rendered}"
+        );
+        assert!(
+            !rendered.contains('\\'),
+            "empty cell must not carry an escape backslash: {rendered}"
+        );
+        let row = render_row(&[encode_cell(None), encode_cell(Some("x"))]);
+        assert!(
+            !row.contains('\u{2205}'),
+            "rendered row should not contain the null marker: {row}"
+        );
     }
 
     #[test]
