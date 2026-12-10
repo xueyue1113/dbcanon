@@ -310,6 +310,7 @@ mod tests {
                     score: Some(0.9),
                     data_verified: false,
                 }],
+                draft: None,
             }],
             metrics: vec![Metric {
                 id: "m1".to_string(),

@@ -478,6 +478,7 @@ mod tests {
             status: mapping_status,
             confidence: None,
             evidence: Vec::new(),
+            draft: None,
         });
         let mut issue = Issue {
             id: "issue_metric_conflict_1".to_string(),

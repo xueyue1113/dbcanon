@@ -170,7 +170,7 @@ function setInput(ui, selector, value) {
 }
 
 async function setProjectRoot(ui, root) {
-  await ui.clickLabel("Connections");
+  await ui.clickLabel("连接");
   setInput(ui, "#project-root", root);
   await ui.clickLabel("保存连接");
 }
@@ -187,6 +187,8 @@ async function withApp(overrides, run) {
 
 test("empty state launches built-in messy-demo in one click and previews llms.txt and traps.md", async () => {
   await withApp({}, async (ui, harness) => {
+    ui.store.updateSettings({ lang: "en" });
+    await new Promise((resolve) => setTimeout(resolve, 40));
     assert.ok(ui.text().includes("Generate your digital assets"));
     await ui.clickLabel("Try messy-demo (30s)");
     await new Promise((resolve) => setTimeout(resolve, 40));
@@ -200,7 +202,10 @@ test("empty state launches built-in messy-demo in one click and previews llms.tx
 
 test("generate context calls assets_generate, shows metrics, and filters fields and gaps", async () => {
   await withApp({}, async (ui, harness) => {
+    ui.store.updateSettings({ lang: "en" });
     await setProjectRoot(ui, "E:/work/dbcanon");
+    ui.store.setTab("publish");
+    await new Promise((resolve) => setTimeout(resolve, 100));
     await ui.clickLabel("Generate Assets");
     await new Promise((resolve) => setTimeout(resolve, 40));
     assert.ok(harness.calls.some((call) => call.command === "assets_generate"));
@@ -224,11 +229,17 @@ test("assets generation errors display a visible alert", async () => {
       },
     },
     async (ui) => {
-      await setProjectRoot(ui, "E:/work/dbcanon");
-      await ui.clickLabel("Overview");
-      await ui.clickLabel("Generate Assets");
+      ui.store.updateSettings({ lang: "zh" });
+      ui.store.assets.result = null;
+      ui.store.assets.status = "idle";
+      ui.store.assets.error = "";
+      ui.store.assets.section = "generate";
       await new Promise((resolve) => setTimeout(resolve, 40));
-      assert.ok(ui.text().includes("Generation failed"));
+      await setProjectRoot(ui, "E:/work/dbcanon");
+      ui.store.setTab("publish");
+      await ui.clickLabel("一键生成数字资产");
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      assert.ok(ui.text().includes("生成失败"));
       assert.ok(ui.text().includes("scan snapshot not found"));
     },
   );

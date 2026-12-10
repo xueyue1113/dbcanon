@@ -649,6 +649,7 @@ mod tests {
             status: dbcanon_types::AssetStatus::Confirmed,
             confidence: None,
             evidence: Vec::new(),
+            draft: None,
         });
         registry
     }
@@ -737,6 +738,7 @@ mod tests {
             status: dbcanon_types::AssetStatus::Confirmed,
             confidence: None,
             evidence: Vec::new(),
+            draft: None,
         });
         let (set, suppressed) = review_changes(&from, &to, &registry, "prev", "curr");
         assert_eq!(suppressed, 2);

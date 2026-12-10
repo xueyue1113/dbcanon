@@ -3880,3 +3880,42 @@ button:disabled {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
+
+.data-grid-head {
+  display: grid;
+  gap: 10px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--background);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.data-grid-row {
+  display: grid;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 0 10px;
+  cursor: pointer;
+}
+
+.data-grid-row:hover {
+  background: var(--row-hover);
+}
+
+.data-grid-row.selected {
+  background: var(--selected);
+}
+
+.data-grid-cell {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -321,6 +321,7 @@ mod tests {
             status: AssetStatus::Confirmed,
             confidence: None,
             evidence: Vec::new(),
+            draft: None,
         });
         report
     }

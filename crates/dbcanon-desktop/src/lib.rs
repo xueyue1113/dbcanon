@@ -1,4 +1,5 @@
 mod connections;
+mod registry_query;
 mod secrets;
 
 use std::fs;
@@ -26,6 +27,7 @@ use tauri::State;
 use tauri_plugin_updater::UpdaterExt;
 
 use crate::connections::{app_data_dir, ConnectionStore, PASSWORD_KEY};
+use crate::registry_query::{RegistryIndex, RegistryPage, RegistrySummary};
 use crate::secrets::{KeyringKeyProvider, SecretCodec};
 
 const DEFAULT_CONNECTION_NAME: &str = "desktop-scan";
@@ -96,6 +98,34 @@ pub struct ResolveIssueInput {
     pub choice: String,
     #[serde(default)]
     pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RegistryPageInput {
+    pub project_root: String,
+    pub view: String,
+    #[serde(default)]
+    pub q: String,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default)]
+    pub limit: usize,
+    #[serde(default)]
+    pub deferred: Vec<String>,
+    #[serde(default)]
+    pub lang: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RegistryDetailInput {
+    pub project_root: String,
+    pub kind: String,
+    #[serde(default)]
+    pub table: Option<String>,
+    #[serde(default)]
+    pub column: Option<String>,
+    #[serde(default)]
+    pub id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -279,10 +309,25 @@ pub struct DesktopState {
 }
 
 #[derive(Debug, Clone)]
+struct UndoState {
+    registry: RegistryDocument,
+    at: std::time::Instant,
+}
+
+fn push_undo(active: &mut ActiveWorkspace) {
+    active.undo = Some(UndoState {
+        registry: active.registry.clone(),
+        at: std::time::Instant::now(),
+    });
+}
+
+#[derive(Debug, Clone)]
 struct ActiveWorkspace {
     root: PathBuf,
     db_type: DriverKind,
     registry: RegistryDocument,
+    index: RegistryIndex,
+    undo: Option<UndoState>,
 }
 
 #[tauri::command]
@@ -341,6 +386,8 @@ fn scan(input: ConnectionInput, state: State<'_, DesktopState>) -> Result<ScanRe
             root: root.clone(),
             db_type,
             registry: output.registry.clone(),
+            index: RegistryIndex::build(output.registry.clone()),
+            undo: None,
         });
         Ok(ScanResult {
             project_root: root.to_string_lossy().into_owned(),
@@ -425,6 +472,8 @@ fn load_registry(
                 root: root.clone(),
                 db_type: DriverKind::parse(db_type)?,
                 registry: registry.clone(),
+                index: RegistryIndex::build(registry.clone()),
+                undo: None,
             }),
             _ => None,
         };
@@ -474,6 +523,7 @@ fn confirm_concept(
                 field.table, field.column
             )));
         }
+        push_undo(active);
         let mut registry = active.registry.clone();
         registry.concepts = report.concepts;
         registry.field_mappings = report.field_mappings;
@@ -481,6 +531,7 @@ fn confirm_concept(
         registry.validate()?;
         ProjectPaths::new(&active.root).save_registry_replace(&registry)?;
         active.registry = registry.clone();
+        active.index = RegistryIndex::build(active.registry.clone());
         Ok(registry)
     })
 }
@@ -516,6 +567,7 @@ fn confirm_mappings_batch(
             });
         }
         dbcanon_core::concept::apply_manual_confirmations_atomic(&mut report, &confirmations)?;
+        push_undo(active);
         let mut registry = active.registry.clone();
         registry.concepts = report.concepts;
         registry.field_mappings = report.field_mappings;
@@ -523,6 +575,7 @@ fn confirm_mappings_batch(
         registry.validate()?;
         ProjectPaths::new(&active.root).save_registry_replace(&registry)?;
         active.registry = registry.clone();
+        active.index = RegistryIndex::build(active.registry.clone());
         Ok(registry)
     })
 }
@@ -547,6 +600,178 @@ fn resolve_issue(
         let choice = dbcanon_core::issue::IssueChoice::parse(&input.choice).ok_or_else(|| {
             DbCanonError::InvalidInput(format!("unknown resolution choice: {}", input.choice))
         })?;
+        push_undo(active);
+        dbcanon_core::issue::resolve_issue(
+            &mut active.registry,
+            &require_text(Some(&input.issue_id), "issue id")?,
+            choice,
+            input.note.as_deref(),
+        )?;
+        active.registry.validate()?;
+        active.index = RegistryIndex::build(active.registry.clone());
+        ProjectPaths::new(&active.root).save_registry_replace(&active.registry)?;
+        Ok(active.registry.clone())
+    })
+}
+
+fn active_summary(active: &ActiveWorkspace) -> RegistrySummary {
+    let has_snapshot = ProjectPaths::new(&active.root).has_snapshot();
+    active.index.summary(
+        "ready",
+        "",
+        &active.root.to_string_lossy(),
+        Some(active.db_type.as_str().to_string()),
+        has_snapshot,
+        None,
+    )
+}
+
+#[tauri::command]
+fn registry_summary(
+    input: LoadRegistryInput,
+    state: State<'_, DesktopState>,
+) -> Result<RegistrySummary, String> {
+    command_result(|| {
+        let active = state.active.lock().map_err(lock_error)?;
+        let active = active.as_ref().ok_or_else(|| {
+            DbCanonError::InvalidInput(
+                "scan or load a project before reading the registry".to_string(),
+            )
+        })?;
+        if active.root != Path::new(&require_text(Some(&input.project_root), "project root")?) {
+            return Err(DbCanonError::InvalidInput(
+                "project root does not match the active workspace".to_string(),
+            ));
+        }
+        Ok(active_summary(active))
+    })
+}
+
+#[tauri::command]
+fn registry_page(
+    input: RegistryPageInput,
+    state: State<'_, DesktopState>,
+) -> Result<RegistryPage, String> {
+    command_result(|| {
+        let active = state.active.lock().map_err(lock_error)?;
+        let active = active.as_ref().ok_or_else(|| {
+            DbCanonError::InvalidInput(
+                "scan or load a project before paging the registry".to_string(),
+            )
+        })?;
+        if active.root != Path::new(&require_text(Some(&input.project_root), "project root")?) {
+            return Err(DbCanonError::InvalidInput(
+                "project root does not match the active workspace".to_string(),
+            ));
+        }
+        let limit = if input.limit == 0 {
+            50
+        } else {
+            input.limit.min(500)
+        };
+        let lang = input.lang.as_deref().unwrap_or("zh");
+        Ok(active.index.page(
+            &input.view,
+            &input.q,
+            input.offset,
+            limit,
+            &input.deferred,
+            lang,
+        ))
+    })
+}
+
+#[tauri::command]
+fn registry_detail(
+    input: RegistryDetailInput,
+    state: State<'_, DesktopState>,
+) -> Result<serde_json::Value, String> {
+    command_result(|| {
+        let active = state.active.lock().map_err(lock_error)?;
+        let active = active.as_ref().ok_or_else(|| {
+            DbCanonError::InvalidInput(
+                "scan or load a project before reading an entity".to_string(),
+            )
+        })?;
+        if active.root != Path::new(&require_text(Some(&input.project_root), "project root")?) {
+            return Err(DbCanonError::InvalidInput(
+                "project root does not match the active workspace".to_string(),
+            ));
+        }
+        Ok(active.index.detail(
+            &input.kind,
+            input.table.as_deref(),
+            input.column.as_deref(),
+            input.id.as_deref(),
+        ))
+    })
+}
+
+#[tauri::command]
+fn registry_confirm(
+    input: ConfirmMappingsBatchInput,
+    state: State<'_, DesktopState>,
+) -> Result<RegistrySummary, String> {
+    command_result(|| {
+        let mut active = state.active.lock().map_err(lock_error)?;
+        let active = active.as_mut().ok_or_else(|| {
+            DbCanonError::InvalidInput(
+                "scan or load a project before confirming concepts".to_string(),
+            )
+        })?;
+        if active.root != Path::new(&require_text(Some(&input.project_root), "project root")?) {
+            return Err(DbCanonError::InvalidInput(
+                "project root does not match the active workspace".to_string(),
+            ));
+        }
+        let service = ApplicationService::new();
+        let mut report = service.confirmed_report_from_registry(&active.registry);
+        let mut confirmations: Vec<ManualConfirmation> = Vec::new();
+        for item in &input.confirmations {
+            confirmations.push(ManualConfirmation {
+                field: ColumnRef {
+                    table: require_text(Some(&item.table), "table")?,
+                    column: require_text(Some(&item.column), "column")?,
+                },
+                concept_id: require_text(Some(&item.concept_id), "concept id")?,
+                note: item.note.clone(),
+            });
+        }
+        push_undo(active);
+        dbcanon_core::concept::apply_manual_confirmations_atomic(&mut report, &confirmations)?;
+        let mut registry = active.registry.clone();
+        registry.concepts = report.concepts;
+        registry.field_mappings = report.field_mappings;
+        registry.issues = report.issues;
+        registry.validate()?;
+        ProjectPaths::new(&active.root).save_registry_replace(&registry)?;
+        active.registry = registry;
+        active.index = RegistryIndex::build(active.registry.clone());
+        Ok(active_summary(active))
+    })
+}
+
+#[tauri::command]
+fn registry_resolve(
+    input: ResolveIssueInput,
+    state: State<'_, DesktopState>,
+) -> Result<RegistrySummary, String> {
+    command_result(|| {
+        let mut active = state.active.lock().map_err(lock_error)?;
+        let active = active.as_mut().ok_or_else(|| {
+            DbCanonError::InvalidInput(
+                "scan or load a project before resolving an issue".to_string(),
+            )
+        })?;
+        if active.root != Path::new(&require_text(Some(&input.project_root), "project root")?) {
+            return Err(DbCanonError::InvalidInput(
+                "project root does not match the active workspace".to_string(),
+            ));
+        }
+        let choice = dbcanon_core::issue::IssueChoice::parse(&input.choice).ok_or_else(|| {
+            DbCanonError::InvalidInput(format!("unknown resolution choice: {}", input.choice))
+        })?;
+        push_undo(active);
         dbcanon_core::issue::resolve_issue(
             &mut active.registry,
             &require_text(Some(&input.issue_id), "issue id")?,
@@ -555,7 +780,39 @@ fn resolve_issue(
         )?;
         active.registry.validate()?;
         ProjectPaths::new(&active.root).save_registry_replace(&active.registry)?;
-        Ok(active.registry.clone())
+        active.index = RegistryIndex::build(active.registry.clone());
+        Ok(active_summary(active))
+    })
+}
+
+#[tauri::command]
+fn registry_undo(
+    input: ExportReportInput,
+    state: State<'_, DesktopState>,
+) -> Result<RegistrySummary, String> {
+    command_result(|| {
+        let mut active = state.active.lock().map_err(lock_error)?;
+        let active = active.as_mut().ok_or_else(|| {
+            DbCanonError::InvalidInput("scan or load a project before undoing".to_string())
+        })?;
+        if active.root != Path::new(&require_text(Some(&input.project_root), "project root")?) {
+            return Err(DbCanonError::InvalidInput(
+                "project root does not match the active workspace".to_string(),
+            ));
+        }
+        let undo = active
+            .undo
+            .take()
+            .ok_or_else(|| DbCanonError::InvalidInput("没有可撤销的操作".to_string()))?;
+        if undo.at.elapsed() > std::time::Duration::from_secs(10) {
+            return Err(DbCanonError::InvalidInput(
+                "撤销窗口已过期（10 秒内可撤销）".to_string(),
+            ));
+        }
+        active.registry = undo.registry;
+        active.index = RegistryIndex::build(active.registry.clone());
+        ProjectPaths::new(&active.root).save_registry_replace(&active.registry)?;
+        Ok(active_summary(active))
     })
 }
 
@@ -1730,7 +1987,13 @@ pub fn run() {
             update_install,
             confirm_contract,
             sql_draft,
-            compare_changes
+            compare_changes,
+            registry_summary,
+            registry_page,
+            registry_detail,
+            registry_confirm,
+            registry_resolve,
+            registry_undo
         ])
         .run(tauri::generate_context!())
         .expect("error while running dbcanon desktop");

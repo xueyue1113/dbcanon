@@ -1,7 +1,8 @@
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, shallowRef } from "vue";
 import * as api from "../api";
 import { describeError } from "../api";
 import { createQuerySession } from "./query-session";
+import { createRegistryViewStore } from "../data/registry-view";
 import { createAssetsStore } from "./assets";
 import { buildInspector } from "../lib/evidence";
 import { translate, type UiLang } from "../lib/i18n";
@@ -161,9 +162,12 @@ export interface ConnectionSaveOutcome {
   error?: string;
 }
 
+const CANON_TABS = ["dictionary", "ask", "publish", "fresh", "settings"];
+const verifyNotice = ref("");
+
 export function createWorkbenchStore() {
   const form = reactive<ConnectionForm>(readConnection());
-  const registry = ref<Registry | null>(null);
+  const registry = shallowRef<Registry | null>(null);
   const snapshot = ref<SnapshotSummary | null>(null);
   const availableDrivers = ref<string[]>([]);
   const notes = ref<string[]>([]);
@@ -311,6 +315,7 @@ export function createWorkbenchStore() {
   }
 
   async function hydrate(): Promise<void> {
+    void registryView.loadSummary();
     try {
       const catalog = await api.connectionCatalog();
       if (Array.isArray(catalog) && catalog.length > 0) {
@@ -345,7 +350,7 @@ export function createWorkbenchStore() {
       Object.assign(form, profile.form);
       loadDeferred();
       persistActive();
-      activeTab.value = "overview";
+      if (!CANON_TABS.includes(activeTab.value)) activeTab.value = "overview";
       if (form.project_root.trim()) await runLoad(true);
     } else {
       activeConnectionId.value = null;
@@ -493,7 +498,7 @@ export function createWorkbenchStore() {
     persistActive(profile.lastStatus);
     error.value = "";
     resetWorkspace();
-    activeTab.value = "overview";
+    if (!CANON_TABS.includes(activeTab.value)) activeTab.value = "overview";
     if (querySession.current.value) querySession.setTarget(querySession.current.value.id, form);
     void runLoad(true);
   }
@@ -572,7 +577,7 @@ export function createWorkbenchStore() {
       selection.value = null;
       if (projectStatus.value === "ready") {
         persistActive("已加载");
-        activeTab.value = "overview";
+        if (!CANON_TABS.includes(activeTab.value)) activeTab.value = "overview";
       } else {
         registrySource = "";
         persistActive("缺少资产清单");
@@ -678,6 +683,8 @@ export function createWorkbenchStore() {
   }
 
   const lang = computed<UiLang>(() => settings.value.lang);
+
+  const registryView = createRegistryViewStore(computed(() => form.project_root), lang);
 
   function t(key: string): string {
     return translate(settings.value.lang, key);
@@ -898,6 +905,8 @@ export function createWorkbenchStore() {
     isDeferred,
     toggleDefer,
     loadDeferred,
+    registryView,
+    verifyNotice,
   };
 }
 

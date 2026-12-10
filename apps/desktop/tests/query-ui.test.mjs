@@ -122,6 +122,8 @@ async function withApp(run, overrides = {}) {
   }
   const ui = await mountApp(harness.invoke);
   try {
+    ui.store.updateSettings({ lang: "en" });
+    await new Promise((resolve) => setTimeout(resolve, 40));
     await run(ui, harness, state);
   } finally {
     await ui.cleanup();
@@ -131,7 +133,8 @@ async function withApp(run, overrides = {}) {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 30));
 
 async function enterQuery(ui) {
-  await ui.clickLabel("Read-Only Query");
+  ui.store.setTab("query");
+    await new Promise((resolve) => setTimeout(resolve, 100));
   await tick();
 }
 
@@ -207,7 +210,7 @@ test("multiple query tabs keep independent results in the UI", async () => {
 
 test("saved SQL, governance flag and history restoration work in the UI", async () => {
   await withApp(async (ui, harness) => {
-    await ui.clickLabel("Connections");
+    await ui.clickLabel("连接");
     const root = ui.host.querySelector("#project-root");
     root.value = "E:/work/gov";
     root.dispatchEvent(new ui.window.Event("input", { bubbles: true }));

@@ -243,6 +243,7 @@ mod tests {
                     score: None,
                     data_verified: false,
                 }],
+                draft: None,
             }],
             metrics: vec![Metric {
                 id: "metric-sales".to_string(),

@@ -113,6 +113,15 @@ pub struct Concept {
     pub confidence: Option<f32>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct FieldDraftState {
+    pub state: String,
+    pub rule: String,
+    pub comment: Option<String>,
+    pub prefill: bool,
+    pub needs_translation: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FieldMapping {
     pub field: ColumnRef,
@@ -120,6 +129,8 @@ pub struct FieldMapping {
     pub status: AssetStatus,
     pub confidence: Option<f32>,
     pub evidence: Vec<Evidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<FieldDraftState>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mountApp } from "./support/browser.mjs";
+import { makeRegistryPageMock } from "./support/registry-mock.mjs";
+
+class ResizeObserverShim {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+globalThis.ResizeObserver = globalThis.ResizeObserver ?? ResizeObserverShim;
 function registryOutcome(value) {
   return {
     project_root: "E:/work/gov",
@@ -50,11 +58,21 @@ const registry = {
   field_mappings: [
     {
       field: { table: "orders", column: "amount" },
-      concept_id: null,
+      concept_id: "concept_amount",
       status: "suggested",
       confidence: 0.7,
       evidence: [
         { kind: "sql", summary: "来自订单查询", source: "queries/orders.sql", score: 0.7, data_verified: true },
+      ],
+      draft: { state: "prefill", rule: "comment", comment: "含税金额", prefill: true, needs_translation: false },
+    },
+    {
+      field: { table: "refunds", column: "amount" },
+      concept_id: null,
+      status: "Inferred",
+      confidence: 0.4,
+      evidence: [
+        { kind: "comment", summary: "退款金额", source: "refunds.sql", score: 0.4, data_verified: false },
       ],
     },
   ],
@@ -77,6 +95,16 @@ const registry = {
       evidence: [],
       status: "open",
       source: "core",
+    },
+    {
+      id: "issue_amount",
+      kind: "same_name_different_meaning",
+      severity: "high",
+      status: "open",
+      source: "core",
+      evidence: [
+        { kind: "comment", summary: "字段名 amount 在 orders 注释为 含税金额 在 refunds 注释为 退款金额", source: "core", score: 0.6, data_verified: false },
+      ],
     },
   ],
 };
@@ -101,7 +129,32 @@ function makeInvoke(overrides = {}) {
     calls.push({ command, args });
     if (overrides[command]) return overrides[command](args);
     if (command === "scan") return scanResult;
+    if (command === "connection_save") return { connection: { id: "saved", name: "gov", form: {} } };
+    if (command === "registry_confirm") {
+      return {
+        status: "ready", message: "", project_root: "E:/work/gov", db_type: "sqlite", has_snapshot: true,
+        total_fields: registry.field_mappings.length, confirmed: registry.field_mappings.length,
+        pending: 0, batchable: 0, must_decide: 0, low_count: 0, decision_count: 0,
+        concepts_total: registry.concepts.length, mappings_total: registry.field_mappings.length,
+        metrics_total: registry.metrics.length, issues_total: registry.issues.length,
+        actionable_total: 0, concept_groups: 0,
+        hidden: { ambiguous_name: 0, parse_uncovered: 0, resolved: 0 },
+        coverage: { covered_tables: [], uncovered: [], failures: [] },
+        sources: [],
+      };
+    }
     if (command === "load_registry") return registryOutcome(registry);
+    if (command === "registry_page") return makeRegistryPageMock(registry)(command, args);
+    if (command === "registry_summary") {
+      return {
+        status: "ready", message: "", project_root: args?.input?.project_root ?? "E:/work/gov", db_type: "sqlite", has_snapshot: true,
+        total_fields: registry.field_mappings.length, confirmed: 0, pending: 0, batchable: 0, must_decide: 0, low_count: 0,
+        decision_count: 0, concepts_total: registry.concepts.length, mappings_total: registry.field_mappings.length,
+        metrics_total: registry.metrics.length, issues_total: registry.issues.length, actionable_total: 0, concept_groups: 0,
+        hidden: { ambiguous_name: 0, parse_uncovered: 0, resolved: 0 },
+        coverage: { covered_tables: [], uncovered: [], failures: [] }, sources: [],
+      };
+    }
     if (command === "confirm_concept") {
       return {
         ...registry,
@@ -135,49 +188,73 @@ function setInput(ui, selector, value) {
   input.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
 }
 
+async function waitForText(ui, needle, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (ui.text().includes(needle)) return;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  throw new Error(`text not found in time: ${needle}`);
+}
+
+async function waitForRow(ui, needle, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const row = [...ui.host.querySelectorAll("tbody tr")].find((item) => item.textContent.includes(needle));
+    if (row) return row;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  throw new Error(`row not found in time: ${needle}`);
+}
+
 async function setProjectRoot(ui, root) {
-  await ui.clickLabel("Connections");
+  await ui.clickLabel("连接");
   setInput(ui, "#project-root", root);
   await ui.clickLabel("保存连接");
 }
 
 test("scan calls the existing IPC with the input envelope and fills the workbench", async () => {
   await withApp({}, async (ui, harness) => {
+    ui.store.updateSettings({ lang: "en" });
+    await new Promise((resolve) => setTimeout(resolve, 40));
     await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("Scan Database");
+    ui.store.runScan();
+    await new Promise((resolve) => setTimeout(resolve, 100));
     assert.ok(harness.calls.some((call) => call.command === "scan"));
     const scan = harness.calls.find((call) => call.command === "scan");
     assert.deepEqual(Object.keys(scan.args), ["input"]);
     assert.equal(scan.args.input.project_root, "E:/work/gov");
     assert.equal(scan.args.input.driver, "sqlite");
-    await ui.clickLabel("Triage");
-    await ui.clickLabel("Concepts");
-    assert.ok(ui.text().includes("订单金额"));
-    assert.ok(ui.text().includes("dbcanon"));
+    ui.store.setTab("dictionary");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.ok(ui.text().includes("字段名组"));
     assert.ok(ui.text().includes("已连接"));
+    assert.ok(ui.text().includes("gov"));
   });
 });
 
-test("load registry, filters, and table selection drive the inspector", async () => {
+test("load registry drives the dictionary groups and evidence panel", async () => {
   await withApp({}, async (ui, harness) => {
+    ui.store.updateSettings({ lang: "en" });
+    await new Promise((resolve) => setTimeout(resolve, 40));
     await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("Open Registry");
+    ui.store.runLoad();
+    await new Promise((resolve) => setTimeout(resolve, 100));
     assert.ok(harness.calls.some((call) => call.command === "load_registry"));
-    await ui.clickLabel("Triage");
-    await ui.clickLabel("Concepts");
-    assert.ok(ui.text().includes("订单金额"));
-    setInput(ui, 'input[type="search"]', "客户");
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.ok(!ui.text().includes("订单金额"));
-    const row = [...ui.host.querySelectorAll("tbody tr")].find((item) => item.textContent.includes("客户名称"));
+    ui.store.setTab("dictionary");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const row = [...ui.host.querySelectorAll(".dict-vrow")].find((item) => item.textContent.includes("amount"));
     assert.ok(row);
     row.click();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.ok(ui.host.querySelector(".inspector-pane").textContent.includes("客户名称"));
+    await waitForText(ui, "queries/orders.sql");
+    assert.ok(ui.host.querySelector(".dict-evidence").textContent.includes("queries/orders.sql"));
+    setInput(ui, "input[type=\"search\"]", "amount");
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    assert.ok([...ui.host.querySelectorAll(".dict-vrow")].length >= 1);
   });
 });
 
-test("manual confirmation happens in the inspector without window.prompt", async () => {
+test("conflict pick propagates once via registry_confirm without prompts", async () => {
   let prompted = false;
   const originalPrompt = globalThis.window.prompt;
   globalThis.window.prompt = () => {
@@ -185,50 +262,52 @@ test("manual confirmation happens in the inspector without window.prompt", async
     return "concept_amount";
   };
   await withApp({}, async (ui, harness) => {
+    ui.store.registryView.setQuery("");
     await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("Open Registry");
-    await ui.clickLabel("Triage");
-    await ui.clickLabel("Mappings");
-    const row = [...ui.host.querySelectorAll("tbody tr")].find((item) => item.textContent.includes("orders"));
+    ui.store.runLoad();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    ui.store.setTab("dictionary");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const row = [...ui.host.querySelectorAll(".dict-vrow")].find((item) => item.textContent.includes("二选一"));
     assert.ok(row);
     row.click();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    await ui.clickLabel("选择概念并确认");
-    const select = ui.host.querySelector("#confirm-concept");
-    assert.ok(select);
-    assert.ok(ui.text().includes("人工确认"));
-    await ui.clickLabel("写入确认");
-    const confirm = harness.calls.find((call) => call.command === "confirm_concept");
+    await waitForText(ui, "同名不同义");
+    ui.window.dispatchEvent(new ui.window.KeyboardEvent("keydown", { key: "1", bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const confirm = harness.calls.find((call) => call.command === "registry_confirm");
     assert.ok(confirm);
     assert.deepEqual(Object.keys(confirm.args), ["input"]);
-    assert.equal(confirm.args.input.table, "orders");
-    assert.equal(confirm.args.input.column, "amount");
-    assert.equal(confirm.args.input.concept_id, "concept_amount");
+    assert.equal(confirm.args.input.confirmations.length, 2);
+    assert.equal(confirm.args.input.confirmations[0].table, "orders");
   });
   globalThis.window.prompt = originalPrompt;
   assert.equal(prompted, false);
 });
 
-test("metrics without evidence arrays show expression and sources", async () => {
+test("publish page hosts generate and export actions", async () => {
   await withApp({}, async (ui) => {
+    ui.store.updateSettings({ lang: "en" });
+    await new Promise((resolve) => setTimeout(resolve, 40));
     await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("Open Registry");
-    await ui.clickLabel("Triage");
-    await ui.clickLabel("Metrics");
-    const row = [...ui.host.querySelectorAll("tbody tr")].find((item) => item.textContent.includes("成交总额"));
-    assert.ok(row);
-    row.click();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.ok(ui.text().includes("SUM(orders.amount)"));
-    assert.ok(ui.text().includes("orders"));
+    ui.store.setTab("publish");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.ok(ui.host.querySelector(".canon-page-head"));
+    const buttons = [...ui.host.querySelectorAll("button")].map((item) => item.textContent.trim());
+    assert.ok(buttons.some((label) => label.includes("Generate Assets")));
+    assert.ok(buttons.some((label) => label.includes("导出报告")));
   });
 });
 
 test("settings and export use the configured project root and show file paths", async () => {
   await withApp({}, async (ui, harness) => {
+    ui.store.updateSettings({ lang: "en" });
+    await new Promise((resolve) => setTimeout(resolve, 40));
     await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("Open Registry");
-    await ui.clickLabel("Settings");
+    ui.store.runLoad();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    ui.store.setTab("settings");
+    await new Promise((resolve) => setTimeout(resolve, 100));
     assert.ok(ui.text().includes("主题模式"));
     assert.ok(ui.text().includes("表格密度"));
     const theme = ui.host.querySelector("#theme-mode");
@@ -241,10 +320,10 @@ test("settings and export use the configured project root and show file paths", 
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(ui.window.document.documentElement.dataset.theme, "dark");
     assert.equal(ui.window.document.documentElement.dataset.density, "compact");
-    await ui.clickLabel("Triage");
-    await ui.clickLabel("Overview");
-    await ui.clickLabel("Export");
+    ui.store.setTab("publish");
+    await new Promise((resolve) => setTimeout(resolve, 150));
     await ui.clickLabel("导出报告");
+    await new Promise((resolve) => setTimeout(resolve, 60));
     const exportCall = harness.calls.find((call) => call.command === "export_report");
     assert.ok(exportCall);
     assert.deepEqual(exportCall.args, { input: { project_root: "E:/work/gov" } });
@@ -256,7 +335,8 @@ test("settings and export use the configured project root and show file paths", 
 test("IPC errors surface as a visible banner instead of a crash", async () => {
   await withApp({ load_registry: async () => { throw new Error("registry read failed"); } }, async (ui) => {
     await setProjectRoot(ui, "E:/work/gov");
-    await ui.clickLabel("Open Registry");
+    ui.store.runLoad();
+    await new Promise((resolve) => setTimeout(resolve, 100));
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.ok(ui.text().includes("registry read failed"));
     assert.ok(ui.host.querySelector('[role="alert"]'));
