@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use crate::knowledge::{
     column_comment_confirmed, document_paths_for_sorted_names, has_comment, same_name_fields,
-    SemanticMap, TABLES_DIR,
+    source_display, SemanticMap, TABLES_DIR,
 };
 use crate::registry::RegistryDocument;
 
@@ -60,6 +60,7 @@ pub struct LlmsTxtOptions<'a> {
     pub inferred_concepts_link: Option<&'a str>,
     pub unconfirmed_concepts: usize,
     pub unconfirmed_metrics: usize,
+    pub source_inside_folder: bool,
 }
 
 impl Default for LlmsTxtOptions<'_> {
@@ -72,6 +73,7 @@ impl Default for LlmsTxtOptions<'_> {
             inferred_concepts_link: Some("knowledge/concepts.inferred.json"),
             unconfirmed_concepts: 0,
             unconfirmed_metrics: 0,
+            source_inside_folder: false,
         }
     }
 }
@@ -652,7 +654,11 @@ pub fn render_llms_txt(doc: &SchemaDocument, options: LlmsTxtOptions<'_>) -> Str
     let mut out = String::new();
     match doc.lang {
         ExportLang::En => {
-            let _ = writeln!(out, "# dbcanon Database Context: {}\n", doc.source.label);
+            let _ = writeln!(
+                out,
+                "# dbcanon Database Context: {}\n",
+                source_display(&doc.source.label, doc.lang, options.source_inside_folder)
+            );
             let _ = writeln!(
                 out,
                 "> Read-only semantic context for AI coding tools. Schema version `{}` | Dialect `{}` | {} tables, {} views, {} columns ({} commented) | {} confirmed concept(s) covering {} column(s) | {} confirmed metric(s) | {} open traps.\n",
@@ -714,7 +720,11 @@ pub fn render_llms_txt(doc: &SchemaDocument, options: LlmsTxtOptions<'_>) -> Str
             let _ = writeln!(out, "\n## Tables & Views\n");
         }
         ExportLang::Zh => {
-            let _ = writeln!(out, "# dbcanon 数据库语义上下文：{}\n", doc.source.label);
+            let _ = writeln!(
+                out,
+                "# dbcanon 数据库语义上下文：{}\n",
+                source_display(&doc.source.label, doc.lang, options.source_inside_folder)
+            );
             let _ = writeln!(
                 out,
                 "> 面向 AI 编程工具的只读语义上下文。Schema 版本 `{}` | 方言 `{}` | {} 张表、{} 个视图、{} 个字段（注释覆盖率 {}） | {} 个已确认概念（共覆盖 {} 个字段） | {} 个已确认指标 | {} 个未处置陷阱。\n",
@@ -1210,8 +1220,8 @@ pub fn render_traps_markdown(doc: &SchemaDocument) -> String {
             let _ = writeln!(out, "# Semantic & Schema Traps\n");
             let _ = writeln!(
                 out,
-                "Source: `{}` (`{}`) | Open traps: {} | Resolved: {}\n",
-                doc.source.label,
+                "Source: {} (`{}`) | Open traps: {} | Resolved: {}\n",
+                source_display(&doc.source.label, doc.lang, false),
                 doc.source.dialect,
                 open.len(),
                 resolved.len()
@@ -1268,8 +1278,8 @@ pub fn render_traps_markdown(doc: &SchemaDocument) -> String {
             let _ = writeln!(out, "# 语义与结构陷阱清单\n");
             let _ = writeln!(
                 out,
-                "来源：`{}`（`{}`） | 未处置陷阱：{} | 已处置：{}\n",
-                doc.source.label,
+                "来源：{}（`{}`） | 未处置陷阱：{} | 已处置：{}\n",
+                source_display(&doc.source.label, doc.lang, false),
                 doc.source.dialect,
                 open.len(),
                 resolved.len()
@@ -1729,6 +1739,7 @@ mod tests {
                 inferred_concepts_link: Some(INFERRED_CONCEPTS_FILE),
                 unconfirmed_concepts: split.inferred.concepts.len(),
                 unconfirmed_metrics: split.inferred.metrics.len(),
+                source_inside_folder: false,
             },
         );
         assert!(llms_pub.contains("[orders](tables/orders.md)"));

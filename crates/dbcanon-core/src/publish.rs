@@ -271,6 +271,7 @@ pub fn publish_knowledge_with_lang(
         KnowledgeRenderOptions {
             lang,
             context_files: true,
+            source_inside_folder: false,
         },
     );
     let dialect_name = infer_dialect(registry);
@@ -309,6 +310,7 @@ pub fn publish_knowledge_with_lang(
             inferred_concepts_link: Some(INFERRED_CONCEPTS_FILE),
             unconfirmed_concepts: split.inferred.concepts.len(),
             unconfirmed_metrics: split.inferred.metrics.len(),
+            source_inside_folder: false,
         },
     );
     let traps_md = render_traps_markdown(&schema_doc);
