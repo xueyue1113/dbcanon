@@ -70,6 +70,8 @@ pub struct RegistrySummary {
     pub sources: Vec<SourceSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<SnapshotCount>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_facets: Option<GroupFacets>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -85,6 +87,18 @@ pub struct RowMember {
 pub struct RowView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft: Option<FieldDraftState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caliber: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translation_pending: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meanings: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -192,6 +206,34 @@ struct IssueFacts {
     severity_rank: i64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct GroupRow {
+    pub name: String,
+    pub field_count: usize,
+    pub table_count: usize,
+    pub status: String,
+    pub caliber: String,
+    pub translation_pending: bool,
+    pub suggestion: String,
+    pub meanings: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct GroupFacets {
+    pub all_groups: usize,
+    pub all_fields: usize,
+    pub conflict_groups: usize,
+    pub conflict_fields: usize,
+    pub propagate_groups: usize,
+    pub propagate_fields: usize,
+    pub single_groups: usize,
+    pub single_fields: usize,
+    pub none_groups: usize,
+    pub none_fields: usize,
+    pub confirmed_groups: usize,
+    pub confirmed_fields: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct RegistryIndex {
     registry: RegistryDocument,
@@ -204,6 +246,7 @@ pub struct RegistryIndex {
     actionable_total: usize,
     hidden: HiddenCounts,
     concept_groups: usize,
+    groups: Vec<GroupRow>,
 }
 
 fn status_str(status: AssetStatus) -> &'static str {
@@ -775,6 +818,75 @@ fn option_str<'a>(value: Option<&'a String>) -> &'a str {
     value.map(|inner| inner.as_str()).unwrap_or("")
 }
 
+fn capture_field_name(summary: &str) -> Option<String> {
+    let marker = "字段名";
+    let start = summary.find(marker)? + marker.len();
+    let rest = summary[start..].trim_start();
+    let name: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_lowercase())
+    }
+}
+
+fn group_comment(mapping: &FieldMapping) -> String {
+    if let Some(draft) = &mapping.draft {
+        if draft.state == "prefill" {
+            let text = draft.comment.as_deref().unwrap_or("").trim();
+            if !text.is_empty() {
+                return text.to_string();
+            }
+        }
+    }
+    let hit = mapping.evidence.iter().find(|entry| {
+        let kind = entry.kind.to_lowercase();
+        kind.contains("comment") || entry.kind.contains("注释")
+    });
+    let summary = hit.map(|entry| entry.summary.trim()).unwrap_or("");
+    if summary.is_empty() || summary.contains("数据特征缺失") {
+        return String::new();
+    }
+    let normalized: String = summary
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || (*c as u32) >= 0x4E00 && (*c as u32) <= 0x9FA5)
+        .collect();
+    let column_norm: String = mapping
+        .field
+        .column
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    if !normalized.is_empty() && normalized == column_norm {
+        return String::new();
+    }
+    summary.to_string()
+}
+
+fn group_status(
+    members: &[&FieldMapping],
+    facts: usize,
+    pending_translation: bool,
+    suggestion: bool,
+    conflict: bool,
+) -> &'static str {
+    if conflict {
+        return "conflict";
+    }
+    if !members.is_empty() && facts == members.len() {
+        return "confirmed";
+    }
+    if facts > 0 || pending_translation || suggestion {
+        return "suggest";
+    }
+    "none"
+}
+
 impl RegistryIndex {
     pub fn build(registry: RegistryDocument) -> Self {
         let ml: Vec<MappingProj> = registry
@@ -876,6 +988,98 @@ impl RegistryIndex {
             .filter(|issue| is_resolved(issue.status))
             .count();
         let concept_groups = count_concept_groups(&registry.field_mappings);
+        let mut conflict_names: HashSet<String> = HashSet::new();
+        for issue in &registry.issues {
+            if let Some(entry) = issue.evidence.first() {
+                if let Some(captured) = capture_field_name(&entry.summary) {
+                    conflict_names.insert(captured);
+                }
+            }
+        }
+        let mut group_map: HashMap<String, (String, Vec<&FieldMapping>)> = HashMap::new();
+        for mapping in &registry.field_mappings {
+            let name = mapping.field.column.trim().to_lowercase();
+            let entry = group_map
+                .entry(name)
+                .or_insert_with(|| (mapping.field.column.trim().to_string(), Vec::new()));
+            entry.1.push(mapping);
+        }
+        let mut groups: Vec<GroupRow> = group_map
+            .into_iter()
+            .map(|(name, (display, members))| {
+                let facts = members
+                    .iter()
+                    .filter(|m| {
+                        !group_comment(m).is_empty()
+                            && m.draft
+                                .as_ref()
+                                .map(|d| d.state == "prefill")
+                                .unwrap_or(false)
+                    })
+                    .count();
+                let mut meanings_set: HashSet<String> = HashSet::new();
+                let mut translation_pending = false;
+                let mut suggestion = String::new();
+                for mapping in &members {
+                    let comment = group_comment(mapping);
+                    if !comment.is_empty() {
+                        meanings_set.insert(comment);
+                    }
+                    if let Some(draft) = &mapping.draft {
+                        if draft.state == "translation_pending" {
+                            translation_pending = true;
+                        }
+                        if draft.state == "suggestion" {
+                            if let Some(text) = draft.comment.as_deref().map(str::trim) {
+                                if !text.is_empty() && suggestion.is_empty() {
+                                    suggestion = text.to_string();
+                                }
+                            }
+                        }
+                    }
+                }
+                let tables: HashSet<&str> =
+                    members.iter().map(|m| m.field.table.as_str()).collect();
+                let status = group_status(
+                    &members,
+                    facts,
+                    translation_pending,
+                    !suggestion.is_empty(),
+                    conflict_names.contains(&name),
+                )
+                .to_string();
+                let caliber = members
+                    .iter()
+                    .filter(|m| {
+                        m.draft
+                            .as_ref()
+                            .map(|d| d.state == "prefill")
+                            .unwrap_or(false)
+                    })
+                    .find_map(|m| {
+                        let text = group_comment(m);
+                        (!text.is_empty()).then_some(text)
+                    })
+                    .unwrap_or_default();
+                let caliber_empty = caliber.is_empty();
+                GroupRow {
+                    name: display,
+                    field_count: members.len(),
+                    table_count: tables.len(),
+                    status,
+                    caliber,
+                    translation_pending: translation_pending && caliber_empty,
+                    suggestion,
+                    meanings: meanings_set.len(),
+                }
+            })
+            .collect();
+        groups.sort_by(|left, right| {
+            right
+                .field_count
+                .cmp(&left.field_count)
+                .then(left.name.cmp(&right.name))
+        });
         Self {
             registry,
             issues,
@@ -891,6 +1095,7 @@ impl RegistryIndex {
                 resolved,
             },
             concept_groups,
+            groups,
         }
     }
 
@@ -950,7 +1155,40 @@ impl RegistryIndex {
             },
             sources,
             snapshot,
+            group_facets: Some(self.group_facets()),
         }
+    }
+
+    pub fn group_facets(&self) -> GroupFacets {
+        let mut facets = GroupFacets::default();
+        for group in &self.groups {
+            facets.all_groups += 1;
+            facets.all_fields += group.field_count;
+            match group.status.as_str() {
+                "conflict" => {
+                    facets.conflict_groups += 1;
+                    facets.conflict_fields += group.field_count;
+                }
+                "confirmed" => {
+                    facets.confirmed_groups += 1;
+                    facets.confirmed_fields += group.field_count;
+                }
+                "none" => {
+                    facets.none_groups += 1;
+                    facets.none_fields += group.field_count;
+                }
+                _ => {
+                    if group.field_count >= 2 {
+                        facets.propagate_groups += 1;
+                        facets.propagate_fields += group.field_count;
+                    } else {
+                        facets.single_groups += 1;
+                        facets.single_fields += group.field_count;
+                    }
+                }
+            }
+        }
+        facets
     }
 
     pub fn page(
@@ -965,6 +1203,7 @@ impl RegistryIndex {
         let zh = lang == "zh";
         let deferred = deferred_set(deferred);
         match view {
+            "groups" => self.page_groups(q, offset, limit),
             "concepts" => self.page_concepts(q, offset, limit),
             "mappings" => self.page_mappings(q, offset, limit),
             "metrics" => self.page_metrics(q, offset, limit),
@@ -1027,6 +1266,49 @@ impl RegistryIndex {
             limit,
             matched,
             total,
+            rows,
+        }
+    }
+
+    fn page_groups(&self, q: &str, offset: usize, limit: usize) -> RegistryPage {
+        let needle = q.trim().to_lowercase();
+        let filtered: Vec<&GroupRow> = self
+            .groups
+            .iter()
+            .filter(|group| {
+                if needle.is_empty() {
+                    return true;
+                }
+                group.name.to_lowercase().contains(&needle)
+                    || group.caliber.to_lowercase().contains(&needle)
+                    || group.suggestion.to_lowercase().contains(&needle)
+            })
+            .collect();
+        let matched = filtered.len();
+        let rows: Vec<RowView> = filtered
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .map(|group| RowView {
+                key: Some(group.name.to_lowercase()),
+                kind: Some("group".to_string()),
+                name: Some(group.name.clone()),
+                status: Some(group.status.clone()),
+                table_count: Some(group.table_count),
+                field_count: Some(group.field_count),
+                caliber: Some(group.caliber.clone()),
+                translation_pending: Some(group.translation_pending),
+                suggestion: Some(group.suggestion.clone()),
+                meanings: Some(group.meanings),
+                ..Default::default()
+            })
+            .collect();
+        RegistryPage {
+            view: "groups".to_string(),
+            offset,
+            limit,
+            matched,
+            total: self.groups.len(),
             rows,
         }
     }
@@ -1736,6 +2018,7 @@ mod tests {
                 },
                 confidence: Some(if index % 2 == 0 { 0.9 } else { 0.5 }),
                 evidence: Vec::new(),
+                draft: None,
             });
         }
         doc.metrics.push(Metric {
@@ -1825,5 +2108,103 @@ mod tests {
             Some("issue_a")
         );
         assert!(value.get("evidence").is_some());
+    }
+
+    #[test]
+    fn groups_view_paginates_by_field_name_and_computes_status() {
+        let mut doc = RegistryDocument::new();
+        for (table, comment) in [("ods_member", "会员编号"), ("dwd_order", "会员编号")] {
+            doc.field_mappings.push(FieldMapping {
+                field: ColumnRef {
+                    table: table.to_string(),
+                    column: "member_code".to_string(),
+                },
+                concept_id: Some("c1".to_string()),
+                status: AssetStatus::Inferred,
+                confidence: None,
+                evidence: Vec::new(),
+                draft: Some(FieldDraftState {
+                    state: "prefill".to_string(),
+                    rule: "comment".to_string(),
+                    comment: Some(comment.to_string()),
+                    prefill: true,
+                    needs_translation: false,
+                }),
+            });
+        }
+        for (table, comment) in [("ads_x", "创建时间"), ("dwd_y", "制单日期")] {
+            doc.field_mappings.push(FieldMapping {
+                field: ColumnRef {
+                    table: table.to_string(),
+                    column: "create_time".to_string(),
+                },
+                concept_id: None,
+                status: AssetStatus::Inferred,
+                confidence: None,
+                evidence: Vec::new(),
+                draft: Some(FieldDraftState {
+                    state: "prefill".to_string(),
+                    rule: "comment".to_string(),
+                    comment: Some(comment.to_string()),
+                    prefill: true,
+                    needs_translation: false,
+                }),
+            });
+        }
+        doc.field_mappings.push(FieldMapping {
+            field: ColumnRef {
+                table: "dwd_z".to_string(),
+                column: "note".to_string(),
+            },
+            concept_id: None,
+            status: AssetStatus::Inferred,
+            confidence: None,
+            evidence: Vec::new(),
+            draft: None,
+        });
+        doc.issues.push(Issue {
+            id: "issue_sndm".to_string(),
+            kind: "same_name_different_meaning".to_string(),
+            severity: "medium".to_string(),
+            evidence: vec![ev(
+                "字段名 create_time 在 ads_x 注释为 创建时间 在 dwd_y 注释为 制单日期",
+            )],
+            status: AssetStatus::Pending,
+            source: Some("core".to_string()),
+        });
+        let index = RegistryIndex::build(doc);
+        let page = index.page("groups", "", 0, 50, &deferred_none(), "zh");
+        assert_eq!(page.total, 3);
+        assert_eq!(page.matched, 3);
+        let by_name = |name: &str| {
+            page.rows
+                .iter()
+                .find(|row| row.name.as_deref() == Some(name))
+                .cloned()
+                .unwrap_or_else(|| panic!("group {name} missing"))
+        };
+        let member = by_name("member_code");
+        assert_eq!(member.status.as_deref(), Some("confirmed"));
+        assert_eq!(member.field_count, Some(2));
+        assert_eq!(member.table_count, Some(2));
+        assert_eq!(member.caliber.as_deref(), Some("会员编号"));
+        let conflict = by_name("create_time");
+        assert_eq!(conflict.status.as_deref(), Some("conflict"));
+        assert_eq!(conflict.meanings, Some(2));
+        let none = by_name("note");
+        assert_eq!(none.status.as_deref(), Some("none"));
+        let summary = index.summary("ready", "", "root", Some("doris".to_string()), false, None);
+        let facets = summary.group_facets.expect("group facets");
+        assert_eq!(facets.all_groups, 3);
+        assert_eq!(facets.all_fields, 4);
+        assert_eq!(facets.conflict_groups, 1);
+        assert_eq!(facets.conflict_fields, 2);
+        assert_eq!(facets.confirmed_groups, 1);
+        assert_eq!(facets.none_groups, 1);
+        let search = index.page("groups", "会员编号", 0, 50, &deferred_none(), "zh");
+        assert_eq!(search.matched, 1);
+        let second = index.page("groups", "", 2, 1, &deferred_none(), "zh");
+        assert_eq!(second.rows.len(), 1);
+        assert_eq!(second.rows.len(), 1);
     }
 }
