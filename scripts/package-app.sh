@@ -177,7 +177,7 @@ SHOWN_VERSION="$(V="$VERSION" node -e 'const v=process.env.V.split(".");process.
 echo
 echo "Version: $VERSION (UI shows $SHOWN_VERSION)"
 echo "Installer: $OUT_DIR/$INSTALLER_NAME ($(size_of "$OUT_DIR/$INSTALLER_NAME"))"
-echo "Install location: %LOCALAPPDATA%\\dbcanon (currentUser, no admin required)"
+echo "Install: silent /S with /D=<dir> (no console window; GUI subsystem asserted above)"
 echo "Updater: $OUT_DIR/$ART_NAME ($(size_of "$OUT_DIR/$ART_NAME"))"
 echo "Signature: $OUT_DIR/$(basename "$SIG_FILE")"
 echo "Manifest: $OUT_DIR/latest.json"
