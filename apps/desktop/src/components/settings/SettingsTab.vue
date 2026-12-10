@@ -195,8 +195,24 @@ const currentProfile = computed(() => props.profiles.find((item) => item.id === 
       <section v-show="activeGroup === 'about'" class="settings-section">
         <h2>关于</h2>
         <p>dbcanon 是只读数据治理工作台与 Git 原生语义上下文层：连接数据库、读取结构、生成可交付的资产与知识库。</p>
+        <div class="settings-rows">
+          <div class="settings-row">
+            <span class="settings-label">作者</span>
+            <div class="settings-note">薛岳 · <a class="settings-mail" href="mailto:xueyue88888888@gmail.com">xueyue88888888@gmail.com</a></div>
+          </div>
+        </div>
         <UpdatePanel />
       </section>
     </div>
   </div>
 </template>
+
+<style scoped>
+.settings-mail {
+  color: var(--primary);
+  text-decoration: none;
+}
+.settings-mail:hover {
+  text-decoration: underline;
+}
+</style>

@@ -3,6 +3,7 @@ name = "dbcanon-driver-doris"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
 description = "Apache Doris driver for dbcanon"
 
 [dependencies]

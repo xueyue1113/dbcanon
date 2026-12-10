@@ -22,7 +22,7 @@ default-members = ["crates/dbcanon-cli"]
 version = "0.0.1"
 edition = "2021"
 license = "MIT"
-
+authors = ["薛岳 <xueyue88888888@gmail.com>"]
 [workspace.dependencies]
 dbcanon-types = { path = "crates/dbcanon-types" }
 dbcanon-sql = { path = "crates/dbcanon-sql" }

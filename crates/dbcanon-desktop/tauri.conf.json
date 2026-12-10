@@ -25,8 +25,8 @@
     "active": true,
     "targets": ["nsis"],
     "icon": ["icons/icon.ico"],
-    "publisher": "xueyue",
-    "copyright": "Copyright 2026 xueyue",
+    "publisher": "薛岳",
+    "copyright": "Copyright © 2026 薛岳",
     "shortDescription": "dbcanon",
     "longDescription": "dbcanon: read-only database governance workbench and Git-native AI semantic context layer.",
     "createUpdaterArtifacts": true,
@@ -40,7 +40,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/xueyue88888888-arch/dbcanon/releases/latest/download/latest.json"
+        "https://xueyue.zckj.store/dl/dbcanon/latest.json"
       ],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDkwNjk5QzA3MzcxNTJCNkYKUldSdkt4VTNCNXhwa0FyRFhSUHNxY0VQWjYrNE1ZVGl4dUNrU1NRRlNQVEtuakZOaXY0Zy9GUmYK",
       "windows": {

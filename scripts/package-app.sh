@@ -41,7 +41,7 @@ if [ -z "$KEY" ]; then
   done
 fi
 TARGET_DIR="${DBCANON_TARGET_DIR:-${GOV_TARGET_DIR:-$CARGO_TARGET_DIR/package}}"
-RELEASE_BASE="${DBCANON_RELEASE_BASE:-${GOV_RELEASE_BASE:-https://github.com/xueyue88888888-arch/dbcanon/releases/download}}"
+RELEASE_BASE="${DBCANON_RELEASE_BASE:-${GOV_RELEASE_BASE:-https://xueyue.zckj.store/dl/dbcanon}}"
 FEATURES="sqlite mysql postgres doris tauri/custom-protocol"
 
 read_version() {

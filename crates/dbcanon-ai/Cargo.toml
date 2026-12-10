@@ -3,6 +3,7 @@ name = "dbcanon-ai"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
 description = "Optional model adapters for dbcanon"
 
 [dependencies]
