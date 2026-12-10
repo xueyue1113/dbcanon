@@ -46,7 +46,18 @@ export function makeRegistryPageMock(registry, lang = "zh") {
         };
       }).sort((a, b) => b.field_count - a.field_count || a.name.localeCompare(b.name));
       const fq = String(input.q ?? "").trim().toLowerCase();
-      const filtered = fq ? all.filter((g) => g.name.toLowerCase().includes(fq) || g.caliber.toLowerCase().includes(fq) || g.suggestion.toLowerCase().includes(fq)) : all;
+      const conceptText = new Map();
+      for (const concept of registry.concepts ?? []) {
+        conceptText.set(concept.id, [concept.name, ...(concept.aliases ?? [])].join(" ").toLowerCase());
+      }
+      const blobOf = (g) => {
+        const members = groups.get(g.name.toLowerCase())?.members ?? [];
+        return [g.name, g.caliber, g.suggestion, ...members.map((m) => {
+          const hit = (m.evidence ?? []).find((e) => (e.kind ?? "").toLowerCase().includes("comment") || (e.kind ?? "").includes("注释"));
+          return hit?.summary ?? "";
+        }), ...members.map((m) => (m.concept_id ? conceptText.get(m.concept_id) ?? "" : ""))].join(" ").toLowerCase();
+      };
+      const filtered = fq ? all.filter((g) => blobOf(g).includes(fq)) : all;
       const rows = filtered.slice(offset, offset + limit);
       return { view, offset, limit, matched: filtered.length, total: all.length, rows, lang };
     }

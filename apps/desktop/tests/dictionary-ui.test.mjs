@@ -95,6 +95,16 @@ test("dictionary page: render, keyboard propagate+undo, and ask answers honestly
     assert.ok(renderText.includes("创建时间"));
     assert.ok(renderText.includes("制单日期"));
 
+    const searchBox = ui.host.querySelector(".dict-search");
+    searchBox.value = "会员编号";
+    searchBox.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
+    await waitFor(ui, "member_code");
+    assert.ok(ui.host.querySelectorAll(".dict-vrow").length >= 1);
+    searchBox.value = "";
+    searchBox.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await waitFor(ui, "同名不同义");
+
     await pressKey(ui, "1");
     await waitFor(ui, "传播到 2 处");
     assert.ok(ui.text().includes("已确认"));
