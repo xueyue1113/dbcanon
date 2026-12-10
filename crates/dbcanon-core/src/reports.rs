@@ -188,12 +188,20 @@ fn render_one_pager(input: &ReportInput) -> String {
 
 fn render_problem_list(input: &ReportInput) -> String {
     let entries = combined_sorted(input.gaps);
+    let summary = &input.gaps.summary;
+    let listed = PROBLEM_LIMIT.min(entries.len());
     let mut out = String::from("# 问题清单（前 50 条）\n\n");
     out.push_str(&format!(
-        "共 {} 项待处理，按优先级列出前 {} 条。\n\n",
-        entries.len(),
-        PROBLEM_LIMIT.min(entries.len())
+        "共 {} 项待处理，按优先级列出前 {} 条。",
+        summary.actionable_total, listed
     ));
+    if summary.review_total > 0 {
+        out.push_str(&format!(
+            "另有 {} 项待复核候选（明细列表最多列出 {} 项）。",
+            summary.review_total, summary.review_listed
+        ));
+    }
+    out.push_str("\n\n");
     out.push_str(&render_row(&[
         "序号".to_string(),
         "问题".to_string(),
@@ -863,5 +871,61 @@ mod tests {
         let tables = find(&files, TABLE_LIST_FILE);
         assert!(tables.contains("同名字段索引"));
         assert!(tables.contains("amount"));
+    }
+
+    #[test]
+    fn problem_list_header_reports_actionable_total_and_review_candidates_separately() {
+        let catalog = catalog();
+        let registry = registry();
+        let semantics = crate::publish::build_semantics(&registry, &catalog);
+        let counts = dbcanon_export::knowledge::knowledge_counts(&catalog);
+        let snapshot = ScanSnapshot {
+            catalog: catalog.clone(),
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        let mut gap_report = gaps();
+        gap_report.summary.actionable_total = 2587;
+        gap_report.summary.review_total = 6746;
+        gap_report.summary.review_listed = 400;
+        gap_report.summary.total = 2587 + 6746;
+        gap_report.review.push(GapEntry {
+            id: "gap_review_1".to_string(),
+            kind: GAP_MISSING_COLUMN_COMMENT.to_string(),
+            group: "review".to_string(),
+            priority: PRIORITY_P2.to_string(),
+            action: "复核".to_string(),
+            severity: SEVERITY_LOW.to_string(),
+            actionability: "review".to_string(),
+            subject: "ods_orders.amount".to_string(),
+            detail: String::new(),
+            count: 1,
+            temporary: false,
+            related: Vec::new(),
+        });
+        let list = render_problem_list(&ReportInput {
+            snapshot: &snapshot,
+            catalog: &catalog,
+            gaps: &gap_report,
+            registry: &registry,
+            semantics: &semantics,
+            counts: &counts,
+            source_label: "test",
+            generated_at: "2026-12-10T03:00:00Z",
+            lang: ExportLang::Zh,
+        });
+        assert!(list.contains("共 2587 项待处理"), "{list}");
+        assert!(
+            list.contains("6746"),
+            "review candidates should be noted: {list}"
+        );
+        assert!(
+            !list.contains("2987"),
+            "must not sum actionable + listed review: {list}"
+        );
+        assert!(
+            !list.contains("9333"),
+            "must not sum actionable + review_total: {list}"
+        );
     }
 }

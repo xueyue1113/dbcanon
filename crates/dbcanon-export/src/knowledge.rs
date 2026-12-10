@@ -21,7 +21,6 @@ pub const TABLES_DIR: &str = "tables";
 const MAX_DOCUMENT_STEM_BYTES: usize = 200;
 const MAX_REPORTED_PROBLEMS: usize = 20;
 const DICTIONARY_COMMENT_LIMIT: usize = 3;
-const SEMANTIC_EMPTY: &str = "∅";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct KnowledgeCounts {
@@ -643,7 +642,7 @@ fn dictionary_comment_text(values: &[String], lang: ExportLang) -> String {
 
 fn semantic_cell(entry: Option<&FieldSemantic>, lang: ExportLang) -> String {
     let Some(entry) = entry else {
-        return escape_cell(SEMANTIC_EMPTY);
+        return encode_cell(None);
     };
     let mut parts: Vec<String> = Vec::new();
     if let Some(concept) = entry.concept.as_deref() {
@@ -660,7 +659,7 @@ fn semantic_cell(entry: Option<&FieldSemantic>, lang: ExportLang) -> String {
         }
     }
     if parts.is_empty() {
-        return escape_cell(SEMANTIC_EMPTY);
+        return encode_cell(None);
     }
     let sep = match lang {
         ExportLang::En => "; ",
@@ -905,13 +904,13 @@ fn render_readme_en(
         "- Deterministic ordering: objects sorted ascending by name; columns in ordinal order.\n",
     );
     out.push_str(
-        "- Cell escaping: `\\|` for pipe, `\\n` for newline, `\\s` for leading/trailing space, `∅` for null/empty.\n",
+        "- Cell escaping: `\\|` for pipe, `\\n` for newline, `\\s` for leading/trailing space, `—` for null/empty.\n",
     );
     out.push_str("- `tables/*.md` is the source of truth for columns; counts in `dictionary.md` and `NAVIGATION.md` are cross-checked on import.\n");
     out.push_str("- View SQL, routines, and column profiles are excluded from this knowledge base and require a rescan after import.\n");
     if with_semantics {
         out.push_str(
-            "- The `Confirmed Concept` column in `dictionary.md` and `tables/*.md` comes from confirmed semantic governance; unconfirmed fields show `∅`.\n",
+            "- The `Confirmed Concept` column in `dictionary.md` and `tables/*.md` comes from confirmed semantic governance; unconfirmed fields show `—`.\n",
         );
     }
     if !unrepresentable.is_empty() {
@@ -975,13 +974,13 @@ fn render_readme_zh(
     out.push_str("- 只含结构元数据，不含任何业务行、不含连接凭据。\n");
     out.push_str("- 排序确定：对象按表名升序，字段按表内原始序号。\n");
     out.push_str(
-        "- 单元格转义：`\\|` 表示竖线，`\\n` 表示换行，`\\s` 表示单元格首尾空格，`∅` 表示无值。\n",
+        "- 单元格转义：`\\|` 表示竖线，`\\n` 表示换行，`\\s` 表示单元格首尾空格，`—` 表示无值。\n",
     );
     out.push_str("- `tables/*.md` 是字段真相；`dictionary.md` 与 `NAVIGATION.md` 的计数由同一份数据生成，导入时会校验。\n");
     out.push_str("- 视图 SQL、存储过程与列画像不在本知识库内，导入后需要重新扫描。\n");
     if with_semantics {
         out.push_str(
-            "- `dictionary.md` 与 `tables/*.md` 的「已确认口径」列来自语义治理结果，未确认的字段显示 ∅。\n",
+            "- `dictionary.md` 与 `tables/*.md` 的「已确认口径」列来自语义治理结果，未确认的字段显示 —。\n",
         );
     }
     if !unrepresentable.is_empty() {
@@ -2186,5 +2185,32 @@ mod tests {
             assert_eq!(hint.comment_source.as_deref(), Some(COMMENT_SOURCE_AI));
             fs::remove_dir_all(&directory).unwrap();
         }
+    }
+
+    #[test]
+    fn dictionary_empty_cells_render_as_clean_placeholder() {
+        let catalog = sample_catalog();
+        let counts = knowledge_counts(&catalog);
+        let dict = render_dictionary(&catalog, &counts, &SemanticMap::new(), ExportLang::Zh);
+        assert!(
+            !dict.contains('\u{2205}'),
+            "dictionary must not show the null marker: {dict}"
+        );
+        assert!(
+            !dict.contains("\\∅"),
+            "dictionary must not show the escaped null marker: {dict}"
+        );
+        assert!(
+            dict.contains('—'),
+            "empty cells should render the clean placeholder"
+        );
+    }
+
+    #[test]
+    fn unconfirmed_semantic_cell_uses_clean_placeholder() {
+        let cell = semantic_cell(None, ExportLang::Zh);
+        assert_eq!(cell, "—");
+        assert!(!cell.contains('\u{2205}'));
+        assert!(!cell.contains('\\'));
     }
 }
