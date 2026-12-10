@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mountApp } from "./support/browser.mjs";
+function registryOutcome(value) {
+  return {
+    project_root: "E:/work/gov",
+    status: "ready",
+    message: "",
+    registry: value,
+    db_type: "sqlite",
+    has_snapshot: true,
+  };
+}
+
 
 function digest(sql) {
   return `sha256:${sql.replace(/\s+/g, " ").trim()}`;
@@ -11,7 +22,7 @@ function makeInvoke(state) {
   const invoke = async (command, args) => {
     calls.push({ command, args });
     if (command === "scan") return state.scan;
-    if (command === "load_registry") return state.registry;
+    if (command === "load_registry") return registryOutcome(state.registry);
     if (command === "confirm_concept") return state.registry;
     if (command === "export_report") return state.export;
     if (command === "query_execute") return state.execute(args.input);

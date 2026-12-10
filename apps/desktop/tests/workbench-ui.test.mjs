@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mountApp } from "./support/browser.mjs";
+function registryOutcome(value) {
+  return {
+    project_root: "E:/work/gov",
+    status: "ready",
+    message: "",
+    registry: value,
+    db_type: "sqlite",
+    has_snapshot: true,
+  };
+}
+
 
 const emptyRegistry = {
   schema_version: "1",
@@ -90,7 +101,7 @@ function makeInvoke(overrides = {}) {
     calls.push({ command, args });
     if (overrides[command]) return overrides[command](args);
     if (command === "scan") return scanResult;
-    if (command === "load_registry") return registry;
+    if (command === "load_registry") return registryOutcome(registry);
     if (command === "confirm_concept") {
       return {
         ...registry,
