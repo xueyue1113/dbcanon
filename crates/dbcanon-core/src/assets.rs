@@ -2084,7 +2084,6 @@ pub fn import_knowledge_with_lang(
 
 #[cfg(test)]
 pub(crate) fn knowledge_relative_references(text: &str) -> BTreeSet<String> {
-    use std::fs;
     const EXTENSIONS: [&str; 6] = [".md", ".json", ".yaml", ".yml", ".txt", ".csv"];
     let mut found: BTreeSet<String> = BTreeSet::new();
     let mut consider = |token: &str| {
