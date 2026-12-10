@@ -82,7 +82,7 @@ const currentProfile = computed(() => props.profiles.find((item) => item.id === 
         <p>修改立即生效，保存在本机浏览器。</p>
         <div class="settings-rows">
           <div class="settings-row">
-            <label for="ui-lang">Interface &amp; Export Language</label>
+            <label for="ui-lang">界面与导出语言</label>
             <select
               id="ui-lang"
               class="input"
@@ -94,7 +94,7 @@ const currentProfile = computed(() => props.profiles.find((item) => item.id === 
             </select>
           </div>
           <div class="settings-row">
-            <label for="theme-mode">主题模式 / Theme</label>
+            <label for="theme-mode">主题模式</label>
             <select
               id="theme-mode"
               class="input"
