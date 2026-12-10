@@ -998,25 +998,156 @@ pub fn render_llms_txt(doc: &SchemaDocument, options: LlmsTxtOptions<'_>) -> Str
     out
 }
 
-fn write_trap_section(out: &mut String, heading: &str, empty_text: &str, traps: &[&SchemaTrap]) {
+pub const MAX_TRAP_LINE_CHARS: usize = 2000;
+const TRAP_SUBJECT_LIMIT: usize = 12;
+const TRAP_SEGMENT_SEPARATOR: &str = " | ";
+
+fn char_len(text: &str) -> usize {
+    text.chars().count()
+}
+
+fn clamp_chars(text: &str, limit: usize) -> String {
+    if char_len(text) <= limit {
+        text.to_string()
+    } else {
+        text.chars().take(limit).collect()
+    }
+}
+
+fn trap_detail_location(kind: &str, id: &str, lang: ExportLang) -> String {
+    let from_registry = !matches!(
+        kind,
+        TRAP_CROSS_TABLE_FIELD
+            | TRAP_TEMPORARY_OBJECT
+            | TRAP_UNPARSEABLE_VIEW
+            | TRAP_MISSING_VIEW_DEFINITION
+            | TRAP_SOURCE_FAILURE
+    );
+    match (lang, from_registry) {
+        (ExportLang::En, true) => {
+            format!("`registry.yaml` → issues → id `{id}` → evidence")
+        }
+        (ExportLang::En, false) => format!("`schema.json` → traps → id `{id}` → summary"),
+        (ExportLang::Zh, true) => {
+            format!("`registry.yaml` 的 issues → id `{id}` → evidence")
+        }
+        (ExportLang::Zh, false) => format!("`schema.json` 的 traps → id `{id}` → summary"),
+    }
+}
+
+fn trap_truncation_pointer(
+    lang: ExportLang,
+    total: usize,
+    kept: usize,
+    entry_cut: bool,
+    kind: &str,
+    id: &str,
+) -> String {
+    let location = trap_detail_location(kind, id, lang);
+    match (lang, entry_cut) {
+        (ExportLang::En, false) => format!(
+            " … (truncated: {total} detail entries in total, {kept} shown; full detail in {location})"
+        ),
+        (ExportLang::En, true) => format!(
+            " … (truncated: {total} detail entries in total, {kept} shown and the last one is cut; full detail in {location})"
+        ),
+        (ExportLang::Zh, false) => format!(
+            " …（已截断：共 {total} 条明细，此处保留前 {kept} 条；完整明细见 {location}）"
+        ),
+        (ExportLang::Zh, true) => format!(
+            " …（已截断：共 {total} 条明细，此处保留前 {kept} 条且最后一条不完整；完整明细见 {location}）"
+        ),
+    }
+}
+
+fn one_line(text: &str) -> String {
+    text.replace("\r\n", "\\n")
+        .replace('\n', "\\n")
+        .replace('\r', "\\n")
+}
+
+fn trap_line(trap: &SchemaTrap, lang: ExportLang) -> String {
+    let mut head = format!("- **{}** (`{}` / {})", trap.id, trap.kind, trap.severity);
+    if !trap.subjects.is_empty() {
+        let shown: Vec<&str> = trap
+            .subjects
+            .iter()
+            .take(TRAP_SUBJECT_LIMIT)
+            .map(String::as_str)
+            .collect();
+        let mut list = shown.join(", ");
+        if trap.subjects.len() > TRAP_SUBJECT_LIMIT {
+            list.push_str(&match lang {
+                ExportLang::En => {
+                    format!(" … (+{} more)", trap.subjects.len() - TRAP_SUBJECT_LIMIT)
+                }
+                ExportLang::Zh => {
+                    format!(" …（另有 {} 个）", trap.subjects.len() - TRAP_SUBJECT_LIMIT)
+                }
+            });
+        }
+        head.push_str(&format!(" [{list}]"));
+    }
+    head.push_str(": ");
+
+    let summary = one_line(&trap.summary);
+    let segments: Vec<&str> = summary.split(TRAP_SEGMENT_SEPARATOR).collect();
+    let total = segments.len();
+    let pointer_budget = char_len(&trap_truncation_pointer(
+        lang, total, total, true, &trap.kind, &trap.id,
+    ));
+    let budget = MAX_TRAP_LINE_CHARS
+        .saturating_sub(char_len(&head))
+        .saturating_sub(pointer_budget);
+
+    let mut shown = String::new();
+    let mut kept = 0usize;
+    for (index, segment) in segments.iter().enumerate() {
+        let addition = if index == 0 {
+            (*segment).to_string()
+        } else {
+            format!("{TRAP_SEGMENT_SEPARATOR}{segment}")
+        };
+        if char_len(&shown) + char_len(&addition) > budget {
+            break;
+        }
+        shown.push_str(&addition);
+        kept += 1;
+    }
+    let mut entry_cut = false;
+    if kept == 0 {
+        shown = clamp_chars(segments.first().copied().unwrap_or_default(), budget);
+        kept = 1;
+        entry_cut = true;
+    }
+
+    let mut line = format!("{head}{shown}");
+    if kept < total || entry_cut {
+        line.push_str(&trap_truncation_pointer(
+            lang, total, kept, entry_cut, &trap.kind, &trap.id,
+        ));
+    }
+    clamp_chars(&line, MAX_TRAP_LINE_CHARS)
+}
+
+fn write_trap_section(
+    out: &mut String,
+    heading: &str,
+    empty_text: &str,
+    traps: &[&SchemaTrap],
+    lang: ExportLang,
+) {
     let _ = writeln!(out, "\n## {heading}\n");
     if traps.is_empty() {
         let _ = writeln!(out, "{empty_text}");
         return;
     }
     for trap in traps {
-        let subjects = if trap.subjects.is_empty() {
-            String::new()
-        } else {
-            format!(" [{}]", trap.subjects.join(", "))
-        };
-        let _ = writeln!(
-            out,
-            "- **{}** (`{}` / {}){}: {}",
-            trap.id, trap.kind, trap.severity, subjects, trap.summary
-        );
+        let _ = writeln!(out, "{}", trap_line(trap, lang));
         if let Some(note) = trap.resolution_note.as_deref() {
-            let _ = writeln!(out, "  - resolution: {note}");
+            let prefix = "  - resolution: ";
+            let room = MAX_TRAP_LINE_CHARS.saturating_sub(char_len(prefix));
+            let _ = writeln!(out, "{prefix}{}", clamp_chars(&one_line(note), room));
         }
     }
 }
@@ -1089,33 +1220,48 @@ pub fn render_traps_markdown(doc: &SchemaDocument) -> String {
                 out,
                 "AI coding tools should check every section below before generating queries, joins, or metric definitions."
             );
-            write_trap_section(&mut out, "Metric Conflicts", "None.", &metric_conflicts);
+            let _ = writeln!(
+                out,
+                "Every line is capped at {} characters: the leading counts and the first detail entries are kept, and each truncated line names the file that really holds its full detail — `schema.json` → traps → id → summary for every trap, plus `registry.yaml` → issues → id → evidence for traps that come from a governance issue. `schema.json` keeps the untruncated machine-readable summary.",
+                MAX_TRAP_LINE_CHARS
+            );
+            write_trap_section(
+                &mut out,
+                "Metric Conflicts",
+                "None.",
+                &metric_conflicts,
+                doc.lang,
+            );
             write_trap_section(
                 &mut out,
                 "Semantic Traps (Same Comment / Different Data or Meaning)",
                 "None.",
                 &semantic_traps,
+                doc.lang,
             );
             write_trap_section(
                 &mut out,
                 "Cross-Table Same-Name Fields",
                 "None.",
                 &cross_table,
+                doc.lang,
             );
             write_trap_section(
                 &mut out,
                 "Temporary & Backup Objects to Avoid",
                 "None.",
                 &temporary_objects,
+                doc.lang,
             );
             write_trap_section(
                 &mut out,
                 "Unparseable / Missing Views & SQL Failures",
                 "None.",
                 &view_and_sql_failures,
+                doc.lang,
             );
             if !resolved.is_empty() {
-                write_trap_section(&mut out, "Resolved Traps", "None.", &resolved);
+                write_trap_section(&mut out, "Resolved Traps", "None.", &resolved, doc.lang);
             }
         }
         ExportLang::Zh => {
@@ -1132,28 +1278,42 @@ pub fn render_traps_markdown(doc: &SchemaDocument) -> String {
                 out,
                 "AI 编程工具在生成 SQL、关联查询或指标计算前，应先核对以下风险项。"
             );
-            write_trap_section(&mut out, "指标口径冲突", "无。", &metric_conflicts);
+            let _ = writeln!(
+                out,
+                "每行最长 {} 字符：保留开头的计数与前若干条明细，被截断的行会写明共有多少条明细、完整明细在哪个文件——所有陷阱都在 `schema.json` 的 traps → id → summary，来自治理问题的陷阱同时在 `registry.yaml` 的 issues → id → evidence；`schema.json` 保留未截断的机器可读摘要。",
+                MAX_TRAP_LINE_CHARS
+            );
+            write_trap_section(
+                &mut out,
+                "指标口径冲突",
+                "无。",
+                &metric_conflicts,
+                doc.lang,
+            );
             write_trap_section(
                 &mut out,
                 "语义陷阱（同注释不同数据 / 同名不同含义）",
                 "无。",
                 &semantic_traps,
+                doc.lang,
             );
-            write_trap_section(&mut out, "同名跨表字段", "无。", &cross_table);
+            write_trap_section(&mut out, "同名跨表字段", "无。", &cross_table, doc.lang);
             write_trap_section(
                 &mut out,
                 "需规避的临时与备份对象",
                 "无。",
                 &temporary_objects,
+                doc.lang,
             );
             write_trap_section(
                 &mut out,
                 "视图不可解析 / 缺失与 SQL 解析失败",
                 "无。",
                 &view_and_sql_failures,
+                doc.lang,
             );
             if !resolved.is_empty() {
-                write_trap_section(&mut out, "已处置陷阱", "无。", &resolved);
+                write_trap_section(&mut out, "已处置陷阱", "无。", &resolved, doc.lang);
             }
         }
     }
@@ -1794,7 +1954,7 @@ mod tests {
                 }
             }
         }
-        let registry = sample_registry();
+
         let registry = sample_registry();
         let doc = build_schema_document(&ContextExportInput {
             tool_version: "0.1.0",
@@ -1825,5 +1985,197 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn traps_markdown_keeps_every_line_within_the_readable_limit() {
+        let mut registry = sample_registry();
+        let mut evidence = vec![Evidence {
+            kind: "summary".to_string(),
+            summary: "字段名 id：900 个字段、900 个表、2 种含义、400000 个字段对".to_string(),
+            source: None,
+            score: None,
+            data_verified: false,
+        }];
+        for index in 0..900 {
+            evidence.push(Evidence {
+                kind: "field_pair".to_string(),
+                summary: format!(
+                    "orders_{index}.id（主键编号 {index}）↔ refunds_{index}.id（业务主键编号 {index}）"
+                ),
+                source: Some(format!("orders_{index}.id")),
+                score: None,
+                data_verified: false,
+            });
+        }
+        registry.issues.push(Issue {
+            id: "issue_same_name_different_meaning_1".to_string(),
+            kind: TRAP_SAME_NAME_DIFFERENT_MEANING.to_string(),
+            severity: "medium".to_string(),
+            evidence,
+            status: AssetStatus::Pending,
+            source: Some("concept_analysis".to_string()),
+        });
+
+        let mut snapshot = sample_snapshot();
+        for index in 0..400 {
+            snapshot.catalog.tables.push(TableMeta {
+                name: format!("orders_{index}"),
+                kind: "table".to_string(),
+                comment: None,
+                columns: vec![ColumnMeta {
+                    name: "id".to_string(),
+                    data_type: "BIGINT".to_string(),
+                    nullable: false,
+                    comment: Some("主键".to_string()),
+                    primary_key: false,
+                    unique: false,
+                    comment_source: None,
+                }],
+            });
+        }
+
+        let doc = build_schema_document(&ContextExportInput {
+            tool_version: "0.1.0",
+            generated_at: "2026-12-10T00:00:00Z",
+            lang: ExportLang::Zh,
+            source: AssetSource {
+                kind: "snapshot_file".to_string(),
+                label: "demo".to_string(),
+                dialect: "postgres".to_string(),
+            },
+            snapshot: &snapshot,
+            registry: &registry,
+            semantics: &SemanticMap::new(),
+            unparseable_views: &[],
+        })
+        .unwrap();
+
+        for lang in [ExportLang::En, ExportLang::Zh] {
+            let mut doc = doc.clone();
+            doc.lang = lang;
+            let traps = render_traps_markdown(&doc);
+            for line in traps.lines() {
+                assert!(
+                    line.chars().count() <= MAX_TRAP_LINE_CHARS,
+                    "traps.md line of {} chars exceeds the limit: {}",
+                    line.chars().count(),
+                    &line.chars().take(80).collect::<String>()
+                );
+            }
+            let semantic = traps
+                .lines()
+                .find(|line| line.contains("issue_same_name_different_meaning_1"))
+                .expect("semantic trap line");
+            assert!(semantic.contains("900 个字段"), "{semantic}");
+            assert!(semantic.contains("registry.yaml"), "{semantic}");
+            match lang {
+                ExportLang::En => {
+                    assert!(
+                        semantic.contains("truncated: 901 detail entries"),
+                        "{semantic}"
+                    );
+                }
+                ExportLang::Zh => {
+                    assert!(semantic.contains("已截断：共 901 条明细"), "{semantic}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn truncated_traps_point_at_the_file_that_really_holds_the_detail() {
+        let mut registry = sample_registry();
+        registry.issues.push(Issue {
+            id: "issue_same_name_different_meaning_9".to_string(),
+            kind: TRAP_SAME_NAME_DIFFERENT_MEANING.to_string(),
+            severity: "medium".to_string(),
+            evidence: vec![
+                Evidence {
+                    kind: "summary".to_string(),
+                    summary: "字段名 amount：2 个字段、2 个表、2 种含义、1 个字段对".to_string(),
+                    source: None,
+                    score: None,
+                    data_verified: false,
+                },
+                Evidence {
+                    kind: "field_pair".to_string(),
+                    summary: format!(
+                        "orders.amount（{}）↔ v_daily_sales.amount（{}）",
+                        "含换行的注释
+第二行"
+                            .repeat(200),
+                        "另一条含换行的注释
+第二行"
+                            .repeat(200)
+                    ),
+                    source: Some("orders.amount".to_string()),
+                    score: None,
+                    data_verified: false,
+                },
+            ],
+            status: AssetStatus::Pending,
+            source: Some("concept_analysis".to_string()),
+        });
+
+        let mut snapshot = sample_snapshot();
+        for index in 0..300 {
+            snapshot.catalog.tables.push(TableMeta {
+                name: format!("t_{index}"),
+                kind: "table".to_string(),
+                comment: None,
+                columns: vec![ColumnMeta {
+                    name: "amount".to_string(),
+                    data_type: "DECIMAL".to_string(),
+                    nullable: true,
+                    comment: Some("金额".to_string()),
+                    primary_key: false,
+                    unique: false,
+                    comment_source: None,
+                }],
+            });
+        }
+
+        let doc = build_schema_document(&ContextExportInput {
+            tool_version: "0.1.0",
+            generated_at: "2026-12-10T00:00:00Z",
+            lang: ExportLang::Zh,
+            source: AssetSource {
+                kind: "snapshot_file".to_string(),
+                label: "demo".to_string(),
+                dialect: "postgres".to_string(),
+            },
+            snapshot: &snapshot,
+            registry: &registry,
+            semantics: &SemanticMap::new(),
+            unparseable_views: &[],
+        })
+        .unwrap();
+
+        let traps = render_traps_markdown(&doc);
+        for line in traps.lines() {
+            assert!(line.chars().count() <= MAX_TRAP_LINE_CHARS);
+        }
+        let entries: Vec<&str> = traps
+            .lines()
+            .filter(|line| line.starts_with("- **"))
+            .collect();
+        assert_eq!(
+            entries.len(),
+            doc.traps.iter().filter(|trap| !trap.resolved).count(),
+            "every open trap must stay on exactly one line"
+        );
+
+        let issue_line = entries
+            .iter()
+            .find(|line| line.contains("issue_same_name_different_meaning_9"))
+            .unwrap();
+        assert!(issue_line.contains("registry.yaml"), "{issue_line}");
+        assert!(!issue_line.contains("schema.json"), "{issue_line}");
+
+        let cross_line = entries
+            .iter()
+            .find(|line| line.contains("trap_cross_table_amount"))
+            .unwrap();
+        assert!(cross_line.contains("schema.json"), "{cross_line}");
+        assert!(!cross_line.contains("registry.yaml"), "{cross_line}");
     }
 }

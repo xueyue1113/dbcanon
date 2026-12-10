@@ -598,6 +598,23 @@ mod tests {
         let readme = fs::read_to_string(outcome.directory.join("README.md")).unwrap();
         assert!(readme.contains("not a meaning"));
         assert!(readme.contains("How The Numbers Are Counted"));
+        let problems = crate::assets::knowledge_reference_problems(&outcome.directory);
+        assert!(
+            problems.is_empty(),
+            "{}",
+            problems.join(
+                "
+"
+            )
+        );
+        let traps = fs::read_to_string(outcome.directory.join("traps.md")).unwrap();
+        for line in traps.lines() {
+            assert!(
+                line.chars().count() <= dbcanon_export::context::MAX_TRAP_LINE_CHARS,
+                "traps.md line of {} chars exceeds the limit",
+                line.chars().count()
+            );
+        }
         let gaps = fs::read_to_string(outcome.directory.join("gaps.md")).unwrap();
         assert!(
             !gaps.contains("gaps.json"),

@@ -12,7 +12,8 @@ pub use dbcanon_export::context::{
 use dbcanon_export::knowledge::{
     annotation_source_label, column_comment_confirmed, field_name_index, has_comment,
     knowledge_counts, parse_knowledge, render_dictionary_csv_with_lang,
-    render_knowledge_with_semantics_and_lang, same_name_fields, table_name_counts, KnowledgeCounts,
+    render_knowledge_with_options, same_name_fields, table_name_counts, KnowledgeCounts,
+    KnowledgeRenderOptions,
 };
 use dbcanon_export::markdown::{escape_cell, render_field_line, render_row, render_separator};
 use dbcanon_export::registry::{to_json, to_yaml, RegistryDocument};
@@ -1816,13 +1817,16 @@ fn generate_assets_impl(
     );
     let generated_at = now_iso8601();
     let semantics = crate::publish::build_semantics(&registry, &enriched.catalog);
-    let knowledge = render_knowledge_with_semantics_and_lang(
+    let knowledge = render_knowledge_with_options(
         &enriched.catalog,
         &gaps_markdown,
         request.source_label,
         &generated_at,
         &semantics,
-        request.lang,
+        KnowledgeRenderOptions {
+            lang: request.lang,
+            context_files: true,
+        },
     );
 
     let mut unrepresentable: Vec<UnrepresentableItem> = knowledge.unrepresentable.clone();
@@ -1892,13 +1896,14 @@ fn generate_assets_impl(
     let traps_md = render_traps_markdown(&schema_doc);
     let schema_json = to_json(&split.confirmed)?;
     let inferred_json = to_json(&split.inferred)?;
+    let registry_yaml = to_yaml(&registry)?;
 
     let mut files: Vec<(String, String)> = vec![
         (LLMS_TXT_FILE.to_string(), llms_txt),
-        (TRAPS_MD_FILE.to_string(), traps_md),
-        (SCHEMA_JSON_FILE.to_string(), schema_json),
-        (INFERRED_CONCEPTS_FILE.to_string(), inferred_json),
-        (REGISTRY_YAML_FILE.to_string(), to_yaml(&registry)?),
+        (TRAPS_MD_FILE.to_string(), traps_md.clone()),
+        (SCHEMA_JSON_FILE.to_string(), schema_json.clone()),
+        (INFERRED_CONCEPTS_FILE.to_string(), inferred_json.clone()),
+        (REGISTRY_YAML_FILE.to_string(), registry_yaml.clone()),
         (REGISTRY_JSON_FILE.to_string(), to_json(&registry)?),
     ];
     let inventory_rows = field_inventory(enriched);
@@ -1960,12 +1965,20 @@ fn generate_assets_impl(
             navigation_link: Some("NAVIGATION.md"),
             dictionary_link: Some("dictionary.md"),
             comment_index_link: Some("comment-index.md"),
-            inferred_concepts_link: Some("../concepts.inferred.json"),
+            inferred_concepts_link: Some(INFERRED_CONCEPTS_FILE),
             unconfirmed_concepts: split.inferred.concepts.len(),
             unconfirmed_metrics: split.inferred.metrics.len(),
         },
     );
     files.push((format!("{KNOWLEDGE_DIR}/{LLMS_TXT_FILE}"), knowledge_llms));
+    for (name, content) in [
+        (TRAPS_MD_FILE, traps_md.clone()),
+        (SCHEMA_JSON_FILE, schema_json.clone()),
+        (INFERRED_CONCEPTS_FILE, inferred_json.clone()),
+        (REGISTRY_YAML_FILE, registry_yaml.clone()),
+    ] {
+        files.push((format!("{KNOWLEDGE_DIR}/{name}"), content));
+    }
     let report_files = crate::reports::render_asset_reports(&crate::reports::ReportInput {
         snapshot: enriched,
         catalog: &enriched.catalog,
@@ -2069,6 +2082,93 @@ pub fn import_knowledge_with_lang(
     generate_assets(&request, out_dir)
 }
 
+#[cfg(test)]
+pub(crate) fn knowledge_relative_references(text: &str) -> BTreeSet<String> {
+    use std::fs;
+    const EXTENSIONS: [&str; 6] = [".md", ".json", ".yaml", ".yml", ".txt", ".csv"];
+    let mut found: BTreeSet<String> = BTreeSet::new();
+    let mut consider = |token: &str| {
+        let token = token.trim().trim_matches('`').trim();
+        if token.is_empty()
+            || token.starts_with('#')
+            || token.starts_with('/')
+            || token.contains("://")
+            || token.starts_with("mailto:")
+            || token.contains('<')
+            || token.contains('>')
+        {
+            return;
+        }
+        if !EXTENSIONS
+            .iter()
+            .any(|extension| token.ends_with(extension))
+        {
+            return;
+        }
+        found.insert(token.to_string());
+    };
+    for line in text.lines() {
+        let mut rest = line;
+        while let Some(start) = rest.find("](") {
+            let after = &rest[start + 2..];
+            let end = after.find(')').unwrap_or(after.len());
+            let target = after[..end].split_whitespace().next().unwrap_or("");
+            consider(target);
+            rest = &after[end.min(after.len())..];
+        }
+        let mut rest = line;
+        while let Some(start) = rest.find('`') {
+            let after = &rest[start + 1..];
+            let Some(end) = after.find('`') else {
+                break;
+            };
+            consider(&after[..end]);
+            rest = &after[end + 1..];
+        }
+        if line.starts_with('|') {
+            for cell in line.split('|') {
+                consider(cell);
+            }
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+pub(crate) fn knowledge_reference_problems(knowledge_dir: &Path) -> Vec<String> {
+    use std::fs;
+    let mut problems: Vec<String> = Vec::new();
+    for name in [
+        dbcanon_export::knowledge::README_FILE,
+        dbcanon_export::knowledge::NAVIGATION_FILE,
+        LLMS_TXT_FILE,
+    ] {
+        let Ok(text) = fs::read_to_string(knowledge_dir.join(name)) else {
+            problems.push(format!("{name} is missing"));
+            continue;
+        };
+        for reference in knowledge_relative_references(&text) {
+            if reference.split('/').any(|part| part == "..") {
+                problems.push(format!("{name} points outside knowledge/: {reference}"));
+                continue;
+            }
+            if reference.contains('*') {
+                let parent = reference
+                    .rsplit_once('/')
+                    .map(|(directory, _)| directory)
+                    .unwrap_or("");
+                if !knowledge_dir.join(parent).is_dir() {
+                    problems.push(format!("{name} points at a missing directory: {reference}"));
+                }
+                continue;
+            }
+            if !knowledge_dir.join(&reference).is_file() {
+                problems.push(format!("{name} points at a missing file: {reference}"));
+            }
+        }
+    }
+    problems
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3016,5 +3116,59 @@ mod tests {
         let broken = views.iter().find(|view| view.name == "v_broken").unwrap();
         assert_eq!(broken.definition_status, VIEW_DEFINITION_UNPARSEABLE);
         assert_eq!(broken.field_count, 2);
+    }
+    #[test]
+    fn generated_knowledge_references_only_files_that_exist_inside_knowledge() {
+        use std::fs;
+        let snapshot = snapshot();
+        let out = temp_dir("references");
+        generate_assets(&request(&snapshot, &[]), &out).unwrap();
+        let knowledge = out.join(KNOWLEDGE_DIR);
+        let problems = knowledge_reference_problems(&knowledge);
+        assert!(
+            problems.is_empty(),
+            "{}",
+            problems.join(
+                "
+"
+            )
+        );
+
+        let llms = fs::read_to_string(knowledge.join(LLMS_TXT_FILE)).unwrap();
+        let references = knowledge_relative_references(&llms);
+        for expected in [
+            SCHEMA_JSON_FILE,
+            TRAPS_MD_FILE,
+            REGISTRY_YAML_FILE,
+            INFERRED_CONCEPTS_FILE,
+            "dictionary.md",
+            "comment-index.md",
+            "NAVIGATION.md",
+            "tables/orders.md",
+        ] {
+            assert!(
+                references.contains(expected),
+                "llms.txt must link {expected}"
+            );
+        }
+
+        let readme = fs::read_to_string(knowledge.join("README.md")).unwrap();
+        let readme_references = knowledge_relative_references(&readme);
+        assert!(readme_references.contains(SCHEMA_JSON_FILE));
+        assert!(readme_references.contains(INFERRED_CONCEPTS_FILE));
+
+        let navigation = fs::read_to_string(knowledge.join("NAVIGATION.md")).unwrap();
+        assert!(knowledge_relative_references(&navigation).contains("tables/orders.md"));
+
+        fs::write(
+            knowledge.join(LLMS_TXT_FILE),
+            "- [gone](gone.md)
+- [up](../schema.json)
+",
+        )
+        .unwrap();
+        let broken = knowledge_reference_problems(&knowledge);
+        assert_eq!(broken.len(), 2, "{broken:?}");
+        fs::remove_dir_all(&out).unwrap();
     }
 }

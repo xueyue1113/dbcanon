@@ -789,7 +789,7 @@ fn render_dictionary(
             "Total Fields",
             "Distinct Field Names",
             "Cross-Table Field Names",
-            "\n\nRows with Table Count > 1 appear across multiple tables; field name matching is case-sensitive, so `id` and `ID` are two separate rows.\n\nThe Comments cell lists the distinct raw source comments of that field name, most used first, each followed by the number of fields using it, e.g. `create_time (110); task create time (2) ... (8 total)` (format example only). Comments are raw source text, not meanings; the full list of wordings is in `comment-index.md`.\n\nThe Confirmed Concept cell uses the inline form `table:concept`, several entries separated by `; `, e.g. `orders:Order Amount; refunds:Refund Amount` (format example only, not data from this database); `—` means no confirmed meaning exists for that field name.\n\n",
+            "\n\nRows with Table Count > 1 appear across multiple tables; field name matching is case-sensitive, so `id` and `ID` are two separate rows.\n\nThe Comments cell lists the distinct raw source comments of that field name, most used first, each followed by the number of fields using it, e.g. `comment A (12); comment B (3) ... (7 total)` (format example only, not data from this database). Comments are raw source text, not meanings; the full list of wordings is in `comment-index.md`.\n\nThe Confirmed Concept cell uses the inline form `table:concept`, several entries separated by `; `, e.g. `orders:Order Amount; refunds:Refund Amount` (format example only, not data from this database); `—` means no confirmed meaning exists for that field name.\n\n",
             vec![
                 "Field Name".to_string(),
                 "Table Count".to_string(),
@@ -803,7 +803,7 @@ fn render_dictionary(
             "字段总数",
             "字段名去重",
             "同名跨表字段名",
-            "\n\n出现表数大于 1 的行即同名跨表字段；字段名按大小写敏感比较，`id` 与 `ID` 是两行。\n\n「注释」列列出该字段名的各种源库注释原文，按出现次数从多到少排序，每种后面的括号是使用该写法的字段数，例如 `创建时间（110）；任务创建时间（2）…等8种`（仅是格式示例，不是本库数据）；注释是源库原文，不是口径，完整写法清单见 `comment-index.md`。\n\n「已确认口径」列用 `表名:口径` 的内嵌格式，多个之间用 `；` 分隔，例如 `orders:订单金额；refunds:退款金额`（仅是格式示例，不是本库数据）；`—` 表示该字段名没有任何已确认口径。\n\n",
+            "\n\n出现表数大于 1 的行即同名跨表字段；字段名按大小写敏感比较，`id` 与 `ID` 是两行。\n\n「注释」列列出该字段名的各种源库注释原文，按出现次数从多到少排序，每种后面的括号是使用该写法的字段数，例如 `注释甲（12）；注释乙（3）…等7种`（仅是格式示例，不是本库数据）；注释是源库原文，不是口径，完整写法清单见 `comment-index.md`。\n\n「已确认口径」列用 `表名:口径` 的内嵌格式，多个之间用 `；` 分隔，例如 `orders:订单金额；refunds:退款金额`（仅是格式示例，不是本库数据）；`—` 表示该字段名没有任何已确认口径。\n\n",
             vec![
                 "字段名".to_string(),
                 "出现表数".to_string(),
@@ -1079,7 +1079,7 @@ fn render_readme_en(
     out.push_str("- `K meanings` in the same-name conflict summaries of `traps.md` and `gaps.md` = number of distinct normalized comments; normalization drops every non-alphanumeric character and lowercases Latin letters, and fields whose comment is empty or generic (金额, 状态, 类型, 备注, 创建, 更新, 时间, 名称, 日期, 创建时间, 更新时间) are left out. Meanings are therefore never more than comments.\n");
     out.push_str("- `M fields / M tables / P field pairs` in those summaries count only the fields that entered the semantic check, so they can be smaller than the table count in `dictionary.md`.\n");
     out.push_str("- `P field pairs` also leaves out pairs that the governance run already merged into one concept, including unconfirmed inferred concepts, so it can be smaller than the plain cross-meaning combination of the fields counted.\n");
-    out.push_str("- Because generic comments are left out, the largest same-name groups (for example a field named `create_time` commented 创建时间 in most tables) are absent from the conflict summaries; a clean summary is not proof that those fields share one meaning.\n");
+    out.push_str("- Because generic comments are left out, in the largest same-name groups (for example a field named `create_time` commented 创建时间 in most tables) the generically commented fields never enter the conflict summaries, so only the few remaining fields show up there; a clean summary is not proof that those fields share one meaning.\n");
     out.push_str("- One table can hold the same field name more than once, so a field count is never smaller than a table count.\n");
     if !unrepresentable.is_empty() {
         out.push_str("\n## Unrepresentable Objects\n\n");
