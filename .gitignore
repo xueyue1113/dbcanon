@@ -9,7 +9,6 @@ coverage/
 
 # Local toolchain overrides (absolute paths, not distributed)
 .cargo/config.toml
-crates/dbcanon-desktop/shims/
 
 # Runtime & debug artifacts
 .playwright-cli/

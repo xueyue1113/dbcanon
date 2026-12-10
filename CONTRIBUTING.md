@@ -42,3 +42,10 @@ node tests/architecture/dependency-check.mjs
 npm --prefix apps/desktop test
 npm --prefix apps/desktop run build
 ```
+
+Build the desktop app through the scripts, which route the target directory through an ASCII junction so GNU windres can compile the Windows resource on non-ASCII checkouts:
+
+```bash
+bash scripts/build-app.sh
+bash scripts/package-app.sh --release
+```

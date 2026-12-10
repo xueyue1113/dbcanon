@@ -3,6 +3,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+. "$ROOT/scripts/target-dir.sh"
+load_target_dir
 
 PROFILE="debug"
 SHOW_TAURI_LOG=0
@@ -32,8 +34,13 @@ fi
 
 TAURI="$ROOT/apps/desktop/node_modules/.bin/tauri"
 CONF="$ROOT/crates/dbcanon-desktop/tauri.conf.json"
-KEY="${DBCANON_SIGNING_KEY:-${GOV_SIGNING_KEY:-$HOME/.dbcanon-keys/dbcanon-updater.key}}"
-TARGET_DIR="${DBCANON_TARGET_DIR:-${GOV_TARGET_DIR:-$ROOT/target/package}}"
+KEY="${DBCANON_SIGNING_KEY:-${GOV_SIGNING_KEY:-}}"
+if [ -z "$KEY" ]; then
+  for candidate in "$HOME/.dbcanon-keys/dbcanon-updater.key" "$HOME/.gov-keys/gov-updater.key"; do
+    if [ -f "$candidate" ]; then KEY="$candidate"; break; fi
+  done
+fi
+TARGET_DIR="${DBCANON_TARGET_DIR:-${GOV_TARGET_DIR:-$CARGO_TARGET_DIR/package}}"
 RELEASE_BASE="${DBCANON_RELEASE_BASE:-${GOV_RELEASE_BASE:-https://github.com/xueyue88888888-arch/dbcanon/releases/download}}"
 FEATURES="sqlite mysql postgres doris tauri/custom-protocol"
 

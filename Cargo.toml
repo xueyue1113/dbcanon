@@ -46,8 +46,11 @@ tauri-build = "2"
 thiserror = "2"
 
 [profile.release]
-opt-level = "z"
-lto = true
-codegen-units = 1
-panic = "abort"
-strip = true
+opt-level = "s"
+lto = "thin"
+codegen-units = 16
+panic = "unwind"
+strip = "symbols"
+
+[profile.dev]
+debug = 1

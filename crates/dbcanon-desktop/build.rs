@@ -23,10 +23,6 @@ fn main() {
     for dir in toolchain {
         paths.insert(0, dir);
     }
-    let shims = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("shims");
-    if shims.is_dir() {
-        paths.insert(0, shims);
-    }
     let path = std::env::join_paths(paths).expect("invalid PATH");
     // SAFETY: build scripts run single-threaded before Cargo invokes rustc.
     unsafe { std::env::set_var("PATH", path) };

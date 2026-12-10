@@ -4,27 +4,30 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-SHIM_DIR="crates/dbcanon-desktop/shims"
-SHIM="$SHIM_DIR/windres.exe"
-LLVM_WINDRES="${DBCANON_LLVM_WINDRES:-${GOV_LLVM_WINDRES:-$HOME/.local/msys64/ucrt64/bin/llvm-windres.exe}}"
-if [ ! -f "$SHIM" ] && [ -f "$LLVM_WINDRES" ]; then
-  mkdir -p "$SHIM_DIR"
-  cp "$LLVM_WINDRES" "$SHIM"
-fi
+PROFILE="release"
+EXTRA=()
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --debug) PROFILE="debug"; shift ;;
+    *) EXTRA+=("$1"); shift ;;
+  esac
+done
+
+. "$ROOT/scripts/target-dir.sh"
+load_target_dir
 
 if [ ! -d apps/desktop/node_modules ]; then
   ( cd apps/desktop && npm install )
 fi
 ( cd apps/desktop && npm run build )
 
-build() {
-  cargo build -p dbcanon-desktop --features "sqlite mysql postgres doris tauri/custom-protocol" "$@"
-}
-
-if ! build; then
-  echo "Initial build failed; cleaning dbcanon-desktop build cache and retrying..." >&2
-  cargo clean -p dbcanon-desktop
-  build
+ARGS=(-p dbcanon-desktop --features "sqlite mysql postgres doris tauri/custom-protocol")
+if [ "$PROFILE" = "release" ]; then
+  ARGS+=(--release)
 fi
 
-echo "Build complete: target/debug/dbcanon-desktop.exe"
+cargo build "${ARGS[@]}" ${EXTRA[@]+"${EXTRA[@]}"}
+
+EXE="$CARGO_TARGET_DIR/$PROFILE/dbcanon-desktop.exe"
+echo "Build complete: $EXE ($(du -h "$EXE" | cut -f1))"
