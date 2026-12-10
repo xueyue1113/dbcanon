@@ -1,6 +1,7 @@
 import { invoke } from "../tauri";
 
 export type RegistryView =
+  | "groups"
   | "concepts"
   | "mappings"
   | "metrics"
@@ -44,6 +45,21 @@ export interface RegistrySnapshotCount {
   failed_sql_files: number;
 }
 
+export interface RegistryGroupFacets {
+  all_groups: number;
+  all_fields: number;
+  conflict_groups: number;
+  conflict_fields: number;
+  propagate_groups: number;
+  propagate_fields: number;
+  single_groups: number;
+  single_fields: number;
+  none_groups: number;
+  none_fields: number;
+  confirmed_groups: number;
+  confirmed_fields: number;
+}
+
 export interface RegistrySummary {
   status: string;
   message: string;
@@ -67,6 +83,7 @@ export interface RegistrySummary {
   coverage: RegistryCoverage;
   sources: RegistrySourceSummary[];
   snapshot?: RegistrySnapshotCount | null;
+  group_facets?: RegistryGroupFacets | null;
 }
 
 export interface RegistryEvidence {
@@ -91,6 +108,12 @@ export interface RegistryRowDraft {
 
 export interface RegistryRow {
   draft?: RegistryRowDraft | null;
+  table_count?: number;
+  field_count?: number;
+  caliber?: string;
+  translation_pending?: boolean;
+  suggestion?: string;
+  meanings?: number;
   key?: string;
   kind?: string;
   group?: string;

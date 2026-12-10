@@ -11,7 +11,7 @@ export interface WorkbenchSettings {
 
 export const defaultSettings: WorkbenchSettings = {
   theme: "system",
-  lang: "en",
+  lang: "zh",
   density: "comfortable",
   showConfidence: true,
   wrapLongText: false,
