@@ -1,4 +1,4 @@
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, shallowRef } from "vue";
 import * as api from "../api";
 import { describeError } from "../api";
 import { createQuerySession } from "./query-session";
@@ -163,7 +163,7 @@ export interface ConnectionSaveOutcome {
 
 export function createWorkbenchStore() {
   const form = reactive<ConnectionForm>(readConnection());
-  const registry = ref<Registry | null>(null);
+  const registry = shallowRef<Registry | null>(null);
   const snapshot = ref<SnapshotSummary | null>(null);
   const availableDrivers = ref<string[]>([]);
   const notes = ref<string[]>([]);
