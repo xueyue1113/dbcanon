@@ -195,6 +195,14 @@ export function createWorkbenchStore() {
     () => form,
     () => activeConnectionId.value,
     () => settings.value.lang,
+    async (outDir: string) => {
+      try {
+        registry.value = await api.loadRegistry(outDir);
+        selection.value = null;
+      } catch {
+        return;
+      }
+    },
   );
   const media = typeof window !== "undefined" && typeof window.matchMedia === "function"
     ? window.matchMedia("(prefers-color-scheme: dark)")
@@ -216,6 +224,7 @@ export function createWorkbenchStore() {
     return "尚未读取";
   });
   const projectLabel = computed(() => form.project_root.trim() || "未选择项目");
+  const projectRoot = computed(() => assets.result?.out_dir?.trim() || form.project_root.trim());
   const activeMode = computed<WorkbenchMode>(() => {
     if (activeTab.value === "query") return "query";
     if (activeTab.value === "assets" || activeTab.value === "export") return "assets";
@@ -567,7 +576,7 @@ export function createWorkbenchStore() {
     error.value = "";
     try {
       const updated = await api.confirmConcept(
-        form.project_root,
+        projectRoot.value,
         target.table,
         target.column,
         confirmDraft.value,
@@ -642,7 +651,7 @@ export function createWorkbenchStore() {
     busy.value = "confirm";
     error.value = "";
     try {
-      registry.value = await api.confirmConcept(form.project_root, table, column, conceptId, note);
+      registry.value = await api.confirmConcept(projectRoot.value, table, column, conceptId, note);
     } catch (reason) {
       error.value = describeError(reason);
     } finally {
@@ -657,7 +666,7 @@ export function createWorkbenchStore() {
     busy.value = "confirm";
     error.value = "";
     try {
-      registry.value = await api.confirmMappingsBatch(form.project_root, confirmations);
+      registry.value = await api.confirmMappingsBatch(projectRoot.value, confirmations);
     } catch (reason) {
       error.value = describeError(reason);
     } finally {
@@ -669,7 +678,7 @@ export function createWorkbenchStore() {
     busy.value = "confirm";
     error.value = "";
     try {
-      registry.value = await api.resolveIssue(form.project_root, issueId, choice, note);
+      registry.value = await api.resolveIssue(projectRoot.value, issueId, choice, note);
     } catch (reason) {
       error.value = describeError(reason);
     } finally {
@@ -681,7 +690,7 @@ export function createWorkbenchStore() {
     busy.value = "export";
     error.value = "";
     try {
-      publishResult.value = await api.publishDictionary(form.project_root);
+      publishResult.value = await api.publishDictionary(projectRoot.value);
       await assets.refreshPreview();
     } catch (reason) {
       error.value = describeError(reason);

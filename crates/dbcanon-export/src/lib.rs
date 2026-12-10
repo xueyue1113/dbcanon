@@ -156,6 +156,60 @@ pub fn write_directory_atomically(
     })
 }
 
+pub fn replace_directory_atomically(
+    root: &Path,
+    files: &[(&str, &str)],
+) -> Result<BundleResult, DbCanonError> {
+    for (name, _) in files {
+        let candidate = Path::new(name);
+        if candidate.is_absolute() || name.split('/').any(|part| part == "..") {
+            return Err(DbCanonError::InvalidInput(format!(
+                "refusing to write an unsafe relative path: {name}"
+            )));
+        }
+    }
+    if root.exists() && !root.is_dir() {
+        return Err(DbCanonError::Io(format!(
+            "bundle target exists and is not a directory: {}",
+            root.display()
+        )));
+    }
+    let staging = root.with_file_name(format!(
+        "{}.{}.staging",
+        root.file_name().unwrap_or_default().to_string_lossy(),
+        unique_suffix()
+    ));
+    if staging.exists() {
+        return Err(DbCanonError::Io(format!(
+            "staging path already exists: {}",
+            staging.display()
+        )));
+    }
+    fs::create_dir_all(&staging).map_err(io_error)?;
+    let result = (|| -> Result<(), DbCanonError> {
+        for (name, content) in files {
+            let path = staging.join(name);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(io_error)?;
+            }
+            fs::write(&path, content).map_err(io_error)?;
+        }
+        if root.exists() {
+            fs::remove_dir_all(root).map_err(io_error)?;
+        }
+        fs::rename(&staging, root).map_err(io_error)?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+    Ok(BundleResult {
+        directory: root.to_path_buf(),
+        files: files.iter().map(|(name, _)| root.join(name)).collect(),
+    })
+}
+
 pub fn write_text_atomic(path: &Path, content: &str) -> Result<(), DbCanonError> {
     let parent = path
         .parent()

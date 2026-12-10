@@ -333,6 +333,81 @@ pub fn publish_knowledge_with_lang(
     })
 }
 
+pub fn publish_assets(
+    project_root: &Path,
+    snapshot: &ScanSnapshot,
+    registry: &RegistryDocument,
+    source_label: &str,
+    lang: ExportLang,
+) -> Result<PublishOutcome, DbCanonError> {
+    let mut outcome =
+        publish_knowledge_with_lang(project_root, snapshot, registry, source_label, false, lang)?;
+
+    let paths = crate::project::ProjectPaths::new(project_root);
+    let annotations = paths.load_project_annotations().unwrap_or_default();
+    let enriched_catalog = crate::annotations::apply_annotations(&snapshot.catalog, &annotations);
+    let enriched_snapshot = ScanSnapshot {
+        catalog: enriched_catalog.clone(),
+        routines: snapshot.routines.clone(),
+        profiles: snapshot.profiles.clone(),
+    };
+    let counts = dbcanon_export::knowledge::knowledge_counts(&enriched_catalog);
+    let gaps = analyze_gaps(&enriched_snapshot, registry, false);
+    let semantics = build_semantics(registry, &enriched_catalog);
+    let generated_at = now_iso8601();
+    let report_files = crate::reports::render_asset_reports(&crate::reports::ReportInput {
+        snapshot: &enriched_snapshot,
+        catalog: &enriched_catalog,
+        gaps: &gaps,
+        registry,
+        semantics: &semantics,
+        counts: &counts,
+        source_label,
+        generated_at: &generated_at,
+        lang,
+    });
+
+    let mut contract_rows = crate::confirmed::contract_rows_from_registry(registry);
+    let contract_path = project_root
+        .join(crate::reports::ASSET_REPORT_DIR)
+        .join(dbcanon_export::confirmed::CONFIRMED_CONTRACT_FILE);
+    if contract_path.is_file() {
+        if let Ok(text) = fs::read_to_string(&contract_path) {
+            if let Ok(existing) = dbcanon_export::confirmed::parse_confirmed_contract(&text) {
+                let mut times = BTreeMap::new();
+                for row in &existing {
+                    if !row.confirmed_at.trim().is_empty() {
+                        times.insert(row.field.clone(), row.confirmed_at.clone());
+                    }
+                }
+                crate::confirmed::apply_saved_times(&mut contract_rows, &times);
+            }
+        }
+    }
+    let (contract_rel, contract_body) = crate::reports::render_contract_file(&contract_rows);
+
+    let mut written: Vec<PathBuf> = Vec::new();
+    for (rel, body) in report_files
+        .into_iter()
+        .chain(std::iter::once((contract_rel, contract_body)))
+    {
+        let path = project_root.join(&rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| DbCanonError::Io(error.to_string()))?;
+        }
+        fs::write(&path, body).map_err(|error| DbCanonError::Io(error.to_string()))?;
+        written.push(path);
+    }
+
+    outcome.directory = project_root.to_path_buf();
+    outcome.files.extend(written);
+    outcome.notes.push(match lang {
+        ExportLang::Zh => "已同步刷新 报告/ 与 knowledge/ 双投影".to_string(),
+        ExportLang::En => "Refreshed both the 报告/ and knowledge/ projections".to_string(),
+    });
+    Ok(outcome)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -553,6 +628,38 @@ mod tests {
         let parsed = dbcanon_export::knowledge::parse_knowledge(&outcome.directory).unwrap();
         assert_eq!(parsed.lang, ExportLang::En);
         assert_eq!(parsed.catalog.tables.len(), snapshot.catalog.tables.len());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn publish_assets_writes_both_report_and_knowledge_projections() {
+        let root = temp_root("dual");
+        let snapshot = snapshot();
+        let registry = registry_with(AssetStatus::Confirmed, false);
+        let outcome = publish_assets(&root, &snapshot, &registry, "test", ExportLang::Zh).unwrap();
+        assert!(
+            root.join(crate::reports::ASSET_REPORT_DIR)
+                .join(crate::reports::ONE_PAGER_FILE)
+                .is_file(),
+            "human report projection missing"
+        );
+        assert!(
+            root.join(crate::reports::ASSET_REPORT_DIR)
+                .join(dbcanon_export::confirmed::CONFIRMED_CONTRACT_FILE)
+                .is_file(),
+            "confirmed contract missing"
+        );
+        assert!(
+            root.join(dbcanon_export::knowledge::KNOWLEDGE_DIR)
+                .join("dictionary.md")
+                .is_file(),
+            "knowledge projection missing"
+        );
+        assert_eq!(outcome.directory, root);
+        assert!(outcome
+            .files
+            .iter()
+            .any(|path| path.ends_with(crate::reports::ONE_PAGER_FILE)));
         fs::remove_dir_all(&root).unwrap();
     }
 }

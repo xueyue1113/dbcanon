@@ -403,3 +403,29 @@ export interface DemoBootstrapResult {
   assets: AssetsGenerateResult;
   preview: ContextPreviewResult;
 }
+
+export interface ConfirmContractResult {
+  project_root: string;
+  contract_path: string;
+  confirmed: number;
+  added: string[];
+  changed: string[];
+  unknown_fields: string[];
+  only_in_registry: string[];
+  notes: string[];
+}
+
+export interface SqlDraftResult {
+  draft_path: string;
+  prompt_path: string;
+  fields: number;
+  dialect: string;
+}
+
+export interface CompareChangesResult {
+  changes: ChangeSet;
+  suppressed: number;
+  has_previous: boolean;
+  notes: string[];
+  report_path?: string | null;
+}

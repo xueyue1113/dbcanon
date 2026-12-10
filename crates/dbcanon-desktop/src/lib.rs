@@ -208,6 +208,45 @@ pub struct AssetsImportResult {
     pub files: Vec<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct SqlDraftInput {
+    pub project_root: String,
+    #[serde(default)]
+    pub out_dir: Option<String>,
+    #[serde(default)]
+    pub dialect: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConfirmContractResult {
+    pub project_root: String,
+    pub contract_path: String,
+    pub confirmed: usize,
+    pub added: Vec<String>,
+    pub changed: Vec<String>,
+    pub unknown_fields: Vec<String>,
+    pub only_in_registry: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SqlDraftResult {
+    pub draft_path: String,
+    pub prompt_path: String,
+    pub fields: usize,
+    pub dialect: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CompareChangesResult {
+    pub changes: dbcanon_types::changeset::ChangeSet,
+    pub suppressed: usize,
+    pub has_previous: bool,
+    pub notes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report_path: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ScanResult {
     pub project_root: String,
@@ -493,12 +532,12 @@ fn publish_dictionary(
         let paths = ProjectPaths::new(&active.root);
         let snapshot = paths.load_snapshot()?;
         let label = paths.snapshot_path().to_string_lossy().into_owned();
-        let outcome = dbcanon_core::publish::publish_knowledge(
+        let outcome = dbcanon_core::publish::publish_assets(
             &active.root,
             &snapshot,
             &active.registry,
             &label,
-            false,
+            dbcanon_types::ExportLang::Zh,
         )?;
         Ok(PublishResult {
             directory: outcome.directory.to_string_lossy().into_owned(),
@@ -686,15 +725,26 @@ fn assets_generate(input: AssetsGenerateInput) -> Result<AssetsGenerateResult, S
             lang: export_lang,
             targets: agent_targets,
         };
-        let generation = dbcanon_core::assets::generate_assets(&request, &out_dir)?;
+        let previous_registry = load_registry_from_dir(&out_dir)
+            .or_else(|| load_registry_from_dir(out_dir.parent().unwrap_or_else(|| Path::new("."))));
+        let generation = dbcanon_core::assets::generate_assets_with_previous(
+            &request,
+            &out_dir,
+            previous_registry.as_ref(),
+        )?;
+        let mut files: Vec<String> = generation
+            .files
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        let project_root_dir = out_dir.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+        if let Some(changeset) = write_changeset_into(&project_root_dir, &out_dir) {
+            files.push(changeset.to_string_lossy().into_owned());
+        }
         Ok(AssetsGenerateResult {
             out_dir: generation.directory.to_string_lossy().into_owned(),
             manifest: generation.manifest,
-            files: generation
-                .files
-                .iter()
-                .map(|path| path.to_string_lossy().into_owned())
-                .collect(),
+            files,
             gaps: Some(generation.gaps),
         })
     })
@@ -751,6 +801,248 @@ fn read_snapshot_file(path: &Path) -> Result<dbcanon_types::ScanSnapshot, DbCano
             "scan snapshot is not valid JSON: {}: {error}",
             path.display()
         ))
+    })
+}
+
+fn load_registry_from_dir(dir: &Path) -> Option<RegistryDocument> {
+    for path in [dir.join("registry.yaml"), dir.join("registry.json")] {
+        if path.is_file() {
+            if let Ok(text) = fs::read_to_string(&path) {
+                if let Ok(registry) = dbcanon_export::registry::parse_registry_yaml(&text)
+                    .or_else(|_| dbcanon_export::registry::parse_registry_json(&text))
+                {
+                    return Some(registry);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn read_snapshot_optional(path: &Path) -> Option<dbcanon_types::ScanSnapshot> {
+    if !path.is_file() {
+        return None;
+    }
+    let text = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn load_column_types(dir: &Path) -> std::collections::BTreeMap<(String, String), String> {
+    let mut types = std::collections::BTreeMap::new();
+    if let Some(snapshot) = read_snapshot_optional(&dir.join("snapshot.json")) {
+        for table in &snapshot.catalog.tables {
+            for column in &table.columns {
+                types.insert(
+                    (table.name.clone(), column.name.clone()),
+                    column.data_type.clone(),
+                );
+            }
+        }
+    }
+    types
+}
+
+fn write_changeset_into(project_root: &Path, out_dir: &Path) -> Option<PathBuf> {
+    let previous = read_snapshot_optional(&project_root.join("snapshot.previous.json"))
+        .or_else(|| read_snapshot_optional(&out_dir.join("snapshot.previous.json")))?;
+    let current = read_snapshot_optional(&out_dir.join("snapshot.json"))?;
+    let (changes, _suppressed) = match load_registry_from_dir(out_dir)
+        .or_else(|| load_registry_from_dir(project_root))
+    {
+        Some(registry) => dbcanon_core::changeset::review_changes(
+            &previous,
+            &current,
+            &registry,
+            "上一快照",
+            "本次快照",
+        ),
+        None => (
+            dbcanon_core::changeset::compare_snapshots(&previous, &current, "上一快照", "本次快照"),
+            0,
+        ),
+    };
+    let body =
+        dbcanon_core::reports::render_changeset_report(&changes, dbcanon_types::ExportLang::Zh);
+    let rel = format!(
+        "{}/{}",
+        dbcanon_core::reports::ASSET_REPORT_DIR,
+        dbcanon_core::reports::CHANGESET_REPORT_FILE
+    );
+    let path = out_dir.join(&rel);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    fs::write(&path, body).ok().map(|_| path)
+}
+
+#[tauri::command]
+fn confirm_contract(input: ExportReportInput) -> Result<ConfirmContractResult, String> {
+    command_result(|| {
+        let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
+        let mut registry = load_registry_from_dir(&root).ok_or_else(|| {
+            DbCanonError::InvalidInput(format!("找不到注册表 registry.yaml/json：{}", root.display()))
+        })?;
+        let contract_path = root
+            .join(dbcanon_core::reports::ASSET_REPORT_DIR)
+            .join(dbcanon_export::confirmed::CONFIRMED_CONTRACT_FILE);
+        if !contract_path.is_file() {
+            return Err(DbCanonError::InvalidInput(format!(
+                "口径文件不存在：{}（先发布或生成资产，编辑 报告/已确认口径.md 后读回）",
+                contract_path.display()
+            )));
+        }
+        let text = fs::read_to_string(&contract_path)
+            .map_err(|error| DbCanonError::Io(error.to_string()))?;
+        let rows = dbcanon_export::confirmed::parse_confirmed_contract(&text)?;
+        let mut saved_times = std::collections::BTreeMap::new();
+        for row in &rows {
+            if !row.confirmed_at.trim().is_empty() {
+                saved_times.insert(row.field.clone(), row.confirmed_at.clone());
+            }
+        }
+        let outcome = dbcanon_core::confirmed::apply_confirmed_contract_to_registry(
+            &mut registry,
+            &rows,
+            &dbcanon_types::time::now_iso8601(),
+        )?;
+        let paths = ProjectPaths::new(&root);
+        paths.save_registry_replace(&registry)?;
+        let mut contract_rows = dbcanon_core::confirmed::contract_rows_from_registry(&registry);
+        dbcanon_core::confirmed::apply_saved_times(&mut contract_rows, &saved_times);
+        let body = dbcanon_export::confirmed::render_confirmed_contract(&contract_rows);
+        fs::write(&contract_path, body).map_err(|error| DbCanonError::Io(error.to_string()))?;
+        Ok(ConfirmContractResult {
+            project_root: root.to_string_lossy().into_owned(),
+            contract_path: contract_path.to_string_lossy().into_owned(),
+            confirmed: outcome.confirmed,
+            added: outcome.added,
+            changed: outcome.changed,
+            unknown_fields: outcome.unknown_fields,
+            only_in_registry: outcome.only_in_registry,
+            notes: outcome.notes,
+        })
+    })
+}
+
+#[tauri::command]
+fn sql_draft(input: SqlDraftInput) -> Result<SqlDraftResult, String> {
+    command_result(|| {
+        let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
+        let registry = load_registry_from_dir(&root).ok_or_else(|| {
+            DbCanonError::InvalidInput(format!("找不到注册表 registry.yaml/json：{}", root.display()))
+        })?;
+        let rows = dbcanon_core::confirmed::contract_rows_from_registry(&registry);
+        if rows.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "注册表里没有已确认字段；先确认字段再生成 SQL 草稿".to_string(),
+            ));
+        }
+        let types = load_column_types(&root);
+        let dialect_label = input.dialect.as_deref().unwrap_or("mysql").to_string();
+        let mut items = Vec::new();
+        for row in &rows {
+            let Some((table, column)) = dbcanon_export::confirmed::split_field_ref(&row.field) else {
+                continue;
+            };
+            items.push(dbcanon_export::sqldraft::ConfirmedDraftItem {
+                data_type: types.get(&(table.clone(), column.clone())).cloned(),
+                table,
+                column,
+                meaning: row.meaning.clone(),
+                definition: if row.definition.trim().is_empty() {
+                    None
+                } else {
+                    Some(row.definition.clone())
+                },
+            });
+        }
+        let generated_at = dbcanon_types::time::now_iso8601();
+        let draft = dbcanon_export::sqldraft::render_confirmed_sql_draft(
+            &dialect_label,
+            &generated_at,
+            &items,
+        );
+        let out_dir = match input.out_dir.as_deref() {
+            Some(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
+            _ => root
+                .join(dbcanon_core::reports::ASSET_REPORT_DIR)
+                .join(dbcanon_export::sqldraft::SQL_DRAFT_DIR),
+        };
+        fs::create_dir_all(&out_dir).map_err(|error| DbCanonError::Io(error.to_string()))?;
+        let draft_path = out_dir.join(format!("confirmed-{dialect_label}.sql"));
+        fs::write(&draft_path, draft).map_err(|error| DbCanonError::Io(error.to_string()))?;
+        let contract_path = root
+            .join(dbcanon_core::reports::ASSET_REPORT_DIR)
+            .join(dbcanon_export::confirmed::CONFIRMED_CONTRACT_FILE);
+        let prompt = dbcanon_export::sqldraft::render_ai_prompt(
+            &contract_path.to_string_lossy(),
+            &dialect_label,
+            &draft_path.to_string_lossy(),
+        );
+        let prompt_path = out_dir.join(dbcanon_export::sqldraft::AI_PROMPT_FILE);
+        fs::write(&prompt_path, prompt).map_err(|error| DbCanonError::Io(error.to_string()))?;
+        Ok(SqlDraftResult {
+            draft_path: draft_path.to_string_lossy().into_owned(),
+            prompt_path: prompt_path.to_string_lossy().into_owned(),
+            fields: items.len(),
+            dialect: dialect_label,
+        })
+    })
+}
+
+#[tauri::command]
+fn compare_changes(input: ExportReportInput) -> Result<CompareChangesResult, String> {
+    command_result(|| {
+        let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
+        let paths = ProjectPaths::new(&root);
+        let current = paths.load_snapshot()?;
+        let registry = load_registry_from_dir(&root);
+        let Some(previous) = paths.load_previous_snapshot()? else {
+            return Ok(CompareChangesResult {
+                changes: dbcanon_types::changeset::ChangeSet::empty("当前快照", "当前快照"),
+                suppressed: 0,
+                has_previous: false,
+                notes: vec!["还没有上一次扫描的快照，先扫描一次后再看变更".to_string()],
+                report_path: None,
+            });
+        };
+        let (changes, suppressed) = match &registry {
+            Some(reg) => dbcanon_core::changeset::review_changes(
+                &previous,
+                &current,
+                reg,
+                "上一次扫描",
+                "本次扫描",
+            ),
+            None => (
+                dbcanon_core::changeset::compare_snapshots(
+                    &previous,
+                    &current,
+                    "上一次扫描",
+                    "本次扫描",
+                ),
+                0,
+            ),
+        };
+        let body =
+            dbcanon_core::reports::render_changeset_report(&changes, dbcanon_types::ExportLang::Zh);
+        let rel = format!(
+            "{}/{}",
+            dbcanon_core::reports::ASSET_REPORT_DIR,
+            dbcanon_core::reports::CHANGESET_REPORT_FILE
+        );
+        let path = root.join(&rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| DbCanonError::Io(error.to_string()))?;
+        }
+        fs::write(&path, body).map_err(|error| DbCanonError::Io(error.to_string()))?;
+        Ok(CompareChangesResult {
+            changes,
+            suppressed,
+            has_previous: true,
+            notes: Vec::new(),
+            report_path: Some(path.to_string_lossy().into_owned()),
+        })
     })
 }
 
@@ -1347,6 +1639,10 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(DesktopState::default())
+        .setup(|_app| {
+            let _ = connections::migrate_legacy_connections(&app_data_dir());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             scan,
             load_registry,
@@ -1370,7 +1666,10 @@ pub fn run() {
             open_path,
             app_version,
             update_check,
-            update_install
+            update_install,
+            confirm_contract,
+            sql_draft,
+            compare_changes
         ])
         .run(tauri::generate_context!())
         .expect("error while running dbcanon desktop");
@@ -2169,5 +2468,149 @@ mod tests {
         assert!(result.ok, "{}", result.message);
         std::env::remove_var("DBCANON_DATA_DIR");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn confirm_contract_and_sql_draft_round_trip() {
+        let root = temp_dir("confirmflow");
+        let snapshot_path = root.join("snapshot.json");
+        fs::write(
+            &snapshot_path,
+            serde_json::to_string(&sample_snapshot()).unwrap(),
+        )
+        .unwrap();
+        let out = root.join("assets");
+        assets_generate(sample_assets_input(&root, &snapshot_path, &out)).unwrap();
+
+        let rows = vec![dbcanon_export::confirmed::ConfirmedFieldRow {
+            field: "orders.amount".to_string(),
+            meaning: "订单金额".to_string(),
+            definition: "含税口径".to_string(),
+            source: dbcanon_export::confirmed::SOURCE_HUMAN.to_string(),
+            confirmed_at: String::new(),
+        }];
+        let contract = dbcanon_export::confirmed::render_confirmed_contract(&rows);
+        let report_dir = out.join(dbcanon_core::reports::ASSET_REPORT_DIR);
+        fs::create_dir_all(&report_dir).unwrap();
+        fs::write(
+            report_dir.join(dbcanon_export::confirmed::CONFIRMED_CONTRACT_FILE),
+            contract,
+        )
+        .unwrap();
+
+        let result = confirm_contract(ExportReportInput {
+            project_root: out.to_string_lossy().into_owned(),
+        })
+        .unwrap();
+        assert!(result.confirmed >= 1, "{result:?}");
+
+        let registry = load_registry_from_dir(&out).expect("registry after confirm");
+        let mapping = registry
+            .field_mappings
+            .iter()
+            .find(|item| item.field.table == "orders" && item.field.column == "amount")
+            .expect("orders.amount mapping");
+        assert_eq!(mapping.status, dbcanon_types::AssetStatus::Confirmed);
+        let concept_id = mapping.concept_id.clone().unwrap();
+        let concept = registry
+            .concepts
+            .iter()
+            .find(|item| item.id == concept_id)
+            .expect("confirmed concept");
+        assert_eq!(concept.name, "订单金额");
+
+        let draft = sql_draft(SqlDraftInput {
+            project_root: out.to_string_lossy().into_owned(),
+            out_dir: None,
+            dialect: Some("mysql".to_string()),
+        })
+        .unwrap();
+        assert!(std::path::Path::new(&draft.draft_path).is_file());
+        assert!(std::path::Path::new(&draft.prompt_path).is_file());
+        assert!(draft.fields >= 1, "{draft:?}");
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn compare_changes_writes_report_from_previous_snapshot() {
+        let root = temp_dir("compareflow");
+        let earlier = sample_snapshot();
+        let mut later = sample_snapshot();
+        later.catalog.tables[0].columns[0].comment = Some("含税金额".to_string());
+        fs::write(
+            root.join("snapshot.json"),
+            serde_json::to_string(&later).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            root.join("snapshot.previous.json"),
+            serde_json::to_string(&earlier).unwrap(),
+        )
+        .unwrap();
+        let result = compare_changes(ExportReportInput {
+            project_root: root.to_string_lossy().into_owned(),
+        })
+        .unwrap();
+        assert!(result.has_previous);
+        let path = result.report_path.expect("changeset report path");
+        assert!(std::path::Path::new(&path).is_file());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn regenerate_into_non_empty_dir_preserves_confirmed_fields() {
+        let root = temp_dir("regen");
+        let snapshot_path = root.join("snapshot.json");
+        fs::write(
+            &snapshot_path,
+            serde_json::to_string(&sample_snapshot()).unwrap(),
+        )
+        .unwrap();
+        let out = root.join("assets");
+        assets_generate(sample_assets_input(&root, &snapshot_path, &out)).unwrap();
+
+        let rows = vec![dbcanon_export::confirmed::ConfirmedFieldRow {
+            field: "orders.amount".to_string(),
+            meaning: "订单金额".to_string(),
+            definition: "含税口径".to_string(),
+            source: dbcanon_export::confirmed::SOURCE_HUMAN.to_string(),
+            confirmed_at: String::new(),
+        }];
+        let contract = dbcanon_export::confirmed::render_confirmed_contract(&rows);
+        let report_dir = out.join(dbcanon_core::reports::ASSET_REPORT_DIR);
+        fs::create_dir_all(&report_dir).unwrap();
+        fs::write(
+            report_dir.join(dbcanon_export::confirmed::CONFIRMED_CONTRACT_FILE),
+            contract,
+        )
+        .unwrap();
+        let confirmed = confirm_contract(ExportReportInput {
+            project_root: out.to_string_lossy().into_owned(),
+        })
+        .unwrap();
+        assert!(confirmed.confirmed >= 1, "{confirmed:?}");
+
+        let file_count = fs::read_dir(&out).unwrap().count();
+        assert!(file_count > 0, "target dir should be non-empty");
+
+        assets_generate(sample_assets_input(&root, &snapshot_path, &out))
+            .expect("regeneration into a non-empty dir must not fail");
+
+        let registry = load_registry_from_dir(&out).expect("registry after regen");
+        let mapping = registry
+            .field_mappings
+            .iter()
+            .find(|item| item.field.table == "orders" && item.field.column == "amount")
+            .expect("orders.amount mapping after regen");
+        assert_eq!(mapping.status, dbcanon_types::AssetStatus::Confirmed);
+        let concept_id = mapping.concept_id.clone().unwrap();
+        let concept = registry
+            .concepts
+            .iter()
+            .find(|item| item.id == concept_id)
+            .expect("confirmed concept after regen");
+        assert_eq!(concept.name, "订单金额");
+        fs::remove_dir_all(&root).unwrap();
     }
 }

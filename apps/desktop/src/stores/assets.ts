@@ -18,6 +18,7 @@ export function createAssetsStore(
   getForm: () => ConnectionForm,
   getConnectionId?: () => string | null,
   getLang?: () => UiLang,
+  onProject?: (outDir: string) => void | Promise<void>,
 ) {
   const result = ref<AssetsGenerateResult | null>(null);
   const preview = ref<ContextPreviewResult | null>(null);
@@ -100,6 +101,7 @@ const canImport = computed(
     error.value = "";
     section.value = "generate";
     applyPreview(nextPreview);
+    void onProject?.(assetsResult.out_dir);
   }
 
   function reset(): void {
@@ -139,6 +141,7 @@ const canImport = computed(
       status.value = "success";
       section.value = "generate";
       await refreshPreview(value.out_dir);
+      await onProject?.(value.out_dir);
     } catch (reason) {
       if (aborted) return;
       if (reason instanceof AssetsTimeoutError) {
@@ -237,6 +240,7 @@ async function runImport(): Promise<void> {
         status.value = "success";
         section.value = "generate";
         await refreshPreview(value.out_dir);
+        await onProject?.(value.out_dir);
       }
     } catch {
       restoring.value = false;

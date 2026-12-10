@@ -4,6 +4,7 @@ import { filterTableDocs, formatBytes, gapKindLabel, gapsCopyText, humanAssetFil
 import { translate, type UiLang } from "../../lib/i18n";
 import type { AssetsStore } from "../../stores/assets";
 import * as api from "../../api";
+import type { ConfirmContractResult, SqlDraftResult } from "../../types";
 
 const props = defineProps<{
   assets: AssetsStore;
@@ -26,6 +27,10 @@ const showTables = ref(false);
 const copied = ref(false);
 const copiedPreview = ref(false);
 const copiedMcp = ref(false);
+const confirmBusy = ref(false);
+const draftBusy = ref(false);
+const confirmMsg = ref("");
+const draftMsg = ref("");
 
 const report = computed(() => props.assets.result?.gaps ?? null);
 const brief = computed(() => (props.assets.result ? manifestGapBrief(props.assets.result.manifest.counts) : null));
@@ -103,6 +108,47 @@ async function openDir(): Promise<void> {
 async function openKnowledge(): Promise<void> {
   const out = props.assets.result?.out_dir;
   if (out) await api.openPath(`${out}/knowledge/README.md`);
+}
+
+function projectRootDir(): string {
+  return (props.assets.result?.out_dir || props.assets.effectiveOutDir || "").trim();
+}
+
+async function runConfirmContract(): Promise<void> {
+  const root = projectRootDir();
+  if (!root) return;
+  confirmBusy.value = true;
+  confirmMsg.value = "";
+  try {
+    const r: ConfirmContractResult = await api.confirmContract(root);
+    confirmMsg.value =
+      currentLang.value === "zh"
+        ? `已读回口径：确认 ${r.confirmed} 个字段（新增 ${r.added.length}，修改 ${r.changed.length}）`
+        : `Contract read back: ${r.confirmed} confirmed (added ${r.added.length}, changed ${r.changed.length})`;
+    await props.assets.refreshPreview();
+  } catch (e) {
+    confirmMsg.value = api.describeError(e);
+  } finally {
+    confirmBusy.value = false;
+  }
+}
+
+async function runSqlDraft(): Promise<void> {
+  const root = projectRootDir();
+  if (!root) return;
+  draftBusy.value = true;
+  draftMsg.value = "";
+  try {
+    const r: SqlDraftResult = await api.sqlDraft(root);
+    draftMsg.value =
+      currentLang.value === "zh"
+        ? `已生成 SQL 草稿（${r.fields} 个字段，${r.dialect}）：${r.draft_path}`
+        : `SQL draft written (${r.fields} fields, ${r.dialect}): ${r.draft_path}`;
+  } catch (e) {
+    draftMsg.value = api.describeError(e);
+  } finally {
+    draftBusy.value = false;
+  }
 }
 
 onMounted(() => {
@@ -200,7 +246,29 @@ watch(
             <button v-if="assets.result" type="button" class="btn" @click="openKnowledge">
               {{ currentLang === "zh" ? "打开知识库(README)" : "Open Knowledge (README)" }}
             </button>
+            <button v-if="assets.result" type="button" class="btn" :disabled="confirmBusy" @click="runConfirmContract">
+              {{ currentLang === "zh" ? "读回口径文件" : "Read back contract" }}
+            </button>
+            <button v-if="assets.result" type="button" class="btn" :disabled="draftBusy" @click="runSqlDraft">
+              {{ currentLang === "zh" ? "生成SQL草稿" : "Generate SQL draft" }}
+            </button>
           </div>
+          <p v-if="confirmMsg" class="asset-note muted">{{ confirmMsg }}</p>
+          <p v-if="draftMsg" class="asset-note muted">{{ draftMsg }}</p>
+          <ul v-if="assets.result" class="asset-file-list">
+            <li>
+              <span class="mono">{{ projectRootDir() }}/报告</span>
+              <span class="muted">{{ currentLang === "zh" ? "人读报告" : "Reports" }}</span>
+            </li>
+            <li>
+              <span class="mono">{{ projectRootDir() }}/knowledge</span>
+              <span class="muted">{{ currentLang === "zh" ? "知识库(供AI)" : "Knowledge (for AI)" }}</span>
+            </li>
+            <li>
+              <span class="mono">{{ projectRootDir() }}/报告/sql草稿</span>
+              <span class="muted">{{ currentLang === "zh" ? "SQL草稿" : "SQL draft" }}</span>
+            </li>
+          </ul>
         </div>
 
         <div v-if="assets.running" class="assets-panel assets-progress" role="status">

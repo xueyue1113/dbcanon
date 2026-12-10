@@ -406,6 +406,95 @@ fn legacy_db_path(data_dir: &Path) -> Option<PathBuf> {
     None
 }
 
+pub fn migrate_legacy_connections(data_dir: &Path) -> Result<usize, DbCanonError> {
+    let Some(legacy) = legacy_db_path(data_dir) else {
+        return Ok(0);
+    };
+    if !legacy.is_file() {
+        return Ok(0);
+    }
+    if legacy == data_dir.join(DB_FILE) {
+        return Ok(0);
+    }
+    std::fs::create_dir_all(data_dir).map_err(|error| DbCanonError::Io(error.to_string()))?;
+    let primary_path = data_dir.join(DB_FILE);
+    let primary = Connection::open(&primary_path).map_err(sql_error)?;
+    ConnectionStore::ensure_schema(&primary)?;
+    let existing: i64 = primary
+        .query_row("SELECT COUNT(*) FROM connections", [], |row| row.get(0))
+        .map_err(sql_error)?;
+    if existing > 0 {
+        return Ok(0);
+    }
+    let legacy_conn =
+        Connection::open_with_flags(&legacy, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(sql_error)?;
+    let mut imported = 0usize;
+    {
+        let mut statement = legacy_conn
+            .prepare("SELECT id, type_key, config_json, created_at, updated_at FROM connections")
+            .map_err(sql_error)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(sql_error)?;
+        for row in rows {
+            let (id, type_key, config_json, created_at, updated_at) = row.map_err(sql_error)?;
+            primary
+                .execute(
+                    "INSERT OR IGNORE INTO connections (id, type_key, config_json, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![id, type_key, config_json, created_at, updated_at],
+                )
+                .map_err(sql_error)?;
+            imported += 1;
+        }
+    }
+    {
+        let mut statement = legacy_conn
+            .prepare("SELECT connection_id, key, secret_enc FROM connection_secrets")
+            .map_err(sql_error)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(sql_error)?;
+        for row in rows {
+            let (connection_id, key, secret_enc) = row.map_err(sql_error)?;
+            primary
+                .execute(
+                    "INSERT OR IGNORE INTO connection_secrets (connection_id, key, secret_enc) VALUES (?1, ?2, ?3)",
+                    params![connection_id, key, secret_enc],
+                )
+                .map_err(sql_error)?;
+        }
+    }
+    if let Ok(mut statement) = legacy_conn.prepare("SELECT connection_id, last_used_at FROM connect_history") {
+        if let Ok(rows) = statement
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+        {
+            for row in rows.flatten() {
+                let _ = primary.execute(
+                    "INSERT OR IGNORE INTO connect_history (connection_id, last_used_at) VALUES (?1, ?2)",
+                    params![row.0, row.1],
+                );
+            }
+        }
+    }
+    Ok(imported)
+}
+
+
 fn sql_error(error: rusqlite::Error) -> DbCanonError {
     DbCanonError::Database(error.to_string())
 }
@@ -1046,5 +1135,61 @@ mod tests {
         assert!(!saved.has_password);
         drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn migrates_legacy_gov_db_into_dbcanon_store() {
+        let root = temp_dir("migrate");
+        let data_dir = root.join("dbcanon");
+        let legacy_dir = root.join("gov");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        let legacy_path = legacy_dir.join("gov.db");
+        {
+            let conn = Connection::open(&legacy_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE connections (id TEXT PRIMARY KEY, type_key TEXT NOT NULL, config_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                 CREATE TABLE connection_secrets (connection_id TEXT NOT NULL, key TEXT NOT NULL, secret_enc TEXT NOT NULL, PRIMARY KEY (connection_id, key));
+                 CREATE TABLE connect_history (connection_id TEXT PRIMARY KEY, last_used_at TEXT NOT NULL);",
+            )
+            .unwrap();
+            let profile = ConnectionProfile {
+                id: "conn-yiming".to_string(),
+                name: "一鸣查询账户".to_string(),
+                type_key: "doris".to_string(),
+                project_root: String::new(),
+                host: Some("10.11.3.190".to_string()),
+                port: Some(6030),
+                database: Some("dw_pro".to_string()),
+                username: Some("yryb".to_string()),
+                sqlite_path: None,
+                sql_directory: None,
+                ssl: false,
+                read_only: true,
+                save_password: true,
+                has_password: true,
+                created_at: "t".to_string(),
+                updated_at: "t".to_string(),
+            };
+            let config_json = serde_json::to_string(&profile).unwrap();
+            conn.execute(
+                "INSERT INTO connections (id, type_key, config_json, created_at, updated_at) VALUES ('conn-yiming', 'doris', ?1, 't', 't')",
+                params![config_json],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO connection_secrets (connection_id, key, secret_enc) VALUES ('conn-yiming', 'password', 'govenv1.aaa.bbb')",
+                [],
+            )
+            .unwrap();
+        }
+        let imported = migrate_legacy_connections(&data_dir).unwrap();
+        assert_eq!(imported, 1);
+        let profiles = list_connections(&data_dir).unwrap();
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].host.as_deref(), Some("10.11.3.190"));
+        assert!(profiles[0].has_password);
+        let again = migrate_legacy_connections(&data_dir).unwrap();
+        assert_eq!(again, 0);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -1700,15 +1700,34 @@ pub fn generate_assets(
     request: &AssetRequest<'_>,
     out_dir: &Path,
 ) -> Result<AssetGeneration, DbCanonError> {
+    generate_assets_impl(request, out_dir, None, false)
+}
+
+pub fn generate_assets_with_previous(
+    request: &AssetRequest<'_>,
+    out_dir: &Path,
+    previous_registry: Option<&RegistryDocument>,
+) -> Result<AssetGeneration, DbCanonError> {
+    generate_assets_impl(request, out_dir, previous_registry, true)
+}
+
+fn generate_assets_impl(
+    request: &AssetRequest<'_>,
+    out_dir: &Path,
+    previous_registry: Option<&RegistryDocument>,
+    replace_existing: bool,
+) -> Result<AssetGeneration, DbCanonError> {
     let started = Instant::now();
     let service = ApplicationService::new();
     let semantic_annotations =
         build_semantic_annotations(&request.snapshot.catalog, request.annotations);
+    let previous_report =
+        previous_registry.map(|registry| service.confirmed_report_from_registry(registry));
     let output = service.run_pipeline_with_routine_dialect(
         request.snapshot,
         request.documents,
         &semantic_annotations,
-        None,
+        previous_report.as_ref(),
         request.routine_dialect,
     )?;
     let mut registry = output.registry;
@@ -1931,7 +1950,11 @@ pub fn generate_assets(
         .iter()
         .map(|(name, content)| (name.as_str(), content.as_str()))
         .collect();
-    let written = write_directory_atomically(out_dir, &borrowed)?;
+    let written = if replace_existing {
+        dbcanon_export::replace_directory_atomically(out_dir, &borrowed)?
+    } else {
+        write_directory_atomically(out_dir, &borrowed)?
+    };
 
     Ok(AssetGeneration {
         directory: written.directory,
@@ -2819,5 +2842,56 @@ mod tests {
         std::fs::remove_dir_all(&out_zh).unwrap();
         std::fs::remove_dir_all(&reimported_zh).unwrap();
         std::fs::remove_dir_all(&reimported_en).unwrap();
+    }
+
+    #[test]
+    fn generate_with_previous_registry_preserves_confirmed_meaning() {
+        let first_out = temp_dir("preserve-first");
+        let snapshot = snapshot();
+        let documents: Vec<SqlDocument> = Vec::new();
+        let req = request(&snapshot, &documents);
+        let first = generate_assets(&req, &first_out).unwrap();
+
+        let mut confirmed = first.registry.clone();
+        let concept_id = "concept_manual_amount".to_string();
+        confirmed.concepts.push(dbcanon_types::Concept {
+            id: concept_id.clone(),
+            name: "订单金额".to_string(),
+            kind: "measure".to_string(),
+            entity: None,
+            definition: Some("含税口径".to_string()),
+            aliases: Vec::new(),
+            status: dbcanon_types::AssetStatus::Confirmed,
+            confidence: None,
+        });
+        let mapping = confirmed
+            .field_mappings
+            .iter_mut()
+            .find(|item| item.field.table == "orders" && item.field.column == "amount")
+            .expect("orders.amount mapping should exist");
+        mapping.status = dbcanon_types::AssetStatus::Confirmed;
+        mapping.concept_id = Some(concept_id.clone());
+        mapping.confidence = None;
+
+        let second_out = temp_dir("preserve-second");
+        let second = generate_assets_with_previous(&req, &second_out, Some(&confirmed)).unwrap();
+        let preserved = second
+            .registry
+            .field_mappings
+            .iter()
+            .find(|item| item.field.table == "orders" && item.field.column == "amount")
+            .expect("orders.amount mapping should survive regeneration");
+        assert_eq!(preserved.status, dbcanon_types::AssetStatus::Confirmed);
+        let resolved_id = preserved.concept_id.clone().unwrap();
+        let concept = second
+            .registry
+            .concepts
+            .iter()
+            .find(|item| item.id == resolved_id)
+            .expect("confirmed concept should survive regeneration");
+        assert_eq!(concept.name, "订单金额");
+
+        std::fs::remove_dir_all(&first_out).unwrap();
+        std::fs::remove_dir_all(&second_out).unwrap();
     }
 }

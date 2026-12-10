@@ -24,6 +24,9 @@ import type {
   Registry,
   ScanChangesResult,
   ScanResult,
+  CompareChangesResult,
+  ConfirmContractResult,
+  SqlDraftResult,
 } from "./types";
 
 export type { ConnectionForm } from "./ipc";
@@ -94,6 +97,24 @@ export async function resolveIssue(
 
 export async function publishDictionary(projectRoot: string): Promise<PublishResult> {
   return invoke<PublishResult>(commands.publishDictionary, {
+    input: { project_root: projectRoot },
+  });
+}
+
+export async function confirmContract(projectRoot: string): Promise<ConfirmContractResult> {
+  return invoke<ConfirmContractResult>(commands.confirmContract, {
+    input: { project_root: projectRoot },
+  });
+}
+
+export async function sqlDraft(projectRoot: string, dialect?: string): Promise<SqlDraftResult> {
+  return invoke<SqlDraftResult>(commands.sqlDraft, {
+    input: { project_root: projectRoot, dialect: dialect ?? null },
+  });
+}
+
+export async function compareChanges(projectRoot: string): Promise<CompareChangesResult> {
+  return invoke<CompareChangesResult>(commands.compareChanges, {
     input: { project_root: projectRoot },
   });
 }
