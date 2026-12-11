@@ -575,6 +575,7 @@ mod tests {
 
     fn from_catalog() -> Catalog {
         Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 table(
                     "orders",
@@ -591,6 +592,7 @@ mod tests {
 
     fn to_catalog() -> Catalog {
         Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 table(
                     "orders",
@@ -711,6 +713,7 @@ mod tests {
             Some(("analytics.orders".to_string(), "amount".to_string()))
         );
         let from = snapshot_of(Catalog {
+            foreign_keys: Default::default(),
             tables: vec![table(
                 "analytics.orders",
                 vec![
@@ -720,6 +723,7 @@ mod tests {
             )],
         });
         let to = snapshot_of(Catalog {
+            foreign_keys: Default::default(),
             tables: vec![table(
                 "analytics.orders",
                 vec![

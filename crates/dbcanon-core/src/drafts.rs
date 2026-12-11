@@ -403,7 +403,10 @@ mod tests {
     }
 
     fn catalog(tables: Vec<TableMeta>) -> Catalog {
-        Catalog { tables }
+        Catalog {
+            tables,
+            foreign_keys: Default::default(),
+        }
     }
 
     fn drafts_for(catalog: &Catalog) -> Vec<FieldDraft> {

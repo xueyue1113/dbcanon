@@ -493,6 +493,7 @@ mod tests {
 
     fn messy_catalog() -> Catalog {
         Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 TableMeta {
                     name: "customers".to_string(),
@@ -550,6 +551,7 @@ mod tests {
                 min_value: Some(min.to_string()),
                 max_value: Some(max.to_string()),
                 masked_common_values: Vec::new(),
+                enum_values: Vec::new(),
             };
         ScanSnapshot {
             catalog: messy_catalog(),
@@ -819,6 +821,7 @@ mod tests {
         let service = ApplicationService::new();
         let snapshot = ScanSnapshot {
             catalog: Catalog {
+                foreign_keys: Default::default(),
                 tables: vec![TableMeta {
                     name: "customers".to_string(),
                     kind: "table".to_string(),

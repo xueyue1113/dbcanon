@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use dbcanon_types::{
-    Catalog, ConnectionStatus, ConnectionTarget, DbCanonError, ProfileRequest, QueryLimits,
-    QueryResult, QueryResultView, Routine, TableProfile,
+    Catalog, ConnectionStatus, ConnectionTarget, DbCanonError, EnumValue, ForeignKey,
+    ProfileRequest, QueryLimits, QueryResult, QueryResultView, Routine, TableProfile,
+    DEFAULT_LOW_CARDINALITY_THRESHOLD, MAX_ENUM_VALUE_CHARS,
 };
 
 pub use context::{DatabaseCancelFuture, DatabaseCancelHook, QueryExecutionContext};
@@ -123,6 +124,86 @@ fn registered_kinds(factories: &[Arc<dyn DriverFactory>]) -> String {
         .map(|factory| factory.kind().as_str())
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+pub struct ForeignKeyColumn {
+    pub group: String,
+    pub name: Option<String>,
+    pub from_table: String,
+    pub from_column: String,
+    pub to_table: String,
+    pub to_column: String,
+}
+
+pub fn group_foreign_keys(mut rows: Vec<ForeignKeyColumn>) -> Vec<ForeignKey> {
+    rows.sort_by(|left, right| {
+        (&left.from_table, &left.group).cmp(&(&right.from_table, &right.group))
+    });
+    let mut keys: Vec<ForeignKey> = Vec::new();
+    let mut open: Option<(String, String)> = None;
+    for row in rows {
+        let group = (row.from_table.clone(), row.group);
+        if open.as_ref() != Some(&group) {
+            keys.push(ForeignKey {
+                name: row.name,
+                from_table: row.from_table,
+                from_columns: Vec::new(),
+                to_table: row.to_table,
+                to_columns: Vec::new(),
+            });
+            open = Some(group);
+        }
+        if let Some(last) = keys.last_mut() {
+            last.from_columns.push(row.from_column);
+            last.to_columns.push(row.to_column);
+        }
+    }
+    keys
+}
+
+pub fn low_cardinality_threshold(request: &ProfileRequest) -> u32 {
+    request
+        .low_cardinality_threshold
+        .unwrap_or(DEFAULT_LOW_CARDINALITY_THRESHOLD)
+}
+
+pub fn enum_distribution(
+    distinct_count: Option<u64>,
+    threshold: u32,
+    rows: &[Vec<Option<String>>],
+) -> Vec<EnumValue> {
+    let limit = u64::from(threshold);
+    if !distinct_count.is_some_and(|count| count <= limit) {
+        return Vec::new();
+    }
+    if rows.len() as u64 > limit {
+        return Vec::new();
+    }
+    let mut values = Vec::with_capacity(rows.len());
+    for row in rows {
+        let (Some(value), Some(count)) = (
+            row.first().and_then(|cell| cell.as_deref()),
+            row.get(1)
+                .and_then(|cell| cell.as_deref())
+                .and_then(|text| text.trim().parse::<u64>().ok()),
+        ) else {
+            return Vec::new();
+        };
+        if value.chars().count() > MAX_ENUM_VALUE_CHARS {
+            return Vec::new();
+        }
+        values.push(EnumValue {
+            value: value.to_string(),
+            count,
+        });
+    }
+    values.sort_by(|left, right| {
+        right
+            .count
+            .cmp(&left.count)
+            .then_with(|| left.value.cmp(&right.value))
+    });
+    values
 }
 
 #[cfg(test)]
@@ -442,5 +523,163 @@ mod tests {
         assert_eq!(view.rows, vec![vec![CellValue::text("1")]]);
         assert_eq!(view.truncation, TruncationReason::MaxRows);
         assert!(view.has_more);
+    }
+
+    fn key_row(
+        group: &str,
+        name: Option<&str>,
+        table: &str,
+        column: &str,
+        target: &str,
+        target_column: &str,
+    ) -> ForeignKeyColumn {
+        ForeignKeyColumn {
+            group: group.to_string(),
+            name: name.map(str::to_string),
+            from_table: table.to_string(),
+            from_column: column.to_string(),
+            to_table: target.to_string(),
+            to_column: target_column.to_string(),
+        }
+    }
+
+    fn enum_row(value: &str, count: &str) -> Vec<Option<String>> {
+        vec![Some(value.to_string()), Some(count.to_string())]
+    }
+
+    #[test]
+    fn composite_foreign_keys_keep_column_pair_order() {
+        let keys = group_foreign_keys(vec![
+            key_row(
+                "o2",
+                Some("fk_order_item"),
+                "orders",
+                "line",
+                "items",
+                "line_no",
+            ),
+            key_row(
+                "o2",
+                Some("fk_order_item"),
+                "orders",
+                "sku",
+                "items",
+                "sku_code",
+            ),
+            key_row(
+                "o1",
+                Some("fk_order_customer"),
+                "orders",
+                "customer",
+                "customers",
+                "id",
+            ),
+            key_row("p1", Some("fk_parent"), "parts", "parent_id", "parts", "id"),
+        ]);
+        assert_eq!(keys.len(), 3);
+        assert_eq!(keys[0].name.as_deref(), Some("fk_order_customer"));
+        assert_eq!(keys[1].from_columns, vec!["line", "sku"]);
+        assert_eq!(keys[1].to_columns, vec!["line_no", "sku_code"]);
+        assert_eq!(keys[2].from_table, "parts");
+        assert_eq!(keys[2].to_table, "parts");
+    }
+
+    #[test]
+    fn unnamed_foreign_keys_group_per_constraint() {
+        let keys = group_foreign_keys(vec![
+            key_row("a:2", None, "a", "y", "b", "id"),
+            key_row("a:1", None, "a", "x", "c", "id"),
+            key_row("a:2", None, "a", "z", "b", "code"),
+        ]);
+        assert_eq!(keys.len(), 2);
+        assert!(keys.iter().all(|key| key.name.is_none()));
+        assert_eq!(keys[0].to_table, "c");
+        assert_eq!(keys[0].from_columns, vec!["x"]);
+        assert_eq!(keys[1].to_table, "b");
+        assert_eq!(keys[1].from_columns, vec!["y", "z"]);
+    }
+
+    #[test]
+    fn enum_distribution_includes_the_threshold_boundary_only() {
+        let rows = [enum_row("paid", "7"), enum_row("new", "3")];
+        assert_eq!(enum_distribution(Some(20), 20, &rows).len(), 2);
+        assert!(enum_distribution(Some(21), 20, &rows).is_empty());
+        assert!(enum_distribution(None, 20, &rows).is_empty());
+        assert!(enum_distribution(Some(0), 0, &rows).is_empty());
+    }
+
+    #[test]
+    fn enum_distribution_refuses_more_groups_than_the_threshold() {
+        let rows: Vec<Vec<Option<String>>> = (0..21)
+            .map(|index| enum_row(&format!("v{index}"), "1"))
+            .collect();
+        assert!(enum_distribution(Some(20), 20, &rows).is_empty());
+    }
+
+    #[test]
+    fn enum_distribution_is_ordered_by_count_then_value() {
+        let rows = [
+            enum_row("new", "3"),
+            enum_row("void", "3"),
+            enum_row("paid", "7"),
+            enum_row("", "1"),
+        ];
+        let values = enum_distribution(Some(4), 20, &rows);
+        let listed = values
+            .iter()
+            .map(|value| (value.value.as_str(), value.count))
+            .collect::<Vec<_>>();
+        assert_eq!(listed, vec![("paid", 7), ("new", 3), ("void", 3), ("", 1)]);
+    }
+
+    #[test]
+    fn enum_distribution_drops_columns_with_free_text_or_unreadable_rows() {
+        let long = "x".repeat(MAX_ENUM_VALUE_CHARS + 1);
+        assert!(
+            enum_distribution(Some(2), 20, &[enum_row(&long, "1"), enum_row("ok", "1")]).is_empty()
+        );
+        let exactly = "x".repeat(MAX_ENUM_VALUE_CHARS);
+        assert_eq!(
+            enum_distribution(Some(1), 20, &[enum_row(&exactly, "1")]).len(),
+            1
+        );
+        assert!(enum_distribution(Some(1), 20, &[vec![Some("ok".to_string()), None]]).is_empty());
+        assert!(enum_distribution(
+            Some(1),
+            20,
+            &[vec![Some("ok".to_string()), Some("many".to_string())]]
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn threshold_comes_from_the_request_or_the_default() {
+        let mut request = ProfileRequest {
+            table: "orders".to_string(),
+            columns: Vec::new(),
+            low_cardinality_threshold: None,
+        };
+        assert_eq!(
+            low_cardinality_threshold(&request),
+            DEFAULT_LOW_CARDINALITY_THRESHOLD
+        );
+        assert_eq!(DEFAULT_LOW_CARDINALITY_THRESHOLD, 20);
+        request.low_cardinality_threshold = Some(5);
+        assert_eq!(low_cardinality_threshold(&request), 5);
+    }
+
+    #[test]
+    fn an_old_catalog_or_profile_deserializes_without_the_new_fields() {
+        let catalog: Catalog = serde_json::from_str(r#"{"tables":[]}"#).unwrap();
+        assert!(catalog.foreign_keys.constraints.is_empty());
+        assert!(catalog.foreign_keys.unavailable_reason.is_none());
+        let profile: TableProfile = serde_json::from_str(
+            r#"{"table":"orders","columns":[{"column":"status","null_ratio":0.0,"distinct_count":2,"min_value":null,"max_value":null,"masked_common_values":[]}],"unavailable_reason":null}"#,
+        )
+        .unwrap();
+        assert!(profile.columns[0].enum_values.is_empty());
+        let request: ProfileRequest =
+            serde_json::from_str(r#"{"table":"orders","columns":[]}"#).unwrap();
+        assert_eq!(low_cardinality_threshold(&request), 20);
     }
 }

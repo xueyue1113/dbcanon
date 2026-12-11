@@ -1839,7 +1839,10 @@ pub fn parse_knowledge(directory: &Path) -> Result<ParsedKnowledge, DbCanonError
         problems.push(format!("missing directory: {TABLES_DIR}"));
     }
 
-    let catalog = Catalog { tables };
+    let catalog = Catalog {
+        tables,
+        foreign_keys: Default::default(),
+    };
     let counts = knowledge_counts(&catalog);
     let checks: [(&str, Option<usize>, usize); 10] = [
         ("Objects", declared_objects, counts.objects),
@@ -2035,6 +2038,7 @@ mod tests {
 
     fn sample_catalog() -> Catalog {
         Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 table(
                     "orders",
@@ -2233,6 +2237,7 @@ mod tests {
     #[test]
     fn every_object_gets_its_own_document_even_with_colliding_names() {
         let catalog = Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 table(
                     "orders",
@@ -2378,6 +2383,7 @@ mod tests {
     #[test]
     fn unrepresentable_objects_are_listed_instead_of_silently_dropped() {
         let catalog = Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 table("", "table", None, vec![column("id", "INT", false, None)]),
                 table("ok", "table", None, vec![column("id", "INT", false, None)]),
@@ -2410,6 +2416,7 @@ mod tests {
             COMMENT_SOURCE_AI, COMMENT_SOURCE_DB, COMMENT_SOURCE_HUMAN,
         };
         let catalog = Catalog {
+            foreign_keys: Default::default(),
             tables: vec![table(
                 "orders",
                 "table",
@@ -2526,6 +2533,7 @@ mod tests {
     #[test]
     fn dictionary_comments_are_ordered_by_field_count_and_carry_counts() {
         let catalog = Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 table(
                     "a",
