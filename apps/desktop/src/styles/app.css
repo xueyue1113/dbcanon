@@ -2094,6 +2094,7 @@
     }
 
     .seg-tab {
+      white-space: nowrap;
       flex: 1;
       padding: 7px 12px;
       border: 0;
