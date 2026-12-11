@@ -1128,6 +1128,7 @@ dependencies = [
 name = "dbcanon-export"
 version = "0.0.1"
 dependencies = [
+ "dbcanon-sql",
  "dbcanon-types",
  "serde",
  "serde_json",

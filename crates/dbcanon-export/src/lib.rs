@@ -1,11 +1,18 @@
 pub mod confirmed;
 pub mod context;
 pub mod csv;
+pub mod dictionary;
+pub mod dictionary_script;
+pub mod dictionary_style;
 pub mod fixes;
 pub mod html;
+pub mod impact;
 pub mod knowledge;
 pub mod markdown;
 pub mod registry;
+pub mod relations;
+pub mod remediation;
+pub mod remediation_doc;
 pub mod sqldraft;
 
 use std::fs;
@@ -453,3 +460,6 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+#[cfg(test)]
+mod remediation_tests;
