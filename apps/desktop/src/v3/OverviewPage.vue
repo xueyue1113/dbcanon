@@ -195,7 +195,9 @@ function meaningLabel(row: CatalogColumn): string {
         <div class="ledger-cell">
           <div class="ledger-label">{{ t("ledgerFields") }}</div>
           <div class="ledger-val">{{ counts?.fields ?? 0 }}</div>
-          <div class="ledger-sub tabular">{{ counts?.confirmed_fields ?? 0 }} {{ t("statusConfirmed") }}</div>
+          <div class="ledger-sub tabular" :title="t('ledgerConfirmedHint')">
+            {{ counts?.confirmed_fields ?? 0 }} {{ t("statusConfirmed") }}
+          </div>
         </div>
         <div class="ledger-cell">
           <div class="ledger-label">{{ t("ledgerCoverage") }}</div>

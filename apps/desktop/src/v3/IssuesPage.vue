@@ -47,6 +47,7 @@ const batchUndoable = ref(false);
 const search = ref("");
 
 const PAGE = 60;
+let loadSeq = 0;
 
 const facets = computed(() => summary.value?.group_facets ?? null);
 
@@ -81,6 +82,7 @@ async function loadSummary(): Promise<void> {
 async function loadPage(reset: boolean): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
+  const seq = ++loadSeq;
   loading.value = true;
   try {
     await ensureRegistry(root);
@@ -94,13 +96,14 @@ async function loadPage(reset: boolean): Promise<void> {
       limit: PAGE,
       lang: state.lang,
     });
+    if (seq !== loadSeq) return;
     rows.value = reset ? page.rows : rows.value.concat(page.rows);
     matched.value = page.matched;
     if (rows.value[0] && !selected.value) void select(rows.value[0]);
   } catch (reason) {
-    error.value = String(reason);
+    if (seq === loadSeq) error.value = String(reason);
   } finally {
-    loading.value = false;
+    if (seq === loadSeq) loading.value = false;
   }
 }
 
@@ -192,6 +195,7 @@ async function applyDecision(meaning: string): Promise<void> {
       undoTarget.value = false;
     }, 10000);
     selected.value = null;
+    await loadSummary();
     await loadPage(true);
     toast(t("queueFresh"));
   } catch (reason) {
@@ -251,6 +255,7 @@ async function undo(): Promise<void> {
     if (result.summary) summary.value = result.summary;
     undoTarget.value = false;
     selected.value = null;
+    await loadSummary();
     await loadPage(true);
     toast(t("undo"));
   } else {
@@ -360,6 +365,7 @@ onMounted(() => {
           </span>
         </div>
       </div>
+      <p class="section-note" style="margin: -4px 0 10px">{{ t("facetCountHint") }}</p>
 
       <div class="triage-split" style="grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr)">
         <div class="triage-list">
