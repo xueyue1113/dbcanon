@@ -20,3 +20,5 @@ test-fixture-builders = []
 [dev-dependencies]
 rusqlite = { version = "0.31", features = ["bundled"] }
 tokio = { version = "1.38", features = ["macros", "rt-multi-thread", "time"] }
+
+serde_json.workspace = true

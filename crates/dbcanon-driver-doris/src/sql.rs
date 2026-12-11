@@ -127,32 +127,7 @@ pub fn column_enum_sql(
 }
 
 pub fn supports_bounds(data_type: &str) -> bool {
-    let lowered = data_type.trim().to_ascii_lowercase();
-    let base = lowered.split(['(', ' ', '<']).next().unwrap_or("");
-    matches!(
-        base,
-        "tinyint"
-            | "smallint"
-            | "int"
-            | "integer"
-            | "bigint"
-            | "largeint"
-            | "float"
-            | "double"
-            | "decimal"
-            | "decimalv2"
-            | "decimalv3"
-            | "date"
-            | "datev2"
-            | "datetime"
-            | "datetimev2"
-            | "char"
-            | "varchar"
-            | "string"
-            | "text"
-            | "boolean"
-            | "bool"
-    )
+    dbcanon_driver::bounds_allowed(data_type)
 }
 
 #[cfg(test)]
@@ -259,11 +234,11 @@ mod tests {
 
     #[test]
     fn classifies_types_that_support_bounds() {
-        assert!(supports_bounds("varchar(64)"));
+        assert!(!supports_bounds("varchar(64)"));
         assert!(supports_bounds("datetime"));
         assert!(supports_bounds("decimalv3(18, 2)"));
         assert!(supports_bounds("largeint"));
-        assert!(supports_bounds("STRING"));
+        assert!(!supports_bounds("STRING"));
         assert!(!supports_bounds("array<int>"));
         assert!(!supports_bounds("bitmap"));
         assert!(!supports_bounds("hll"));

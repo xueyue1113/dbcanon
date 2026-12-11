@@ -333,8 +333,8 @@ INSERT INTO probe VALUES
 
     let label = profile_column(&profile, "label");
     assert_eq!(label.null_ratio, Some(0.0));
-    assert_eq!(label.min_value.as_deref(), Some("a"));
-    assert_eq!(label.max_value.as_deref(), Some("b"));
+    assert_eq!(label.min_value, None, "text columns never expose bounds");
+    assert_eq!(label.max_value, None, "text columns never expose bounds");
 
     let empty = profile_column(&profile, "empty");
     assert_eq!(empty.null_ratio, Some(1.0));

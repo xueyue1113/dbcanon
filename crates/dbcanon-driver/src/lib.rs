@@ -206,6 +206,72 @@ pub fn enum_distribution(
     values
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoundsKind {
+    Numeric,
+    DateTime,
+}
+
+pub fn bounds_kind(data_type: &str) -> Option<BoundsKind> {
+    let lowered = data_type.trim().to_ascii_lowercase();
+    if lowered.is_empty() || lowered.ends_with("[]") || lowered.starts_with("double precision") {
+        return if lowered.starts_with("double precision") {
+            Some(BoundsKind::Numeric)
+        } else {
+            None
+        };
+    }
+    let base = lowered
+        .split(['(', '[', ' ', '<'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if matches!(
+        base,
+        "tinyint"
+            | "smallint"
+            | "mediumint"
+            | "int"
+            | "integer"
+            | "int2"
+            | "int4"
+            | "int8"
+            | "bigint"
+            | "largeint"
+            | "real"
+            | "float"
+            | "float4"
+            | "float8"
+            | "double"
+            | "decimal"
+            | "decimalv2"
+            | "decimalv3"
+            | "numeric"
+            | "money"
+            | "oid"
+            | "year"
+    ) {
+        return Some(BoundsKind::Numeric);
+    }
+    matches!(
+        base,
+        "date"
+            | "datev2"
+            | "datetime"
+            | "datetimev2"
+            | "time"
+            | "timetz"
+            | "timestamp"
+            | "timestamptz"
+            | "interval"
+    )
+    .then_some(BoundsKind::DateTime)
+}
+
+pub fn bounds_allowed(data_type: &str) -> bool {
+    bounds_kind(data_type).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -523,6 +589,67 @@ mod tests {
         assert_eq!(view.rows, vec![vec![CellValue::text("1")]]);
         assert_eq!(view.truncation, TruncationReason::MaxRows);
         assert!(view.has_more);
+    }
+
+    #[test]
+    fn bounds_are_limited_to_numeric_and_date_time_types() {
+        for text in [
+            "varchar(64)",
+            "character varying",
+            "char(2)",
+            "text",
+            "citext",
+            "tinytext",
+            "longtext",
+            "string",
+            "uuid",
+            "enum('a')",
+            "json",
+            "inet",
+            "boolean",
+            "",
+            "text[]",
+        ] {
+            assert!(!bounds_allowed(text), "{text} must not expose bounds");
+        }
+        for numeric in [
+            "int",
+            "bigint",
+            "integer",
+            "smallint",
+            "mediumint",
+            "tinyint",
+            "largeint",
+            "int2",
+            "int4",
+            "int8",
+            "float",
+            "float4",
+            "float8",
+            "real",
+            "double",
+            "double precision",
+            "decimal(18, 2)",
+            "decimalv3(18, 2)",
+            "numeric",
+            "money",
+            "year",
+        ] {
+            assert_eq!(bounds_kind(numeric), Some(BoundsKind::Numeric), "{numeric}");
+        }
+        for moment in [
+            "date",
+            "datev2",
+            "datetime",
+            "datetimev2(3)",
+            "time",
+            "time with time zone",
+            "timestamp",
+            "timestamp without time zone",
+            "timestamptz",
+        ] {
+            assert_eq!(bounds_kind(moment), Some(BoundsKind::DateTime), "{moment}");
+        }
     }
 
     fn key_row(

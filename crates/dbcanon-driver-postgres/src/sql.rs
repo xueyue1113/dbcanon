@@ -140,51 +140,7 @@ pub fn column_enum_sql(
 }
 
 pub fn supports_bounds(data_type: &str) -> bool {
-    let lowered = data_type.trim().to_ascii_lowercase();
-    if lowered.is_empty() || lowered.ends_with("[]") {
-        return false;
-    }
-    let base = lowered.split(['(', '[']).next().unwrap_or("").trim();
-    matches!(
-        base,
-        "smallint"
-            | "integer"
-            | "int"
-            | "int2"
-            | "int4"
-            | "int8"
-            | "bigint"
-            | "real"
-            | "float4"
-            | "float8"
-            | "double precision"
-            | "numeric"
-            | "decimal"
-            | "money"
-            | "oid"
-            | "date"
-            | "time"
-            | "time without time zone"
-            | "time with time zone"
-            | "timetz"
-            | "timestamp"
-            | "timestamp without time zone"
-            | "timestamp with time zone"
-            | "timestamptz"
-            | "character varying"
-            | "varchar"
-            | "character"
-            | "char"
-            | "bpchar"
-            | "text"
-            | "citext"
-            | "name"
-            | "uuid"
-            | "boolean"
-            | "bool"
-            | "inet"
-            | "cidr"
-    )
+    dbcanon_driver::bounds_allowed(data_type)
 }
 
 #[cfg(test)]
@@ -239,12 +195,12 @@ mod tests {
 
     #[test]
     fn classifies_bound_capable_postgres_types() {
-        assert!(supports_bounds("character varying(64)"));
+        assert!(!supports_bounds("character varying(64)"));
         assert!(supports_bounds("numeric(18,2)"));
         assert!(supports_bounds("timestamp with time zone"));
         assert!(supports_bounds("double precision"));
-        assert!(supports_bounds("uuid"));
-        assert!(supports_bounds("boolean"));
+        assert!(!supports_bounds("uuid"));
+        assert!(!supports_bounds("boolean"));
         assert!(!supports_bounds("jsonb"));
         assert!(!supports_bounds("json"));
         assert!(!supports_bounds("bytea"));

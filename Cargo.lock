@@ -1107,6 +1107,7 @@ dependencies = [
  "dbcanon-sql",
  "dbcanon-types",
  "rusqlite",
+ "serde_json",
  "tokio",
 ]
 

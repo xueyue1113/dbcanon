@@ -18,6 +18,7 @@ use dbcanon_types::{
     TruncationReason,
 };
 use rusqlite::{params, types::Value, Connection, OpenFlags, OptionalExtension};
+use std::collections::HashMap;
 
 pub fn kind() -> DriverKind {
     DriverKind::Sqlite
@@ -569,16 +570,25 @@ fn read_profile_from(
         });
     }
 
+    let mut declared: HashMap<String, String> = HashMap::new();
+    let mut info = conn
+        .prepare(&format!("PRAGMA table_info({})", identifier(table)))
+        .map_err(sqlite_error)?;
+    let described = info
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+        })
+        .map_err(sqlite_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sqlite_error)?;
+    drop(info);
+    let table_columns = described
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect::<Vec<_>>();
+    declared.extend(described);
     let requested: Vec<String> = if request.columns.is_empty() {
-        let mut stmt = conn
-            .prepare(&format!("PRAGMA table_info({})", identifier(table)))
-            .map_err(sqlite_error)?;
-        let mapped = stmt
-            .query_map([], |row| row.get::<_, String>(1))
-            .map_err(sqlite_error)?;
-        mapped
-            .collect::<Result<Vec<String>, _>>()
-            .map_err(sqlite_error)?
+        table_columns
     } else {
         request.columns.clone()
     };
@@ -587,8 +597,7 @@ fn read_profile_from(
     for column in requested {
         let quoted = identifier(&column);
         let sql = format!(
-            "SELECT COUNT(*), COUNT({quoted}), COUNT(DISTINCT {quoted}), \
-             CAST(MIN({quoted}) AS TEXT), CAST(MAX({quoted}) AS TEXT) FROM {}",
+            "SELECT COUNT(*), COUNT({quoted}), COUNT(DISTINCT {quoted}) FROM {}",
             identifier(table)
         );
         let mut profile = conn
@@ -604,13 +613,22 @@ fn read_profile_from(
                         Some(0.0)
                     },
                     distinct_count: u64::try_from(distinct).ok(),
-                    min_value: row.get(3)?,
-                    max_value: row.get(4)?,
+                    min_value: None,
+                    max_value: None,
                     masked_common_values: Vec::new(),
                     enum_values: Vec::new(),
                 })
             })
             .map_err(sqlite_error)?;
+        if let Some(kind) = declared
+            .get(&column)
+            .and_then(|data_type| dbcanon_driver::bounds_kind(data_type))
+        {
+            let (min_value, max_value) =
+                bounds_from(conn, table, &column, kind).unwrap_or_default();
+            profile.min_value = min_value;
+            profile.max_value = max_value;
+        }
         let threshold = low_cardinality_threshold(request);
         if profile
             .distinct_count
@@ -626,6 +644,120 @@ fn read_profile_from(
         columns,
         unavailable_reason: None,
     })
+}
+
+fn is_datetime_like(value: &str) -> bool {
+    let bytes = value.trim().as_bytes();
+    let digits = |slice: &[u8]| slice.iter().all(u8::is_ascii_digit);
+    let number = |slice: &[u8]| {
+        std::str::from_utf8(slice)
+            .ok()
+            .and_then(|text| text.parse::<u32>().ok())
+    };
+    let (year, month, day, rest): (&[u8], &[u8], &[u8], &[u8]) =
+        if bytes.len() >= 8 && digits(&bytes[..8]) {
+            (&bytes[..4], &bytes[4..6], &bytes[6..8], &bytes[8..])
+        } else if bytes.len() >= 8 && digits(&bytes[..4]) && matches!(bytes[4], b'-' | b'/') {
+            let separator = bytes[4];
+            let month_len = if bytes[6] == separator { 1 } else { 2 };
+            let day_start = 6 + month_len;
+            if bytes[day_start - 1] != separator || !bytes[day_start].is_ascii_digit() {
+                return false;
+            }
+            let day_len = if bytes
+                .get(day_start + 1)
+                .is_some_and(|byte| byte.is_ascii_digit())
+            {
+                2
+            } else {
+                1
+            };
+            (
+                &bytes[..4],
+                &bytes[5..5 + month_len],
+                &bytes[day_start..day_start + day_len],
+                &bytes[day_start + day_len..],
+            )
+        } else {
+            return false;
+        };
+    if number(year).is_none_or(|value| value < 1000)
+        || number(month).is_none_or(|value| !(1..=12).contains(&value))
+        || number(day).is_none_or(|value| !(1..=31).contains(&value))
+    {
+        return false;
+    }
+    if rest.is_empty() {
+        return true;
+    }
+    let time = if matches!(rest[0], b' ' | b'T') {
+        &rest[1..]
+    } else if digits(rest) && rest.len() == 6 {
+        return number(&rest[..2]).is_some_and(|value| value < 24)
+            && number(&rest[2..4]).is_some_and(|value| value < 60)
+            && number(&rest[4..]).is_some_and(|value| value < 61);
+    } else if digits(rest) {
+        rest
+    } else {
+        return false;
+    };
+    let time = time.strip_suffix(b"Z").unwrap_or(time);
+    let time = if time.len() > 6 && matches!(time[time.len() - 6], b'+' | b'-') {
+        &time[..time.len() - 6]
+    } else {
+        time
+    };
+    let (clock, fraction) = match time.iter().position(|byte| *byte == b'.') {
+        Some(at) => (&time[..at], &time[at + 1..]),
+        None => (time, &time[time.len()..]),
+    };
+    if !fraction.is_empty() && !digits(fraction) {
+        return false;
+    }
+    let parts = clock.split(|byte| *byte == b':').collect::<Vec<_>>();
+    let clock_ok = |hour: &[u8], minute: &[u8]| {
+        number(hour).is_some_and(|value| value < 24)
+            && number(minute).is_some_and(|value| value < 60)
+    };
+    match parts.as_slice() {
+        [hour] => digits(hour) && hour.len() <= 2,
+        [hour, minute] => clock_ok(hour, minute),
+        [hour, minute, second] => {
+            clock_ok(hour, minute) && number(second).is_some_and(|value| value < 61)
+        }
+        _ => false,
+    }
+}
+
+fn bounds_from(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    kind: dbcanon_driver::BoundsKind,
+) -> Result<(Option<String>, Option<String>), DbCanonError> {
+    let quoted = identifier(column);
+    let filter = match kind {
+        dbcanon_driver::BoundsKind::Numeric => {
+            format!("typeof({quoted}) IN ('integer', 'real')")
+        }
+        dbcanon_driver::BoundsKind::DateTime => format!(
+            "typeof({quoted}) = 'text' AND {quoted} GLOB '[0-9][0-9][0-9][0-9]*' AND {quoted} NOT GLOB '*[^0123456789/:. T-]*'"
+        ),
+    };
+    let sql = format!(
+        "SELECT CAST(MIN({quoted}) AS TEXT), CAST(MAX({quoted}) AS TEXT) FROM {} WHERE {filter}",
+        identifier(table)
+    );
+    let bounds: (Option<String>, Option<String>) = conn
+        .query_row(&sql, [], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(sqlite_error)?;
+    let accept = |value: Option<String>| {
+        value.filter(|value| match kind {
+            dbcanon_driver::BoundsKind::Numeric => value.trim().parse::<f64>().is_ok(),
+            dbcanon_driver::BoundsKind::DateTime => is_datetime_like(value),
+        })
+    };
+    Ok((accept(bounds.0), accept(bounds.1)))
 }
 
 fn enum_values_from(
@@ -919,6 +1051,134 @@ mod tests {
             foreign_key_names(Some("CREATE TABLE t (note TEXT DEFAULT 'FOREIGN KEY')")),
             Vec::<Option<String>>::new()
         );
+    }
+
+    #[test]
+    fn text_columns_never_expose_raw_values_as_bounds() {
+        let name_one = "张三丰 sentinel-name";
+        let name_two = "李四 sentinel-name";
+        let phone_one = "13900001234";
+        let phone_two = "13800005678";
+        let note_one = "sentinel free text 13.10.10";
+        let note_two = "second sentinel free text";
+        let (path, _guard) = build_test_database(
+            "bounds-guard",
+            "CREATE TABLE people (
+               id INTEGER PRIMARY KEY, full_name TEXT, phone VARCHAR(20), amount DECIMAL(10, 2),
+               born DATE, logged_at DATETIME, compact DATE, mixed DATE, badge CHAR(8), flag BOOLEAN, note TEXT);
+             INSERT INTO people VALUES
+               (1, '张三丰 sentinel-name', '13900001234', 10.50, '1990-01-01', '2026-01-02 03:04:05', '20210506', '2021-05-06', 'A1001', 1, 'sentinel free text 13.10.10'),
+               (2, '李四 sentinel-name', '13800005678', 99.99, '1992-12-31', '2026-01-03T03:04:05.500', '20211231', 'not a date at all', 'B2002', 0, 'second sentinel free text'),
+               (3, '王五 sentinel-name', '13700009090', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);",
+            "",
+        );
+        let profile = driver_for(&path)
+            .read_profile(&ProfileRequest {
+                table: "people".to_string(),
+                columns: Vec::new(),
+                low_cardinality_threshold: Some(1),
+            })
+            .unwrap();
+        assert!(profile.unavailable_reason.is_none());
+        for column in &profile.columns {
+            assert!(
+                column.enum_values.is_empty(),
+                "{} must stay above the enum threshold",
+                column.column
+            );
+        }
+        let text = serde_json::to_string(&profile).unwrap();
+        for raw in [
+            name_one,
+            name_two,
+            "王五",
+            phone_one,
+            phone_two,
+            "13700009090",
+            note_one,
+            note_two,
+            "A1001",
+            "B2002",
+        ] {
+            assert!(!text.contains(raw), "profile leaked {raw:?}: {text}");
+        }
+        let column = |name: &str| {
+            profile
+                .columns
+                .iter()
+                .find(|column| column.column == name)
+                .unwrap()
+        };
+        for text_column in ["full_name", "phone", "badge", "flag", "note"] {
+            assert_eq!(column(text_column).min_value, None, "{text_column} min");
+            assert_eq!(column(text_column).max_value, None, "{text_column} max");
+        }
+        assert_eq!(column("note").null_ratio, Some(1.0 / 3.0));
+        assert_eq!(column("note").distinct_count, Some(2));
+        let bounds = |name: &str| {
+            (
+                column(name).min_value.clone(),
+                column(name).max_value.clone(),
+            )
+        };
+        assert_eq!(
+            bounds("amount"),
+            (Some("10.5".to_string()), Some("99.99".to_string()))
+        );
+        assert_eq!(
+            bounds("born"),
+            (
+                Some("1990-01-01".to_string()),
+                Some("1992-12-31".to_string())
+            )
+        );
+        assert_eq!(
+            bounds("logged_at"),
+            (
+                Some("2026-01-02 03:04:05".to_string()),
+                Some("2026-01-03T03:04:05.500".to_string())
+            )
+        );
+        assert_eq!(
+            bounds("compact"),
+            (None, None),
+            "numbers stored by SQLite in a date column are not read as dates"
+        );
+        assert_eq!(bounds("mixed").0, Some("2021-05-06".to_string()));
+        assert_eq!(
+            bounds("mixed"),
+            (
+                Some("2021-05-06".to_string()),
+                Some("2021-05-06".to_string())
+            ),
+            "a value that is not a date must not be output"
+        );
+    }
+
+    #[test]
+    fn date_time_check_rejects_anything_that_is_not_a_date() {
+        for value in [
+            "2026-01-02",
+            "2026/1/2",
+            "2026-01-02 03:04",
+            "2026-01-02T03:04:05.5Z",
+            "20260102",
+            "20260102030405",
+        ] {
+            assert!(is_datetime_like(value), "{value}");
+        }
+        for value in [
+            "",
+            "2026-13-02",
+            "2026-01-02 24:00",
+            "13900001234",
+            "not a date at all",
+            "2026-01-02 hello",
+            "2026-01-02 03:04:05.abc",
+            "sentinel free text 13.10.10",
+        ] {
+            assert!(!is_datetime_like(value), "{value}");
+        }
     }
 
     fn values(column: &ColumnProfile) -> Vec<(&str, u64)> {

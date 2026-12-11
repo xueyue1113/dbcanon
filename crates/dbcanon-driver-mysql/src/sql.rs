@@ -143,36 +143,7 @@ pub fn column_enum_sql(
 }
 
 pub fn supports_bounds(data_type: &str) -> bool {
-    let lowered = data_type.trim().to_ascii_lowercase();
-    let base = lowered.split(['(', ' ', '<']).next().unwrap_or("");
-    matches!(
-        base,
-        "tinyint"
-            | "smallint"
-            | "mediumint"
-            | "int"
-            | "integer"
-            | "bigint"
-            | "float"
-            | "double"
-            | "decimal"
-            | "numeric"
-            | "year"
-            | "date"
-            | "datetime"
-            | "timestamp"
-            | "time"
-            | "char"
-            | "varchar"
-            | "tinytext"
-            | "text"
-            | "mediumtext"
-            | "longtext"
-            | "enum"
-            | "set"
-            | "boolean"
-            | "bool"
-    )
+    dbcanon_driver::bounds_allowed(data_type)
 }
 
 #[cfg(test)]
@@ -229,11 +200,11 @@ mod tests {
 
     #[test]
     fn classifies_bound_capable_mysql_types() {
-        assert!(supports_bounds("varchar(64)"));
+        assert!(!supports_bounds("varchar(64)"));
         assert!(supports_bounds("decimal(18, 2)"));
         assert!(supports_bounds("bigint unsigned"));
         assert!(supports_bounds("datetime"));
-        assert!(supports_bounds("enum('a','b')"));
+        assert!(!supports_bounds("enum('a','b')"));
         assert!(!supports_bounds("json"));
         assert!(!supports_bounds("blob"));
         assert!(!supports_bounds("varbinary(16)"));
