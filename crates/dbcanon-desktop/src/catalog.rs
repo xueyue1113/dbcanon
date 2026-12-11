@@ -152,7 +152,7 @@ pub struct ExportInventory {
 struct ProjectData {
     paths: ProjectPaths,
     snapshot_tables: Vec<TableMeta>,
-    registry: Option<RegistryDocument>,
+    registry: Option<Arc<RegistryDocument>>,
     issue_mentions: Vec<IssueMention>,
     index: OnceLock<CatalogIndex>,
 }
@@ -229,11 +229,7 @@ fn load_project(root: &Path) -> Result<Arc<ProjectData>, DbCanonError> {
 
 fn read_project(paths: ProjectPaths) -> Result<ProjectData, DbCanonError> {
     let snapshot = paths.load_snapshot()?;
-    let registry = if paths.has_registry() {
-        paths.load_registry().ok()
-    } else {
-        None
-    };
+    let registry = crate::registry_store::get_or_load(&paths, || paths.load_registry().ok());
     let mut issue_mentions = Vec::new();
     if let Some(registry) = registry.as_ref() {
         for issue in &registry.issues {
@@ -403,7 +399,7 @@ struct CatalogIndex {
 }
 
 fn build_index(data: &ProjectData) -> CatalogIndex {
-    let (mappings, concepts) = mapping_index(data.registry.as_ref());
+    let (mappings, concepts) = mapping_index(data.registry.as_deref());
     let mut columns: HashMap<String, Vec<CatalogColumn>> = HashMap::new();
     let mut column_sets: HashMap<String, HashSet<String>> = HashMap::new();
     let mut issue_ids: HashMap<String, Vec<usize>> = HashMap::new();

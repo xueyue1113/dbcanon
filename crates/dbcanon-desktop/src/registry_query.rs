@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use dbcanon_export::registry::{CoverageEntry, RegistryDocument};
 use dbcanon_types::{AssetStatus, Concept, Evidence, FieldDraftState, FieldMapping, Issue, Metric};
@@ -256,7 +257,7 @@ pub struct GroupFacets {
 
 #[derive(Debug, Clone)]
 pub struct RegistryIndex {
-    registry: RegistryDocument,
+    registry: Arc<RegistryDocument>,
     issues: Vec<IssueFacts>,
     total_fields: usize,
     confirmed: usize,
@@ -945,7 +946,7 @@ fn group_status(
 }
 
 impl RegistryIndex {
-    pub fn build(registry: RegistryDocument) -> Self {
+    pub fn build(registry: Arc<RegistryDocument>) -> Self {
         let ml: Vec<MappingProj> = registry
             .field_mappings
             .iter()
@@ -2238,7 +2239,7 @@ mod tests {
 
     #[test]
     fn summary_counts_full_registry() {
-        let index = RegistryIndex::build(sample());
+        let index = RegistryIndex::build(Arc::new(sample()));
         let summary = index.summary("ready", "", "/tmp", None, false, None);
         assert_eq!(summary.total_fields, 10);
         assert_eq!(summary.confirmed, 3);
@@ -2252,7 +2253,7 @@ mod tests {
 
     #[test]
     fn mapping_page_filters_over_full_data() {
-        let index = RegistryIndex::build(sample());
+        let index = RegistryIndex::build(Arc::new(sample()));
         let page = index.page("mappings", "t3", "", 0, 50, view_context());
         assert_eq!(page.total, 10);
         assert_eq!(page.matched, 1);
@@ -2262,7 +2263,7 @@ mod tests {
 
     #[test]
     fn mapping_page_offset_slices_window() {
-        let index = RegistryIndex::build(sample());
+        let index = RegistryIndex::build(Arc::new(sample()));
         let first = index.page("mappings", "", "", 0, 4, view_context());
         assert_eq!(first.matched, 10);
         assert_eq!(first.rows.len(), 4);
@@ -2273,7 +2274,7 @@ mod tests {
 
     #[test]
     fn governance_page_contains_issues() {
-        let index = RegistryIndex::build(sample());
+        let index = RegistryIndex::build(Arc::new(sample()));
         let page = index.page("gov_decision", "", "", 0, 50, view_context());
         assert!(page.matched >= 2);
         assert!(page
@@ -2284,7 +2285,7 @@ mod tests {
 
     #[test]
     fn detail_returns_full_issue() {
-        let index = RegistryIndex::build(sample());
+        let index = RegistryIndex::build(Arc::new(sample()));
         let value = index.detail("issue", None, None, Some("issue_a"));
         assert_eq!(
             value.get("id").and_then(|item| item.as_str()),
@@ -2355,7 +2356,7 @@ mod tests {
             status: AssetStatus::Pending,
             source: Some("core".to_string()),
         });
-        let index = RegistryIndex::build(doc);
+        let index = RegistryIndex::build(Arc::new(doc));
         let page = index.page("groups", "", "", 0, 50, view_context());
         assert_eq!(page.total, 3);
         assert_eq!(page.matched, 3);

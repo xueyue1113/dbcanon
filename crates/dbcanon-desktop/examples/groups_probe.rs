@@ -4,7 +4,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args().nth(1).expect("registry.json path");
     let text = std::fs::read_to_string(path)?;
     let doc: dbcanon_export::registry::RegistryDocument = serde_json::from_str(&text)?;
-    let index = RegistryIndex::build(doc);
+    let index = RegistryIndex::build(std::sync::Arc::new(doc));
     let context = ViewContext {
         deferred: &[],
         lang: "zh",
