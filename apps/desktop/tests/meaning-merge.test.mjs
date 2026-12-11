@@ -9,6 +9,7 @@ import {
   isVerifiedTranslationPair,
   mergedMeaningGroups,
   sourceComment,
+  sourceCommentWording,
 } from "./support/meaning-merge.mjs";
 import { makeRegistryPageMock } from "./support/registry-mock.mjs";
 
@@ -47,6 +48,34 @@ test("源注释口径：只认注释证据，占位与缺失特征不算", () =>
   assert.equal(sourceComment({ evidence: [{ kind: "profile", summary: "x" }] }), "");
 });
 
+test("写法数按源注释原文：直采与英文回声用草稿原文，其余回退注释证据", () => {
+  assert.equal(
+    sourceCommentWording({
+      evidence: [{ kind: "comment", summary: "自增id唯一标识" }],
+      draft: { state: "prefill", rule: "source_comment", comment: "自增ID（唯一标识）" },
+    }),
+    "自增ID（唯一标识）"
+  );
+  assert.equal(
+    sourceCommentWording({
+      evidence: [{ kind: "comment", summary: "id" }],
+      draft: { state: "translation_pending", rule: "english_echo", comment: "ID" },
+    }),
+    "ID"
+  );
+  assert.equal(
+    sourceCommentWording({
+      evidence: [{ kind: "comment", summary: "skuid" }],
+      draft: { state: "prefill", rule: "glossary_translation", comment: "商品编码" },
+    }),
+    "skuid"
+  );
+  assert.equal(
+    sourceCommentWording({ evidence: [], draft: { state: "none", rule: "none", comment: null } }),
+    ""
+  );
+});
+
 test("字段名从冲突摘要提取时保持大小写", () => {
   assert.equal(captureFieldName("字段名 ID：3 个字段"), "ID");
   assert.equal(captureFieldName("字段名 id：3 个字段"), "id");
@@ -63,7 +92,7 @@ test("mock 的 groups 视图与后端口径一致", async () => {
   });
   const registry = {
     field_mappings: [
-      mapping("t1", "id", "自增id", { state: "prefill", comment: "自增id" }),
+      mapping("t1", "id", "自增id", { state: "prefill", rule: "source_comment", comment: "自增ID" }),
       mapping("t2", "id", "主键", { state: "prefill", comment: "主键" }),
       mapping("t3", "id", "交易记录id", { state: "none" }),
       mapping("t4", "id", "", { state: "none" }),

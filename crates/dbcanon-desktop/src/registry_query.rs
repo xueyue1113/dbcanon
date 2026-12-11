@@ -859,6 +859,18 @@ fn source_comment(mapping: &FieldMapping) -> String {
     summary.to_string()
 }
 
+fn source_comment_wording(mapping: &FieldMapping) -> String {
+    if let Some(draft) = &mapping.draft {
+        if draft.rule == "source_comment" || draft.rule == "english_echo" {
+            let text = draft.comment.as_deref().unwrap_or("").trim();
+            if !text.is_empty() {
+                return text.to_string();
+            }
+        }
+    }
+    source_comment(mapping)
+}
+
 fn group_comment(mapping: &FieldMapping) -> String {
     if let Some(draft) = &mapping.draft {
         if draft.state == "prefill" {
@@ -1052,13 +1064,13 @@ impl RegistryIndex {
                                 .unwrap_or(false)
                     })
                     .count();
-                let mut meanings_set: HashSet<String> = HashSet::new();
+                let mut wording_set: HashSet<String> = HashSet::new();
                 let mut translation_pending = false;
                 let mut suggestion = String::new();
                 for mapping in &members {
-                    let comment = group_comment(mapping);
-                    if !comment.is_empty() {
-                        meanings_set.insert(comment);
+                    let wording = source_comment_wording(mapping);
+                    if !wording.is_empty() {
+                        wording_set.insert(wording);
                     }
                     if let Some(draft) = &mapping.draft {
                         if draft.state == "translation_pending" {
@@ -1073,7 +1085,7 @@ impl RegistryIndex {
                         }
                     }
                 }
-                let comment_forms = meanings_set.len();
+                let comment_forms = wording_set.len();
                 let comments: Vec<String> = members.iter().map(|m| source_comment(m)).collect();
                 let merged_meanings =
                     dbcanon_core::concept::merged_meaning_groups(&name, &comments);

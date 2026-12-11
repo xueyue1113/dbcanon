@@ -187,6 +187,17 @@ export function sourceComment(mapping) {
   return summary;
 }
 
+export function sourceCommentWording(mapping) {
+  const draft = mapping.draft;
+  if (draft && (draft.rule === "source_comment" || draft.rule === "english_echo")) {
+    const text = String(draft.comment ?? "").trim();
+    if (text) {
+      return text;
+    }
+  }
+  return sourceComment(mapping);
+}
+
 export function captureFieldName(summary) {
   const marker = "字段名";
   const at = String(summary ?? "").indexOf(marker);

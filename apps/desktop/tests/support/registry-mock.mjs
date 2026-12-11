@@ -1,4 +1,4 @@
-import { captureFieldName, groupComment, mergedMeaningGroups, sourceComment } from "./meaning-merge.mjs";
+import { captureFieldName, groupComment, mergedMeaningGroups, sourceComment, sourceCommentWording } from "./meaning-merge.mjs";
 
 export function makeRegistryPageMock(registry, lang = "zh") {
   return async function registryPageMock(command, args) {
@@ -27,7 +27,7 @@ export function makeRegistryPageMock(registry, lang = "zh") {
         const comments = members.map((m) => sourceComment(m));
         const merged = mergedMeaningGroups(entry.name, comments);
         const meaningForms = merged.map((group) => ({ forms: group.forms, fields: group.indices.length }));
-        const commentForms = new Set(members.map((m) => groupComment(m)).filter(Boolean)).size;
+        const commentForms = new Set(members.map((m) => sourceCommentWording(m)).filter(Boolean)).size;
         const tables = new Set(members.map((m) => m.field.table));
         const judgedTables = new Set(merged.flatMap((group) => group.indices).map((index) => members[index].field.table));
         let status = "none";
