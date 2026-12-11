@@ -1042,6 +1042,7 @@ dependencies = [
  "dbcanon-driver-sqlite",
  "dbcanon-drivers",
  "dbcanon-export",
+ "dbcanon-query",
  "dbcanon-types",
  "keyring",
  "rusqlite",
@@ -1050,6 +1051,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-updater",
+ "tokio",
 ]
 
 [[package]]

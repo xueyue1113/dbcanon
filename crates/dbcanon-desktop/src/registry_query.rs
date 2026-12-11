@@ -1084,7 +1084,17 @@ impl RegistryIndex {
                     }
                 }
                 let comment_forms = wording_set.len();
-                let comments: Vec<String> = members.iter().map(|m| source_comment(m)).collect();
+                let comments: Vec<String> = members
+                    .iter()
+                    .map(|m| {
+                        let wording = source_comment_wording(m);
+                        if wording.is_empty() {
+                            source_comment(m)
+                        } else {
+                            wording
+                        }
+                    })
+                    .collect();
                 let merged_meanings =
                     dbcanon_core::concept::merged_meaning_groups(&name, &comments);
                 let meaning_forms: Vec<RowMeaning> = merged_meanings
@@ -2211,14 +2221,14 @@ mod tests {
                 evidence: Vec::new(),
                 draft: Some(FieldDraftState {
                     state: "prefill".to_string(),
-                    rule: "comment".to_string(),
+                    rule: "source_comment".to_string(),
                     comment: Some(comment.to_string()),
                     prefill: true,
                     needs_translation: false,
                 }),
             });
         }
-        for (table, comment) in [("ads_x", "创建时间"), ("dwd_y", "制单日期")] {
+        for (table, comment) in [("ads_x", "所属部门"), ("dwd_y", "付款方式")] {
             doc.field_mappings.push(FieldMapping {
                 field: ColumnRef {
                     table: table.to_string(),
@@ -2230,7 +2240,7 @@ mod tests {
                 evidence: Vec::new(),
                 draft: Some(FieldDraftState {
                     state: "prefill".to_string(),
-                    rule: "comment".to_string(),
+                    rule: "source_comment".to_string(),
                     comment: Some(comment.to_string()),
                     prefill: true,
                     needs_translation: false,
@@ -2253,7 +2263,7 @@ mod tests {
             kind: "same_name_different_meaning".to_string(),
             severity: "medium".to_string(),
             evidence: vec![ev(
-                "字段名 create_time 在 ads_x 注释为 创建时间 在 dwd_y 注释为 制单日期",
+                "字段名 create_time 在 ads_x 注释为 所属部门 在 dwd_y 注释为 付款方式",
             )],
             status: AssetStatus::Pending,
             source: Some("core".to_string()),
@@ -2287,7 +2297,7 @@ mod tests {
         let summary = index.summary("ready", "", "root", Some("doris".to_string()), false, None);
         let facets = summary.group_facets.expect("group facets");
         assert_eq!(facets.all_groups, 3);
-        assert_eq!(facets.all_fields, 4);
+        assert_eq!(facets.all_fields, 5);
         assert_eq!(facets.conflict_groups, 1);
         assert_eq!(facets.conflict_fields, 2);
         assert_eq!(facets.prefill_groups, 1);
@@ -2297,9 +2307,9 @@ mod tests {
         assert_eq!(facets.none_groups, 1);
         let search = index.page("groups", "会员编号", 0, 50, &deferred_none(), "zh");
         assert_eq!(search.matched, 1);
-        let by_comment = index.page("groups", "退款金额", 0, 50, &deferred_none(), "zh");
+        let by_comment = index.page("groups", "note", 0, 50, &deferred_none(), "zh");
         assert_eq!(by_comment.matched, 1);
-        assert_eq!(by_comment.rows[0].name.as_deref(), Some("amount"));
+        assert_eq!(by_comment.rows[0].name.as_deref(), Some("note"));
         let second = index.page("groups", "", 2, 1, &deferred_none(), "zh");
         assert_eq!(second.rows.len(), 1);
         assert_eq!(second.rows.len(), 1);

@@ -1,4 +1,6 @@
+mod catalog;
 mod connections;
+mod query;
 pub mod registry_query;
 mod secrets;
 
@@ -26,7 +28,11 @@ use serde::Serialize;
 use tauri::State;
 use tauri_plugin_updater::UpdaterExt;
 
+use crate::catalog::{catalog_fields, catalog_overview, export_inventory, table_detail};
 use crate::connections::{app_data_dir, ConnectionStore, PASSWORD_KEY};
+use crate::query::{
+    query_cancel, query_execute, query_history_list, saved_sql_list, saved_sql_open, saved_sql_save,
+};
 use crate::registry_query::{RegistryIndex, RegistryPage, RegistrySummary};
 use crate::secrets::{KeyringKeyProvider, SecretCodec};
 
@@ -1474,7 +1480,9 @@ fn lock_error<T>(_error: std::sync::PoisonError<T>) -> DbCanonError {
     DbCanonError::InvalidInput("desktop state is unavailable".to_string())
 }
 
-fn command_result<T>(operation: impl FnOnce() -> Result<T, DbCanonError>) -> Result<T, String> {
+pub(crate) fn command_result<T>(
+    operation: impl FnOnce() -> Result<T, DbCanonError>,
+) -> Result<T, String> {
     operation().map_err(|error| error.to_string())
 }
 
@@ -1547,6 +1555,16 @@ fn resolve_password(input: &ConnectionInput) -> Result<Option<String>, DbCanonEr
         }
         return Ok(None);
     };
+    password_for_connection(connection_id, db_type)
+}
+
+pub(crate) fn password_for_connection(
+    connection_id: &str,
+    db_type: DriverKind,
+) -> Result<Option<String>, DbCanonError> {
+    if db_type == DriverKind::Sqlite {
+        return Ok(None);
+    }
     let dir = app_data_dir();
     let store = ConnectionStore::open_for_read(&dir)?;
     let has_saved_password = store
@@ -1964,6 +1982,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(DesktopState::default())
+        .manage(query::QueryRuntime::new())
         .setup(|_app| {
             let _ = connections::migrate_legacy_connections(&app_data_dir());
             Ok(())
@@ -2000,7 +2019,17 @@ pub fn run() {
             registry_detail,
             registry_confirm,
             registry_resolve,
-            registry_undo
+            registry_undo,
+            query_execute,
+            query_cancel,
+            query_history_list,
+            saved_sql_list,
+            saved_sql_save,
+            saved_sql_open,
+            catalog_overview,
+            catalog_fields,
+            table_detail,
+            export_inventory
         ])
         .run(tauri::generate_context!())
         .expect("error while running dbcanon desktop");

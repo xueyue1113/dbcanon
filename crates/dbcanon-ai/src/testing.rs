@@ -32,6 +32,7 @@ fn table(name: &str, columns: Vec<ColumnMeta>) -> TableMeta {
 
 pub fn sample_catalog() -> Catalog {
     Catalog {
+        foreign_keys: Default::default(),
         tables: vec![
             table(
                 "bseg",

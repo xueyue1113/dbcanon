@@ -243,6 +243,7 @@ mod tests {
     #[test]
     fn same_name_key_columns_link_tables_both_ways() {
         let catalog = Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 table("orders", &[("shop_id", false), ("amount", false)]),
                 table("dim_shop", &[("shop_id", true), ("shop_name", false)]),
@@ -272,6 +273,7 @@ mod tests {
     #[test]
     fn foreign_keys_and_view_dependencies_outrank_inference() {
         let catalog = Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 table("orders", &[("shop_id", false)]),
                 table("dim_shop", &[("shop_id", true)]),
@@ -305,7 +307,10 @@ mod tests {
         for number in 1..=MAX_SHARED_NAME_TABLES {
             tables.push(table(&format!("t{number}"), &[("shop_id", false)]));
         }
-        let catalog = Catalog { tables };
+        let catalog = Catalog {
+            tables,
+            foreign_keys: Default::default(),
+        };
         let index = build_relations(
             &catalog,
             None,
@@ -335,7 +340,14 @@ mod tests {
                 .columns
                 .push(table("x", &[(key.as_str(), false)]).columns.remove(0));
         }
-        let index = build_relations(&Catalog { tables }, None, &[]);
+        let index = build_relations(
+            &Catalog {
+                tables,
+                foreign_keys: Default::default(),
+            },
+            None,
+            &[],
+        );
         assert_eq!(
             relations_for_table(&index, "hub").len(),
             MAX_RELATIONS_PER_TABLE
@@ -346,6 +358,7 @@ mod tests {
     fn analyze_view(name: &str, sql_table: &str) -> DownstreamReport {
         crate::impact::analyze_downstream(
             &Catalog {
+                foreign_keys: Default::default(),
                 tables: vec![table(sql_table, &[("amount", false)])],
             },
             &[dbcanon_types::Routine {

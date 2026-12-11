@@ -504,6 +504,7 @@ mod tests {
 
     fn catalog() -> Catalog {
         Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 table("orders", "table", &["order_id", "shop_id", "amount"]),
                 table("dim_shop", "table", &["shop_id", "shop_name"]),

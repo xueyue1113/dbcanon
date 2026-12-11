@@ -185,6 +185,7 @@ mod tests {
 
     fn catalog() -> Catalog {
         Catalog {
+            foreign_keys: Default::default(),
             tables: vec![TableMeta {
                 name: "bseg".to_string(),
                 kind: "table".to_string(),
@@ -211,6 +212,7 @@ mod tests {
     #[test]
     fn profile_summary_caps_masked_values() {
         let profile = ColumnProfile {
+            enum_values: Vec::new(),
             column: "c".to_string(),
             null_ratio: Some(0.0),
             distinct_count: Some(3),
@@ -234,6 +236,7 @@ mod tests {
     #[test]
     fn same_name_comments_deduplicates_and_caps() {
         let catalog = Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 TableMeta {
                     name: "a".to_string(),

@@ -30,6 +30,8 @@ pub struct ConnectionTarget {
     #[serde(default)]
     pub connection_name: String,
     #[serde(default)]
+    pub connection_id: Option<String>,
+    #[serde(default)]
     pub database: Option<String>,
     #[serde(default)]
     pub sqlite_path: Option<String>,

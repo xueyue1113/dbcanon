@@ -61,6 +61,7 @@ mod tests {
     fn changes() -> ChangeSet {
         let snapshot = |columns: &[&str]| ScanSnapshot {
             catalog: Catalog {
+                foreign_keys: Default::default(),
                 tables: vec![dbcanon_types::TableMeta {
                     name: "orders".to_string(),
                     kind: "table".to_string(),

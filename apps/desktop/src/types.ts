@@ -110,6 +110,7 @@ export type WorkbenchMode = "query" | "assets" | "semantic" | "settings";
 export interface ConnectionTarget {
   db_type: string;
   connection_name: string;
+  connection_id?: string | null;
   database: string | null;
   sqlite_path: string | null;
   host: string | null;

@@ -1,0 +1,437 @@
+import { computed, reactive, ref } from "vue";
+import * as api from "../api";
+import {
+  catalogFields,
+  catalogOverview,
+  exportInventory,
+  tableDetail,
+  type CatalogColumn,
+  type CatalogOverview,
+  type ExportInventory,
+  type TableDetail,
+} from "./api";
+import type { ConnectionRecord } from "../ipc";
+import { invoke } from "../tauri";
+import { translate, type Lang } from "./i18n";
+
+export type Surface = "overview" | "table" | "query" | "issues" | "patrol";
+export type ThemeChoice = "light" | "dark" | "system";
+
+export interface ShellState {
+  surface: Surface;
+  table: string;
+  lang: Lang;
+  theme: ThemeChoice;
+  systemDark: boolean;
+  density: "comfort" | "compact";
+  railOpen: boolean;
+  settingsOpen: boolean;
+  exportOpen: boolean;
+  connOpen: boolean;
+  cmdkOpen: boolean;
+  busy: string;
+  toast: string;
+  error: string;
+}
+
+const STORAGE = "dbcanon.v3.preferences";
+
+function readPreferences(): Partial<ShellState> {
+  try {
+    const raw = localStorage.getItem(STORAGE);
+    return raw ? (JSON.parse(raw) as Partial<ShellState>) : {};
+  } catch {
+    return {};
+  }
+}
+
+const saved = readPreferences();
+
+export interface Prefs {
+  editorSize: number;
+  defaultLimit: number;
+  defaultTimeout: number;
+  validate: boolean;
+  navGroup: "prefix" | "kind" | "schema";
+  showTemp: boolean;
+  nullBars: boolean;
+  confidence: boolean;
+  startSurface: Surface;
+}
+
+export const prefs = reactive<Prefs>({
+  editorSize: 12.5,
+  defaultLimit: 200,
+  defaultTimeout: 30,
+  validate: true,
+  navGroup: "prefix",
+  showTemp: false,
+  nullBars: true,
+  confidence: true,
+  startSurface: "overview",
+  ...(saved as { prefs?: Partial<Prefs> }).prefs,
+});
+
+export function savePrefs(patch: Partial<Prefs>): void {
+  Object.assign(prefs, patch);
+  persistPreferences();
+  applyPrefs();
+}
+
+export function applyPrefs(): void {
+  document.documentElement.style.setProperty("--editor-font-size", `${prefs.editorSize}px`);
+}
+
+export const state = reactive<ShellState>({
+  surface: "overview",
+  table: "",
+  lang: saved.lang ?? "zh",
+  theme: saved.theme ?? "light",
+  systemDark: Boolean(window.matchMedia?.("(prefers-color-scheme: dark)").matches),
+  density: saved.density ?? "comfort",
+  railOpen: false,
+  settingsOpen: false,
+  exportOpen: false,
+  connOpen: false,
+  cmdkOpen: false,
+  busy: "",
+  toast: "",
+  error: "",
+});
+
+export function persistPreferences(): void {
+  localStorage.setItem(
+    STORAGE,
+    JSON.stringify({ lang: state.lang, theme: state.theme, density: state.density, prefs }),
+  );
+}
+
+export const resolvedTheme = computed<"light" | "dark">(() =>
+  state.theme === "system" ? (state.systemDark ? "dark" : "light") : state.theme,
+);
+
+export function t(key: string, ...args: unknown[]): string {
+  return translate(state.lang, key, ...args);
+}
+
+export function setLang(lang: Lang): void {
+  state.lang = lang;
+  persistPreferences();
+}
+
+export function setTheme(theme: ThemeChoice): void {
+  state.theme = theme;
+  persistPreferences();
+  applyDocumentAttrs();
+}
+
+export function applyDocumentAttrs(): void {
+  const root = document.documentElement;
+  root.dataset.theme = resolvedTheme.value;
+  root.dataset.density = state.density === "compact" ? "compact" : "comfortable";
+  root.lang = state.lang === "zh" ? "zh-CN" : "en";
+}
+
+let toastTimer: number | undefined;
+
+export function toast(message: string): void {
+  state.toast = message;
+  if (toastTimer !== undefined) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    state.toast = "";
+  }, 2600);
+}
+
+const historyStack = ref<{ surface: Surface; table: string }[]>([
+  { surface: "overview", table: "" },
+]);
+const historyIndex = ref(0);
+
+export const canGoBack = computed(() => historyIndex.value > 0);
+export const canGoForward = computed(() => historyIndex.value < historyStack.value.length - 1);
+
+export function go(surface: Surface, table = ""): void {
+  if (state.surface === surface && state.table === table) return;
+  historyStack.value = historyStack.value.slice(0, historyIndex.value + 1);
+  historyStack.value.push({ surface, table });
+  historyIndex.value = historyStack.value.length - 1;
+  state.surface = surface;
+  state.table = table;
+  state.railOpen = false;
+}
+
+export function goBack(): void {
+  if (!canGoBack.value) return;
+  historyIndex.value -= 1;
+  const target = historyStack.value[historyIndex.value];
+  state.surface = target.surface;
+  state.table = target.table;
+}
+
+export function goForward(): void {
+  if (!canGoForward.value) return;
+  historyIndex.value += 1;
+  const target = historyStack.value[historyIndex.value];
+  state.surface = target.surface;
+  state.table = target.table;
+}
+
+export const connections = ref<ConnectionRecord[]>([]);
+export const activeConnectionId = ref<string>(
+  localStorage.getItem("dbcanon.v3.connection") ?? "",
+);
+export const connectionCatalog = ref<Awaited<ReturnType<typeof api.connectionCatalog>>>([]);
+
+export const activeConnection = computed(
+  () => connections.value.find((item) => item.id === activeConnectionId.value) ?? null,
+);
+
+export const projectRoot = computed(() => activeConnection.value?.project_root ?? "");
+
+export const overview = ref<CatalogOverview | null>(null);
+export const overviewLoading = ref(false);
+export const overviewError = ref("");
+
+export const detail = ref<TableDetail | null>(null);
+export const detailLoading = ref(false);
+export const detailError = ref("");
+
+export const inventory = ref<ExportInventory | null>(null);
+
+export async function refreshConnections(): Promise<void> {
+  try {
+    connections.value = await invoke<ConnectionRecord[]>("connection_list");
+    if (!connections.value.some((item) => item.id === activeConnectionId.value)) {
+      activeConnectionId.value = connections.value[0]?.id ?? "";
+    }
+  } catch (reason) {
+    state.error = describe(reason);
+  }
+  const root = projectRoot.value;
+  if (root) void ensureRegistry(root).catch(() => undefined);
+}
+
+let loadedRegistryRoot = "";
+let pendingRegistryRoot = "";
+let pendingRegistry: Promise<void> | null = null;
+
+export function ensureRegistry(root: string): Promise<void> {
+  if (!root) return Promise.resolve();
+  if (loadedRegistryRoot === root) return Promise.resolve();
+  if (pendingRegistry && pendingRegistryRoot === root) return pendingRegistry;
+  const load = api.loadRegistry(root).then(() => {
+    loadedRegistryRoot = root;
+  });
+  pendingRegistryRoot = root;
+  pendingRegistry = load
+    .catch((reason) => {
+      throw reason;
+    })
+    .finally(() => {
+      if (pendingRegistry === load) {
+        pendingRegistry = null;
+        pendingRegistryRoot = "";
+      }
+    });
+  return pendingRegistry;
+}
+
+export function selectConnection(id: string): void {
+  activeConnectionId.value = id;
+  localStorage.setItem("dbcanon.v3.connection", id);
+  overview.value = null;
+  detail.value = null;
+  inventory.value = null;
+  if (state.surface === "table") {
+    state.surface = "overview";
+    state.table = "";
+  }
+  const root = projectRoot.value;
+  if (root) void ensureRegistry(root).catch(() => undefined);
+  void loadOverview();
+}
+
+export async function loadOverview(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) {
+    overview.value = null;
+    return;
+  }
+  overviewLoading.value = true;
+  overviewError.value = "";
+  try {
+    overview.value = await catalogOverview(root);
+    if (!overview.value.ready && overview.value.message) {
+      overviewError.value = overview.value.message;
+    }
+  } catch (reason) {
+    overviewError.value = describe(reason);
+    overview.value = null;
+  } finally {
+    overviewLoading.value = false;
+  }
+}
+
+export async function openTable(name: string): Promise<void> {
+  go("table", name);
+  await loadTable(name);
+}
+
+export async function loadTable(name: string): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) return;
+  detailLoading.value = true;
+  detailError.value = "";
+  detail.value = null;
+  try {
+    detail.value = await tableDetail(root, name);
+  } catch (reason) {
+    detailError.value = describe(reason);
+  } finally {
+    detailLoading.value = false;
+  }
+}
+
+export async function loadInventory(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) return;
+  try {
+    inventory.value = await exportInventory(root);
+  } catch (reason) {
+    state.error = describe(reason);
+  }
+}
+
+export async function runScan(): Promise<void> {
+  const connection = activeConnection.value;
+  if (!connection) return;
+  state.busy = "scan";
+  try {
+    const form = {
+      project_root: connection.project_root,
+      driver: connection.type_key,
+      sqlite_path: connection.sqlite_path ?? "",
+      host: connection.host ?? "",
+      port: connection.port ?? "",
+      database: connection.database ?? "",
+      username: connection.username ?? "",
+      sql_directory: connection.sql_directory ?? "",
+      with_profile: false,
+    };
+    await api.scan(form, connection.id);
+    await api.loadRegistry(connection.project_root);
+    loadedRegistryRoot = connection.project_root;
+    await loadOverview();
+    if (state.surface === "table" && state.table) await loadTable(state.table);
+    toast(t("queueFresh"));
+  } catch (reason) {
+    state.error = describe(reason);
+  } finally {
+    state.busy = "";
+  }
+}
+
+export async function runDemo(): Promise<void> {
+  state.busy = "demo";
+  try {
+    const result = await api.bootstrapDemo(state.lang);
+    await refreshConnections();
+    const match = connections.value.find(
+      (item) => item.project_root === result.project_root || item.name === "messy-demo",
+    );
+    if (match) selectConnection(match.id);
+    else await loadOverview();
+  } catch (reason) {
+    state.error = describe(reason);
+  } finally {
+    state.busy = "";
+  }
+}
+
+export function describe(reason: unknown): string {
+  if (typeof reason === "string") return reason;
+  if (reason instanceof Error) return reason.message;
+  if (reason && typeof reason === "object") {
+    const message = (reason as { message?: unknown }).message;
+    if (typeof message === "string" && message) return message;
+  }
+  return String(reason);
+}
+
+export function columnKey(row: CatalogColumn): string {
+  return `${row.table}.${row.name}`;
+}
+
+export function fieldPage(input: Parameters<typeof catalogFields>[0]) {
+  return catalogFields(input);
+}
+
+export const treeQuery = ref("");
+export const treeGroupBy = ref<"prefix" | "kind" | "schema">(prefs.navGroup);
+export const treeFilter = ref<"all" | "issues" | "missing">("all");
+export const collapsedGroups = reactive<Record<string, boolean>>({});
+
+
+export function tableGroups(): { key: string; label: string; mono: boolean; items: NonNullable<CatalogOverview>["tables"] }[] {
+  const tables = overview.value?.tables ?? [];
+  if (treeGroupBy.value === "kind") {
+    const buckets = [
+      { key: "kind:table", label: t("treeGroupTables"), match: (kind: string) => kind !== "view" && kind !== "temp" && kind !== "bak" },
+      { key: "kind:view", label: t("treeGroupViews"), match: (kind: string) => kind === "view" },
+      { key: "kind:temp", label: t("treeGroupTemp"), match: (kind: string) => kind === "temp" || kind === "bak" },
+    ];
+    return buckets
+      .map((bucket) => ({
+        key: bucket.key,
+        label: bucket.label,
+        mono: false,
+        items: tables.filter((table) => bucket.match(table.kind)),
+      }))
+      .filter((group) => group.items.length > 0);
+  }
+  if (treeGroupBy.value === "schema") {
+    const map = new Map<string, NonNullable<CatalogOverview>["tables"]>();
+    for (const table of tables) {
+      const schema = table.schema || "main";
+      map.set(schema, [...(map.get(schema) ?? []), table]);
+    }
+    return [...map.entries()].map(([schema, items]) => ({
+      key: `schema:${schema}`,
+      label: schema,
+      mono: true,
+      items,
+    }));
+  }
+  const map = new Map<string, NonNullable<CatalogOverview>["tables"]>();
+  for (const table of tables) {
+    const prefix = table.prefix || "";
+    map.set(prefix, [...(map.get(prefix) ?? []), table]);
+  }
+  const groups = [...map.entries()]
+    .filter(([prefix]) => prefix)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([prefix, items]) => ({ key: `prefix:${prefix}`, label: prefix, mono: true, items }));
+  const unprefixed = map.get("") ?? [];
+  if (unprefixed.length) {
+    groups.push({ key: "prefix:none", label: t("treeUnprefixed"), mono: false, items: unprefixed });
+  }
+  return groups;
+}
+
+export function visibleTables() {
+  const needle = treeQuery.value.trim().toLowerCase();
+  const filter = treeFilter.value;
+  return (overview.value?.tables ?? []).filter((table) => {
+    if (!prefs.showTemp && (table.kind === "temp" || table.kind === "bak")) return false;
+    if (filter === "issues" && table.issue_count === 0) return false;
+    if (filter === "missing" && table.missing_count === 0) return false;
+    if (!needle) return true;
+    return `${table.name} ${table.schema} ${table.comment ?? ""}`.toLowerCase().includes(needle);
+  });
+}
+
+export function tableState(table: { issue_count: number; missing_count: number }): "issue" | "missing" | "complete" {
+  if (table.issue_count > 0) return "issue";
+  if (table.missing_count > 0) return "missing";
+  return "complete";
+}

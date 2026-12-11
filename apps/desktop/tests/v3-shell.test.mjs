@@ -1,0 +1,172 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mountApp } from "./support/browser.mjs";
+import { makeRegistryPageMock } from "./support/registry-mock.mjs";
+import "./support/ts-loader.mjs";
+import { englishLeaks } from "../src/v3/i18n.ts";
+
+const summary = {
+  status: "ready",
+  message: "",
+  project_root: "E:/work/demo",
+  db_type: "sqlite",
+  has_snapshot: true,
+  total_fields: 4,
+  confirmed: 1,
+  pending: 0,
+  batchable: 0,
+  must_decide: 0,
+  low_count: 0,
+  decision_count: 0,
+  concepts_total: 1,
+  mappings_total: 4,
+  metrics_total: 0,
+  issues_total: 1,
+  actionable_total: 1,
+  concept_groups: 0,
+  hidden: { ambiguous_name: 0, parse_uncovered: 0, resolved: 0 },
+  coverage: { covered_tables: [], uncovered: [], failures: [] },
+  sources: [],
+  group_facets: {
+    all_groups: 2,
+    all_fields: 4,
+    conflict_groups: 1,
+    conflict_fields: 2,
+    prefill_groups: 1,
+    prefill_fields: 2,
+    suggest_groups: 0,
+    suggest_fields: 0,
+    none_groups: 0,
+    none_fields: 0,
+    confirmed_groups: 0,
+    confirmed_fields: 0,
+  },
+};
+
+const registry = {
+  schema_version: "1",
+  concepts: [],
+  field_mappings: [
+    { field: { table: "ods_member", column: "member_code" }, concept_id: null, status: "Inferred", confidence: null, evidence: [], draft: { state: "prefill", rule: "source_comment", comment: "会员编号", prefill: true, needs_translation: false } },
+    { field: { table: "dwd_order", column: "member_code" }, concept_id: null, status: "Inferred", confidence: null, evidence: [], draft: { state: "prefill", rule: "source_comment", comment: "会员编号", prefill: true, needs_translation: false } },
+    { field: { table: "ads_x", column: "create_time" }, concept_id: null, status: "Inferred", confidence: null, evidence: [], draft: { state: "prefill", rule: "source_comment", comment: "所属部门", prefill: true, needs_translation: false } },
+    { field: { table: "dwd_y", column: "create_time" }, concept_id: null, status: "Inferred", confidence: null, evidence: [], draft: { state: "prefill", rule: "source_comment", comment: "付款方式", prefill: true, needs_translation: false } },
+  ],
+  metrics: [],
+  issues: [],
+  sources: [],
+  coverage: { covered_tables: [], uncovered: [], failures: [] },
+};
+
+const catalog = {
+  ready: true,
+  message: "",
+  db_type: "sqlite",
+  tables: [
+    { name: "orders", schema: "main", kind: "table", comment: "订单", prefix: "", column_count: 2, confirmed_count: 1, missing_count: 1, issue_count: 1 },
+    { name: "ods_member", schema: "main", kind: "table", comment: "会员", prefix: "ods_", column_count: 2, confirmed_count: 0, missing_count: 0, issue_count: 0 },
+    { name: "orders_view", schema: "main", kind: "view", comment: null, prefix: "", column_count: 1, confirmed_count: 0, missing_count: 1, issue_count: 0 },
+  ],
+  counts: { tables: 2, views: 1, fields: 5, confirmed_fields: 1, covered_fields: 4, coverage_pct: 80, issues: 1, drafts_pending: 2 },
+};
+
+function makeInvoke() {
+  const calls = [];
+  const invoke = async (command, args) => {
+    calls.push(command);
+    if (command === "connection_list") {
+      return [{ id: "conn-1", name: "demo", type_key: "sqlite", project_root: "E:/work/demo", host: null, port: null, database: null, username: null, sqlite_path: "demo.db", sql_directory: null, ssl: false, read_only: true, save_password: false, has_password: false, created_at: "", updated_at: "2026-12-11T02:00:00Z" }];
+    }
+    if (command === "catalog_overview") return catalog;
+    if (command === "catalog_fields") {
+      const rows = [
+        { table: "orders", schema: "main", table_kind: "table", name: "id", data_type: "bigint", nullable: false, primary_key: true, unique: true, source_comment: "订单主键", comment_source: "database", concept_id: null, concept_name: null, status: "confirmed", draft_state: "prefill", draft_comment: null, confirmed_note: "订单主键", meaning: "订单主键", missing: false },
+      ];
+      return { total: 1, matched: 1, offset: args.input.offset ?? 0, limit: args.input.limit ?? 60, rows };
+    }
+    if (command === "registry_summary") return summary;
+    if (command === "registry_page") return makeRegistryPageMock(registry)(command, args);
+    if (command === "registry_confirm") return summary;
+    if (command === "registry_undo") return summary;
+    if (command === "app_version") return { version: "0.0.3", identifier: "app.dbcanon.desktop", target: "windows" };
+    if (command === "export_inventory") return { ready: false, message: "none", files: [] };
+    if (command === "connection_catalog") return [];
+    return null;
+  };
+  invoke.calls = calls;
+  return invoke;
+}
+
+async function waitFor(ui, needle, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (ui.text().includes(needle)) return;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  throw new Error(`text not found in time: ${needle}`);
+}
+
+test("v3 shell renders the four surfaces and the ledger", async () => {
+  const ui = await mountApp(makeInvoke());
+  try {
+    await waitFor(ui, "数据资产总览");
+    await waitFor(ui, "只读已锁定");
+    assert.ok(ui.text().includes("只读查询"));
+    assert.ok(ui.text().includes("问题清单"));
+    assert.ok(ui.text().includes("巡查与留档"));
+    assert.ok(ui.text().includes("80%"));
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("english dictionary carries zero CJK copy", () => {
+  assert.deepEqual(englishLeaks(), []);
+});
+
+test("v3 shell table tree search filters and opens the dictionary page", async () => {
+  const ui = await mountApp(makeInvoke());
+  try {
+    await waitFor(ui, "orders");
+    const input = ui.host.querySelector(".tree-search-input");
+    input.value = "orders_view";
+    input.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const treeText = ui.host.querySelector(".tree-scroll").textContent;
+    assert.ok(treeText.includes("orders_view"));
+    assert.equal(treeText.includes("ods_member"), false);
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("v3 shell issues page shows facets from the summary and confirms a meaning", async () => {
+  const ui = await mountApp(makeInvoke());
+  try {
+    await waitFor(ui, "数据资产总览");
+    await ui.clickLabel("问题清单");
+    await waitFor(ui, "按字段名成组裁决");
+    assert.ok(ui.text().includes("冲突"));
+    const facets = ui.host.querySelectorAll(".seg-tab");
+    assert.ok(facets.length >= 6);
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("v3 query page blocks write statements before execution", async () => {
+  const ui = await mountApp(makeInvoke());
+  try {
+    await waitFor(ui, "数据资产总览");
+    await ui.clickLabel("只读查询");
+    await waitFor(ui, "只读校验通过");
+    const editor = ui.host.querySelector("textarea");
+    editor.value = "delete from orders";
+    editor.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    await waitFor(ui, "只读校验未通过");
+    assert.equal(ui.text().includes("只读校验通过"), false);
+  } finally {
+    await ui.cleanup();
+  }
+});

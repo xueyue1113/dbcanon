@@ -409,6 +409,7 @@ mod tests {
     fn snapshot(table: &str, columns: &[&str]) -> ScanSnapshot {
         ScanSnapshot {
             catalog: Catalog {
+                foreign_keys: Default::default(),
                 tables: vec![TableMeta {
                     name: table.to_string(),
                     kind: "table".to_string(),

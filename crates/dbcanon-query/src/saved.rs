@@ -228,6 +228,7 @@ fn project_connection_target(root: &Path) -> Option<ConnectionTarget> {
         DriverKind::Sqlite => ConnectionTarget {
             db_type: kind.as_str().to_string(),
             connection_name: config.database.clone().unwrap_or(name),
+            connection_id: None,
             database: None,
             sqlite_path: config.database,
             host: None,
@@ -237,6 +238,7 @@ fn project_connection_target(root: &Path) -> Option<ConnectionTarget> {
         DriverKind::Mysql | DriverKind::Postgres | DriverKind::Doris => ConnectionTarget {
             db_type: kind.as_str().to_string(),
             connection_name: name,
+            connection_id: None,
             database: config.database,
             sqlite_path: None,
             host: config.host,

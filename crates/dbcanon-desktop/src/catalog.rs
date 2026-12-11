@@ -1,0 +1,998 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
+
+use dbcanon_core::project::ProjectPaths;
+use dbcanon_export::registry::RegistryDocument;
+use dbcanon_types::{ColumnMeta, DbCanonError, TableMeta};
+use serde::{Deserialize, Serialize};
+
+use crate::command_result;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProjectRootInput {
+    pub project_root: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CatalogFieldsInput {
+    pub project_root: String,
+    #[serde(default)]
+    pub q: String,
+    #[serde(default)]
+    pub table: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default)]
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TableDetailInput {
+    pub project_root: String,
+    pub table: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogColumn {
+    pub table: String,
+    pub schema: String,
+    pub table_kind: String,
+    pub name: String,
+    pub data_type: String,
+    pub nullable: bool,
+    pub primary_key: bool,
+    pub unique: bool,
+    pub source_comment: Option<String>,
+    pub comment_source: Option<String>,
+    pub concept_id: Option<String>,
+    pub concept_name: Option<String>,
+    pub status: String,
+    pub draft_state: String,
+    pub draft_comment: Option<String>,
+    pub confirmed_note: Option<String>,
+    pub meaning: String,
+    pub missing: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogTable {
+    pub name: String,
+    pub schema: String,
+    pub kind: String,
+    pub comment: Option<String>,
+    pub prefix: String,
+    pub column_count: usize,
+    pub confirmed_count: usize,
+    pub missing_count: usize,
+    pub issue_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct CatalogCounts {
+    pub tables: usize,
+    pub views: usize,
+    pub fields: usize,
+    pub confirmed_fields: usize,
+    pub covered_fields: usize,
+    pub coverage_pct: u32,
+    pub issues: usize,
+    pub drafts_pending: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogOverview {
+    pub ready: bool,
+    pub message: String,
+    pub db_type: Option<String>,
+    pub tables: Vec<CatalogTable>,
+    pub counts: CatalogCounts,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogFieldPage {
+    pub total: usize,
+    pub matched: usize,
+    pub offset: usize,
+    pub limit: usize,
+    pub rows: Vec<CatalogColumn>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RelatedTable {
+    pub name: String,
+    pub kind: String,
+    pub shared: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TableIssue {
+    pub id: String,
+    pub kind: String,
+    pub severity: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SqlReference {
+    pub path: String,
+    pub line: usize,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TableDetail {
+    pub table: CatalogTable,
+    pub columns: Vec<CatalogColumn>,
+    pub related: Vec<RelatedTable>,
+    pub downstream_views: Vec<String>,
+    pub downstream_sql: Vec<SqlReference>,
+    pub issues: Vec<TableIssue>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InventoryFile {
+    pub path: String,
+    pub group: String,
+    pub bytes: u64,
+    pub preview: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportInventory {
+    pub ready: bool,
+    pub message: String,
+    pub files: Vec<InventoryFile>,
+}
+
+struct ProjectData {
+    paths: ProjectPaths,
+    snapshot_tables: Vec<TableMeta>,
+    registry: Option<RegistryDocument>,
+    issue_mentions: Vec<(String, String, String, String)>,
+}
+
+fn table_parts(name: &str) -> (String, String) {
+    match name.rsplit_once('.') {
+        Some((schema, table)) => (schema.to_string(), table.to_string()),
+        None => ("main".to_string(), name.to_string()),
+    }
+}
+
+fn table_prefix(name: &str) -> String {
+    match name.split_once('_') {
+        Some((head, _)) if !head.is_empty() => format!("{head}_"),
+        _ => String::new(),
+    }
+}
+
+fn mentions(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() || haystack.is_empty() {
+        return false;
+    }
+    let lower_hay = haystack.to_lowercase();
+    let lower_needle = needle.to_lowercase();
+    let mut start = 0;
+    while let Some(index) = lower_hay[start..].find(&lower_needle) {
+        let position = start + index;
+        let before = lower_hay[..position].chars().next_back();
+        let after = lower_hay[position + lower_needle.len()..].chars().next();
+        let left_ok = before
+            .map(|c| !c.is_alphanumeric() && c != '_')
+            .unwrap_or(true);
+        let right_ok = after
+            .map(|c| !c.is_alphanumeric() && c != '_')
+            .unwrap_or(true);
+        if left_ok && right_ok {
+            return true;
+        }
+        start = position + lower_needle.len();
+    }
+    false
+}
+
+type ProjectCache = HashMap<PathBuf, (SystemTime, u64, Arc<ProjectData>)>;
+
+fn project_cache() -> &'static Mutex<ProjectCache> {
+    static CACHE: OnceLock<Mutex<ProjectCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn project_stamp(paths: &ProjectPaths) -> (SystemTime, u64) {
+    let mut stamp = SystemTime::UNIX_EPOCH;
+    let mut size = 0u64;
+    for path in [
+        paths.snapshot_path(),
+        paths.registry_yaml_path(),
+        paths.registry_json_path(),
+    ] {
+        if let Ok(meta) = fs::metadata(&path) {
+            if let Ok(modified) = meta.modified() {
+                if modified > stamp {
+                    stamp = modified;
+                }
+            }
+            size += meta.len();
+        }
+    }
+    (stamp, size)
+}
+
+fn load_project(root: &Path) -> Result<Arc<ProjectData>, DbCanonError> {
+    let paths = ProjectPaths::new(root);
+    if !paths.has_snapshot() {
+        return Err(DbCanonError::Io(
+            "no scan snapshot in project; run a scan first".to_string(),
+        ));
+    }
+    let key = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let (stamp, size) = project_stamp(&paths);
+    if let Ok(cache) = project_cache().lock() {
+        if let Some((cached_stamp, cached_size, data)) = cache.get(&key) {
+            if *cached_stamp == stamp && *cached_size == size {
+                return Ok(Arc::clone(data));
+            }
+        }
+    }
+    let data = Arc::new(read_project(paths)?);
+    if let Ok(mut cache) = project_cache().lock() {
+        cache.insert(key, (stamp, size, Arc::clone(&data)));
+    }
+    Ok(data)
+}
+
+fn read_project(paths: ProjectPaths) -> Result<ProjectData, DbCanonError> {
+    let snapshot = paths.load_snapshot()?;
+    let registry = if paths.has_registry() {
+        paths.load_registry().ok()
+    } else {
+        None
+    };
+    let mut issue_mentions = Vec::new();
+    if let Some(registry) = registry.as_ref() {
+        for issue in &registry.issues {
+            let mut text = issue.kind.clone();
+            for entry in &issue.evidence {
+                text.push(' ');
+                text.push_str(&entry.summary);
+                if let Some(source) = entry.source.as_ref() {
+                    text.push(' ');
+                    text.push_str(source);
+                }
+            }
+            issue_mentions.push((
+                issue.id.clone(),
+                issue.kind.clone(),
+                issue.severity.clone(),
+                text,
+            ));
+        }
+    }
+    Ok(ProjectData {
+        paths,
+        snapshot_tables: snapshot.catalog.tables,
+        registry,
+        issue_mentions,
+    })
+}
+
+type MappingIndex<'a> = (
+    HashMap<(String, String), &'a dbcanon_types::FieldMapping>,
+    HashMap<String, String>,
+);
+
+fn mapping_index(registry: Option<&RegistryDocument>) -> MappingIndex<'_> {
+    let mut mappings = HashMap::new();
+    let mut concepts = HashMap::new();
+    if let Some(registry) = registry {
+        for concept in &registry.concepts {
+            concepts.insert(concept.id.clone(), concept.name.clone());
+        }
+        for mapping in &registry.field_mappings {
+            mappings.insert(
+                (mapping.field.table.clone(), mapping.field.column.clone()),
+                mapping,
+            );
+        }
+    }
+    (mappings, concepts)
+}
+
+fn confirmed_note(mapping: &dbcanon_types::FieldMapping) -> Option<String> {
+    mapping
+        .evidence
+        .iter()
+        .rev()
+        .find(|entry| {
+            entry.kind == "manual_confirmation" && entry.source.as_deref() == Some("manual")
+        })
+        .map(|entry| entry.summary.clone())
+}
+
+fn column_view(
+    table: &TableMeta,
+    column: &ColumnMeta,
+    mappings: &HashMap<(String, String), &dbcanon_types::FieldMapping>,
+    concepts: &HashMap<String, String>,
+) -> CatalogColumn {
+    let (schema, bare) = table_parts(&table.name);
+    let mapping = mappings
+        .get(&(table.name.clone(), column.name.clone()))
+        .or_else(|| mappings.get(&(bare.clone(), column.name.clone())));
+    let draft_state = mapping
+        .and_then(|item| item.draft.as_ref())
+        .map(|draft| draft.state.clone())
+        .unwrap_or_else(|| "none".to_string());
+    let draft_comment = mapping
+        .and_then(|item| item.draft.as_ref())
+        .and_then(|draft| draft.comment.clone());
+    let note = mapping.and_then(|item| confirmed_note(item));
+    let status = mapping
+        .map(|item| match item.status {
+            dbcanon_types::AssetStatus::Confirmed => "confirmed",
+            dbcanon_types::AssetStatus::Conflict => "conflict",
+            dbcanon_types::AssetStatus::Inferred => "inferred",
+            dbcanon_types::AssetStatus::Pending => "pending",
+        })
+        .unwrap_or("pending")
+        .to_string();
+    let concept_name = mapping
+        .and_then(|item| item.concept_id.as_ref())
+        .and_then(|id| concepts.get(id).cloned());
+    let meaning = note
+        .clone()
+        .or_else(|| draft_comment.clone())
+        .or_else(|| column.comment.clone())
+        .unwrap_or_default();
+    let missing =
+        meaning.trim().is_empty() && draft_state != "prefill" && draft_state != "suggestion";
+    CatalogColumn {
+        table: table.name.clone(),
+        schema,
+        table_kind: table.kind.clone(),
+        name: column.name.clone(),
+        data_type: column.data_type.clone(),
+        nullable: column.nullable,
+        primary_key: column.primary_key,
+        unique: column.unique,
+        source_comment: column.comment.clone(),
+        comment_source: column.comment_source.clone(),
+        concept_id: mapping.and_then(|item| item.concept_id.clone()),
+        concept_name,
+        status,
+        draft_state,
+        draft_comment,
+        confirmed_note: note,
+        meaning,
+        missing,
+    }
+}
+
+fn issue_count_for(data: &ProjectData, table: &str) -> usize {
+    let (_, bare) = table_parts(table);
+    data.issue_mentions
+        .iter()
+        .filter(|(_, _, _, text)| mentions(text, table) || mentions(text, &bare))
+        .count()
+}
+
+fn build_tables(data: &ProjectData) -> Vec<CatalogTable> {
+    let (mappings, concepts) = mapping_index(data.registry.as_ref());
+    data.snapshot_tables
+        .iter()
+        .map(|table| {
+            let (schema, _) = table_parts(&table.name);
+            let mut confirmed = 0usize;
+            let mut missing = 0usize;
+            for column in &table.columns {
+                let view = column_view(table, column, &mappings, &concepts);
+                if view.status == "confirmed" {
+                    confirmed += 1;
+                }
+                if view.missing {
+                    missing += 1;
+                }
+            }
+            CatalogTable {
+                name: table.name.clone(),
+                schema,
+                kind: table.kind.clone(),
+                comment: table.comment.clone(),
+                prefix: table_prefix(&table.name),
+                column_count: table.columns.len(),
+                confirmed_count: confirmed,
+                missing_count: missing,
+                issue_count: issue_count_for(data, &table.name),
+            }
+        })
+        .collect()
+}
+
+fn counts_of(tables: &[CatalogTable], data: &ProjectData) -> CatalogCounts {
+    let (mappings, concepts) = mapping_index(data.registry.as_ref());
+    let mut fields = 0usize;
+    let mut confirmed = 0usize;
+    let mut covered = 0usize;
+    let mut drafts = 0usize;
+    for table in &data.snapshot_tables {
+        for column in &table.columns {
+            fields += 1;
+            let view = column_view(table, column, &mappings, &concepts);
+            if view.status == "confirmed" {
+                confirmed += 1;
+            }
+            if !view.meaning.trim().is_empty() {
+                covered += 1;
+            }
+            if view.draft_state == "prefill" || view.draft_state == "translation_pending" {
+                drafts += 1;
+            }
+        }
+    }
+    let coverage_pct = if fields == 0 {
+        0
+    } else {
+        ((covered as f64 / fields as f64) * 100.0).round() as u32
+    };
+    CatalogCounts {
+        tables: tables.iter().filter(|item| item.kind != "view").count(),
+        views: tables.iter().filter(|item| item.kind == "view").count(),
+        fields,
+        confirmed_fields: confirmed,
+        covered_fields: covered,
+        coverage_pct,
+        issues: data.issue_mentions.len(),
+        drafts_pending: drafts,
+    }
+}
+
+fn db_type_of(data: &ProjectData) -> Option<String> {
+    data.paths
+        .load_meta()
+        .ok()
+        .map(|meta| meta.db_type.as_str().to_string())
+}
+
+#[tauri::command]
+pub fn catalog_overview(input: ProjectRootInput) -> Result<CatalogOverview, String> {
+    command_result(|| {
+        let root = PathBuf::from(input.project_root.trim());
+        match load_project(&root) {
+            Ok(data) => {
+                let tables = build_tables(&data);
+                let counts = counts_of(&tables, &data);
+                Ok(CatalogOverview {
+                    ready: true,
+                    message: String::new(),
+                    db_type: db_type_of(&data),
+                    tables,
+                    counts,
+                })
+            }
+            Err(error) => Ok(CatalogOverview {
+                ready: false,
+                message: error.to_string(),
+                db_type: None,
+                tables: Vec::new(),
+                counts: CatalogCounts::default(),
+            }),
+        }
+    })
+}
+
+fn matches_query(view: &CatalogColumn, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let hay = format!(
+        "{} {} {} {} {} {}",
+        view.table,
+        view.name,
+        view.data_type,
+        view.source_comment.clone().unwrap_or_default(),
+        view.meaning,
+        view.concept_name.clone().unwrap_or_default()
+    )
+    .to_lowercase();
+    hay.contains(needle)
+}
+
+#[tauri::command]
+pub fn catalog_fields(input: CatalogFieldsInput) -> Result<CatalogFieldPage, String> {
+    command_result(|| {
+        let root = PathBuf::from(input.project_root.trim());
+        let data = load_project(&root)?;
+        let (mappings, concepts) = mapping_index(data.registry.as_ref());
+        let needle = input.q.trim().to_lowercase();
+        let table_filter = input
+            .table
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let status_filter = input
+            .status
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && *value != "all");
+        let limit = if input.limit == 0 {
+            60
+        } else {
+            input.limit.min(500)
+        };
+        let mut all = Vec::new();
+        for table in &data.snapshot_tables {
+            if let Some(filter) = table_filter {
+                let (_, bare) = table_parts(&table.name);
+                if table.name != filter && bare != filter {
+                    continue;
+                }
+            }
+            for column in &table.columns {
+                all.push(column_view(table, column, &mappings, &concepts));
+            }
+        }
+        let total = all.len();
+        let filtered: Vec<CatalogColumn> = all
+            .into_iter()
+            .filter(|view| matches_query(view, &needle))
+            .filter(|view| match status_filter {
+                Some("missing") => view.missing,
+                Some("issues") => {
+                    view.status == "conflict"
+                        || view.draft_state == "none" && view.source_comment.is_none()
+                }
+                Some("confirmed") => view.status == "confirmed",
+                _ => true,
+            })
+            .collect();
+        let matched = filtered.len();
+        let rows = filtered
+            .into_iter()
+            .skip(input.offset)
+            .take(limit)
+            .collect();
+        Ok(CatalogFieldPage {
+            total,
+            matched,
+            offset: input.offset,
+            limit,
+            rows,
+        })
+    })
+}
+
+fn find_table<'a>(tables: &'a [TableMeta], name: &str) -> Option<&'a TableMeta> {
+    let (_, bare) = table_parts(name);
+    tables
+        .iter()
+        .find(|table| table.name == name)
+        .or_else(|| tables.iter().find(|table| table.name == bare))
+}
+
+#[tauri::command]
+pub fn table_detail(input: TableDetailInput) -> Result<TableDetail, String> {
+    command_result(|| {
+        let root = PathBuf::from(input.project_root.trim());
+        let data = load_project(&root)?;
+        let table = find_table(&data.snapshot_tables, input.table.trim()).ok_or_else(|| {
+            DbCanonError::InvalidInput(format!("table not found in snapshot: {}", input.table))
+        })?;
+        let (mappings, concepts) = mapping_index(data.registry.as_ref());
+        let columns: Vec<CatalogColumn> = table
+            .columns
+            .iter()
+            .map(|column| column_view(table, column, &mappings, &concepts))
+            .collect();
+        let summary = build_tables(&data)
+            .into_iter()
+            .find(|item| item.name == table.name)
+            .ok_or_else(|| DbCanonError::InvalidInput("table summary missing".to_string()))?;
+        let own_columns: Vec<String> = table
+            .columns
+            .iter()
+            .map(|column| column.name.to_lowercase())
+            .collect();
+        let mut related: Vec<RelatedTable> = Vec::new();
+        for other in &data.snapshot_tables {
+            if other.name == table.name {
+                continue;
+            }
+            let shared: Vec<String> = other
+                .columns
+                .iter()
+                .filter(|column| own_columns.contains(&column.name.to_lowercase()))
+                .map(|column| column.name.clone())
+                .collect();
+            if shared.is_empty() {
+                continue;
+            }
+            related.push(RelatedTable {
+                name: other.name.clone(),
+                kind: other.kind.clone(),
+                shared,
+            });
+        }
+        related.sort_by_key(|item| std::cmp::Reverse(item.shared.len()));
+        related.truncate(6);
+        let mut downstream_sql = Vec::new();
+        if let Ok(stored) = data.paths.load_sql_documents() {
+            let (_, bare) = table_parts(&table.name);
+            for document in &stored.documents {
+                for (index, line) in document.text.lines().enumerate() {
+                    if mentions(line, &table.name) || mentions(line, &bare) {
+                        downstream_sql.push(SqlReference {
+                            path: document
+                                .relative_path
+                                .clone()
+                                .unwrap_or_else(|| document.source_name.clone()),
+                            line: index + 1,
+                            snippet: line.trim().chars().take(160).collect(),
+                        });
+                        break;
+                    }
+                }
+                if downstream_sql.len() >= 20 {
+                    break;
+                }
+            }
+        }
+        let (_, bare) = table_parts(&table.name);
+        let table_issues = data
+            .issue_mentions
+            .iter()
+            .filter(|(_, _, _, text)| mentions(text, &table.name) || mentions(text, &bare))
+            .map(|(id, kind, severity, text)| TableIssue {
+                id: id.clone(),
+                kind: kind.clone(),
+                severity: severity.clone(),
+                summary: text.chars().take(240).collect(),
+            })
+            .collect();
+        Ok(TableDetail {
+            table: summary,
+            columns,
+            related,
+            downstream_views: Vec::new(),
+            downstream_sql,
+            issues: table_issues,
+        })
+    })
+}
+
+fn walk_files(root: &Path, group: &str, base: &Path, out: &mut Vec<InventoryFile>) {
+    if out.len() >= 240 {
+        return;
+    }
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|item| item.path()))
+        .collect();
+    paths.sort();
+    for path in paths {
+        if out.len() >= 240 {
+            return;
+        }
+        if path.is_dir() {
+            walk_files(&path, group, base, out);
+            continue;
+        }
+        let bytes = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        let relative = path
+            .strip_prefix(base)
+            .map(|value| value.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| path.to_string_lossy().into_owned());
+        let preview = if bytes <= 512 * 1024 {
+            fs::read_to_string(&path)
+                .ok()
+                .map(|text| text.chars().take(4000).collect::<String>())
+        } else {
+            None
+        };
+        out.push(InventoryFile {
+            path: relative,
+            group: group.to_string(),
+            bytes,
+            preview,
+        });
+    }
+}
+
+#[tauri::command]
+pub fn export_inventory(input: ProjectRootInput) -> Result<ExportInventory, String> {
+    command_result(|| {
+        let root = PathBuf::from(input.project_root.trim());
+        let paths = ProjectPaths::new(&root);
+        let mut files = Vec::new();
+        let report_dir = paths.report_dir();
+        if report_dir.is_dir() {
+            walk_files(&report_dir, "report", &root, &mut files);
+        }
+        let knowledge_dir = dbcanon_core::publish::knowledge_dir(&root);
+        if knowledge_dir.is_dir() {
+            walk_files(&knowledge_dir, "knowledge", &root, &mut files);
+        }
+        let ready = !files.is_empty();
+        let message = if ready {
+            String::new()
+        } else {
+            "no exported files yet; publish or export first".to_string()
+        };
+        Ok(ExportInventory {
+            ready,
+            message,
+            files,
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dbcanon_core::project::{ProjectMeta, ProjectPaths, StoredSqlDocuments};
+    use dbcanon_export::registry::RegistryDocument;
+    use dbcanon_types::{
+        AssetStatus, Catalog, ColumnMeta, ColumnRef, Concept, Evidence, FieldMapping, ScanSnapshot,
+        SourceKind, SqlDocument, TableMeta,
+    };
+
+    fn column(name: &str, data_type: &str, comment: Option<&str>, primary: bool) -> ColumnMeta {
+        ColumnMeta {
+            name: name.to_string(),
+            data_type: data_type.to_string(),
+            nullable: !primary,
+            comment: comment.map(str::to_string),
+            primary_key: primary,
+            unique: primary,
+            comment_source: comment.map(|_| "database".to_string()),
+        }
+    }
+
+    fn table(name: &str, kind: &str, columns: Vec<ColumnMeta>) -> TableMeta {
+        TableMeta {
+            name: name.to_string(),
+            kind: kind.to_string(),
+            comment: Some(format!("{name} comment")),
+            columns,
+        }
+    }
+
+    fn fixture(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("dbcanon-catalog-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let paths = ProjectPaths::new(&dir);
+        let snapshot = ScanSnapshot {
+            catalog: Catalog {
+                foreign_keys: Default::default(),
+                tables: vec![
+                    table(
+                        "orders",
+                        "table",
+                        vec![
+                            column("id", "bigint", Some("订单主键"), true),
+                            column("member_code", "varchar", None, false),
+                        ],
+                    ),
+                    table(
+                        "members",
+                        "table",
+                        vec![
+                            column("id", "bigint", Some("会员主键"), true),
+                            column("member_code", "varchar", Some("会员编码"), false),
+                        ],
+                    ),
+                    table(
+                        "orders_view",
+                        "view",
+                        vec![column("member_code", "varchar", None, false)],
+                    ),
+                ],
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        let documents = StoredSqlDocuments {
+            documents: vec![SqlDocument {
+                source_kind: SourceKind::SqlFile,
+                source_name: "refund.sql".to_string(),
+                relative_path: Some("queries/refund.sql".to_string()),
+                dialect: "sqlite".to_string(),
+                text: "select member_code from orders where id > 0".to_string(),
+            }],
+            failures: Vec::new(),
+        };
+        paths
+            .save_scan_inputs(
+                &ProjectMeta::new(dbcanon_types::DriverKind::Sqlite),
+                &snapshot,
+                &documents,
+            )
+            .unwrap();
+        let mut registry = RegistryDocument::new();
+        registry.concepts.push(Concept {
+            id: "concept-member-code".to_string(),
+            name: "会员编码".to_string(),
+            kind: "identifier".to_string(),
+            entity: None,
+            definition: Some("会员的唯一编码".to_string()),
+            aliases: Vec::new(),
+            status: AssetStatus::Confirmed,
+            confidence: None,
+        });
+        registry.field_mappings.push(FieldMapping {
+            field: ColumnRef {
+                table: "members".to_string(),
+                column: "member_code".to_string(),
+            },
+            concept_id: Some("concept-member-code".to_string()),
+            status: AssetStatus::Confirmed,
+            confidence: None,
+            evidence: vec![Evidence {
+                kind: "manual_confirmation".to_string(),
+                summary: "与会员中心对齐".to_string(),
+                source: Some("manual".to_string()),
+                score: None,
+                data_verified: false,
+            }],
+            draft: None,
+        });
+        paths.save_registry_replace(&registry).unwrap();
+        dir
+    }
+
+    #[test]
+    fn overview_reports_counts_and_missing_comments() {
+        let dir = fixture("overview");
+        let overview = catalog_overview(ProjectRootInput {
+            project_root: dir.to_string_lossy().into_owned(),
+        })
+        .unwrap();
+        assert!(overview.ready);
+        assert_eq!(overview.counts.tables, 2);
+        assert_eq!(overview.counts.views, 1);
+        assert_eq!(overview.counts.fields, 5);
+        assert_eq!(overview.counts.confirmed_fields, 1);
+        let orders = overview
+            .tables
+            .iter()
+            .find(|table| table.name == "orders")
+            .unwrap();
+        assert_eq!(orders.column_count, 2);
+        assert_eq!(orders.missing_count, 1);
+        let members = overview
+            .tables
+            .iter()
+            .find(|table| table.name == "members")
+            .unwrap();
+        assert_eq!(members.confirmed_count, 1);
+        assert_eq!(members.missing_count, 0);
+    }
+
+    #[test]
+    fn missing_snapshot_reports_honest_state() {
+        let dir =
+            std::env::temp_dir().join(format!("dbcanon-catalog-empty-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let overview = catalog_overview(ProjectRootInput {
+            project_root: dir.to_string_lossy().into_owned(),
+        })
+        .unwrap();
+        assert!(!overview.ready);
+        assert!(overview.message.contains("snapshot"));
+        assert!(overview.tables.is_empty());
+    }
+
+    #[test]
+    fn field_page_filters_and_paginates() {
+        let dir = fixture("fields");
+        let root = dir.to_string_lossy().into_owned();
+        let page = catalog_fields(CatalogFieldsInput {
+            project_root: root.clone(),
+            q: "member".to_string(),
+            table: None,
+            status: None,
+            offset: 0,
+            limit: 10,
+        })
+        .unwrap();
+        assert_eq!(page.total, 5);
+        assert_eq!(page.matched, 4);
+        assert!(page.rows.iter().any(|row| row.name == "member_code"));
+        let missing = catalog_fields(CatalogFieldsInput {
+            project_root: root.clone(),
+            q: String::new(),
+            table: None,
+            status: Some("missing".to_string()),
+            offset: 0,
+            limit: 10,
+        })
+        .unwrap();
+        assert_eq!(missing.matched, 2);
+        let second = catalog_fields(CatalogFieldsInput {
+            project_root: root,
+            q: String::new(),
+            table: Some("members".to_string()),
+            status: None,
+            offset: 1,
+            limit: 1,
+        })
+        .unwrap();
+        assert_eq!(second.matched, 2);
+        assert_eq!(second.rows.len(), 1);
+        assert_eq!(second.rows[0].name, "member_code");
+    }
+
+    #[test]
+    fn table_detail_links_shared_columns_and_sql_references() {
+        let dir = fixture("detail");
+        let detail = table_detail(TableDetailInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            table: "orders".to_string(),
+        })
+        .unwrap();
+        assert_eq!(detail.table.name, "orders");
+        assert_eq!(detail.columns.len(), 2);
+        assert!(detail.related.iter().any(|item| item.name == "members"));
+        assert!(detail
+            .related
+            .iter()
+            .any(|item| item.shared.contains(&"member_code".to_string())));
+        assert_eq!(detail.downstream_sql.len(), 1);
+        assert_eq!(detail.downstream_sql[0].path, "queries/refund.sql");
+        assert_eq!(detail.downstream_sql[0].line, 1);
+        assert!(detail.downstream_views.is_empty());
+    }
+
+    #[test]
+    fn inventory_lists_published_files_with_preview() {
+        let dir = fixture("inventory");
+        let paths = ProjectPaths::new(&dir);
+        fs::create_dir_all(paths.report_dir()).unwrap();
+        fs::write(paths.report_dir().join("01-overview.md"), "# 概览").unwrap();
+        let inventory = export_inventory(ProjectRootInput {
+            project_root: dir.to_string_lossy().into_owned(),
+        })
+        .unwrap();
+        assert!(inventory.ready);
+        let report = inventory
+            .files
+            .iter()
+            .find(|file| file.path.ends_with("01-overview.md"))
+            .unwrap();
+        assert_eq!(report.group, "report");
+        assert!(report.preview.as_deref().unwrap().contains("概览"));
+    }
+
+    #[test]
+    fn load_project_reuses_the_cache_until_project_files_change() {
+        let dir = fixture("cache");
+        let first = load_project(&dir).unwrap();
+        let second = load_project(&dir).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(first.snapshot_tables.len(), 3);
+        assert!(first.registry.is_some());
+
+        let paths = ProjectPaths::new(&dir);
+        paths
+            .save_registry_replace(&RegistryDocument::new())
+            .unwrap();
+        let third = load_project(&dir).unwrap();
+        assert!(!Arc::ptr_eq(&first, &third));
+        assert_eq!(
+            third
+                .registry
+                .as_ref()
+                .map(|registry| registry.concepts.len()),
+            Some(0)
+        );
+    }
+}

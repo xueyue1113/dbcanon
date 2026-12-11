@@ -126,7 +126,13 @@ impl QueryService {
 
         let limits = input.limits;
         let timeout = Duration::from_secs(u64::from(limits.timeout_seconds.max(1)));
-        let execution = self.executor.execute(&target, &input.sql, limits, context);
+        let execution = self.executor.execute(
+            &target,
+            &input.sql,
+            limits,
+            context,
+            input.target.connection_id.as_deref(),
+        );
         let result = match tokio::time::timeout(timeout, execution).await {
             Err(_) => {
                 let _ = context.request_cancel().await;

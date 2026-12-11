@@ -464,6 +464,7 @@ mod tests {
     fn snapshot(with_profile: bool) -> ScanSnapshot {
         ScanSnapshot {
             catalog: dbcanon_types::Catalog {
+                foreign_keys: Default::default(),
                 tables: vec![
                     table(
                         "orders",
@@ -497,6 +498,7 @@ mod tests {
                     unavailable_reason: None,
                     columns: vec![
                         ColumnProfile {
+                            enum_values: Vec::new(),
                             column: "amount".into(),
                             null_ratio: Some(0.25),
                             distinct_count: Some(1200),
@@ -505,6 +507,7 @@ mod tests {
                             masked_common_values: vec![],
                         },
                         ColumnProfile {
+                            enum_values: Vec::new(),
                             column: "shop_id".into(),
                             null_ratio: Some(0.0),
                             distinct_count: Some(3),

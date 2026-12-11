@@ -1,0 +1,418 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from "vue";
+import Icon from "./Icon.vue";
+import {
+  activeConnection,
+  inventory,
+  fieldPage,
+  go,
+  loadInventory,
+  openTable,
+  overview,
+  overviewLoading,
+  projectRoot,
+  runDemo,
+  state,
+  t,
+  toast,
+} from "./state";
+import type { CatalogColumn } from "./api";
+
+const tab = ref<"overview" | "dictionary" | "exports">("overview");
+const prefixFilter = ref("all");
+const tableQuery = ref("");
+const expanded = ref<Record<string, boolean>>({});
+const dictRows = ref<CatalogColumn[]>([]);
+const dictTotal = ref(0);
+const dictMatched = ref(0);
+const dictOffset = ref(0);
+const dictQuery = ref("");
+const dictStatus = ref("all");
+const dictBusy = ref(false);
+const exportSelected = ref("");
+
+const PAGE = 80;
+const ROW = 34;
+const viewport = ref<HTMLDivElement | null>(null);
+const scrollTop = ref(0);
+const viewportHeight = ref(600);
+
+const counts = computed(() => overview.value?.counts ?? null);
+const tables = computed(() => overview.value?.tables ?? []);
+
+const prefixes = computed(() => {
+  const set = new Set<string>();
+  for (const table of tables.value) if (table.prefix) set.add(table.prefix);
+  return [...set].sort();
+});
+
+const filteredTables = computed(() => {
+  const needle = tableQuery.value.trim().toLowerCase();
+  return tables.value.filter((table) => {
+    if (prefixFilter.value !== "all" && table.prefix !== prefixFilter.value) return false;
+    if (!needle) return true;
+    return `${table.name} ${table.schema} ${table.comment ?? ""}`.toLowerCase().includes(needle);
+  });
+});
+
+const issueGroups = computed(() =>
+  tables.value
+    .filter((table) => table.issue_count > 0)
+    .sort((left, right) => right.issue_count - left.issue_count)
+    .slice(0, 6),
+);
+
+const visibleDictRows = computed(() => {
+  const start = Math.max(0, Math.floor(scrollTop.value / ROW) - 6);
+  const size = Math.ceil(viewportHeight.value / ROW) + 12;
+  return dictRows.value.slice(start, start + size).map((row, index) => ({ row, index: start + index }));
+});
+
+const spacerTop = computed(() => Math.max(0, Math.floor(scrollTop.value / ROW) - 6) * ROW);
+
+const inventoryFileList = computed(() => inventory.value?.files ?? []);
+
+const inventoryFiles = computed(() => ({
+  files: inventoryFileList.value.filter((file) => file.group === "report"),
+  knowledge: inventoryFileList.value.filter((file) => file.group === "knowledge"),
+}));
+
+const selectedFile = computed(
+  () => inventoryFileList.value.find((file) => file.path === exportSelected.value) ?? null,
+);
+
+async function loadDict(reset: boolean): Promise<void> {
+  if (dictBusy.value) return;
+  const root = projectRoot.value;
+  if (!root) return;
+  dictBusy.value = true;
+  try {
+    const offset = reset ? 0 : dictOffset.value;
+    const page = await fieldPage({
+      project_root: root,
+      q: dictQuery.value.trim(),
+      status: dictStatus.value === "all" ? null : dictStatus.value,
+      offset,
+      limit: PAGE,
+    });
+    dictRows.value = reset ? page.rows : dictRows.value.concat(page.rows);
+    dictTotal.value = page.total;
+    dictMatched.value = page.matched;
+    dictOffset.value = offset + page.rows.length;
+  } finally {
+    dictBusy.value = false;
+  }
+}
+
+function onScroll(): void {
+  const element = viewport.value;
+  if (!element) return;
+  scrollTop.value = element.scrollTop;
+  if (element.scrollTop + element.clientHeight > element.scrollHeight - 400) {
+    if (dictOffset.value < dictMatched.value) void loadDict(false);
+  }
+}
+
+let dictTimer: number | undefined;
+
+watch([dictQuery, dictStatus], () => {
+  if (dictTimer !== undefined) window.clearTimeout(dictTimer);
+  dictTimer = window.setTimeout(() => {
+    dictRows.value = [];
+    dictOffset.value = 0;
+    if (viewport.value) viewport.value.scrollTop = 0;
+    scrollTop.value = 0;
+    void loadDict(true);
+  }, 220);
+});
+
+watch(tab, (value) => {
+  if (value === "dictionary" && dictRows.value.length === 0) void loadDict(true);
+  if (value === "exports" && !inventory.value) void loadInventory();
+});
+
+onMounted(() => {
+  if (viewport.value) viewportHeight.value = viewport.value.clientHeight;
+});
+
+function statusLabel(value: string): string {
+  if (value === "confirmed") return t("statusConfirmed");
+  if (value === "conflict") return t("statusConflict");
+  if (value === "inferred") return t("statusInferred");
+  return t("statusPending");
+}
+
+function statusClass(value: string): string {
+  if (value === "confirmed") return "confirmed";
+  if (value === "conflict") return "issue";
+  if (value === "inferred") return "pending";
+  return "missing";
+}
+
+function meaningLabel(row: CatalogColumn): string {
+  if (row.meaning) return row.meaning;
+  if (row.draft_state === "translation_pending" && row.source_comment) return row.source_comment;
+  return t("statusMissing");
+}
+</script>
+
+<template>
+  <div class="canvas-container" :class="tab === 'overview' ? 'reading-narrow' : 'fluid-wide'">
+    <div class="page-title-row">
+      <div class="page-title-main">
+        <h1 class="page-h1">{{ t("dossierTitle") }}</h1>
+        <p class="page-subtitle">{{ t("dossierDesc") }}</p>
+      </div>
+    </div>
+
+    <div v-if="!activeConnection" class="setup-grid" style="margin-top: 26px">
+      <div class="well" style="padding: 18px">
+        <h2 class="section-title">{{ t("emptyTitle") }}</h2>
+        <p class="section-note">{{ t("emptyHint") }}</p>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px">
+          <button class="btn btn-primary" @click="state.connOpen = true">{{ t("emptyConnect") }}</button>
+          <button class="btn" @click="runDemo()">{{ t("emptyDemo") }}</button>
+          <button class="btn" disabled>{{ t("emptyPaste") }}</button>
+        </div>
+        <p class="section-note" style="margin-top: 8px">{{ t("emptyPasteNote") }}</p>
+      </div>
+    </div>
+
+    <div v-else-if="overviewLoading" class="section-note" style="margin-top: 24px">{{ t("loading") }}</div>
+
+    <div v-else-if="overview && !overview.ready" class="well" style="padding: 18px; margin-top: 24px">
+      <h2 class="section-title">{{ t("emptyTitle") }}</h2>
+      <p class="section-note">{{ overview.message }}</p>
+      <div style="display: flex; gap: 8px; margin-top: 12px">
+        <button class="btn btn-primary" @click="state.exportOpen = true">{{ t("export") }}</button>
+      </div>
+    </div>
+
+    <template v-if="overview && overview.ready">
+      <div class="editorial-ledger" aria-label="Database Ledger">
+        <div class="ledger-cell">
+          <div class="ledger-label">{{ t("ledgerTables") }}</div>
+          <div class="ledger-val">{{ counts?.tables ?? 0 }}</div>
+          <div class="ledger-sub mono">{{ overview.db_type ?? "—" }}</div>
+        </div>
+        <div class="ledger-cell">
+          <div class="ledger-label">{{ t("ledgerViews") }}</div>
+          <div class="ledger-val">{{ counts?.views ?? 0 }}</div>
+          <div class="ledger-sub mono">{{ t("ledgerSource") }}</div>
+        </div>
+        <div class="ledger-cell">
+          <div class="ledger-label">{{ t("ledgerFields") }}</div>
+          <div class="ledger-val">{{ counts?.fields ?? 0 }}</div>
+          <div class="ledger-sub tabular">{{ counts?.confirmed_fields ?? 0 }} {{ t("statusConfirmed") }}</div>
+        </div>
+        <div class="ledger-cell">
+          <div class="ledger-label">{{ t("ledgerCoverage") }}</div>
+          <div class="ledger-val teal">{{ counts?.coverage_pct ?? 0 }}%</div>
+          <div class="ledger-sub tabular">{{ counts?.covered_fields ?? 0 }} / {{ counts?.fields ?? 0 }}</div>
+        </div>
+        <div class="ledger-cell">
+          <div class="ledger-label">{{ t("ledgerIssues") }}</div>
+          <div class="ledger-val" :class="{ issue: (counts?.issues ?? 0) > 0 }">{{ counts?.issues ?? 0 }}</div>
+          <div class="ledger-sub">{{ counts?.drafts_pending ?? 0 }} {{ t("statusPrefill") }}</div>
+        </div>
+      </div>
+
+      <div class="seg-tabs" role="tablist" style="max-width: 620px">
+        <button class="seg-tab" :class="{ active: tab === 'overview' }" @click="tab = 'overview'">{{ t("tabOverview") }}</button>
+        <button class="seg-tab" :class="{ active: tab === 'dictionary' }" @click="tab = 'dictionary'">{{ t("tabDictionary") }}</button>
+        <button class="seg-tab" :class="{ active: tab === 'exports' }" @click="tab = 'exports'">{{ t("tabExports") }}</button>
+      </div>
+
+      <template v-if="tab === 'overview'">
+        <div class="section-head">
+          <h2 class="section-title">{{ t("issueSection") }}</h2>
+          <button class="btn btn-sm btn-quiet" @click="go('issues')">{{ t("navIssues") }}</button>
+        </div>
+        <div v-if="issueGroups.length">
+          <div v-for="table in issueGroups" :key="table.name" class="issue-list-row">
+            <div>
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+                <span class="badge issue">{{ table.issue_count }}</span>
+                <strong class="mono" style="font-size: 13px">{{ table.name }}</strong>
+                <span class="badge mono">{{ table.kind.toUpperCase() }}</span>
+              </div>
+              <div style="font-size: 12.5px; color: var(--ink-2); margin-top: 3px">{{ table.comment ?? t("tableMissing") }}</div>
+            </div>
+            <button class="btn btn-sm" @click="openTable(table.name)">{{ t("openTable") }}</button>
+          </div>
+        </div>
+        <p v-else class="section-note">{{ t("issueEmpty") }}</p>
+
+        <div class="section-head">
+          <h2 class="section-title">{{ t("objectSection") }}</h2>
+          <span class="section-note">{{ activeConnection?.project_root }}</span>
+        </div>
+
+        <div class="query-toolbar" style="margin-bottom: 12px">
+          <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap">
+            <button class="btn btn-sm" :class="{ 'btn-teal-soft': prefixFilter === 'all' }" @click="prefixFilter = 'all'">
+              {{ t("filterAll") }} ({{ tables.length }})
+            </button>
+            <button
+              v-for="prefix in prefixes"
+              :key="prefix"
+              class="btn btn-sm mono"
+              :class="{ 'btn-teal-soft': prefixFilter === prefix }"
+              @click="prefixFilter = prefix"
+            >
+              {{ prefix }}*
+            </button>
+          </div>
+          <div style="display: flex; align-items: center; gap: 8px">
+            <input v-model="tableQuery" class="input" style="width: 220px" type="text" :placeholder="t('searchTables')" />
+            <span class="mono tabular" style="font-size: 12px; color: var(--ink-3)">{{ filteredTables.length }} / {{ tables.length }}</span>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="precision-table">
+            <thead>
+              <tr>
+                <th>{{ t("objectCol") }}</th>
+                <th>{{ t("schemaCol") }}</th>
+                <th>{{ t("rowsCol") }}</th>
+                <th>{{ t("coverageCol") }}</th>
+                <th>{{ t("summaryCol") }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <template v-for="table in filteredTables" :key="table.name">
+                <tr>
+                  <td>
+                    <div style="display: inline-flex; align-items: center; gap: 6px">
+                      <button
+                        class="btn btn-sm btn-quiet"
+                        style="padding: 2px 6px; font-family: var(--font-mono)"
+                        :aria-expanded="Boolean(expanded[table.name])"
+                        @click="expanded[table.name] = !expanded[table.name]"
+                      >
+                        {{ expanded[table.name] ? '▾' : '▸' }}
+                      </button>
+                      <button class="col-ident" style="border: 0; padding: 0; color: var(--teal); background: none" @click="openTable(table.name)">
+                        {{ table.name }}
+                      </button>
+                    </div>
+                  </td>
+                  <td>
+                    <span class="mono" style="font-size: 12px; color: var(--ink-2)">{{ table.schema }}</span>
+                    · <span class="badge mono">{{ table.kind.toUpperCase() }}</span>
+                  </td>
+                  <td class="mono tabular" style="color: var(--ink-2)">{{ table.column_count }}</td>
+                  <td>
+                    <span class="coverage-bar-inline">
+                      <span class="coverage-track">
+                        <span
+                          class="coverage-fill"
+                          :style="{ width: `${table.column_count ? Math.round(((table.column_count - table.missing_count) / table.column_count) * 100) : 0}%` }"
+                        ></span>
+                      </span>
+                      <span>{{ table.column_count ? Math.round(((table.column_count - table.missing_count) / table.column_count) * 100) : 0 }}%</span>
+                    </span>
+                  </td>
+                  <td style="color: var(--ink-2)">{{ table.comment ?? "—" }}</td>
+                </tr>
+                <tr v-if="expanded[table.name]" class="dossier-expand-row">
+                  <td colspan="5" style="padding: 0 12px 14px 36px; background: var(--bg-well)">
+                    <div style="padding-top: 10px; font-size: 12px; color: var(--ink-2)">
+                      {{ table.column_count }} {{ t("tablePart") }} · {{ table.missing_count }} {{ t("tableMissing") }} ·
+                      {{ table.confirmed_count }} {{ t("statusConfirmed") }}
+                    </div>
+                    <button class="btn btn-sm" style="margin-top: 8px" @click="openTable(table.name)">{{ t("openTable") }}</button>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </template>
+
+      <template v-else-if="tab === 'dictionary'">
+        <div class="query-toolbar" style="margin: 14px 0">
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+            <div class="seg-tabs" style="padding: 2px">
+              <button class="seg-tab" :class="{ active: dictStatus === 'all' }" style="padding: 4px 9px; font-size: 11.5px" @click="dictStatus = 'all'">{{ t("dictFilterAll") }}</button>
+              <button class="seg-tab" :class="{ active: dictStatus === 'missing' }" style="padding: 4px 9px; font-size: 11.5px" @click="dictStatus = 'missing'">{{ t("dictFilterMissing") }}</button>
+              <button class="seg-tab" :class="{ active: dictStatus === 'issues' }" style="padding: 4px 9px; font-size: 11.5px" @click="dictStatus = 'issues'">{{ t("dictFilterIssues") }}</button>
+              <button class="seg-tab" :class="{ active: dictStatus === 'confirmed' }" style="padding: 4px 9px; font-size: 11.5px" @click="dictStatus = 'confirmed'">{{ t("dictFilterConfirmed") }}</button>
+            </div>
+            <input v-model="dictQuery" class="input" style="width: 240px" type="text" :placeholder="t('dictSearch')" />
+          </div>
+          <span class="mono tabular" style="font-size: 12px; color: var(--ink-3)">{{ dictMatched }} / {{ dictTotal }}</span>
+        </div>
+
+        <div class="table-wrap" style="height: calc(100vh - 420px); min-height: 320px; overflow: auto" ref="viewport" @scroll="onScroll">
+          <div style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 10px; font-size: 11.5px; color: var(--ink-3)">
+            <span>{{ t("colTable") }}</span><span>·</span><span>{{ t("colName") }}</span><span>·</span><span>{{ t("colType") }}</span>
+            <span>·</span><span>{{ t("colStatus") }}</span>
+          </div>
+          <div :style="{ height: `${spacerTop}px` }"></div>
+          <table class="precision-table">
+            <tbody>
+              <tr v-for="entry in visibleDictRows" :key="`${entry.row.table}.${entry.row.name}`">
+                <td class="mono" style="font-size: 12px; color: var(--ink-2)">{{ entry.row.table }}</td>
+                <td class="mono" style="font-weight: 600">
+                  {{ entry.row.name }}
+                  <span v-if="entry.row.primary_key" class="key-tag pk">PK</span>
+                  <span v-else-if="entry.row.unique" class="key-tag">UK</span>
+                </td>
+                <td class="mono" style="font-size: 12px; color: var(--ink-2)">{{ entry.row.data_type }}</td>
+                <td style="font-size: 12px; color: var(--ink-3)">{{ entry.row.source_comment ?? "—" }}</td>
+                <td style="font-size: 12.5px">{{ meaningLabel(entry.row) }}</td>
+                <td>
+                  <span class="status-mark" :class="statusClass(entry.row.status)">
+                    <Icon v-if="entry.row.status === 'confirmed'" name="check" :size="11" />
+                    <span>{{ statusLabel(entry.row.status) }}</span>
+                  </span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-if="dictBusy" class="section-note" style="padding: 10px">{{ t("loading") }}</div>
+        </div>
+      </template>
+
+      <template v-else>
+        <div class="export-split" style="grid-template-columns: 270px 1fr; margin-top: 16px">
+          <div class="export-sidebar">
+            <div style="font-size: 12px; font-weight: 600; margin: 2px 0 4px">{{ t("exportHuman") }}</div>
+            <button
+              v-for="file in inventoryFiles.files"
+              :key="file.path"
+              class="export-file-btn"
+              :class="{ active: exportSelected === file.path }"
+              @click="exportSelected = file.path"
+            >
+              {{ file.path.split('/').pop() }}
+            </button>
+            <div style="font-size: 12px; font-weight: 600; margin: 12px 0 4px">{{ t("exportAi") }}</div>
+            <button
+              v-for="file in inventoryFiles.knowledge"
+              :key="file.path"
+              class="export-file-btn"
+              :class="{ active: exportSelected === file.path }"
+              @click="exportSelected = file.path"
+            >
+              {{ file.path.split('/').pop() }}
+            </button>
+            <div v-if="!inventoryFileList.length" class="section-note" style="padding: 8px 2px">{{ t("exportNoFiles") }}</div>
+          </div>
+          <div class="code-well" style="display: flex; flex-direction: column">
+            <div class="code-well-head">
+              <span class="mono" style="font-weight: 600">{{ selectedFile?.path ?? t("exportSelect") }}</span>
+              <span class="mono tabular" style="font-size: 11.5px; color: var(--ink-3)">
+                {{ selectedFile ? `${selectedFile.bytes.toLocaleString('en-US')} B` : "" }}
+              </span>
+            </div>
+            <pre class="code-pre" style="flex: 1; max-height: 460px">{{ selectedFile?.preview ?? "" }}</pre>
+          </div>
+        </div>
+        <p class="section-note" style="margin-top: 12px">{{ t("exportNotWired") }}</p>
+      </template>
+    </template>
+  </div>
+</template>

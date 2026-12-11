@@ -80,7 +80,9 @@ impl QueryExecutor for MockQueryExecutor {
         sql: &str,
         limits: QueryLimits,
         context: &QueryExecutionContext,
+        connection_id: Option<&str>,
     ) -> Result<QueryResultView, DbCanonError> {
+        let _ = connection_id;
         if let Ok(mut guard) = self.calls.lock() {
             guard.push(ExecutorCall {
                 sql: sql.to_string(),
@@ -136,6 +138,7 @@ pub fn sqlite_target(path: &str) -> ConnectionTarget {
     ConnectionTarget {
         db_type: "sqlite".to_string(),
         connection_name: path.to_string(),
+        connection_id: None,
         database: None,
         sqlite_path: Some(path.to_string()),
         host: None,
@@ -148,6 +151,7 @@ pub fn doris_target() -> ConnectionTarget {
     ConnectionTarget {
         db_type: "doris".to_string(),
         connection_name: "warehouse".to_string(),
+        connection_id: None,
         database: Some("sales".to_string()),
         sqlite_path: None,
         host: Some("fe.internal".to_string()),

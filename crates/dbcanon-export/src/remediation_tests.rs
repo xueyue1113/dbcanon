@@ -63,7 +63,10 @@ fn snapshot(amount_comment: Option<(&str, &str)>, with_temporary: bool) -> ScanS
         ));
     }
     ScanSnapshot {
-        catalog: Catalog { tables },
+        catalog: Catalog {
+            tables,
+            foreign_keys: Default::default(),
+        },
         routines: Vec::new(),
         profiles: Vec::new(),
     }

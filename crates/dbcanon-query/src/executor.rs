@@ -12,6 +12,7 @@ pub trait QueryExecutor: Send + Sync {
         sql: &str,
         limits: QueryLimits,
         context: &QueryExecutionContext,
+        connection_id: Option<&str>,
     ) -> Result<QueryResultView, DbCanonError>;
 }
 
@@ -40,7 +41,9 @@ impl QueryExecutor for DriverQueryExecutor {
         sql: &str,
         limits: QueryLimits,
         context: &QueryExecutionContext,
+        connection_id: Option<&str>,
     ) -> Result<QueryResultView, DbCanonError> {
+        let _ = connection_id;
         let driver = create_driver(target, &self.factories)?;
         driver.execute_readonly_with(sql, limits, context).await
     }
