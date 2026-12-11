@@ -52,6 +52,21 @@ pub fn catalog_constraints_sql(database: &str) -> Result<String, DbCanonError> {
     ))
 }
 
+pub fn catalog_foreign_keys_sql(database: &str) -> Result<String, DbCanonError> {
+    Ok(format!(
+        "SELECT kcu.TABLE_NAME, kcu.COLUMN_NAME, kcu.REFERENCED_TABLE_NAME, kcu.REFERENCED_COLUMN_NAME, kcu.CONSTRAINT_NAME \
+         FROM information_schema.key_column_usage AS kcu \
+         JOIN information_schema.referential_constraints AS rc \
+           ON rc.CONSTRAINT_SCHEMA = kcu.CONSTRAINT_SCHEMA \
+          AND rc.TABLE_NAME = kcu.TABLE_NAME \
+          AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME \
+         WHERE kcu.TABLE_SCHEMA = {} \
+           AND kcu.REFERENCED_COLUMN_NAME IS NOT NULL \
+         ORDER BY kcu.TABLE_NAME, kcu.CONSTRAINT_NAME, kcu.ORDINAL_POSITION",
+        string_literal(database)?
+    ))
+}
+
 pub fn views_sql(database: &str) -> Result<String, DbCanonError> {
     Ok(format!(
         "SELECT v.TABLE_NAME, v.VIEW_DEFINITION \
@@ -110,6 +125,21 @@ pub fn column_aggregate_sql(
             "SELECT COUNT({column}), COUNT(DISTINCT {column}) FROM {target}"
         ))
     }
+}
+
+pub fn column_enum_sql(
+    database: &str,
+    table: &str,
+    column: &str,
+    limit: u32,
+) -> Result<String, DbCanonError> {
+    let column = quote_identifier(column)?;
+    let target = qualified(database, table)?;
+    let limit = limit.saturating_add(1);
+    Ok(format!(
+        "SELECT CAST({column} AS CHAR), COUNT(*) FROM {target} WHERE {column} IS NOT NULL \
+         GROUP BY {column} ORDER BY COUNT(*) DESC, 1 LIMIT {limit}"
+    ))
 }
 
 pub fn supports_bounds(data_type: &str) -> bool {

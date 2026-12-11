@@ -8,13 +8,15 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use dbcanon_driver::{
-    DatabaseCancelFuture, DatabaseCancelHook, Driver, DriverFactory, QueryExecutionContext,
+    enum_distribution, group_foreign_keys, low_cardinality_threshold, DatabaseCancelFuture,
+    DatabaseCancelHook, Driver, DriverFactory, ForeignKeyColumn, QueryExecutionContext,
 };
 use dbcanon_sql::{check_readonly_sql, dialect::SqlDialect};
 use dbcanon_types::{
     Catalog, CellValue, ColumnMeta, ColumnProfile, ConnectionStatus, ConnectionTarget,
-    DbCanonError, DriverInfo, DriverKind, ProfileRequest, QueryColumn, QueryLimits, QueryResult,
-    QueryResultView, Routine, TableMeta, TableProfile, TruncationReason,
+    DbCanonError, DriverInfo, DriverKind, EnumValue, ForeignKey, ForeignKeys, ProfileRequest,
+    QueryColumn, QueryLimits, QueryResult, QueryResultView, Routine, TableMeta, TableProfile,
+    TruncationReason,
 };
 use futures_util::TryStreamExt;
 use sqlx::mysql::{MySqlConnection, MySqlRow};
@@ -258,6 +260,21 @@ impl MysqlDriver {
             .collect_metadata(&mut connection, &sql::catalog_constraints_sql(&database)?)
             .await
             .unwrap_or_default();
+        let foreign_keys = match self
+            .collect_metadata(&mut connection, &sql::catalog_foreign_keys_sql(&database)?)
+            .await
+        {
+            Ok(rows) => ForeignKeys {
+                constraints: extract_foreign_keys(&rows),
+                unavailable_reason: None,
+            },
+            Err(error) => ForeignKeys {
+                constraints: Vec::new(),
+                unavailable_reason: Some(format!(
+                    "foreign keys could not be read from information_schema.key_column_usage: {error}"
+                )),
+            },
+        };
         let _ = connection.close().await;
 
         let (pk_cols, unique_cols) = extract_key_sets(&constraint_rows);
@@ -316,7 +333,10 @@ impl MysqlDriver {
             });
         }
         tables.sort_by(|left, right| left.name.cmp(&right.name));
-        Ok(Catalog { tables })
+        Ok(Catalog {
+            tables,
+            foreign_keys,
+        })
     }
 
     pub async fn read_routines(&self) -> Result<Vec<Routine>, DbCanonError> {
@@ -558,6 +578,16 @@ impl MysqlDriver {
                     } else {
                         (None, None)
                     };
+                    let threshold = low_cardinality_threshold(request);
+                    let enum_values = if distinct_count
+                        .is_some_and(|count| count <= u64::from(threshold))
+                    {
+                        self.read_enum_values(&mut connection, &database, &table, column, threshold)
+                            .await
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
                     match non_null {
                         Some(non_null) => columns.push(ColumnProfile {
                             column: column.clone(),
@@ -570,6 +600,7 @@ impl MysqlDriver {
                             min_value,
                             max_value,
                             masked_common_values: Vec::new(),
+                            enum_values,
                         }),
                         None => reasons.push(format!(
                             "column {column} aggregate returned no readable count"
@@ -591,6 +622,27 @@ impl MysqlDriver {
                 Some(reasons.join("; "))
             },
         })
+    }
+
+    async fn read_enum_values(
+        &self,
+        connection: &mut MySqlConnection,
+        database: &str,
+        table: &str,
+        column: &str,
+        threshold: u32,
+    ) -> Result<Vec<EnumValue>, DbCanonError> {
+        let rows = self
+            .collect_metadata(
+                connection,
+                &sql::column_enum_sql(database, table, column, threshold)?,
+            )
+            .await?;
+        Ok(enum_distribution(
+            Some(u64::from(threshold)),
+            threshold,
+            &rows,
+        ))
     }
 
     pub async fn read_only_query(
@@ -935,6 +987,25 @@ fn truncate(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
 }
 
+fn extract_foreign_keys(rows: &[Vec<Option<String>>]) -> Vec<ForeignKey> {
+    let columns = rows
+        .iter()
+        .filter_map(|row| {
+            let from_table = non_empty(field(row, 0))?;
+            let name = non_empty(field(row, 4))?.to_string();
+            Some(ForeignKeyColumn {
+                group: name.clone(),
+                name: Some(name),
+                from_table: from_table.to_string(),
+                from_column: non_empty(field(row, 1))?.to_string(),
+                to_table: non_empty(field(row, 2)).unwrap_or(from_table).to_string(),
+                to_column: non_empty(field(row, 3))?.to_string(),
+            })
+        })
+        .collect();
+    group_foreign_keys(columns)
+}
+
 fn table_kind(value: &str) -> String {
     if value.to_ascii_lowercase().contains("view") {
         "view".to_string()
@@ -1080,5 +1151,68 @@ mod tests {
         assert_eq!(truncate("abcdef", 3), "abc");
         assert_eq!(table_kind("BASE TABLE"), "table");
         assert_eq!(table_kind("VIEW"), "view");
+    }
+
+    fn fk_row(
+        table: &str,
+        column: &str,
+        target: Option<&str>,
+        target_column: &str,
+        name: &str,
+    ) -> Vec<Option<String>> {
+        vec![
+            Some(table.to_string()),
+            Some(column.to_string()),
+            target.map(str::to_string),
+            Some(target_column.to_string()),
+            Some(name.to_string()),
+        ]
+    }
+
+    #[test]
+    fn foreign_key_rows_group_by_constraint_and_resolve_self_references() {
+        let keys = extract_foreign_keys(&[
+            fk_row(
+                "order_items",
+                "order_id",
+                Some("orders"),
+                "id",
+                "fk_item_order",
+            ),
+            fk_row(
+                "order_items",
+                "line_no",
+                Some("orders"),
+                "line_no",
+                "fk_item_order",
+            ),
+            fk_row("staff", "manager_id", None, "id", "fk_staff_manager"),
+            vec![Some("broken".to_string()), None, None, None, None],
+        ]);
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0].name.as_deref(), Some("fk_item_order"));
+        assert_eq!(keys[0].from_columns, vec!["order_id", "line_no"]);
+        assert_eq!(keys[0].to_columns, vec!["id", "line_no"]);
+        assert_eq!(keys[1].to_table, "staff");
+        assert_eq!(keys[1].from_table, "staff");
+    }
+
+    #[test]
+    fn foreign_key_statement_joins_referential_constraints() {
+        let statement = sql::catalog_foreign_keys_sql("sa'les").unwrap();
+        assert!(statement.contains("FROM information_schema.key_column_usage AS kcu"));
+        assert!(statement.contains("JOIN information_schema.referential_constraints AS rc"));
+        assert!(statement.contains("kcu.TABLE_SCHEMA = 'sa''les'"));
+        assert!(statement.contains(
+            "kcu.REFERENCED_TABLE_NAME, kcu.REFERENCED_COLUMN_NAME, kcu.CONSTRAINT_NAME"
+        ));
+        assert!(statement
+            .ends_with("ORDER BY kcu.TABLE_NAME, kcu.CONSTRAINT_NAME, kcu.ORDINAL_POSITION"));
+        assert!(!statement.contains("SELECT *"));
+        assert_eq!(
+            sql::column_enum_sql("sales", "orders", "status", 20).unwrap(),
+            "SELECT CAST(`status` AS CHAR), COUNT(*) FROM `sales`.`orders` WHERE `status` IS NOT NULL GROUP BY `status` ORDER BY COUNT(*) DESC, 1 LIMIT 21"
+        );
+        assert!(sql::column_enum_sql("sales", "orders", "status`", 20).is_err());
     }
 }
