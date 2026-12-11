@@ -1,8 +1,10 @@
 use std::env;
 
 use async_trait::async_trait;
-use dbcanon_types::DbCanonError;
+use reqwest::Client;
 use serde::{Deserialize, Serialize};
+
+use crate::chat::{ChatMessage, ChatRequest, ChatResponse, Model, ModelError, ModelNotConfigured};
 
 pub const BASE_URL_ENV: &str = "DBCANON_MODEL_BASE_URL";
 pub const API_KEY_ENV: &str = "DBCANON_MODEL_API_KEY";
@@ -45,97 +47,10 @@ impl std::fmt::Display for ModelConfigError {
 
 impl std::error::Error for ModelConfigError {}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModelNotConfigured {
-    pub message: String,
-}
-
-impl ModelNotConfigured {
-    pub fn from_config_error(error: &ModelConfigError) -> Self {
-        Self {
-            message: format!(
-                "{error}; set DBCANON_MODEL_BASE_URL, DBCANON_MODEL_API_KEY and DBCANON_MODEL_NAME"
-            ),
-        }
-    }
-}
-
-impl std::fmt::Display for ModelNotConfigured {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for ModelNotConfigured {}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChatMessage {
-    pub role: String,
-    pub content: String,
-}
-
-impl ChatMessage {
-    pub fn system(content: impl Into<String>) -> Self {
-        Self {
-            role: "system".to_string(),
-            content: content.into(),
-        }
-    }
-
-    pub fn user(content: impl Into<String>) -> Self {
-        Self {
-            role: "user".to_string(),
-            content: content.into(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChatRequest {
-    pub messages: Vec<ChatMessage>,
-}
-
-impl ChatRequest {
-    pub fn new(messages: Vec<ChatMessage>) -> Self {
-        Self { messages }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChatResponse {
-    pub content: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ModelError {
-    NotConfigured(ModelNotConfigured),
-    Request(String),
-    Response(String),
-    Rejected(String),
-}
-
-impl std::fmt::Display for ModelError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotConfigured(error) => write!(f, "{error}"),
-            Self::Request(message) => write!(f, "model request failed: {message}"),
-            Self::Response(message) => write!(f, "invalid model response: {message}"),
-            Self::Rejected(message) => write!(f, "model output rejected: {message}"),
-        }
-    }
-}
-
-impl std::error::Error for ModelError {}
-
-#[async_trait]
-pub trait Model: Send + Sync {
-    async fn complete(&self, request: &ChatRequest) -> Result<ChatResponse, ModelError>;
-}
-
 #[derive(Debug, Clone)]
 pub struct OpenAICompatibleModel {
     config: ModelConfig,
-    client: reqwest::Client,
+    client: Client,
 }
 
 impl OpenAICompatibleModel {
@@ -148,8 +63,12 @@ impl OpenAICompatibleModel {
     pub fn new(config: ModelConfig) -> Self {
         Self {
             config,
-            client: reqwest::Client::new(),
+            client: Client::new(),
         }
+    }
+
+    pub fn with_client(config: ModelConfig, client: Client) -> Self {
+        Self { config, client }
     }
 
     pub fn config(&self) -> &ModelConfig {
@@ -157,27 +76,75 @@ impl OpenAICompatibleModel {
     }
 
     fn endpoint(&self) -> String {
-        let base = self.config.base_url.trim_end_matches('/');
-        if base.to_ascii_lowercase().ends_with("/chat/completions") {
-            base.to_string()
-        } else {
-            format!("{base}/chat/completions")
-        }
+        openai_chat_endpoint(&self.config.base_url)
     }
+}
+
+pub fn openai_chat_endpoint(base_url: &str) -> String {
+    let base = base_url.trim_end_matches('/');
+    if base.to_ascii_lowercase().ends_with("/chat/completions") {
+        return base.to_string();
+    }
+    format!("{base}/chat/completions")
+}
+
+#[derive(Debug, Serialize)]
+struct WireRequest<'a> {
+    model: &'a str,
+    messages: &'a [ChatMessage],
+}
+
+#[derive(Debug, Deserialize)]
+struct WireResponse {
+    choices: Vec<WireChoice>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WireChoice {
+    message: WireMessage,
+}
+
+#[derive(Debug, Deserialize)]
+struct WireMessage {
+    #[serde(default)]
+    content: Option<String>,
+}
+
+pub fn parse_openai_body(text: &str) -> Result<String, ModelError> {
+    let wire: WireResponse =
+        serde_json::from_str(text).map_err(|error| ModelError::Response(error.to_string()))?;
+    let content = wire
+        .choices
+        .into_iter()
+        .next()
+        .and_then(|choice| choice.message.content)
+        .ok_or_else(|| ModelError::Response("no choices returned".to_string()))?;
+    if content.trim().is_empty() {
+        return Err(ModelError::Response("empty content returned".to_string()));
+    }
+    Ok(content)
+}
+
+pub fn build_openai_request_body(model: &str, request: &ChatRequest) -> serde_json::Value {
+    serde_json::to_value(WireRequest {
+        model,
+        messages: &request.messages,
+    })
+    .unwrap_or(serde_json::Value::Null)
 }
 
 #[async_trait]
 impl Model for OpenAICompatibleModel {
     async fn complete(&self, request: &ChatRequest) -> Result<ChatResponse, ModelError> {
         let body = WireRequest {
-            model: self.config.model.clone(),
-            messages: request.messages.clone(),
+            model: &self.config.model,
+            messages: &request.messages,
         };
-        let response = self
-            .client
-            .post(self.endpoint())
-            .bearer_auth(&self.config.api_key)
-            .json(&body)
+        let mut builder = self.client.post(self.endpoint()).json(&body);
+        if !self.config.api_key.trim().is_empty() {
+            builder = builder.bearer_auth(&self.config.api_key);
+        }
+        let response = builder
             .send()
             .await
             .map_err(|error| ModelError::Request(error.to_string()))?;
@@ -193,15 +160,9 @@ impl Model for OpenAICompatibleModel {
                 redact_text(&text)
             )));
         }
-        let wire: WireResponse =
-            serde_json::from_str(&text).map_err(|error| ModelError::Response(error.to_string()))?;
-        let content = wire
-            .choices
-            .into_iter()
-            .next()
-            .map(|choice| choice.message.content)
-            .ok_or_else(|| ModelError::Response("no choices returned".to_string()))?;
-        Ok(ChatResponse { content })
+        Ok(ChatResponse {
+            content: parse_openai_body(&text)?,
+        })
     }
 }
 
@@ -258,18 +219,40 @@ impl ModelConfig {
         })
     }
 
+    pub fn from_optional_values(
+        base_url: impl Into<String>,
+        api_key: Option<String>,
+        model: impl Into<String>,
+    ) -> Result<Self, ModelConfigError> {
+        let base_url = base_url.into();
+        let model = model.into();
+        let mut missing = Vec::new();
+        if base_url.trim().is_empty() {
+            missing.push(BASE_URL_ENV);
+        }
+        if model.trim().is_empty() {
+            missing.push(MODEL_NAME_ENV);
+        }
+        if !missing.is_empty() {
+            return Err(ModelConfigError::NotConfigured { missing });
+        }
+        Ok(Self {
+            base_url,
+            api_key: api_key.unwrap_or_default(),
+            model,
+        })
+    }
+
+    pub fn api_key(&self) -> &str {
+        &self.api_key
+    }
+
     pub fn redacted(&self) -> String {
         format!("{}@{}", self.model, self.base_url)
     }
 }
 
-impl From<ModelError> for DbCanonError {
-    fn from(error: ModelError) -> Self {
-        DbCanonError::Unsupported(error.to_string())
-    }
-}
-
-fn env_var_with_fallback(primary: &str, legacy: &str) -> Option<String> {
+pub(crate) fn env_var_with_fallback(primary: &str, legacy: &str) -> Option<String> {
     env::var(primary)
         .ok()
         .filter(|value| !value.trim().is_empty())
@@ -280,7 +263,7 @@ fn env_var_with_fallback(primary: &str, legacy: &str) -> Option<String> {
         })
 }
 
-fn redact_text(text: &str) -> String {
+pub(crate) fn redact_text(text: &str) -> String {
     let mut result = String::new();
     for value in text.lines() {
         let trimmed = value.trim();
@@ -296,42 +279,9 @@ fn redact_text(text: &str) -> String {
     result
 }
 
-#[derive(Debug, Serialize)]
-struct WireRequest {
-    model: String,
-    messages: Vec<ChatMessage>,
-}
-
-#[derive(Debug, Deserialize)]
-struct WireResponse {
-    choices: Vec<WireChoice>,
-}
-
-#[derive(Debug, Deserialize)]
-struct WireChoice {
-    message: WireMessage,
-}
-
-#[derive(Debug, Deserialize)]
-struct WireMessage {
-    content: String,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct MockModel;
-
-    #[async_trait]
-    impl Model for MockModel {
-        async fn complete(&self, request: &ChatRequest) -> Result<ChatResponse, ModelError> {
-            assert_eq!(request.messages.len(), 1);
-            Ok(ChatResponse {
-                content: "SELECT 1".to_string(),
-            })
-        }
-    }
 
     #[test]
     fn from_env_reports_all_missing_values() {
@@ -398,20 +348,33 @@ mod tests {
 
     #[test]
     fn endpoint_appends_chat_completions_once() {
-        let config = ModelConfig::from_values("https://example.invalid/v1/", "k", "m").unwrap();
-        let model = OpenAICompatibleModel::new(config);
         assert_eq!(
-            model.endpoint(),
+            openai_chat_endpoint("https://example.invalid/v1/"),
+            "https://example.invalid/v1/chat/completions"
+        );
+        assert_eq!(
+            openai_chat_endpoint("https://example.invalid/v1/chat/completions"),
             "https://example.invalid/v1/chat/completions"
         );
     }
 
-    #[tokio::test]
-    async fn mock_model_returns_structured_response() {
-        let response = MockModel
-            .complete(&ChatRequest::new(vec![ChatMessage::user("hello")]))
-            .await
-            .unwrap();
-        assert_eq!(response.content, "SELECT 1");
+    #[test]
+    fn parses_openai_wire_response() {
+        let body = r#"{"choices":[{"message":{"role":"assistant","content":"解释如下"}}]}"#;
+        assert_eq!(parse_openai_body(body).unwrap(), "解释如下");
+    }
+
+    #[test]
+    fn rejects_openai_response_without_choices() {
+        let error = parse_openai_body(r#"{"choices":[]}"#).unwrap_err();
+        assert!(matches!(error, ModelError::Response(_)));
+    }
+
+    #[test]
+    fn request_body_carries_only_model_and_messages() {
+        let body = build_openai_request_body("m", &ChatRequest::exchange("s", "u"));
+        let mut keys: Vec<&String> = body.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, vec!["messages", "model"]);
     }
 }

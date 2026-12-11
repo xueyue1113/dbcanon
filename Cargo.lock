@@ -980,6 +980,7 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "dbcanon-types",
+ "keyring",
  "reqwest",
  "serde",
  "serde_json",
