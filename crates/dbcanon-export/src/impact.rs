@@ -1,3 +1,5 @@
+use dbcanon_types::ExportLang;
+
 use serde::{Deserialize, Serialize};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -323,6 +325,156 @@ fn collect_statement(
             columns.push((table.clone(), column.clone(), identifier.line));
         }
     }
+}
+
+fn cell(text: &str) -> String {
+    text.replace('|', "\\|").replace('\n', " ")
+}
+
+pub fn consumer_label(kind: &str, lang: ExportLang) -> &'static str {
+    match (lang, kind) {
+        (ExportLang::Zh, CONSUMER_VIEW) => "视图",
+        (ExportLang::En, CONSUMER_VIEW) => "view",
+        (ExportLang::Zh, CONSUMER_SQL_FILE) => "SQL 文件",
+        (ExportLang::En, CONSUMER_SQL_FILE) => "SQL file",
+        (ExportLang::Zh, _) => "例程",
+        (ExportLang::En, _) => "routine",
+    }
+}
+
+pub fn describe_use(reference: &DownstreamReference, lang: ExportLang) -> String {
+    let file = reference
+        .file
+        .as_deref()
+        .map(|file| format!("{file}，"))
+        .unwrap_or_default();
+    match lang {
+        ExportLang::Zh => format!(
+            "{} {}（{}第 {} 行）",
+            consumer_label(&reference.kind, lang),
+            reference.consumer,
+            file,
+            reference.line
+        ),
+        ExportLang::En => format!(
+            "{} {} ({}line {})",
+            consumer_label(&reference.kind, lang),
+            reference.consumer,
+            file,
+            reference.line
+        ),
+    }
+}
+
+pub fn render_downstream_markdown(report: &DownstreamReport, lang: ExportLang) -> String {
+    let zh = lang == ExportLang::Zh;
+    let mut out = String::new();
+    out.push_str(if zh {
+        "# 下游引用清单\n\n每张表、每个字段被哪些视图或 SQL 文件引用，行号指向对应的视图定义或文件。\n\n"
+    } else {
+        "# Downstream References\n\nWhich views or SQL files reference each table and column. Line numbers point into the view definition or file.\n\n"
+    });
+    let table_uses: usize = report.tables.iter().map(|entry| entry.uses.len()).sum();
+    let column_uses: usize = report.tables.iter().map(|entry| entry.columns.len()).sum();
+    out.push_str(&if zh {
+        format!("共 {table_uses} 处表级引用，{column_uses} 个字段有带前缀的列引用。\n\n")
+    } else {
+        format!("{table_uses} table-level references; {column_uses} columns are referenced with a prefix.\n\n")
+    });
+    let (table, consumer, kind, file, line) = if zh {
+        ("表", "引用方", "类型", "文件", "行")
+    } else {
+        ("Table", "Consumer", "Kind", "File", "Line")
+    };
+    out.push_str(&format!(
+        "## {}\n\n| {table} | {consumer} | {kind} | {file} | {line} |\n|---|---|---|---|---|\n",
+        if zh {
+            "表级引用"
+        } else {
+            "Table references"
+        }
+    ));
+    for entry in &report.tables {
+        for reference in &entry.uses {
+            out.push_str(&format!(
+                "| {} | {} | {} | {} | {} |\n",
+                cell(&entry.table),
+                cell(&reference.consumer),
+                consumer_label(&reference.kind, lang),
+                cell(reference.file.as_deref().unwrap_or("—")),
+                reference.line
+            ));
+        }
+    }
+    out.push_str(if zh {
+        "\n## 字段级引用\n\n"
+    } else {
+        "\n## Column references\n\n"
+    });
+    let subject = if zh { "表.字段" } else { "Table.column" };
+    out.push_str(&format!(
+        "| {subject} | {consumer} | {kind} | {file} | {line} |\n|---|---|---|---|---|\n"
+    ));
+    for entry in &report.tables {
+        for column in &entry.columns {
+            for reference in &column.uses {
+                out.push_str(&format!(
+                    "| {}.{} | {} | {} | {} | {} |\n",
+                    cell(&entry.table),
+                    cell(&column.column),
+                    cell(&reference.consumer),
+                    consumer_label(&reference.kind, lang),
+                    cell(reference.file.as_deref().unwrap_or("—")),
+                    reference.line
+                ));
+            }
+        }
+    }
+    if !report.failures.is_empty() {
+        out.push_str(if zh {
+            "\n## 未能计入的来源\n\n| 来源 | 原因 |\n|---|---|\n"
+        } else {
+            "\n## Sources not counted\n\n| Source | Reason |\n|---|---|\n"
+        });
+        for failure in &report.failures {
+            out.push_str(&format!(
+                "| {} | {} |\n",
+                cell(&failure.source),
+                cell(&failure.reason)
+            ));
+        }
+    }
+    out.push_str(if zh {
+        "\n## 边界\n\n"
+    } else {
+        "\n## Boundaries\n\n"
+    });
+    let notes: Vec<String> = if zh {
+        vec![
+            "只统计解析成功的查询；视图定义缺失或解析失败的来源单列在上方，未计入。".to_string(),
+            format!(
+                "有 {} 条非查询语句（如 INSERT … SELECT）只按 FROM 和 JOIN 定位了表，未归到字段。",
+                report.partial_statements
+            ),
+            "只有带表名或别名前缀的列才归到具体字段；不带前缀的列和 SELECT * 只计入表级引用。"
+                .to_string(),
+            "表按名称匹配，未区分库名；存在同名表时会被视为同一张。".to_string(),
+        ]
+    } else {
+        vec![
+            "Only parsed queries are counted; sources with a missing view definition or a parse failure are listed above and excluded.".to_string(),
+            format!(
+                "{} non-query statements (such as INSERT … SELECT) only located tables through FROM and JOIN; no column was attributed.",
+                report.partial_statements
+            ),
+            "A column is attributed only when written with a table name or alias prefix; unqualified columns and SELECT * count at table level.".to_string(),
+            "Tables are matched by name without a database qualifier; same-named tables are treated as one.".to_string(),
+        ]
+    };
+    for note in notes {
+        out.push_str(&format!("- {note}\n"));
+    }
+    out
 }
 
 #[cfg(test)]
