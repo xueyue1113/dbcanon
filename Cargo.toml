@@ -32,6 +32,7 @@ dbcanon-driver-mysql = { path = "crates/dbcanon-driver-mysql" }
 dbcanon-driver-postgres = { path = "crates/dbcanon-driver-postgres" }
 dbcanon-driver-doris = { path = "crates/dbcanon-driver-doris" }
 dbcanon-drivers = { path = "crates/dbcanon-drivers", default-features = false }
+dbcanon-query = { path = "crates/dbcanon-query" }
 dbcanon-core = { path = "crates/dbcanon-core" }
 dbcanon-ai = { path = "crates/dbcanon-ai" }
 dbcanon-export = { path = "crates/dbcanon-export" }

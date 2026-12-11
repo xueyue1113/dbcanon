@@ -20,6 +20,7 @@ rusqlite = { version = "0.31", features = ["bundled"] }
 async-trait.workspace = true
 base64 = "0.22"
 dbcanon-core.workspace = true
+dbcanon-query.workspace = true
 dbcanon-driver.workspace = true
 dbcanon-driver-doris = { workspace = true, optional = true }
 dbcanon-driver-mysql = { workspace = true, optional = true }
@@ -36,3 +37,6 @@ tauri-plugin-updater = "2"
 
 [build-dependencies]
 tauri-build.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1.38", features = ["macros", "rt-multi-thread", "sync", "time"] }

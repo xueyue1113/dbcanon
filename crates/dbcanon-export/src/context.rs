@@ -1074,9 +1074,22 @@ fn trap_truncation_pointer(
 }
 
 fn one_line(text: &str) -> String {
-    text.replace("\r\n", "\\n")
-        .replace('\n', "\\n")
-        .replace('\r', "\\n")
+    let carriage = char::from(13);
+    let newline = char::from(10);
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == carriage || ch == newline {
+            if ch == carriage && chars.peek() == Some(&newline) {
+                chars.next();
+            }
+            out.push(char::from(92));
+            out.push('n');
+            continue;
+        }
+        out.push(ch);
+    }
+    out
 }
 
 fn trap_line(trap: &SchemaTrap, lang: ExportLang) -> String {

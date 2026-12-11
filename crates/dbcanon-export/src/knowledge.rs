@@ -1024,6 +1024,7 @@ fn render_comment_index(catalog: &Catalog, semantics: &SemanticMap, lang: Export
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_readme(
     counts: &KnowledgeCounts,
     source_label: &str,

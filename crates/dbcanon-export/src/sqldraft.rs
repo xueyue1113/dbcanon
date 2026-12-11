@@ -72,10 +72,11 @@ pub fn render_confirmed_sql_draft(
         }
         let meaning = sql_quote(item.meaning.trim());
         if normalized.contains("postgres") || normalized.contains("pg") {
+            let column_literal = format!("\"{}\"", item.column.replace('"', "\"\""));
             out.push_str(&format!(
                 "COMMENT ON COLUMN {}.{} IS '{}';\n",
                 qualified_postgres(&item.table),
-                format!("\"{}\"", item.column.replace('"', "\"\"")),
+                column_literal,
                 meaning
             ));
         } else if normalized.contains("mysql") || normalized.contains("doris") {

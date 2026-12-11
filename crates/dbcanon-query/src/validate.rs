@@ -101,6 +101,7 @@ mod tests {
             target: ConnectionTarget {
                 db_type: "sqlite".to_string(),
                 connection_name: "demo".to_string(),
+                connection_id: None,
                 database: None,
                 sqlite_path: Some("demo.db".to_string()),
                 host: None,

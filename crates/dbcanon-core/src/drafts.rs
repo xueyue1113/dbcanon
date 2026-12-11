@@ -288,21 +288,18 @@ pub fn derive_field_drafts(catalog: &Catalog, report: &ConceptAnalysisReport) ->
                 .unwrap_or_else(|| "Pending".to_string());
 
             if let Some(text) = source.as_deref() {
-                match translated_draft(text) {
-                    Some((value, verified, untranslated, glossary)) => {
-                        glossary_verified = glossary;
-                        draft = Some(value);
-                        rule = if untranslated {
-                            DraftRule::EnglishEcho
-                        } else if verified && !has_han(text) {
-                            DraftRule::GlossaryTranslation
-                        } else {
-                            DraftRule::SourceComment
-                        };
-                        prefill = verified;
-                        needs_translation = untranslated;
-                    }
-                    None => {}
+                if let Some((value, verified, untranslated, glossary)) = translated_draft(text) {
+                    glossary_verified = glossary;
+                    draft = Some(value);
+                    rule = if untranslated {
+                        DraftRule::EnglishEcho
+                    } else if verified && !has_han(text) {
+                        DraftRule::GlossaryTranslation
+                    } else {
+                        DraftRule::SourceComment
+                    };
+                    prefill = verified;
+                    needs_translation = untranslated;
                 }
             }
 
