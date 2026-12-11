@@ -10,6 +10,7 @@ import {
   type ExportInventory,
   type TableDetail,
 } from "./api";
+import { registrySummary } from "../data/registry";
 import type { ConnectionRecord } from "../ipc";
 import { invoke } from "../tauri";
 import { translate, type Lang } from "./i18n";
@@ -198,6 +199,15 @@ export const detailError = ref("");
 
 export const inventory = ref<ExportInventory | null>(null);
 
+export interface Workload {
+  decide: number;
+  prefill: number;
+  none: number;
+  prefillFields: number;
+}
+
+export const workload = ref<Workload | null>(null);
+
 export async function refreshConnections(): Promise<void> {
   try {
     connections.value = await invoke<ConnectionRecord[]>("connection_list");
@@ -242,6 +252,7 @@ export function selectConnection(id: string): void {
   overview.value = null;
   detail.value = null;
   inventory.value = null;
+  workload.value = null;
   if (state.surface === "table") {
     state.surface = "overview";
     state.table = "";
@@ -264,6 +275,17 @@ export async function loadOverview(): Promise<void> {
     if (!overview.value.ready && overview.value.message) {
       overviewError.value = overview.value.message;
     }
+    await ensureRegistry(root);
+    const registry = await registrySummary(root);
+    const facets = registry.group_facets;
+    if (facets) {
+      workload.value = {
+        decide: facets.conflict_groups,
+        prefill: facets.prefill_groups,
+        none: facets.none_groups,
+        prefillFields: facets.prefill_fields,
+      };
+    }
   } catch (reason) {
     overviewError.value = describe(reason);
     overview.value = null;
@@ -272,9 +294,9 @@ export async function loadOverview(): Promise<void> {
   }
 }
 
-export async function openTable(name: string): Promise<void> {
+export function openTable(name: string): void {
+  rememberTable(name);
   go("table", name);
-  await loadTable(name);
 }
 
 export async function loadTable(name: string): Promise<void> {
@@ -369,16 +391,67 @@ export function fieldPage(input: Parameters<typeof catalogFields>[0]) {
 export const treeQuery = ref("");
 export const treeGroupBy = ref<"prefix" | "kind" | "schema">(prefs.navGroup);
 export const treeFilter = ref<"all" | "issues" | "missing">("all");
-export const collapsedGroups = reactive<Record<string, boolean>>({});
+export const expandedGroups = reactive<Record<string, boolean>>({});
 
+const RECENT_KEY = "dbcanon.v3.recent";
 
-export function tableGroups(): { key: string; label: string; mono: boolean; items: NonNullable<CatalogOverview>["tables"] }[] {
-  const tables = overview.value?.tables ?? [];
+type TreeTable = NonNullable<CatalogOverview>["tables"][number];
+
+export interface TableGroup {
+  key: string;
+  label: string;
+  mono: boolean;
+  items: TreeTable[];
+}
+
+function readRecent(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_KEY);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export const recentTables = ref<string[]>(readRecent());
+
+export function rememberTable(name: string): void {
+  if (!name) return;
+  const next = [name, ...recentTables.value.filter((item) => item !== name)].slice(0, 8);
+  recentTables.value = next;
+  localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+}
+
+export const tableHaystack = computed(() => {
+  const map = new Map<string, string>();
+  for (const table of overview.value?.tables ?? []) {
+    map.set(table.name, `${table.name} ${table.schema} ${table.comment ?? ""}`.toLowerCase());
+  }
+  return map;
+});
+
+export const filteredTables = computed(() => {
+  const needle = treeQuery.value.trim().toLowerCase();
+  const filter = treeFilter.value;
+  const haystack = tableHaystack.value;
+  const rows: TreeTable[] = [];
+  for (const table of overview.value?.tables ?? []) {
+    if (!prefs.showTemp && (table.kind === "temp" || table.kind === "bak")) continue;
+    if (filter === "issues" && table.issue_count === 0) continue;
+    if (filter === "missing" && table.missing_count === 0) continue;
+    if (needle && !(haystack.get(table.name) ?? "").includes(needle)) continue;
+    rows.push(table);
+  }
+  return rows;
+});
+
+export function groupTables(tables: TreeTable[]): TableGroup[] {
   if (treeGroupBy.value === "kind") {
-    const buckets = [
-      { key: "kind:table", label: t("treeGroupTables"), match: (kind: string) => kind !== "view" && kind !== "temp" && kind !== "bak" },
-      { key: "kind:view", label: t("treeGroupViews"), match: (kind: string) => kind === "view" },
-      { key: "kind:temp", label: t("treeGroupTemp"), match: (kind: string) => kind === "temp" || kind === "bak" },
+    const buckets: { key: string; label: string; match: (kind: string) => boolean }[] = [
+      { key: "kind:table", label: t("treeGroupTables"), match: (kind) => kind !== "view" && kind !== "temp" && kind !== "bak" },
+      { key: "kind:view", label: t("treeGroupViews"), match: (kind) => kind === "view" },
+      { key: "kind:temp", label: t("treeGroupTemp"), match: (kind) => kind === "temp" || kind === "bak" },
     ];
     return buckets
       .map((bucket) => ({
@@ -389,23 +462,17 @@ export function tableGroups(): { key: string; label: string; mono: boolean; item
       }))
       .filter((group) => group.items.length > 0);
   }
-  if (treeGroupBy.value === "schema") {
-    const map = new Map<string, NonNullable<CatalogOverview>["tables"]>();
-    for (const table of tables) {
-      const schema = table.schema || "main";
-      map.set(schema, [...(map.get(schema) ?? []), table]);
-    }
-    return [...map.entries()].map(([schema, items]) => ({
-      key: `schema:${schema}`,
-      label: schema,
-      mono: true,
-      items,
-    }));
-  }
-  const map = new Map<string, NonNullable<CatalogOverview>["tables"]>();
+  const map = new Map<string, TreeTable[]>();
   for (const table of tables) {
-    const prefix = table.prefix || "";
-    map.set(prefix, [...(map.get(prefix) ?? []), table]);
+    const key = treeGroupBy.value === "schema" ? table.schema || "main" : table.prefix || "";
+    const list = map.get(key);
+    if (list) list.push(table);
+    else map.set(key, [table]);
+  }
+  if (treeGroupBy.value === "schema") {
+    return [...map.entries()]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([schema, items]) => ({ key: `schema:${schema}`, label: schema, mono: true, items }));
   }
   const groups = [...map.entries()]
     .filter(([prefix]) => prefix)
@@ -418,17 +485,18 @@ export function tableGroups(): { key: string; label: string; mono: boolean; item
   return groups;
 }
 
-export function visibleTables() {
-  const needle = treeQuery.value.trim().toLowerCase();
-  const filter = treeFilter.value;
-  return (overview.value?.tables ?? []).filter((table) => {
-    if (!prefs.showTemp && (table.kind === "temp" || table.kind === "bak")) return false;
-    if (filter === "issues" && table.issue_count === 0) return false;
-    if (filter === "missing" && table.missing_count === 0) return false;
-    if (!needle) return true;
-    return `${table.name} ${table.schema} ${table.comment ?? ""}`.toLowerCase().includes(needle);
-  });
-}
+export const treeGroups = computed(() => groupTables(filteredTables.value));
+
+export const recentRows = computed(() => {
+  const byName = new Map<string, TreeTable>();
+  for (const table of overview.value?.tables ?? []) byName.set(table.name, table);
+  const rows: TreeTable[] = [];
+  for (const name of recentTables.value) {
+    const table = byName.get(name);
+    if (table) rows.push(table);
+  }
+  return rows;
+});
 
 export function tableState(table: { issue_count: number; missing_count: number }): "issue" | "missing" | "complete" {
   if (table.issue_count > 0) return "issue";

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use dbcanon_export::registry::{CoverageEntry, RegistryDocument};
 use dbcanon_types::{AssetStatus, Concept, Evidence, FieldDraftState, FieldMapping, Issue, Metric};
@@ -232,6 +233,12 @@ pub struct RowMeaning {
     pub fields: usize,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ViewContext<'a> {
+    pub deferred: &'a [String],
+    pub lang: &'a str,
+}
+
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct GroupFacets {
     pub all_groups: usize,
@@ -250,7 +257,7 @@ pub struct GroupFacets {
 
 #[derive(Debug, Clone)]
 pub struct RegistryIndex {
-    registry: RegistryDocument,
+    registry: Arc<RegistryDocument>,
     issues: Vec<IssueFacts>,
     total_fields: usize,
     confirmed: usize,
@@ -261,6 +268,18 @@ pub struct RegistryIndex {
     hidden: HiddenCounts,
     concept_groups: usize,
     groups: Vec<GroupRow>,
+    columns: HashMap<String, Vec<usize>>,
+}
+
+fn column_index(registry: &RegistryDocument) -> HashMap<String, Vec<usize>> {
+    let mut index: HashMap<String, Vec<usize>> = HashMap::new();
+    for (position, mapping) in registry.field_mappings.iter().enumerate() {
+        index
+            .entry(mapping.field.column.trim().to_string())
+            .or_default()
+            .push(position);
+    }
+    index
 }
 
 fn status_str(status: AssetStatus) -> &'static str {
@@ -927,7 +946,7 @@ fn group_status(
 }
 
 impl RegistryIndex {
-    pub fn build(registry: RegistryDocument) -> Self {
+    pub fn build(registry: Arc<RegistryDocument>) -> Self {
         let ml: Vec<MappingProj> = registry
             .field_mappings
             .iter()
@@ -1172,6 +1191,7 @@ impl RegistryIndex {
                 .cmp(&left.field_count)
                 .then(left.name.cmp(&right.name))
         });
+        let columns = column_index(&registry);
         Self {
             registry,
             issues,
@@ -1188,7 +1208,37 @@ impl RegistryIndex {
             },
             concept_groups,
             groups,
+            columns,
         }
+    }
+
+    pub fn facet_groups(&self, facet: &str, limit: usize) -> Vec<(String, String)> {
+        self.groups
+            .iter()
+            .filter(|group| group.status == facet)
+            .take(limit)
+            .map(|group| {
+                let meaning = if facet == "suggest" {
+                    if !group.suggestion.trim().is_empty() {
+                        group.suggestion.clone()
+                    } else {
+                        group.caliber.clone()
+                    }
+                } else if !group.caliber.trim().is_empty() {
+                    group.caliber.clone()
+                } else {
+                    group.suggestion.clone()
+                };
+                (group.name.clone(), meaning)
+            })
+            .collect()
+    }
+
+    pub fn count_facet(&self, facet: &str) -> usize {
+        self.groups
+            .iter()
+            .filter(|group| group.status == facet)
+            .count()
     }
 
     pub fn summary(
@@ -1287,15 +1337,16 @@ impl RegistryIndex {
         &self,
         view: &str,
         q: &str,
+        facet: &str,
         offset: usize,
         limit: usize,
-        deferred: &[String],
-        lang: &str,
+        context: ViewContext<'_>,
     ) -> RegistryPage {
-        let zh = lang == "zh";
-        let deferred = deferred_set(deferred);
+        let zh = context.lang == "zh";
+        let deferred = deferred_set(context.deferred);
         match view {
-            "groups" => self.page_groups(q, offset, limit),
+            "groups" => self.page_groups(q, facet, offset, limit),
+            "group_members" => self.page_group_members(q, offset, limit),
             "concepts" => self.page_concepts(q, offset, limit),
             "mappings" => self.page_mappings(q, offset, limit),
             "metrics" => self.page_metrics(q, offset, limit),
@@ -1362,11 +1413,13 @@ impl RegistryIndex {
         }
     }
 
-    fn page_groups(&self, q: &str, offset: usize, limit: usize) -> RegistryPage {
+    fn page_groups(&self, q: &str, facet: &str, offset: usize, limit: usize) -> RegistryPage {
         let needle = q.trim().to_lowercase();
+        let wanted = facet.trim();
         let filtered: Vec<&GroupRow> = self
             .groups
             .iter()
+            .filter(|group| wanted.is_empty() || wanted == "all" || group.status == wanted)
             .filter(|group| {
                 if needle.is_empty() {
                     return true;
@@ -1401,6 +1454,40 @@ impl RegistryIndex {
             limit,
             matched,
             total: self.groups.len(),
+            rows,
+        }
+    }
+
+    fn page_group_members(&self, q: &str, offset: usize, limit: usize) -> RegistryPage {
+        let name = q.trim();
+        let empty: Vec<usize> = Vec::new();
+        let hits = self.columns.get(name).unwrap_or(&empty);
+        let matched = hits.len();
+        let rows: Vec<RowView> = hits
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .filter_map(|position| self.registry.field_mappings.get(*position))
+            .map(|mapping| RowView {
+                key: Some(mapping_key(mapping)),
+                kind: Some("member".to_string()),
+                table: Some(mapping.field.table.clone()),
+                column: Some(mapping.field.column.clone()),
+                concept_id: mapping.concept_id.clone(),
+                draft: mapping.draft.clone(),
+                status: Some(status_str(mapping.status).to_string()),
+                confidence: mapping.confidence,
+                evidence_count: Some(mapping.evidence.len()),
+                evidence: Some(mapping.evidence.clone()),
+                ..Default::default()
+            })
+            .collect();
+        RegistryPage {
+            view: "group_members".to_string(),
+            offset,
+            limit,
+            matched,
+            total: matched,
             rows,
         }
     }
@@ -2145,13 +2232,16 @@ mod tests {
         doc
     }
 
-    fn deferred_none() -> Vec<String> {
-        Vec::new()
+    fn view_context() -> ViewContext<'static> {
+        ViewContext {
+            deferred: &[],
+            lang: "zh",
+        }
     }
 
     #[test]
     fn summary_counts_full_registry() {
-        let index = RegistryIndex::build(sample());
+        let index = RegistryIndex::build(Arc::new(sample()));
         let summary = index.summary("ready", "", "/tmp", None, false, None);
         assert_eq!(summary.total_fields, 10);
         assert_eq!(summary.confirmed, 3);
@@ -2165,8 +2255,8 @@ mod tests {
 
     #[test]
     fn mapping_page_filters_over_full_data() {
-        let index = RegistryIndex::build(sample());
-        let page = index.page("mappings", "t3", 0, 50, &deferred_none(), "zh");
+        let index = RegistryIndex::build(Arc::new(sample()));
+        let page = index.page("mappings", "t3", "", 0, 50, view_context());
         assert_eq!(page.total, 10);
         assert_eq!(page.matched, 1);
         assert_eq!(page.rows.len(), 1);
@@ -2175,19 +2265,19 @@ mod tests {
 
     #[test]
     fn mapping_page_offset_slices_window() {
-        let index = RegistryIndex::build(sample());
-        let first = index.page("mappings", "", 0, 4, &deferred_none(), "zh");
+        let index = RegistryIndex::build(Arc::new(sample()));
+        let first = index.page("mappings", "", "", 0, 4, view_context());
         assert_eq!(first.matched, 10);
         assert_eq!(first.rows.len(), 4);
-        let second = index.page("mappings", "", 4, 4, &deferred_none(), "zh");
+        let second = index.page("mappings", "", "", 4, 4, view_context());
         assert_eq!(second.rows.len(), 4);
         assert_ne!(first.rows[0].key, second.rows[0].key);
     }
 
     #[test]
     fn governance_page_contains_issues() {
-        let index = RegistryIndex::build(sample());
-        let page = index.page("gov_decision", "", 0, 50, &deferred_none(), "zh");
+        let index = RegistryIndex::build(Arc::new(sample()));
+        let page = index.page("gov_decision", "", "", 0, 50, view_context());
         assert!(page.matched >= 2);
         assert!(page
             .rows
@@ -2197,7 +2287,7 @@ mod tests {
 
     #[test]
     fn detail_returns_full_issue() {
-        let index = RegistryIndex::build(sample());
+        let index = RegistryIndex::build(Arc::new(sample()));
         let value = index.detail("issue", None, None, Some("issue_a"));
         assert_eq!(
             value.get("id").and_then(|item| item.as_str()),
@@ -2268,8 +2358,8 @@ mod tests {
             status: AssetStatus::Pending,
             source: Some("core".to_string()),
         });
-        let index = RegistryIndex::build(doc);
-        let page = index.page("groups", "", 0, 50, &deferred_none(), "zh");
+        let index = RegistryIndex::build(Arc::new(doc));
+        let page = index.page("groups", "", "", 0, 50, view_context());
         assert_eq!(page.total, 3);
         assert_eq!(page.matched, 3);
         let by_name = |name: &str| {
@@ -2305,12 +2395,12 @@ mod tests {
         assert_eq!(facets.confirmed_groups, 0);
         assert_eq!(facets.suggest_groups, 0);
         assert_eq!(facets.none_groups, 1);
-        let search = index.page("groups", "会员编号", 0, 50, &deferred_none(), "zh");
+        let search = index.page("groups", "会员编号", "", 0, 50, view_context());
         assert_eq!(search.matched, 1);
-        let by_comment = index.page("groups", "note", 0, 50, &deferred_none(), "zh");
+        let by_comment = index.page("groups", "note", "", 0, 50, view_context());
         assert_eq!(by_comment.matched, 1);
         assert_eq!(by_comment.rows[0].name.as_deref(), Some("note"));
-        let second = index.page("groups", "", 2, 1, &deferred_none(), "zh");
+        let second = index.page("groups", "", "", 2, 1, view_context());
         assert_eq!(second.rows.len(), 1);
         assert_eq!(second.rows.len(), 1);
     }

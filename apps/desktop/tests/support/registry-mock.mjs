@@ -53,9 +53,27 @@ export function makeRegistryPageMock(registry, lang = "zh") {
         const members = groups.get(g.name)?.members ?? [];
         return [g.name, g.caliber, g.suggestion, ...members.map((m) => groupComment(m)), ...members.map((m) => (m.concept_id ? conceptText.get(m.concept_id) ?? "" : ""))].join(" ").toLowerCase();
       };
-      const filtered = fq ? all.filter((g) => g.name.toLowerCase().includes(fq) || blobOf(g).includes(fq)) : all;
+      const facet = String(input.facet ?? "").trim();
+      const byFacet = facet && facet !== "all" ? all.filter((g) => g.status === facet) : all;
+      const filtered = fq ? byFacet.filter((g) => g.name.toLowerCase().includes(fq) || blobOf(g).includes(fq)) : byFacet;
       const rows = filtered.slice(offset, offset + limit);
       return { view, offset, limit, matched: filtered.length, total: all.length, rows, lang };
+    }
+    if (view === "group_members") {
+      const column = String(input.q ?? "").trim();
+      const items = (registry.field_mappings ?? []).filter((item) => String(item.field.column ?? "").trim() === column);
+      const rows = items.slice(offset, offset + limit).map((item) => ({
+        key: `${item.field.table}.${item.field.column}`,
+        kind: "member",
+        table: item.field.table,
+        column: item.field.column,
+        concept_id: item.concept_id,
+        status: item.status,
+        confidence: item.confidence,
+        evidence: item.evidence ?? [],
+        draft: item.draft ?? null,
+      }));
+      return { view, offset, limit, matched: items.length, total: items.length, rows, lang };
     }
     const source = registry[view === "mappings" ? "field_mappings" : view] ?? [];
     const matches = (item) => {

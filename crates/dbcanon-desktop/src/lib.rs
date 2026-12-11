@@ -1,8 +1,11 @@
 mod catalog;
+mod confirm;
 mod connections;
 mod query;
 pub mod registry_query;
+mod registry_store;
 mod secrets;
+mod shell;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -113,6 +116,8 @@ pub struct RegistryPageInput {
     #[serde(default)]
     pub q: String,
     #[serde(default)]
+    pub facet: String,
+    #[serde(default)]
     pub offset: usize,
     #[serde(default)]
     pub limit: usize,
@@ -120,6 +125,32 @@ pub struct RegistryPageInput {
     pub deferred: Vec<String>,
     #[serde(default)]
     pub lang: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ConfirmGroupInput {
+    pub project_root: String,
+    pub column: String,
+    pub meaning: String,
+    #[serde(default)]
+    pub actor: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ConfirmPrefillBatchInput {
+    pub project_root: String,
+    pub facet: String,
+    #[serde(default)]
+    pub actor: String,
+    #[serde(default)]
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchOutcome {
+    pub groups_done: usize,
+    pub fields_done: usize,
+    pub remaining: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -320,9 +351,16 @@ struct UndoState {
     at: std::time::Instant,
 }
 
+fn share_registry(active: &ActiveWorkspace) {
+    registry_store::offer(
+        &ProjectPaths::new(&active.root),
+        Arc::clone(&active.registry),
+    );
+}
+
 fn push_undo(active: &mut ActiveWorkspace) {
     active.undo = Some(UndoState {
-        registry: active.registry.clone(),
+        registry: (*active.registry).clone(),
         at: std::time::Instant::now(),
     });
 }
@@ -331,9 +369,10 @@ fn push_undo(active: &mut ActiveWorkspace) {
 struct ActiveWorkspace {
     root: PathBuf,
     db_type: DriverKind,
-    registry: RegistryDocument,
+    registry: Arc<RegistryDocument>,
     index: RegistryIndex,
     undo: Option<UndoState>,
+    batch_undo: Option<Arc<RegistryDocument>>,
 }
 
 #[tauri::command]
@@ -388,13 +427,17 @@ fn scan(input: ConnectionInput, state: State<'_, DesktopState>) -> Result<ScanRe
         let mut notes = output.merge_notes.clone();
         notes.extend(output.concept_report.notes);
         notes.insert(0, scan_mode_note(input.with_profile));
-        *state.active.lock().map_err(lock_error)? = Some(ActiveWorkspace {
+        let shared = Arc::new(output.registry.clone());
+        let workspace = ActiveWorkspace {
             root: root.clone(),
             db_type,
-            registry: output.registry.clone(),
-            index: RegistryIndex::build(output.registry.clone()),
+            registry: Arc::clone(&shared),
+            index: RegistryIndex::build(Arc::clone(&shared)),
             undo: None,
-        });
+            batch_undo: None,
+        };
+        share_registry(&workspace);
+        *state.active.lock().map_err(lock_error)? = Some(workspace);
         Ok(ScanResult {
             project_root: root.to_string_lossy().into_owned(),
             registry: output.registry,
@@ -427,7 +470,7 @@ pub struct ProjectRegistryOutcome {
     pub project_root: String,
     pub status: String,
     pub message: String,
-    pub registry: Option<RegistryDocument>,
+    pub registry: Option<Arc<RegistryDocument>>,
     pub db_type: Option<String>,
     pub has_snapshot: bool,
 }
@@ -440,7 +483,10 @@ fn project_registry_outcome(root: &Path) -> Result<ProjectRegistryOutcome, DbCan
         .map(|meta| meta.db_type.as_str().to_string());
     let has_snapshot = paths.has_snapshot();
     if paths.has_registry() {
-        let registry = paths.load_registry()?;
+        let registry = match registry_store::get_or_load(&paths, || paths.load_registry().ok()) {
+            Some(registry) => registry,
+            None => return Err(DbCanonError::Io("registry is unreadable".to_string())),
+        };
         return Ok(ProjectRegistryOutcome {
             project_root: root.to_string_lossy().into_owned(),
             status: "ready".to_string(),
@@ -474,13 +520,19 @@ fn load_registry(
         let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
         let outcome = project_registry_outcome(&root)?;
         let next = match (outcome.registry.as_ref(), outcome.db_type.as_ref()) {
-            (Some(registry), Some(db_type)) => Some(ActiveWorkspace {
-                root: root.clone(),
-                db_type: DriverKind::parse(db_type)?,
-                registry: registry.clone(),
-                index: RegistryIndex::build(registry.clone()),
-                undo: None,
-            }),
+            (Some(registry), Some(db_type)) => {
+                let shared = Arc::clone(registry);
+                let workspace = ActiveWorkspace {
+                    root: root.clone(),
+                    db_type: DriverKind::parse(db_type)?,
+                    registry: Arc::clone(&shared),
+                    index: RegistryIndex::build(shared),
+                    undo: None,
+                    batch_undo: None,
+                };
+                share_registry(&workspace);
+                Some(workspace)
+            }
             _ => None,
         };
         *state.active.lock().map_err(lock_error)? = next;
@@ -530,15 +582,136 @@ fn confirm_concept(
             )));
         }
         push_undo(active);
-        let mut registry = active.registry.clone();
+        let mut registry = (*active.registry).clone();
         registry.concepts = report.concepts;
         registry.field_mappings = report.field_mappings;
         registry.issues = report.issues;
         registry.validate()?;
         ProjectPaths::new(&active.root).save_registry_replace(&registry)?;
-        active.registry = registry.clone();
-        active.index = RegistryIndex::build(active.registry.clone());
-        Ok(registry)
+        let shared = Arc::new(registry);
+        active.registry = Arc::clone(&shared);
+        active.index = RegistryIndex::build(shared);
+        share_registry(active);
+        Ok((*active.registry).clone())
+    })
+}
+
+#[tauri::command]
+fn confirm_group(
+    input: ConfirmGroupInput,
+    state: State<'_, DesktopState>,
+) -> Result<RegistrySummary, String> {
+    command_result(|| {
+        let mut active = state.active.lock().map_err(lock_error)?;
+        let active = active.as_mut().ok_or_else(|| {
+            DbCanonError::InvalidInput(
+                "scan or load a project before confirming a group".to_string(),
+            )
+        })?;
+        if active.root != Path::new(&require_text(Some(&input.project_root), "project root")?) {
+            return Err(DbCanonError::InvalidInput(
+                "project root does not match the active workspace".to_string(),
+            ));
+        }
+        push_undo(active);
+        let now = dbcanon_types::time::now_iso8601();
+        confirm::confirm_column(
+            Arc::make_mut(&mut active.registry),
+            &input.column,
+            &input.meaning,
+            &input.actor,
+            &now,
+        )?;
+        active.registry.validate()?;
+        ProjectPaths::new(&active.root).save_registry_replace(&active.registry)?;
+        let shared = Arc::clone(&active.registry);
+        active.index = RegistryIndex::build(shared);
+        share_registry(active);
+        Ok(active_summary(active))
+    })
+}
+
+#[tauri::command]
+fn confirm_prefill_batch(
+    input: ConfirmPrefillBatchInput,
+    state: State<'_, DesktopState>,
+) -> Result<BatchOutcome, String> {
+    command_result(|| {
+        let mut active = state.active.lock().map_err(lock_error)?;
+        let active = active.as_mut().ok_or_else(|| {
+            DbCanonError::InvalidInput(
+                "scan or load a project before confirming groups".to_string(),
+            )
+        })?;
+        if active.root != Path::new(&require_text(Some(&input.project_root), "project root")?) {
+            return Err(DbCanonError::InvalidInput(
+                "project root does not match the active workspace".to_string(),
+            ));
+        }
+        let facet = input.facet.trim().to_string();
+        if facet != "prefill" && facet != "suggest" {
+            return Err(DbCanonError::InvalidInput(format!(
+                "unknown facet for batch confirm: {facet}"
+            )));
+        }
+        let limit = if input.limit == 0 {
+            200
+        } else {
+            input.limit.min(500)
+        };
+        let chunk: Vec<(String, String)> = active.index.facet_groups(&facet, limit);
+        if chunk.is_empty() {
+            return Ok(BatchOutcome {
+                groups_done: 0,
+                fields_done: 0,
+                remaining: 0,
+            });
+        }
+        if active.batch_undo.is_none() {
+            active.batch_undo = Some(Arc::clone(&active.registry));
+        }
+        let now = dbcanon_types::time::now_iso8601();
+        let registry = Arc::make_mut(&mut active.registry);
+        let fields_done = confirm::confirm_groups(registry, &chunk, &input.actor, &now);
+        active.registry.validate()?;
+        ProjectPaths::new(&active.root).save_registry_replace(&active.registry)?;
+        let shared = Arc::clone(&active.registry);
+        active.index = RegistryIndex::build(shared);
+        share_registry(active);
+        let remaining = active.index.count_facet(&facet);
+        Ok(BatchOutcome {
+            groups_done: chunk.len(),
+            fields_done,
+            remaining,
+        })
+    })
+}
+
+#[tauri::command]
+fn undo_batch(
+    input: crate::catalog::ProjectRootInput,
+    state: State<'_, DesktopState>,
+) -> Result<RegistrySummary, String> {
+    command_result(|| {
+        let mut active = state.active.lock().map_err(lock_error)?;
+        let active = active.as_mut().ok_or_else(|| {
+            DbCanonError::InvalidInput("scan or load a project before undoing".to_string())
+        })?;
+        if active.root != Path::new(&require_text(Some(&input.project_root), "project root")?) {
+            return Err(DbCanonError::InvalidInput(
+                "project root does not match the active workspace".to_string(),
+            ));
+        }
+        let previous = active
+            .batch_undo
+            .take()
+            .ok_or_else(|| DbCanonError::InvalidInput("没有可撤销的批量采纳".to_string()))?;
+        active.registry.validate()?;
+        ProjectPaths::new(&active.root).save_registry_replace(&previous)?;
+        active.registry = Arc::clone(&previous);
+        active.index = RegistryIndex::build(previous);
+        share_registry(active);
+        Ok(active_summary(active))
     })
 }
 
@@ -574,15 +747,17 @@ fn confirm_mappings_batch(
         }
         dbcanon_core::concept::apply_manual_confirmations_atomic(&mut report, &confirmations)?;
         push_undo(active);
-        let mut registry = active.registry.clone();
+        let mut registry = (*active.registry).clone();
         registry.concepts = report.concepts;
         registry.field_mappings = report.field_mappings;
         registry.issues = report.issues;
         registry.validate()?;
         ProjectPaths::new(&active.root).save_registry_replace(&registry)?;
-        active.registry = registry.clone();
-        active.index = RegistryIndex::build(active.registry.clone());
-        Ok(registry)
+        let shared = Arc::new(registry);
+        active.registry = Arc::clone(&shared);
+        active.index = RegistryIndex::build(shared);
+        share_registry(active);
+        Ok((*active.registry).clone())
     })
 }
 
@@ -607,16 +782,19 @@ fn resolve_issue(
             DbCanonError::InvalidInput(format!("unknown resolution choice: {}", input.choice))
         })?;
         push_undo(active);
+        let registry = Arc::make_mut(&mut active.registry);
         dbcanon_core::issue::resolve_issue(
-            &mut active.registry,
+            registry,
             &require_text(Some(&input.issue_id), "issue id")?,
             choice,
             input.note.as_deref(),
         )?;
         active.registry.validate()?;
-        active.index = RegistryIndex::build(active.registry.clone());
+        let shared = Arc::clone(&active.registry);
+        active.index = RegistryIndex::build(shared);
+        share_registry(active);
         ProjectPaths::new(&active.root).save_registry_replace(&active.registry)?;
-        Ok(active.registry.clone())
+        Ok((*active.registry).clone())
     })
 }
 
@@ -679,10 +857,13 @@ fn registry_page(
         Ok(active.index.page(
             &input.view,
             &input.q,
+            &input.facet,
             input.offset,
             limit,
-            &input.deferred,
-            lang,
+            crate::registry_query::ViewContext {
+                deferred: &input.deferred,
+                lang,
+            },
         ))
     })
 }
@@ -745,14 +926,16 @@ fn registry_confirm(
         }
         push_undo(active);
         dbcanon_core::concept::apply_manual_confirmations_atomic(&mut report, &confirmations)?;
-        let mut registry = active.registry.clone();
+        let mut registry = (*active.registry).clone();
         registry.concepts = report.concepts;
         registry.field_mappings = report.field_mappings;
         registry.issues = report.issues;
         registry.validate()?;
         ProjectPaths::new(&active.root).save_registry_replace(&registry)?;
-        active.registry = registry;
-        active.index = RegistryIndex::build(active.registry.clone());
+        let shared = Arc::new(registry);
+        active.registry = Arc::clone(&shared);
+        active.index = RegistryIndex::build(shared);
+        share_registry(active);
         Ok(active_summary(active))
     })
 }
@@ -778,15 +961,18 @@ fn registry_resolve(
             DbCanonError::InvalidInput(format!("unknown resolution choice: {}", input.choice))
         })?;
         push_undo(active);
+        let registry = Arc::make_mut(&mut active.registry);
         dbcanon_core::issue::resolve_issue(
-            &mut active.registry,
+            registry,
             &require_text(Some(&input.issue_id), "issue id")?,
             choice,
             input.note.as_deref(),
         )?;
         active.registry.validate()?;
         ProjectPaths::new(&active.root).save_registry_replace(&active.registry)?;
-        active.index = RegistryIndex::build(active.registry.clone());
+        let shared = Arc::clone(&active.registry);
+        active.index = RegistryIndex::build(shared);
+        share_registry(active);
         Ok(active_summary(active))
     })
 }
@@ -815,8 +1001,10 @@ fn registry_undo(
                 "撤销窗口已过期（10 秒内可撤销）".to_string(),
             ));
         }
-        active.registry = undo.registry;
-        active.index = RegistryIndex::build(active.registry.clone());
+        let shared = Arc::new(undo.registry);
+        active.registry = Arc::clone(&shared);
+        active.index = RegistryIndex::build(shared);
+        share_registry(active);
         ProjectPaths::new(&active.root).save_registry_replace(&active.registry)?;
         Ok(active_summary(active))
     })
@@ -1983,8 +2171,11 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(DesktopState::default())
         .manage(query::QueryRuntime::new())
-        .setup(|_app| {
+        .setup(|app| {
             let _ = connections::migrate_legacy_connections(&app_data_dir());
+            if let Some(window) = tauri::Manager::get_webview_window(app, "main") {
+                shell::configure(&window);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -2016,6 +2207,9 @@ pub fn run() {
             compare_changes,
             registry_summary,
             registry_page,
+            confirm_group,
+            confirm_prefill_batch,
+            undo_batch,
             registry_detail,
             registry_confirm,
             registry_resolve,

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -152,8 +152,15 @@ pub struct ExportInventory {
 struct ProjectData {
     paths: ProjectPaths,
     snapshot_tables: Vec<TableMeta>,
-    registry: Option<RegistryDocument>,
-    issue_mentions: Vec<(String, String, String, String)>,
+    registry: Option<Arc<RegistryDocument>>,
+    issue_mentions: Vec<IssueMention>,
+    index: OnceLock<CatalogIndex>,
+}
+
+impl ProjectData {
+    fn catalog(&self) -> &CatalogIndex {
+        self.index.get_or_init(|| build_index(self))
+    }
 }
 
 fn table_parts(name: &str) -> (String, String) {
@@ -168,31 +175,6 @@ fn table_prefix(name: &str) -> String {
         Some((head, _)) if !head.is_empty() => format!("{head}_"),
         _ => String::new(),
     }
-}
-
-fn mentions(haystack: &str, needle: &str) -> bool {
-    if needle.is_empty() || haystack.is_empty() {
-        return false;
-    }
-    let lower_hay = haystack.to_lowercase();
-    let lower_needle = needle.to_lowercase();
-    let mut start = 0;
-    while let Some(index) = lower_hay[start..].find(&lower_needle) {
-        let position = start + index;
-        let before = lower_hay[..position].chars().next_back();
-        let after = lower_hay[position + lower_needle.len()..].chars().next();
-        let left_ok = before
-            .map(|c| !c.is_alphanumeric() && c != '_')
-            .unwrap_or(true);
-        let right_ok = after
-            .map(|c| !c.is_alphanumeric() && c != '_')
-            .unwrap_or(true);
-        if left_ok && right_ok {
-            return true;
-        }
-        start = position + lower_needle.len();
-    }
-    false
 }
 
 type ProjectCache = HashMap<PathBuf, (SystemTime, u64, Arc<ProjectData>)>;
@@ -247,11 +229,7 @@ fn load_project(root: &Path) -> Result<Arc<ProjectData>, DbCanonError> {
 
 fn read_project(paths: ProjectPaths) -> Result<ProjectData, DbCanonError> {
     let snapshot = paths.load_snapshot()?;
-    let registry = if paths.has_registry() {
-        paths.load_registry().ok()
-    } else {
-        None
-    };
+    let registry = crate::registry_store::get_or_load(&paths, || paths.load_registry().ok());
     let mut issue_mentions = Vec::new();
     if let Some(registry) = registry.as_ref() {
         for issue in &registry.issues {
@@ -264,12 +242,14 @@ fn read_project(paths: ProjectPaths) -> Result<ProjectData, DbCanonError> {
                     text.push_str(source);
                 }
             }
-            issue_mentions.push((
-                issue.id.clone(),
-                issue.kind.clone(),
-                issue.severity.clone(),
+            issue_mentions.push(IssueMention {
+                id: issue.id.clone(),
+                kind: issue.kind.clone(),
+                severity: issue.severity.clone(),
+                lower: text.to_lowercase(),
+                tokens: issue_tokens(&text),
                 text,
-            ));
+            });
         }
     }
     Ok(ProjectData {
@@ -277,6 +257,7 @@ fn read_project(paths: ProjectPaths) -> Result<ProjectData, DbCanonError> {
         snapshot_tables: snapshot.catalog.tables,
         registry,
         issue_mentions,
+        index: OnceLock::new(),
     })
 }
 
@@ -372,56 +353,99 @@ fn column_view(
     }
 }
 
-fn issue_count_for(data: &ProjectData, table: &str) -> usize {
-    let (_, bare) = table_parts(table);
-    data.issue_mentions
-        .iter()
-        .filter(|(_, _, _, text)| mentions(text, table) || mentions(text, &bare))
-        .count()
+struct IssueMention {
+    id: String,
+    kind: String,
+    severity: String,
+    text: String,
+    lower: String,
+    tokens: HashSet<String>,
 }
 
-fn build_tables(data: &ProjectData) -> Vec<CatalogTable> {
-    let (mappings, concepts) = mapping_index(data.registry.as_ref());
-    data.snapshot_tables
-        .iter()
-        .map(|table| {
-            let (schema, _) = table_parts(&table.name);
-            let mut confirmed = 0usize;
-            let mut missing = 0usize;
-            for column in &table.columns {
-                let view = column_view(table, column, &mappings, &concepts);
-                if view.status == "confirmed" {
-                    confirmed += 1;
-                }
-                if view.missing {
-                    missing += 1;
-                }
-            }
-            CatalogTable {
-                name: table.name.clone(),
-                schema,
-                kind: table.kind.clone(),
-                comment: table.comment.clone(),
-                prefix: table_prefix(&table.name),
-                column_count: table.columns.len(),
-                confirmed_count: confirmed,
-                missing_count: missing,
-                issue_count: issue_count_for(data, &table.name),
-            }
-        })
+fn issue_tokens(text: &str) -> HashSet<String> {
+    text.split(|value: char| !(value.is_alphanumeric() || value == '_'))
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_lowercase())
         .collect()
 }
 
-fn counts_of(tables: &[CatalogTable], data: &ProjectData) -> CatalogCounts {
-    let (mappings, concepts) = mapping_index(data.registry.as_ref());
+fn issue_matches(issue: &IssueMention, name: &str, bare: &str) -> bool {
+    if name.contains('.') {
+        let lower_name = name.to_lowercase();
+        let lower_bare = bare.to_lowercase();
+        return issue.lower.contains(&lower_name) || issue.lower.contains(&lower_bare);
+    }
+    let lower = name.to_lowercase();
+    issue.tokens.contains(&lower)
+}
+
+fn line_mentions(line: &str, name: &str, bare: &str) -> bool {
+    if name.contains('.') {
+        let lower = line.to_lowercase();
+        return lower.contains(&name.to_lowercase()) || lower.contains(&bare.to_lowercase());
+    }
+    line.split(|value: char| !(value.is_alphanumeric() || value == '_'))
+        .any(|token| token.eq_ignore_ascii_case(name) || token.eq_ignore_ascii_case(bare))
+}
+
+struct CatalogIndex {
+    tables: Vec<CatalogTable>,
+    counts: CatalogCounts,
+    columns: HashMap<String, Vec<CatalogColumn>>,
+    issues: HashMap<String, Vec<TableIssue>>,
+    column_sets: HashMap<String, HashSet<String>>,
+    sql_lines: Vec<(String, Vec<String>)>,
+    db_type: Option<String>,
+}
+
+fn build_index(data: &ProjectData) -> CatalogIndex {
+    let (mappings, concepts) = mapping_index(data.registry.as_deref());
+    let mut columns: HashMap<String, Vec<CatalogColumn>> = HashMap::new();
+    let mut column_sets: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut issue_ids: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut names: Vec<(String, String)> = Vec::new();
+    for table in &data.snapshot_tables {
+        let (_, bare) = table_parts(&table.name);
+        let views: Vec<CatalogColumn> = table
+            .columns
+            .iter()
+            .map(|column| column_view(table, column, &mappings, &concepts))
+            .collect();
+        columns.insert(table.name.clone(), views);
+        column_sets.insert(
+            table.name.clone(),
+            table
+                .columns
+                .iter()
+                .map(|column| column.name.to_lowercase())
+                .collect(),
+        );
+        names.push((table.name.clone(), bare));
+    }
+    for (name, bare) in &names {
+        let mut hits: Vec<usize> = Vec::new();
+        for (index, issue) in data.issue_mentions.iter().enumerate() {
+            if issue_matches(issue, name, bare) {
+                hits.push(index);
+            }
+        }
+        issue_ids.insert(name.clone(), hits);
+    }
+    let mut tables: Vec<CatalogTable> = Vec::new();
     let mut fields = 0usize;
     let mut confirmed = 0usize;
     let mut covered = 0usize;
     let mut drafts = 0usize;
     for table in &data.snapshot_tables {
-        for column in &table.columns {
+        let (schema, _) = table_parts(&table.name);
+        let views = columns.get(&table.name).cloned().unwrap_or_default();
+        let table_confirmed = views
+            .iter()
+            .filter(|view| view.status == "confirmed")
+            .count();
+        let table_missing = views.iter().filter(|view| view.missing).count();
+        for view in &views {
             fields += 1;
-            let view = column_view(table, column, &mappings, &concepts);
             if view.status == "confirmed" {
                 confirmed += 1;
             }
@@ -432,13 +456,43 @@ fn counts_of(tables: &[CatalogTable], data: &ProjectData) -> CatalogCounts {
                 drafts += 1;
             }
         }
+        tables.push(CatalogTable {
+            name: table.name.clone(),
+            schema,
+            kind: table.kind.clone(),
+            comment: table.comment.clone(),
+            prefix: table_prefix(&table.name),
+            column_count: table.columns.len(),
+            confirmed_count: table_confirmed,
+            missing_count: table_missing,
+            issue_count: issue_ids
+                .get(&table.name)
+                .map(|hits| hits.len())
+                .unwrap_or(0),
+        });
     }
+    let issues: HashMap<String, Vec<TableIssue>> = issue_ids
+        .into_iter()
+        .map(|(name, hits)| {
+            let rows = hits
+                .into_iter()
+                .filter_map(|index| data.issue_mentions.get(index))
+                .map(|issue| TableIssue {
+                    id: issue.id.clone(),
+                    kind: issue.kind.clone(),
+                    severity: issue.severity.clone(),
+                    summary: issue.text.chars().take(240).collect(),
+                })
+                .collect();
+            (name, rows)
+        })
+        .collect();
     let coverage_pct = if fields == 0 {
         0
     } else {
         ((covered as f64 / fields as f64) * 100.0).round() as u32
     };
-    CatalogCounts {
+    let counts = CatalogCounts {
         tables: tables.iter().filter(|item| item.kind != "view").count(),
         views: tables.iter().filter(|item| item.kind == "view").count(),
         fields,
@@ -447,14 +501,31 @@ fn counts_of(tables: &[CatalogTable], data: &ProjectData) -> CatalogCounts {
         coverage_pct,
         issues: data.issue_mentions.len(),
         drafts_pending: drafts,
+    };
+    let mut sql_lines: Vec<(String, Vec<String>)> = Vec::new();
+    if let Ok(stored) = data.paths.load_sql_documents() {
+        for document in &stored.documents {
+            let path = document
+                .relative_path
+                .clone()
+                .unwrap_or_else(|| document.source_name.clone());
+            let lines: Vec<String> = document.text.lines().map(|line| line.to_string()).collect();
+            sql_lines.push((path, lines));
+        }
     }
-}
-
-fn db_type_of(data: &ProjectData) -> Option<String> {
-    data.paths
-        .load_meta()
-        .ok()
-        .map(|meta| meta.db_type.as_str().to_string())
+    CatalogIndex {
+        tables,
+        counts,
+        columns,
+        issues,
+        column_sets,
+        sql_lines,
+        db_type: data
+            .paths
+            .load_meta()
+            .ok()
+            .map(|meta| meta.db_type.as_str().to_string()),
+    }
 }
 
 #[tauri::command]
@@ -463,14 +534,13 @@ pub fn catalog_overview(input: ProjectRootInput) -> Result<CatalogOverview, Stri
         let root = PathBuf::from(input.project_root.trim());
         match load_project(&root) {
             Ok(data) => {
-                let tables = build_tables(&data);
-                let counts = counts_of(&tables, &data);
+                let index = data.catalog();
                 Ok(CatalogOverview {
                     ready: true,
                     message: String::new(),
-                    db_type: db_type_of(&data),
-                    tables,
-                    counts,
+                    db_type: index.db_type.clone(),
+                    tables: index.tables.clone(),
+                    counts: index.counts.clone(),
                 })
             }
             Err(error) => Ok(CatalogOverview {
@@ -506,7 +576,7 @@ pub fn catalog_fields(input: CatalogFieldsInput) -> Result<CatalogFieldPage, Str
     command_result(|| {
         let root = PathBuf::from(input.project_root.trim());
         let data = load_project(&root)?;
-        let (mappings, concepts) = mapping_index(data.registry.as_ref());
+        let index = data.catalog();
         let needle = input.q.trim().to_lowercase();
         let table_filter = input
             .table
@@ -523,7 +593,9 @@ pub fn catalog_fields(input: CatalogFieldsInput) -> Result<CatalogFieldPage, Str
         } else {
             input.limit.min(500)
         };
-        let mut all = Vec::new();
+        let mut total = 0usize;
+        let mut matched = 0usize;
+        let mut rows: Vec<CatalogColumn> = Vec::new();
         for table in &data.snapshot_tables {
             if let Some(filter) = table_filter {
                 let (_, bare) = table_parts(&table.name);
@@ -531,30 +603,33 @@ pub fn catalog_fields(input: CatalogFieldsInput) -> Result<CatalogFieldPage, Str
                     continue;
                 }
             }
-            for column in &table.columns {
-                all.push(column_view(table, column, &mappings, &concepts));
+            let views = match index.columns.get(&table.name) {
+                Some(views) => views,
+                None => continue,
+            };
+            for view in views {
+                total += 1;
+                if !matches_query(view, &needle) {
+                    continue;
+                }
+                let keep = match status_filter {
+                    Some("missing") => view.missing,
+                    Some("issues") => {
+                        view.status == "conflict"
+                            || view.draft_state == "none" && view.source_comment.is_none()
+                    }
+                    Some("confirmed") => view.status == "confirmed",
+                    _ => true,
+                };
+                if !keep {
+                    continue;
+                }
+                if matched >= input.offset && rows.len() < limit {
+                    rows.push(view.clone());
+                }
+                matched += 1;
             }
         }
-        let total = all.len();
-        let filtered: Vec<CatalogColumn> = all
-            .into_iter()
-            .filter(|view| matches_query(view, &needle))
-            .filter(|view| match status_filter {
-                Some("missing") => view.missing,
-                Some("issues") => {
-                    view.status == "conflict"
-                        || view.draft_state == "none" && view.source_comment.is_none()
-                }
-                Some("confirmed") => view.status == "confirmed",
-                _ => true,
-            })
-            .collect();
-        let matched = filtered.len();
-        let rows = filtered
-            .into_iter()
-            .skip(input.offset)
-            .take(limit)
-            .collect();
         Ok(CatalogFieldPage {
             total,
             matched,
@@ -578,34 +653,39 @@ pub fn table_detail(input: TableDetailInput) -> Result<TableDetail, String> {
     command_result(|| {
         let root = PathBuf::from(input.project_root.trim());
         let data = load_project(&root)?;
+        let index = data.catalog();
         let table = find_table(&data.snapshot_tables, input.table.trim()).ok_or_else(|| {
             DbCanonError::InvalidInput(format!("table not found in snapshot: {}", input.table))
         })?;
-        let (mappings, concepts) = mapping_index(data.registry.as_ref());
-        let columns: Vec<CatalogColumn> = table
-            .columns
+        let columns = index.columns.get(&table.name).cloned().unwrap_or_default();
+        let summary = index
+            .tables
             .iter()
-            .map(|column| column_view(table, column, &mappings, &concepts))
-            .collect();
-        let summary = build_tables(&data)
-            .into_iter()
             .find(|item| item.name == table.name)
+            .cloned()
             .ok_or_else(|| DbCanonError::InvalidInput("table summary missing".to_string()))?;
-        let own_columns: Vec<String> = table
-            .columns
-            .iter()
-            .map(|column| column.name.to_lowercase())
-            .collect();
+        let own = index
+            .column_sets
+            .get(&table.name)
+            .cloned()
+            .unwrap_or_default();
         let mut related: Vec<RelatedTable> = Vec::new();
         for other in &data.snapshot_tables {
             if other.name == table.name {
                 continue;
             }
-            let shared: Vec<String> = other
-                .columns
+            let Some(other_set) = index.column_sets.get(&other.name) else {
+                continue;
+            };
+            let (small, large) = if own.len() <= other_set.len() {
+                (&own, other_set)
+            } else {
+                (other_set, &own)
+            };
+            let shared: Vec<String> = small
                 .iter()
-                .filter(|column| own_columns.contains(&column.name.to_lowercase()))
-                .map(|column| column.name.clone())
+                .filter(|name| large.contains(*name))
+                .cloned()
                 .collect();
             if shared.is_empty() {
                 continue;
@@ -618,40 +698,25 @@ pub fn table_detail(input: TableDetailInput) -> Result<TableDetail, String> {
         }
         related.sort_by_key(|item| std::cmp::Reverse(item.shared.len()));
         related.truncate(6);
+        let (_, bare) = table_parts(&table.name);
         let mut downstream_sql = Vec::new();
-        if let Ok(stored) = data.paths.load_sql_documents() {
-            let (_, bare) = table_parts(&table.name);
-            for document in &stored.documents {
-                for (index, line) in document.text.lines().enumerate() {
-                    if mentions(line, &table.name) || mentions(line, &bare) {
-                        downstream_sql.push(SqlReference {
-                            path: document
-                                .relative_path
-                                .clone()
-                                .unwrap_or_else(|| document.source_name.clone()),
-                            line: index + 1,
-                            snippet: line.trim().chars().take(160).collect(),
-                        });
-                        break;
-                    }
+        for (path, lines) in &index.sql_lines {
+            for (position, line) in lines.iter().enumerate() {
+                if !line_mentions(line, &table.name, &bare) {
+                    continue;
                 }
-                if downstream_sql.len() >= 20 {
-                    break;
-                }
+                downstream_sql.push(SqlReference {
+                    path: path.clone(),
+                    line: position + 1,
+                    snippet: line.trim().chars().take(160).collect(),
+                });
+                break;
+            }
+            if downstream_sql.len() >= 20 {
+                break;
             }
         }
-        let (_, bare) = table_parts(&table.name);
-        let table_issues = data
-            .issue_mentions
-            .iter()
-            .filter(|(_, _, _, text)| mentions(text, &table.name) || mentions(text, &bare))
-            .map(|(id, kind, severity, text)| TableIssue {
-                id: id.clone(),
-                kind: kind.clone(),
-                severity: severity.clone(),
-                summary: text.chars().take(240).collect(),
-            })
-            .collect();
+        let table_issues = index.issues.get(&table.name).cloned().unwrap_or_default();
         Ok(TableDetail {
             table: summary,
             columns,

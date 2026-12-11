@@ -1,10 +1,14 @@
-use dbcanon_desktop::registry_query::RegistryIndex;
+use dbcanon_desktop::registry_query::{RegistryIndex, ViewContext};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args().nth(1).expect("registry.json path");
     let text = std::fs::read_to_string(path)?;
     let doc: dbcanon_export::registry::RegistryDocument = serde_json::from_str(&text)?;
-    let index = RegistryIndex::build(doc);
+    let index = RegistryIndex::build(std::sync::Arc::new(doc));
+    let context = ViewContext {
+        deferred: &[],
+        lang: "zh",
+    };
     let facets = index.group_facets();
     println!(
         "facets all={}/{} conflict={}/{} prefill={}/{} suggest={}/{} none={}/{} confirmed={}/{}",
@@ -22,7 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         facets.confirmed_fields
     );
     for q in ["会员编码", "MANDT", "total_coupon_num", "创建时间"] {
-        let page = index.page("groups", q, 0, 50, &[], "zh");
+        let page = index.page("groups", q, "", 0, 50, context);
         let names: Vec<String> = page
             .rows
             .iter()
@@ -33,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     for name in ["id", "ID"] {
         if let Some(row) = index
-            .page("groups", name, 0, 500, &[], "zh")
+            .page("groups", name, "", 0, 500, context)
             .rows
             .iter()
             .find(|r| r.name.as_deref() == Some(name))

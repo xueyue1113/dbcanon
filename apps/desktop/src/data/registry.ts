@@ -2,6 +2,7 @@ import { invoke } from "../tauri";
 
 export type RegistryView =
   | "groups"
+  | "group_members"
   | "concepts"
   | "mappings"
   | "metrics"
@@ -165,6 +166,7 @@ export interface RegistryPageInput {
   project_root: string;
   view: RegistryView;
   q?: string;
+  facet?: string;
   offset?: number;
   limit?: number;
   deferred?: string[];
@@ -184,6 +186,12 @@ export interface RegistryConfirmItem {
   column: string;
   concept_id: string;
   note?: string | null;
+}
+
+export interface RegistryBatchOutcome {
+  groups_done: number;
+  fields_done: number;
+  remaining: number;
 }
 
 export interface RegistryUndoResult {
@@ -237,6 +245,44 @@ export function registryResolve(
       choice,
       note,
     },
+  });
+}
+
+export function registryGroupMembers(projectRoot: string, column: string, limit = 500): Promise<RegistryPage> {
+  return registryPage({
+    project_root: projectRoot,
+    view: "group_members",
+    q: column,
+    offset: 0,
+    limit,
+  });
+}
+
+export function confirmGroup(
+  projectRoot: string,
+  column: string,
+  meaning: string,
+  actor: string,
+): Promise<RegistrySummary> {
+  return invoke<RegistrySummary>("confirm_group", {
+    input: { project_root: projectRoot, column, meaning, actor },
+  });
+}
+
+export function confirmPrefillBatch(
+  projectRoot: string,
+  facet: "prefill" | "suggest",
+  actor: string,
+  limit = 200,
+): Promise<RegistryBatchOutcome> {
+  return invoke<RegistryBatchOutcome>("confirm_prefill_batch", {
+    input: { project_root: projectRoot, facet, actor, limit },
+  });
+}
+
+export function undoBatch(projectRoot: string): Promise<RegistrySummary> {
+  return invoke<RegistrySummary>("undo_batch", {
+    input: { project_root: projectRoot },
   });
 }
 

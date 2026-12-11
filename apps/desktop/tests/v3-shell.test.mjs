@@ -72,6 +72,9 @@ const catalog = {
 
 function makeInvoke() {
   const calls = [];
+  const confirmed = [];
+  const batches = [];
+  const undone = [];
   const invoke = async (command, args) => {
     calls.push(command);
     if (command === "connection_list") {
@@ -87,6 +90,18 @@ function makeInvoke() {
     if (command === "registry_summary") return summary;
     if (command === "registry_page") return makeRegistryPageMock(registry)(command, args);
     if (command === "registry_confirm") return summary;
+    if (command === "confirm_group") {
+      confirmed.push({ column: args.input.column, meaning: args.input.meaning, actor: args.input.actor });
+      return summary;
+    }
+    if (command === "confirm_prefill_batch") {
+      batches.push({ facet: args.input.facet, actor: args.input.actor });
+      return { groups_done: 1, fields_done: 2, remaining: batches.length < 2 ? 1 : 0 };
+    }
+    if (command === "undo_batch") {
+      undone.push(true);
+      return summary;
+    }
     if (command === "registry_undo") return summary;
     if (command === "app_version") return { version: "0.0.3", identifier: "app.dbcanon.desktop", target: "windows" };
     if (command === "export_inventory") return { ready: false, message: "none", files: [] };
@@ -94,6 +109,9 @@ function makeInvoke() {
     return null;
   };
   invoke.calls = calls;
+  invoke.confirmed = confirmed;
+  invoke.batches = batches;
+  invoke.undone = undone;
   return invoke;
 }
 
@@ -166,6 +184,58 @@ test("v3 query page blocks write statements before execution", async () => {
     await new Promise((resolve) => setTimeout(resolve, 40));
     await waitFor(ui, "只读校验未通过");
     assert.equal(ui.text().includes("只读校验通过"), false);
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+
+test("v3 shell facets come from the backend filter and keep the page small", async () => {
+  const invoke = makeInvoke();
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(ui, "数据资产总览");
+    await ui.clickLabel("问题清单");
+    await waitFor(ui, "按字段名成组裁决");
+    const tabs = Array.from(ui.host.querySelectorAll(".query-toolbar .seg-tab"));
+    const prefill = tabs.find((node) => (node.textContent || "").includes("有依据"));
+    prefill.click();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const rows = Array.from(ui.host.querySelectorAll(".triage-item")).map((node) => node.textContent || "");
+    assert.ok(rows.length >= 1);
+    assert.ok(rows.every((text) => !text.includes("冲突")));
+    assert.ok(invoke.calls.includes("registry_page"));
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("v3 shell writes a custom meaning and accepts a facet in bulk", async () => {
+  const invoke = makeInvoke();
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(ui, "数据资产总览");
+    await ui.clickLabel("问题清单");
+    await waitFor(ui, "按字段名成组裁决");
+    const tabs = Array.from(ui.host.querySelectorAll(".query-toolbar .seg-tab"));
+    const prefill = tabs.find((node) => (node.textContent || "").includes("有依据"));
+    prefill.click();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const first = ui.host.querySelector(".triage-item");
+    assert.ok(first);
+    first.click();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const input = ui.host.querySelector(".triage-detail input.input");
+    assert.ok(input);
+    input.value = "客户号，一客一号";
+    input.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
+    const save = Array.from(ui.host.querySelectorAll(".triage-detail .btn")).find((node) => (node.textContent || "").includes("保存并确认"));
+    save.click();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.deepEqual(
+      invoke.confirmed.map((item) => item.meaning),
+      ["客户号，一客一号"],
+    );
   } finally {
     await ui.cleanup();
   }

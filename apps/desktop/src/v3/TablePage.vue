@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import { copyText } from "./clipboard";
 import { registryConfirm } from "../data/registry";
@@ -27,6 +27,13 @@ const drawer = ref<CatalogColumn | null>(null);
 const table = computed(() => detail.value?.table ?? null);
 
 const columns = computed(() => detail.value?.columns ?? []);
+const FIELD_PAGE = 40;
+const fieldPage = ref(0);
+const fieldPages = computed(() => Math.max(1, Math.ceil(columns.value.length / FIELD_PAGE)));
+const pagedColumns = computed(() => {
+  const start = fieldPage.value * FIELD_PAGE;
+  return columns.value.slice(start, start + FIELD_PAGE);
+});
 
 const related = computed(() => detail.value?.related ?? []);
 
@@ -36,15 +43,13 @@ const graphHeight = computed(() => Math.max(212, graphNodes.value.length * 46 + 
 
 const issues = computed(() => detail.value?.issues ?? []);
 
-onMounted(() => {
-  if (state.table) void loadTable(state.table);
-});
-
 watch(
   () => state.table,
   (value) => {
+    fieldPage.value = 0;
     if (value) void loadTable(value);
   },
+  { immediate: true },
 );
 
 function statusLabel(row: CatalogColumn): string {
@@ -266,7 +271,7 @@ function verifySql(): void {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="row in columns" :key="row.name" class="clickable-row" @click="drawer = row">
+            <tr v-for="row in pagedColumns" :key="row.name" class="clickable-row" @click="drawer = row">
               <td>
                 <div class="col-name-cell">
                   <div class="col-name-line">
@@ -308,6 +313,11 @@ function verifySql(): void {
         </table>
       </div>
     </template>
+    <div v-if="fieldPages > 1" class="pager-row">
+      <button class="btn btn-sm" :disabled="fieldPage === 0" @click="fieldPage -= 1">{{ t("pagePrev") }}</button>
+      <span class="mono tabular section-note">{{ t("pageOf", fieldPage + 1, fieldPages, pagedColumns.length) }}</span>
+      <button class="btn btn-sm" :disabled="fieldPage + 1 >= fieldPages" @click="fieldPage += 1">{{ t("pageNext") }}</button>
+    </div>
   </div>
 
   <div v-if="drawer" class="backdrop drawer-backdrop" @click.self="drawer = null">
