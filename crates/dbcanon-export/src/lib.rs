@@ -7,6 +7,7 @@ pub mod impact;
 pub mod knowledge;
 pub mod markdown;
 pub mod registry;
+pub mod relations;
 pub mod sqldraft;
 
 use std::fs;
