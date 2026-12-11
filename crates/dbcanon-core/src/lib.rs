@@ -8,6 +8,7 @@ pub mod concept;
 pub mod confirmed;
 pub mod drafts;
 pub mod issue;
+pub mod kb_ingest;
 pub mod project;
 pub mod publish;
 pub mod reports;
