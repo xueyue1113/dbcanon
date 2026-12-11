@@ -8,13 +8,15 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use dbcanon_driver::{
-    DatabaseCancelFuture, DatabaseCancelHook, Driver, DriverFactory, QueryExecutionContext,
+    enum_distribution, group_foreign_keys, low_cardinality_threshold, DatabaseCancelFuture,
+    DatabaseCancelHook, Driver, DriverFactory, ForeignKeyColumn, QueryExecutionContext,
 };
 use dbcanon_sql::{check_readonly_sql, dialect::SqlDialect};
 use dbcanon_types::{
     Catalog, CellValue, ColumnMeta, ColumnProfile, ConnectionStatus, ConnectionTarget,
-    DbCanonError, DriverInfo, DriverKind, ProfileRequest, QueryColumn, QueryLimits, QueryResult,
-    QueryResultView, Routine, TableMeta, TableProfile, TruncationReason,
+    DbCanonError, DriverInfo, DriverKind, EnumValue, ForeignKey, ForeignKeys, ProfileRequest,
+    QueryColumn, QueryLimits, QueryResult, QueryResultView, Routine, TableMeta, TableProfile,
+    TruncationReason,
 };
 use futures_util::TryStreamExt;
 use sqlx::mysql::{MySqlConnection, MySqlRow};
@@ -255,6 +257,10 @@ impl DorisDriver {
         let column_rows = self
             .collect_metadata(&mut connection, &sql::catalog_columns_sql(&database)?)
             .await?;
+        let foreign_keys = foreign_keys_from_rows(
+            self.collect_metadata(&mut connection, &sql::catalog_foreign_keys_sql(&database)?)
+                .await,
+        );
         let _ = connection.close().await;
 
         let mut grouped: HashMap<String, Vec<ColumnMeta>> = HashMap::new();
@@ -301,7 +307,10 @@ impl DorisDriver {
             });
         }
         tables.sort_by(|left, right| left.name.cmp(&right.name));
-        Ok(Catalog { tables })
+        Ok(Catalog {
+            tables,
+            foreign_keys,
+        })
     }
 
     pub async fn read_routines(&self) -> Result<Vec<Routine>, DbCanonError> {
@@ -541,6 +550,16 @@ impl DorisDriver {
                     } else {
                         (None, None)
                     };
+                    let threshold = low_cardinality_threshold(request);
+                    let enum_values = if distinct_count
+                        .is_some_and(|count| count <= u64::from(threshold))
+                    {
+                        self.read_enum_values(&mut connection, &database, &table, column, threshold)
+                            .await
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
                     match non_null {
                         Some(non_null) => columns.push(ColumnProfile {
                             column: column.clone(),
@@ -553,6 +572,7 @@ impl DorisDriver {
                             min_value,
                             max_value,
                             masked_common_values: Vec::new(),
+                            enum_values,
                         }),
                         None => reasons.push(format!(
                             "column {column} aggregate returned no readable count"
@@ -574,6 +594,27 @@ impl DorisDriver {
                 Some(reasons.join("; "))
             },
         })
+    }
+
+    async fn read_enum_values(
+        &self,
+        connection: &mut MySqlConnection,
+        database: &str,
+        table: &str,
+        column: &str,
+        threshold: u32,
+    ) -> Result<Vec<EnumValue>, DbCanonError> {
+        let rows = self
+            .collect_metadata(
+                connection,
+                &sql::column_enum_sql(database, table, column, threshold)?,
+            )
+            .await?;
+        Ok(enum_distribution(
+            Some(u64::from(threshold)),
+            threshold,
+            &rows,
+        ))
     }
 
     pub async fn read_only_query(
@@ -874,6 +915,44 @@ fn truncate(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
 }
 
+pub const FOREIGN_KEYS_UNAVAILABLE: &str = "this engine exposes no foreign key metadata: information_schema returned none, which does not prove the database has none";
+
+fn foreign_keys_from_rows(result: Result<Vec<Vec<Option<String>>>, DbCanonError>) -> ForeignKeys {
+    match result {
+        Ok(rows) if !rows.is_empty() => ForeignKeys {
+            constraints: extract_foreign_keys(&rows),
+            unavailable_reason: None,
+        },
+        Ok(_) => ForeignKeys {
+            constraints: Vec::new(),
+            unavailable_reason: Some(FOREIGN_KEYS_UNAVAILABLE.to_string()),
+        },
+        Err(error) => ForeignKeys {
+            constraints: Vec::new(),
+            unavailable_reason: Some(format!("{FOREIGN_KEYS_UNAVAILABLE} ({error})")),
+        },
+    }
+}
+
+fn extract_foreign_keys(rows: &[Vec<Option<String>>]) -> Vec<ForeignKey> {
+    let columns = rows
+        .iter()
+        .filter_map(|row| {
+            let from_table = non_empty(field(row, 0))?;
+            let name = non_empty(field(row, 4))?.to_string();
+            Some(ForeignKeyColumn {
+                group: name.clone(),
+                name: Some(name),
+                from_table: from_table.to_string(),
+                from_column: non_empty(field(row, 1))?.to_string(),
+                to_table: non_empty(field(row, 2)).unwrap_or(from_table).to_string(),
+                to_column: non_empty(field(row, 3))?.to_string(),
+            })
+        })
+        .collect();
+    group_foreign_keys(columns)
+}
+
 fn table_kind(value: &str) -> String {
     if value.to_ascii_lowercase().contains("view") {
         "view".to_string()
@@ -1085,5 +1164,89 @@ mod tests {
 
         assert!(created.is_ok());
         assert!(err_without_pw.contains(PASSWORD_ENV), "{err_without_pw}");
+    }
+
+    fn fk_row(
+        table: &str,
+        column: &str,
+        target: Option<&str>,
+        target_column: &str,
+        name: &str,
+    ) -> Vec<Option<String>> {
+        vec![
+            Some(table.to_string()),
+            Some(column.to_string()),
+            target.map(str::to_string),
+            Some(target_column.to_string()),
+            Some(name.to_string()),
+        ]
+    }
+
+    #[test]
+    fn foreign_key_rows_group_by_constraint_and_resolve_self_references() {
+        let keys = extract_foreign_keys(&[
+            fk_row(
+                "order_items",
+                "order_id",
+                Some("orders"),
+                "id",
+                "fk_item_order",
+            ),
+            fk_row(
+                "order_items",
+                "line_no",
+                Some("orders"),
+                "line_no",
+                "fk_item_order",
+            ),
+            fk_row("staff", "manager_id", None, "id", "fk_staff_manager"),
+            vec![Some("broken".to_string()), None, None, None, None],
+        ]);
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0].name.as_deref(), Some("fk_item_order"));
+        assert_eq!(keys[0].from_columns, vec!["order_id", "line_no"]);
+        assert_eq!(keys[0].to_columns, vec!["id", "line_no"]);
+        assert_eq!(keys[1].to_table, "staff");
+    }
+
+    #[test]
+    fn missing_foreign_key_metadata_is_labelled_instead_of_read_as_none() {
+        let empty = foreign_keys_from_rows(Ok(Vec::new()));
+        assert!(empty.constraints.is_empty());
+        assert_eq!(
+            empty.unavailable_reason.as_deref(),
+            Some(FOREIGN_KEYS_UNAVAILABLE)
+        );
+        let failed = foreign_keys_from_rows(Err(DbCanonError::Database("timed out".to_string())));
+        assert!(failed.constraints.is_empty());
+        let reason = failed.unavailable_reason.expect("a reason");
+        assert!(reason.starts_with(FOREIGN_KEYS_UNAVAILABLE), "{reason}");
+        assert!(reason.contains("timed out"), "{reason}");
+        let found = foreign_keys_from_rows(Ok(vec![fk_row(
+            "orders",
+            "customer_id",
+            Some("customers"),
+            "id",
+            "fk_order_customer",
+        )]));
+        assert!(found.unavailable_reason.is_none());
+        assert_eq!(found.constraints.len(), 1);
+        assert_eq!(found.constraints[0].to_table, "customers");
+    }
+
+    #[test]
+    fn foreign_key_statement_joins_referential_constraints() {
+        let statement = sql::catalog_foreign_keys_sql("sa'les").unwrap();
+        assert!(statement.contains("FROM information_schema.key_column_usage AS kcu"));
+        assert!(statement.contains("JOIN information_schema.referential_constraints AS rc"));
+        assert!(statement.contains("kcu.TABLE_SCHEMA = 'sa''les'"));
+        assert!(statement
+            .ends_with("ORDER BY kcu.TABLE_NAME, kcu.CONSTRAINT_NAME, kcu.ORDINAL_POSITION"));
+        assert!(!statement.contains("SELECT *"));
+        assert_eq!(
+            sql::column_enum_sql("sales", "orders", "status", 20).unwrap(),
+            "SELECT CAST(`status` AS STRING), COUNT(*) FROM `sales`.`orders` WHERE `status` IS NOT NULL GROUP BY `status` ORDER BY COUNT(*) DESC, 1 LIMIT 21"
+        );
+        assert!(sql::column_enum_sql("sales", "orders", "status`", 20).is_err());
     }
 }
