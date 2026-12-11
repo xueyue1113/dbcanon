@@ -1024,35 +1024,36 @@ fn render_comment_index(catalog: &Catalog, semantics: &SemanticMap, lang: Export
     out
 }
 
-fn render_readme(
-    counts: &KnowledgeCounts,
-    source_label: &str,
-    generated_at: &str,
-    unrepresentable: &[UnrepresentableItem],
+struct ReadmeInput<'a> {
+    counts: &'a KnowledgeCounts,
+    source_label: &'a str,
+    generated_at: &'a str,
+    unrepresentable: &'a [UnrepresentableItem],
     with_semantics: bool,
     context_files: bool,
     source_inside_folder: bool,
-    lang: ExportLang,
-) -> String {
+}
+
+fn render_readme(input: ReadmeInput<'_>, lang: ExportLang) -> String {
     match lang {
         ExportLang::En => render_readme_en(
-            counts,
-            source_label,
-            generated_at,
-            unrepresentable,
-            with_semantics,
-            context_files,
-            source_inside_folder,
+            input.counts,
+            input.source_label,
+            input.generated_at,
+            input.unrepresentable,
+            input.with_semantics,
+            input.context_files,
+            input.source_inside_folder,
         ),
 
         ExportLang::Zh => render_readme_zh(
-            counts,
-            source_label,
-            generated_at,
-            unrepresentable,
-            with_semantics,
-            context_files,
-            source_inside_folder,
+            input.counts,
+            input.source_label,
+            input.generated_at,
+            input.unrepresentable,
+            input.with_semantics,
+            input.context_files,
+            input.source_inside_folder,
         ),
     }
 }
@@ -1382,13 +1383,15 @@ fn render_knowledge_bundle(
         (
             README_FILE.to_string(),
             render_readme(
-                &counts,
-                source_label,
-                generated_at,
-                &unrepresentable,
-                !semantics.is_empty(),
-                options.context_files,
-                options.source_inside_folder,
+                ReadmeInput {
+                    counts: &counts,
+                    source_label,
+                    generated_at,
+                    unrepresentable: &unrepresentable,
+                    with_semantics: !semantics.is_empty(),
+                    context_files: options.context_files,
+                    source_inside_folder: options.source_inside_folder,
+                },
                 lang,
             ),
         ),

@@ -846,7 +846,7 @@ mod tests {
     #[test]
     fn doris_view_with_ordering_before_union_extracts_both_branches() {
         let sql = "WITH t AS (SELECT a FROM ads_shop ORDER BY a\nUNION SELECT a FROM dwd_trade) SELECT a, COUNT(*) AS n FROM t GROUP BY a";
-        let report = extract_document(&document("doris", &sql)).unwrap();
+        let report = extract_document(&document("doris", sql)).unwrap();
         assert!(report.tables.iter().any(|table| table.name == "ads_shop"));
         assert!(report.tables.iter().any(|table| table.name == "dwd_trade"));
         assert!(report.metrics.iter().any(|metric| metric.name == "n"));

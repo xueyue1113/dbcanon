@@ -518,7 +518,7 @@ fn concept_from_tables_from(
     }
     let mut scores: HashMap<&str, i64> = HashMap::new();
     for table in &tables {
-        let table: &str = *table;
+        let table: &str = table;
         let table_parts = name_parts(table);
         for proj in ml {
             if proj.table.as_str() != table {
@@ -556,9 +556,7 @@ fn concept_from_tables_from(
             tied = true;
         }
     }
-    let Some(best_id) = best_id else {
-        return None;
-    };
+    let best_id = best_id?;
     if tied {
         return None;
     }
@@ -828,7 +826,7 @@ fn matches_term(term: &str, values: &[&str]) -> bool {
         .any(|value| value.to_lowercase().contains(&needle))
 }
 
-fn option_str<'a>(value: Option<&'a String>) -> &'a str {
+fn option_str(value: Option<&String>) -> &str {
     value.map(|inner| inner.as_str()).unwrap_or("")
 }
 
@@ -1675,7 +1673,7 @@ impl RegistryIndex {
             fact.evidence_count,
             if zh { "条证据" } else { "evidence" }
         );
-        Some(RowView {
+        let row = RowView {
             key: Some(issue.id.clone()),
             kind: Some("issue".to_string()),
             group: Some(fact.group.to_string()),
@@ -1703,8 +1701,12 @@ impl RegistryIndex {
             evidence: Some(issue.evidence.clone()),
             status: Some(status_str(issue.status).to_string()),
             ..Default::default()
-        })
-        .filter(|_| !is_deferred(deferred, "issue", &issue.id))
+        };
+        if is_deferred(deferred, "issue", &issue.id) {
+            None
+        } else {
+            Some(row)
+        }
     }
 
     fn mapping_gov_row(
@@ -1919,7 +1921,7 @@ impl RegistryIndex {
                 (concept_id, items)
             })
             .collect();
-        entries.sort_by(|left, right| right.1.len().cmp(&left.1.len()));
+        entries.sort_by_key(|left| std::cmp::Reverse(left.1.len()));
         if !q.trim().is_empty() {
             let needle = q.trim().to_lowercase();
             entries.retain(|(concept_id, _)| {

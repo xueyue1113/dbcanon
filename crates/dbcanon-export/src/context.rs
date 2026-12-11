@@ -1074,9 +1074,7 @@ fn trap_truncation_pointer(
 }
 
 fn one_line(text: &str) -> String {
-    text.replace("\r\n", "\\n")
-        .replace('\n', "\\n")
-        .replace('\r', "\\n")
+    text.replace("\r\n", "\\n").replace(['\n', '\r'], "\\n")
 }
 
 fn trap_line(trap: &SchemaTrap, lang: ExportLang) -> String {

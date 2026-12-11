@@ -2948,7 +2948,7 @@ fn render_comment_hotspots(input: &ReportInput) -> String {
     }
     out.push('\n');
 
-    out.push_str(&match lang {
+    out.push_str(match lang {
         ExportLang::Zh => "## 三、临时表：不要补，先决定去留\n\n",
         ExportLang::En => "## 3. Temporary tables: do not annotate, decide first\n\n",
     });
@@ -2987,7 +2987,7 @@ fn render_comment_hotspots(input: &ReportInput) -> String {
         ),
     });
 
-    out.push_str(&match lang {
+    out.push_str(match lang {
         ExportLang::Zh => "## 四、建议的执行顺序\n\n",
         ExportLang::En => "## 4. Suggested execution order\n\n",
     });
@@ -3704,7 +3704,7 @@ pub fn render_changeset_report(set: &ChangeSet, lang: ExportLang) -> String {
         ExportLang::Zh => "## 二、明细\n\n",
         ExportLang::En => "## 2. Details\n\n",
     });
-    out.push_str(&match lang {
+    out.push_str(match lang {
         ExportLang::Zh => "按表与字段逐条列出的差异见下表；空的段落表示该类别本版无变化。\n\n",
         ExportLang::En => "The table above counts the differences per category; an empty detail column means nothing changed in that category.\n\n",
     });
