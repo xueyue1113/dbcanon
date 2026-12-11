@@ -2071,7 +2071,7 @@ mod tests {
                     line.chars().count() <= MAX_TRAP_LINE_CHARS,
                     "traps.md line of {} chars exceeds the limit: {}",
                     line.chars().count(),
-                    &line.chars().take(80).collect::<String>()
+                    line.chars().take(80).collect::<String>()
                 );
             }
             let semantic = traps

@@ -604,6 +604,7 @@ mod tests {
                 concept_id: Some("concept-amount".to_string()),
                 status: AssetStatus::Confirmed,
                 confidence: None,
+                draft: None,
                 evidence: vec![Evidence {
                     kind: "comment".to_string(),
                     summary: "客户支付的金额".to_string(),
