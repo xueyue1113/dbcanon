@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use dbcanon_types::assets::is_temporary_object;
 use dbcanon_types::{AssetStatus, ExportLang, ScanSnapshot};
@@ -210,7 +210,7 @@ fn build_data(
                 sub: subject,
                 res: resolution,
             });
-            for token in field_tokens(issue) {
+            for token in crate::remediation::issue_field_refs(issue) {
                 let key = (token.0.to_ascii_lowercase(), token.1.to_ascii_lowercase());
                 if positions.contains_key(&key.0) && column_exists(snapshot, &key) {
                     column_issues.entry(key).or_default().push(index);
@@ -425,37 +425,6 @@ fn column_exists(snapshot: &ScanSnapshot, key: &(String, String)) -> bool {
                 .iter()
                 .any(|column| column.name.to_ascii_lowercase() == key.1)
     })
-}
-
-fn field_tokens(issue: &dbcanon_types::Issue) -> Vec<(String, String)> {
-    let mut tokens = Vec::new();
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    for entry in &issue.evidence {
-        for text in [Some(entry.summary.as_str()), entry.source.as_deref()]
-            .into_iter()
-            .flatten()
-        {
-            let mut current = String::new();
-            for character in text.chars().chain(std::iter::once(' ')) {
-                if character.is_ascii_alphanumeric() || character == '_' || character == '.' {
-                    current.push(character);
-                } else if !current.is_empty() {
-                    if let Some((table, column)) = current.split_once('.') {
-                        let key = format!(
-                            "{}.{}",
-                            table.to_ascii_lowercase(),
-                            column.to_ascii_lowercase()
-                        );
-                        if seen.insert(key) {
-                            tokens.push((table.to_string(), column.to_string()));
-                        }
-                    }
-                    current.clear();
-                }
-            }
-        }
-    }
-    tokens
 }
 
 #[cfg(test)]

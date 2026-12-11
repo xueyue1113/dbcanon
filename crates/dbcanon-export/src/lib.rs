@@ -11,6 +11,7 @@ pub mod knowledge;
 pub mod markdown;
 pub mod registry;
 pub mod relations;
+pub mod remediation;
 pub mod sqldraft;
 
 use std::fs;
