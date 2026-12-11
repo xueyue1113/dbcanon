@@ -4,48 +4,70 @@ import Icon from "./Icon.vue";
 import {
   activeConnection,
   activeConnectionId,
-  collapsedGroups,
   connections,
+  expandedGroups,
+  filteredTables,
   go,
   openTable,
   overview,
+  recentRows,
   resolvedTheme,
   selectConnection,
   setTheme,
   state,
   t,
-  tableGroups,
   tableState,
   treeFilter,
   treeGroupBy,
+  treeGroups,
   treeQuery,
-  visibleTables,
 } from "./state";
 
 const connMenuOpen = ref(false);
+const MAX_ITEMS = 200;
 
 const issueCount = computed(() => overview.value?.counts.issues ?? 0);
-
-const groups = computed(() =>
-  tableGroups().map((group) => ({
-    ...group,
-    items: group.items.filter((table) => visibleTables().some((item) => item.name === table.name)),
-  })).filter((group) => group.items.length > 0),
-);
-
 const searching = computed(() => treeQuery.value.trim().length > 0);
 
-const allCollapsed = computed(
-  () => groups.value.length > 0 && groups.value.every((group) => collapsedGroups[group.key]),
-);
+interface PlanGroup {
+  key: string;
+  label: string;
+  mono: boolean;
+  total: number;
+  open: boolean;
+  items: typeof filteredTables.value;
+}
+
+const plan = computed<{ groups: PlanGroup[]; hidden: number }>(() => {
+  const groups: PlanGroup[] = [];
+  let budget = MAX_ITEMS;
+  let hidden = 0;
+  for (const group of treeGroups.value) {
+    const open = searching.value || expandedGroups[group.key] === true;
+    let items: typeof filteredTables.value = [];
+    if (open) {
+      const take = Math.max(0, Math.min(budget, group.items.length));
+      items = group.items.slice(0, take);
+      budget -= items.length;
+      hidden += group.items.length - items.length;
+    }
+    groups.push({ key: group.key, label: group.label, mono: group.mono, total: group.items.length, open, items });
+  }
+  return { groups, hidden: hidden + Math.max(0, budget < 0 ? -budget : 0) };
+});
+
+const allExpanded = computed(() => treeGroups.value.length > 0 && treeGroups.value.every((group) => expandedGroups[group.key]));
 
 function toggleAll(): void {
-  const next = !allCollapsed.value;
-  for (const group of groups.value) collapsedGroups[group.key] = next;
+  if (allExpanded.value) {
+    for (const group of treeGroups.value) delete expandedGroups[group.key];
+    return;
+  }
+  for (const group of treeGroups.value) expandedGroups[group.key] = true;
 }
 
 function toggleGroup(key: string): void {
-  collapsedGroups[key] = !collapsedGroups[key];
+  expandedGroups[key] = !expandedGroups[key];
 }
 
 function switchConnection(id: string): void {
@@ -138,7 +160,7 @@ function iconFor(kind: string): string {
     <div class="tree-header" style="flex-wrap: wrap; row-gap: 4px">
       <span style="display: inline-flex; align-items: center; gap: 4px">
         <span>{{ t("treeHeading") }}</span>
-        <span class="mono">{{ visibleTables().length }}</span>
+        <span class="mono">{{ filteredTables.length }}</span>
       </span>
       <div class="tree-filter-bar" role="tablist">
         <button class="tree-filter-btn" :class="{ active: treeFilter === 'all' }" @click="treeFilter = 'all'">{{ t("treeAll") }}</button>
@@ -153,8 +175,8 @@ function iconFor(kind: string): string {
         <button class="tree-filter-btn" :class="{ active: treeGroupBy === 'kind' }" @click="treeGroupBy = 'kind'">{{ t("treeKind") }}</button>
         <button class="tree-filter-btn" :class="{ active: treeGroupBy === 'schema' }" @click="treeGroupBy = 'schema'">{{ t("treeSchema") }}</button>
       </div>
-      <button v-if="groups.length" class="tree-collapse-btn" @click="toggleAll()">
-        {{ allCollapsed ? t("treeExpandAll") : t("treeCollapseAll") }}
+      <button v-if="plan.groups.length" class="tree-collapse-btn" @click="toggleAll()">
+        {{ allExpanded ? t("treeCollapseAll") : t("treeExpandAll") }}
       </button>
     </div>
 
@@ -165,15 +187,37 @@ function iconFor(kind: string): string {
     </div>
 
     <div class="tree-scroll" role="list">
-      <div v-if="!visibleTables().length" style="padding: 14px 8px; text-align: center; font-size: 11.5px; color: var(--ink-3)">
+      <div v-if="!plan.groups.length" style="padding: 14px 8px; text-align: center; font-size: 11.5px; color: var(--ink-3)">
         {{ t("treeNoMatch") }}
       </div>
-      <template v-for="group in groups" :key="group.key">
-        <button class="domain-group-btn" :aria-expanded="searching || !collapsedGroups[group.key]" @click="toggleGroup(group.key)">
-          <span :class="{ mono: group.mono }">{{ group.label }}</span>
-          <span class="mono" style="font-size: 10px">{{ group.items.length }} {{ searching || !collapsedGroups[group.key] ? '−' : '+' }}</span>
+      <template v-if="recentRows.length && !searching">
+        <div class="domain-group-btn" style="cursor: default">
+          <span>{{ t("treeRecent") }}</span>
+          <span class="mono" style="font-size: 10px">{{ recentRows.length }}</span>
+        </div>
+        <button
+          v-for="table in recentRows"
+          :key="`recent:${table.name}`"
+          class="tree-item"
+          :class="{ active: state.surface === 'table' && state.table === table.name }"
+          role="listitem"
+          @click="openTable(table.name)"
+        >
+          <span class="tree-item-left">
+            <Icon :name="iconFor(table.kind)" :size="13" />
+            <span class="tree-name">{{ table.name }}</span>
+          </span>
+          <span class="tree-badges">
+            <span class="dot-indicator" :class="{ 'dot-issue': tableState(table) === 'issue', 'dot-warn': tableState(table) === 'missing' }"></span>
+          </span>
         </button>
-        <template v-if="searching || !collapsedGroups[group.key]">
+      </template>
+      <template v-for="group in plan.groups" :key="group.key">
+        <button class="domain-group-btn" :aria-expanded="group.open" @click="toggleGroup(group.key)">
+          <span :class="{ mono: group.mono }">{{ group.label }}</span>
+          <span class="mono" style="font-size: 10px">{{ group.total }} {{ group.open ? '−' : '+' }}</span>
+        </button>
+        <template v-if="group.open">
           <button
             v-for="table in group.items"
             :key="table.name"
@@ -193,6 +237,7 @@ function iconFor(kind: string): string {
           </button>
         </template>
       </template>
+      <p v-if="plan.hidden > 0" class="section-note" style="padding: 6px 8px">{{ t("treeTruncated", plan.hidden) }}</p>
     </div>
 
     <div class="rail-footer">

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import {
   activeConnection,
@@ -10,6 +10,7 @@ import {
   openTable,
   overview,
   overviewLoading,
+  workload,
   projectRoot,
   runDemo,
   state,
@@ -25,17 +26,23 @@ const expanded = ref<Record<string, boolean>>({});
 const dictRows = ref<CatalogColumn[]>([]);
 const dictTotal = ref(0);
 const dictMatched = ref(0);
-const dictOffset = ref(0);
+const dictPage = ref(0);
 const dictQuery = ref("");
 const dictStatus = ref("all");
 const dictBusy = ref(false);
 const exportSelected = ref("");
 
+const OBJECT_PAGE = 40;
+const objectPage = ref(0);
+const objectPages = computed(() => Math.max(1, Math.ceil(filteredTables.value.length / OBJECT_PAGE)));
+const pagedTables = computed(() => {
+  const start = objectPage.value * OBJECT_PAGE;
+  return filteredTables.value.slice(start, start + OBJECT_PAGE);
+});
+
 const PAGE = 80;
 const ROW = 34;
 const viewport = ref<HTMLDivElement | null>(null);
-const scrollTop = ref(0);
-const viewportHeight = ref(600);
 
 const counts = computed(() => overview.value?.counts ?? null);
 const tables = computed(() => overview.value?.tables ?? []);
@@ -55,6 +62,10 @@ const filteredTables = computed(() => {
   });
 });
 
+watch([tableQuery, prefixFilter], () => {
+  objectPage.value = 0;
+});
+
 const issueGroups = computed(() =>
   tables.value
     .filter((table) => table.issue_count > 0)
@@ -62,13 +73,7 @@ const issueGroups = computed(() =>
     .slice(0, 6),
 );
 
-const visibleDictRows = computed(() => {
-  const start = Math.max(0, Math.floor(scrollTop.value / ROW) - 6);
-  const size = Math.ceil(viewportHeight.value / ROW) + 12;
-  return dictRows.value.slice(start, start + size).map((row, index) => ({ row, index: start + index }));
-});
-
-const spacerTop = computed(() => Math.max(0, Math.floor(scrollTop.value / ROW) - 6) * ROW);
+const dictPages = computed(() => Math.max(1, Math.ceil(dictMatched.value / PAGE)));
 
 const inventoryFileList = computed(() => inventory.value?.files ?? []);
 
@@ -81,59 +86,46 @@ const selectedFile = computed(
   () => inventoryFileList.value.find((file) => file.path === exportSelected.value) ?? null,
 );
 
-async function loadDict(reset: boolean): Promise<void> {
+async function loadDict(page = dictPage.value): Promise<void> {
   if (dictBusy.value) return;
   const root = projectRoot.value;
   if (!root) return;
   dictBusy.value = true;
   try {
-    const offset = reset ? 0 : dictOffset.value;
-    const page = await fieldPage({
+    dictPage.value = page;
+    const result = await fieldPage({
       project_root: root,
       q: dictQuery.value.trim(),
       status: dictStatus.value === "all" ? null : dictStatus.value,
-      offset,
+      offset: page * PAGE,
       limit: PAGE,
     });
-    dictRows.value = reset ? page.rows : dictRows.value.concat(page.rows);
-    dictTotal.value = page.total;
-    dictMatched.value = page.matched;
-    dictOffset.value = offset + page.rows.length;
+    dictRows.value = result.rows;
+    dictTotal.value = result.total;
+    dictMatched.value = result.matched;
   } finally {
     dictBusy.value = false;
   }
 }
 
-function onScroll(): void {
-  const element = viewport.value;
-  if (!element) return;
-  scrollTop.value = element.scrollTop;
-  if (element.scrollTop + element.clientHeight > element.scrollHeight - 400) {
-    if (dictOffset.value < dictMatched.value) void loadDict(false);
-  }
-}
+
 
 let dictTimer: number | undefined;
 
 watch([dictQuery, dictStatus], () => {
   if (dictTimer !== undefined) window.clearTimeout(dictTimer);
   dictTimer = window.setTimeout(() => {
-    dictRows.value = [];
-    dictOffset.value = 0;
     if (viewport.value) viewport.value.scrollTop = 0;
-    scrollTop.value = 0;
-    void loadDict(true);
+    void loadDict(0);
   }, 220);
 });
 
 watch(tab, (value) => {
-  if (value === "dictionary" && dictRows.value.length === 0) void loadDict(true);
+  if (value === "dictionary" && dictRows.value.length === 0) void loadDict(0);
   if (value === "exports" && !inventory.value) void loadInventory();
 });
 
-onMounted(() => {
-  if (viewport.value) viewportHeight.value = viewport.value.clientHeight;
-});
+
 
 function statusLabel(value: string): string {
   if (value === "confirmed") return t("statusConfirmed");
@@ -217,6 +209,10 @@ function meaningLabel(row: CatalogColumn): string {
         </div>
       </div>
 
+      <p v-if="workload" class="workload-line" :title="t('workloadHint')">
+        {{ t("workloadLine", workload.decide, workload.prefill, workload.none) }}
+      </p>
+
       <div class="seg-tabs" role="tablist" style="max-width: 620px">
         <button class="seg-tab" :class="{ active: tab === 'overview' }" @click="tab = 'overview'">{{ t("tabOverview") }}</button>
         <button class="seg-tab" :class="{ active: tab === 'dictionary' }" @click="tab = 'dictionary'">{{ t("tabDictionary") }}</button>
@@ -281,7 +277,7 @@ function meaningLabel(row: CatalogColumn): string {
               </tr>
             </thead>
             <tbody>
-              <template v-for="table in filteredTables" :key="table.name">
+              <template v-for="table in pagedTables" :key="table.name">
                 <tr>
                   <td>
                     <div style="display: inline-flex; align-items: center; gap: 6px">
@@ -329,6 +325,11 @@ function meaningLabel(row: CatalogColumn): string {
             </tbody>
           </table>
         </div>
+        <div v-if="objectPages > 1" class="pager-row">
+          <button class="btn btn-sm" :disabled="objectPage === 0" @click="objectPage -= 1">{{ t("pagePrev") }}</button>
+          <span class="mono tabular section-note">{{ t("pageOf", objectPage + 1, objectPages, pagedTables.length) }}</span>
+          <button class="btn btn-sm" :disabled="objectPage + 1 >= objectPages" @click="objectPage += 1">{{ t("pageNext") }}</button>
+        </div>
       </template>
 
       <template v-else-if="tab === 'dictionary'">
@@ -345,34 +346,44 @@ function meaningLabel(row: CatalogColumn): string {
           <span class="mono tabular" style="font-size: 12px; color: var(--ink-3)">{{ dictMatched }} / {{ dictTotal }}</span>
         </div>
 
-        <div class="table-wrap" style="height: calc(100vh - 420px); min-height: 320px; overflow: auto" ref="viewport" @scroll="onScroll">
-          <div style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 10px; font-size: 11.5px; color: var(--ink-3)">
-            <span>{{ t("colTable") }}</span><span>·</span><span>{{ t("colName") }}</span><span>·</span><span>{{ t("colType") }}</span>
-            <span>·</span><span>{{ t("colStatus") }}</span>
-          </div>
-          <div :style="{ height: `${spacerTop}px` }"></div>
+        <div class="table-wrap" style="height: calc(100vh - 420px); min-height: 320px; overflow: auto" ref="viewport">
           <table class="precision-table">
+            <thead>
+              <tr>
+                <th>{{ t("colTable") }}</th>
+                <th>{{ t("colName") }}</th>
+                <th>{{ t("colType") }}</th>
+                <th>{{ t("colSourceComment") }}</th>
+                <th>{{ t("colMeaning") }}</th>
+                <th>{{ t("colStatus") }}</th>
+              </tr>
+            </thead>
             <tbody>
-              <tr v-for="entry in visibleDictRows" :key="`${entry.row.table}.${entry.row.name}`">
-                <td class="mono" style="font-size: 12px; color: var(--ink-2)">{{ entry.row.table }}</td>
+              <tr v-for="entry in dictRows" :key="`${entry.table}.${entry.name}`">
+                <td class="mono" style="font-size: 12px; color: var(--ink-2)">{{ entry.table }}</td>
                 <td class="mono" style="font-weight: 600">
-                  {{ entry.row.name }}
-                  <span v-if="entry.row.primary_key" class="key-tag pk">PK</span>
-                  <span v-else-if="entry.row.unique" class="key-tag">UK</span>
+                  {{ entry.name }}
+                  <span v-if="entry.primary_key" class="key-tag pk">PK</span>
+                  <span v-else-if="entry.unique" class="key-tag">UK</span>
                 </td>
-                <td class="mono" style="font-size: 12px; color: var(--ink-2)">{{ entry.row.data_type }}</td>
-                <td style="font-size: 12px; color: var(--ink-3)">{{ entry.row.source_comment ?? "—" }}</td>
-                <td style="font-size: 12.5px">{{ meaningLabel(entry.row) }}</td>
+                <td class="mono" style="font-size: 12px; color: var(--ink-2)">{{ entry.data_type }}</td>
+                <td style="font-size: 12px; color: var(--ink-3)">{{ entry.source_comment ?? "—" }}</td>
+                <td style="font-size: 12.5px">{{ meaningLabel(entry) }}</td>
                 <td>
-                  <span class="status-mark" :class="statusClass(entry.row.status)">
-                    <Icon v-if="entry.row.status === 'confirmed'" name="check" :size="11" />
-                    <span>{{ statusLabel(entry.row.status) }}</span>
+                  <span class="status-mark" :class="statusClass(entry.status)">
+                    <Icon v-if="entry.status === 'confirmed'" name="check" :size="11" />
+                    <span>{{ statusLabel(entry.status) }}</span>
                   </span>
                 </td>
               </tr>
             </tbody>
           </table>
           <div v-if="dictBusy" class="section-note" style="padding: 10px">{{ t("loading") }}</div>
+        </div>
+        <div v-if="dictPages > 1" class="pager-row">
+          <button class="btn btn-sm" :disabled="dictPage === 0" @click="loadDict(dictPage - 1)">{{ t("pagePrev") }}</button>
+          <span class="mono tabular section-note">{{ t("pageOf", dictPage + 1, dictPages, dictRows.length) }}</span>
+          <button class="btn btn-sm" :disabled="dictPage + 1 >= dictPages" @click="loadDict(dictPage + 1)">{{ t("pageNext") }}</button>
         </div>
       </template>
 
