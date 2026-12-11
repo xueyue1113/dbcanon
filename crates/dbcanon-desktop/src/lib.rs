@@ -1,4 +1,5 @@
 mod catalog;
+mod confirm;
 mod connections;
 mod query;
 pub mod registry_query;
@@ -113,6 +114,8 @@ pub struct RegistryPageInput {
     #[serde(default)]
     pub q: String,
     #[serde(default)]
+    pub facet: String,
+    #[serde(default)]
     pub offset: usize,
     #[serde(default)]
     pub limit: usize,
@@ -120,6 +123,32 @@ pub struct RegistryPageInput {
     pub deferred: Vec<String>,
     #[serde(default)]
     pub lang: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ConfirmGroupInput {
+    pub project_root: String,
+    pub column: String,
+    pub meaning: String,
+    #[serde(default)]
+    pub actor: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ConfirmPrefillBatchInput {
+    pub project_root: String,
+    pub facet: String,
+    #[serde(default)]
+    pub actor: String,
+    #[serde(default)]
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchOutcome {
+    pub groups_done: usize,
+    pub fields_done: usize,
+    pub remaining: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -334,6 +363,7 @@ struct ActiveWorkspace {
     registry: RegistryDocument,
     index: RegistryIndex,
     undo: Option<UndoState>,
+    batch_undo: Option<RegistryDocument>,
 }
 
 #[tauri::command]
@@ -394,6 +424,7 @@ fn scan(input: ConnectionInput, state: State<'_, DesktopState>) -> Result<ScanRe
             registry: output.registry.clone(),
             index: RegistryIndex::build(output.registry.clone()),
             undo: None,
+            batch_undo: None,
         });
         Ok(ScanResult {
             project_root: root.to_string_lossy().into_owned(),
@@ -480,6 +511,7 @@ fn load_registry(
                 registry: registry.clone(),
                 index: RegistryIndex::build(registry.clone()),
                 undo: None,
+                batch_undo: None,
             }),
             _ => None,
         };
@@ -539,6 +571,119 @@ fn confirm_concept(
         active.registry = registry.clone();
         active.index = RegistryIndex::build(active.registry.clone());
         Ok(registry)
+    })
+}
+
+#[tauri::command]
+fn confirm_group(
+    input: ConfirmGroupInput,
+    state: State<'_, DesktopState>,
+) -> Result<RegistrySummary, String> {
+    command_result(|| {
+        let mut active = state.active.lock().map_err(lock_error)?;
+        let active = active.as_mut().ok_or_else(|| {
+            DbCanonError::InvalidInput(
+                "scan or load a project before confirming a group".to_string(),
+            )
+        })?;
+        if active.root != Path::new(&require_text(Some(&input.project_root), "project root")?) {
+            return Err(DbCanonError::InvalidInput(
+                "project root does not match the active workspace".to_string(),
+            ));
+        }
+        push_undo(active);
+        let now = dbcanon_types::time::now_iso8601();
+        confirm::confirm_column(
+            &mut active.registry,
+            &input.column,
+            &input.meaning,
+            &input.actor,
+            &now,
+        )?;
+        active.registry.validate()?;
+        ProjectPaths::new(&active.root).save_registry_replace(&active.registry)?;
+        active.index = RegistryIndex::build(active.registry.clone());
+        Ok(active_summary(active))
+    })
+}
+
+#[tauri::command]
+fn confirm_prefill_batch(
+    input: ConfirmPrefillBatchInput,
+    state: State<'_, DesktopState>,
+) -> Result<BatchOutcome, String> {
+    command_result(|| {
+        let mut active = state.active.lock().map_err(lock_error)?;
+        let active = active.as_mut().ok_or_else(|| {
+            DbCanonError::InvalidInput(
+                "scan or load a project before confirming groups".to_string(),
+            )
+        })?;
+        if active.root != Path::new(&require_text(Some(&input.project_root), "project root")?) {
+            return Err(DbCanonError::InvalidInput(
+                "project root does not match the active workspace".to_string(),
+            ));
+        }
+        let facet = input.facet.trim().to_string();
+        if facet != "prefill" && facet != "suggest" {
+            return Err(DbCanonError::InvalidInput(format!(
+                "unknown facet for batch confirm: {facet}"
+            )));
+        }
+        let limit = if input.limit == 0 {
+            200
+        } else {
+            input.limit.min(500)
+        };
+        let chunk: Vec<(String, String)> = active.index.facet_groups(&facet, limit);
+        if chunk.is_empty() {
+            return Ok(BatchOutcome {
+                groups_done: 0,
+                fields_done: 0,
+                remaining: 0,
+            });
+        }
+        if active.batch_undo.is_none() {
+            active.batch_undo = Some(active.registry.clone());
+        }
+        let now = dbcanon_types::time::now_iso8601();
+        let fields_done = confirm::confirm_groups(&mut active.registry, &chunk, &input.actor, &now);
+        active.registry.validate()?;
+        ProjectPaths::new(&active.root).save_registry_replace(&active.registry)?;
+        active.index = RegistryIndex::build(active.registry.clone());
+        let remaining = active.index.count_facet(&facet);
+        Ok(BatchOutcome {
+            groups_done: chunk.len(),
+            fields_done,
+            remaining,
+        })
+    })
+}
+
+#[tauri::command]
+fn undo_batch(
+    input: crate::catalog::ProjectRootInput,
+    state: State<'_, DesktopState>,
+) -> Result<RegistrySummary, String> {
+    command_result(|| {
+        let mut active = state.active.lock().map_err(lock_error)?;
+        let active = active.as_mut().ok_or_else(|| {
+            DbCanonError::InvalidInput("scan or load a project before undoing".to_string())
+        })?;
+        if active.root != Path::new(&require_text(Some(&input.project_root), "project root")?) {
+            return Err(DbCanonError::InvalidInput(
+                "project root does not match the active workspace".to_string(),
+            ));
+        }
+        let previous = active
+            .batch_undo
+            .take()
+            .ok_or_else(|| DbCanonError::InvalidInput("没有可撤销的批量采纳".to_string()))?;
+        active.registry = previous;
+        active.registry.validate()?;
+        ProjectPaths::new(&active.root).save_registry_replace(&active.registry)?;
+        active.index = RegistryIndex::build(active.registry.clone());
+        Ok(active_summary(active))
     })
 }
 
@@ -679,10 +824,13 @@ fn registry_page(
         Ok(active.index.page(
             &input.view,
             &input.q,
+            &input.facet,
             input.offset,
             limit,
-            &input.deferred,
-            lang,
+            crate::registry_query::ViewContext {
+                deferred: &input.deferred,
+                lang,
+            },
         ))
     })
 }
@@ -2016,6 +2164,9 @@ pub fn run() {
             compare_changes,
             registry_summary,
             registry_page,
+            confirm_group,
+            confirm_prefill_batch,
+            undo_batch,
             registry_detail,
             registry_confirm,
             registry_resolve,
