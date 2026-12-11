@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import Icon from "./Icon.vue";
+import { copyText } from "./clipboard";
 import { exportReport, loadRegistry, publishDictionary } from "../api";
 import { inventory, loadInventory, projectRoot, state, t, toast } from "./state";
 
@@ -52,7 +53,7 @@ async function report(): Promise<void> {
 
 async function copyCurrent(): Promise<void> {
   if (!current.value?.preview) return;
-  await navigator.clipboard.writeText(current.value.preview);
+  await copyText(current.value.preview);
   toast(t("toastCopied"));
 }
 

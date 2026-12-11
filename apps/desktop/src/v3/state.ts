@@ -211,25 +211,29 @@ export async function refreshConnections(): Promise<void> {
   if (root) void ensureRegistry(root).catch(() => undefined);
 }
 
-const registryLoads = new Map<string, Promise<void>>();
+let loadedRegistryRoot = "";
+let pendingRegistryRoot = "";
+let pendingRegistry: Promise<void> | null = null;
 
 export function ensureRegistry(root: string): Promise<void> {
   if (!root) return Promise.resolve();
-  const cached = registryLoads.get(root);
-  if (cached) return cached;
-  const pending = api
-    .loadRegistry(root)
-    .then(() => undefined)
+  if (loadedRegistryRoot === root) return Promise.resolve();
+  if (pendingRegistry && pendingRegistryRoot === root) return pendingRegistry;
+  const load = api.loadRegistry(root).then(() => {
+    loadedRegistryRoot = root;
+  });
+  pendingRegistryRoot = root;
+  pendingRegistry = load
     .catch((reason) => {
-      registryLoads.delete(root);
       throw reason;
+    })
+    .finally(() => {
+      if (pendingRegistry === load) {
+        pendingRegistry = null;
+        pendingRegistryRoot = "";
+      }
     });
-  registryLoads.set(root, pending);
-  return pending;
-}
-
-export function forgetRegistry(root: string): void {
-  registryLoads.delete(root);
+  return pendingRegistry;
 }
 
 export function selectConnection(id: string): void {
@@ -316,6 +320,7 @@ export async function runScan(): Promise<void> {
     };
     await api.scan(form, connection.id);
     await api.loadRegistry(connection.project_root);
+    loadedRegistryRoot = connection.project_root;
     await loadOverview();
     if (state.surface === "table" && state.table) await loadTable(state.table);
     toast(t("queueFresh"));

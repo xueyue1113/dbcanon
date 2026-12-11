@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
+import { copyText } from "./clipboard";
 import { registryConfirm } from "../data/registry";
 import {
   detail,
@@ -118,7 +119,7 @@ async function copyForAi(): Promise<void> {
     "",
     ...columns.value.map((row) => `- ${row.name} ${row.data_type} — ${meaningOf(row)}`),
   ];
-  await navigator.clipboard.writeText(lines.join("\n"));
+  await copyText(lines.join("\n"));
   toast(t("toastCopied"));
 }
 

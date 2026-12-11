@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
+import { copyText } from "./clipboard";
 import { tauriQueryBackend } from "../api/query-backend";
 import { validateSql } from "../ipc";
 import type { ConnectionTarget, QueryOutcome, QueryHistoryListResult, SavedSqlEntry, TruncationReason } from "../types";
@@ -171,7 +172,7 @@ function markdown(): string {
 }
 
 async function copyMarkdown(): Promise<void> {
-  await navigator.clipboard.writeText(markdown());
+  await copyText(markdown());
   toast(t("toastCopied"));
 }
 

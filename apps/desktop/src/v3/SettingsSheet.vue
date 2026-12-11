@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import Icon from "./Icon.vue";
 import { appVersion, checkUpdate } from "../lib/update";
+import { copyText } from "./clipboard";
 import {
   prefs,
   projectRoot,
@@ -68,6 +69,11 @@ async function checkUpdate(): Promise<void> {
 function clearCache(): void {
   localStorage.removeItem("dbcanon.v3.cache");
   toast(t("settingCacheDone"));
+}
+
+async function copyDiagnostics(): Promise<void> {
+  await copyText(`dbcanon ${version.value} · ${resolvedTheme.value} · ${state.lang}`);
+  toast(t("toastCopied"));
 }
 
 onMounted(async () => {
@@ -248,7 +254,7 @@ onMounted(async () => {
               </div>
               <p class="section-note">{{ t("aboutPromise") }}</p>
               <p class="mono section-note">{{ t("aboutStack") }} · {{ t("aboutLicense") }}</p>
-              <button class="btn btn-sm" style="margin-top: 8px" @click="navigator.clipboard.writeText(`dbcanon ${version} · ${resolvedTheme} · ${state.lang}`); toast(t('toastCopied'))">
+              <button class="btn btn-sm" style="margin-top: 8px" @click="copyDiagnostics()">
                 {{ t("aboutCopyDiagnostics") }}
               </button>
             </template>
