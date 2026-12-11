@@ -582,7 +582,10 @@ pub fn build_schema_document(
         tool_version: input.tool_version.to_string(),
         generated_at: input.generated_at.to_string(),
         lang: input.lang,
-        source: input.source.clone(),
+        source: AssetSource {
+            label: source_display(&input.source.label, input.lang, false),
+            ..input.source.clone()
+        },
         tables,
         concepts: input.registry.concepts.clone(),
         metrics: input.registry.metrics.clone(),
