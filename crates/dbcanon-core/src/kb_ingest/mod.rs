@@ -350,7 +350,7 @@ pub fn ingest_dir(project_root: &Path, dir: &Path) -> Result<IngestOutcome, DbCa
     for id in dirty {
         refresh_document(&paths, &mut index, &id, &known)?;
     }
-    store::write_index(&paths, &index)?;
+    store::write_index(&paths, &mut index)?;
     Ok(IngestOutcome {
         scanned: files.len(),
         ingested: tally.ingested,
@@ -517,7 +517,7 @@ pub fn rollback_document(
         .ok_or_else(|| DbCanonError::Io(format!("kb 文档版本不存在：{to_sha256}")))?;
     let references: Vec<&KbDocument> = versions.iter().collect();
     store::index_upsert(&mut index, &target, &references);
-    store::write_index(&paths, &index)?;
+    store::write_index(&paths, &mut index)?;
     Ok(ShownDocument {
         document: target,
         versions: entry.versions,
@@ -528,7 +528,7 @@ pub fn rollback_document(
 pub fn reindex(project_root: &Path) -> Result<KbIndexSummary, DbCanonError> {
     let paths = KbPaths::new(project_root);
     let mut documents = store::read_all_versions(&paths)?;
-    let index = store::build_index(&documents);
+    let mut index = store::build_index(&documents);
     let current: BTreeMap<String, String> = index
         .documents
         .iter()
@@ -543,7 +543,7 @@ pub fn reindex(project_root: &Path) -> Result<KbIndexSummary, DbCanonError> {
             store::write_version(&paths, document)?;
         }
     }
-    store::write_index(&paths, &index)?;
+    store::write_index(&paths, &mut index)?;
     let mut summary = KbIndexSummary::from(&index);
     summary.kb_dir = paths.kb_dir().display().to_string();
     Ok(summary)
@@ -598,8 +598,8 @@ fn ensure_index(paths: &KbPaths) -> Result<KbIndex, DbCanonError> {
 
 fn rebuild(paths: &KbPaths) -> Result<KbIndex, DbCanonError> {
     let documents = store::read_all_versions(paths)?;
-    let index = store::build_index(&documents);
-    store::write_index(paths, &index)?;
+    let mut index = store::build_index(&documents);
+    store::write_index(paths, &mut index)?;
     Ok(index)
 }
 

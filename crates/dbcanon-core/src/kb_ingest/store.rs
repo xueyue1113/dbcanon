@@ -116,6 +116,12 @@ impl KbIndex {
         self.token_count = self.tokens.len();
         self.generated_at = now_iso8601();
     }
+
+    fn normalize(&mut self) {
+        for ids in self.tokens.values_mut() {
+            ids.sort();
+        }
+    }
 }
 
 pub fn read_index(paths: &KbPaths) -> Result<Option<KbIndex>, DbCanonError> {
@@ -132,7 +138,8 @@ pub fn read_index(paths: &KbPaths) -> Result<Option<KbIndex>, DbCanonError> {
     Ok(Some(index))
 }
 
-pub fn write_index(paths: &KbPaths, index: &KbIndex) -> Result<(), DbCanonError> {
+pub fn write_index(paths: &KbPaths, index: &mut KbIndex) -> Result<(), DbCanonError> {
+    index.normalize();
     paths.ensure_layout()?;
     let content = serde_json::to_string(index).map_err(|error| {
         DbCanonError::InvalidInput(format!("kb index serialization failed: {error}"))
@@ -261,11 +268,11 @@ pub fn index_upsert(index: &mut KbIndex, current: &KbDocument, versions: &[&KbDo
         }
     }
     for token in &current.tokens {
-        let ids = index.tokens.entry(token.clone()).or_default();
-        if !ids.iter().any(|id| id == &current.id) {
-            ids.push(current.id.clone());
-            ids.sort();
-        }
+        index
+            .tokens
+            .entry(token.clone())
+            .or_default()
+            .push(current.id.clone());
     }
     let mut shas: Vec<String> = versions.iter().map(|doc| doc.sha256.clone()).collect();
     shas.sort();
