@@ -4,6 +4,7 @@ mod diff_cmd;
 #[cfg(feature = "ai")]
 mod eval;
 mod mcp_cmd;
+mod patrol_cmd;
 mod scan_cmd;
 
 use clap::{Parser, Subcommand};
@@ -12,6 +13,7 @@ use assets_cmd::AssetsCommand;
 use connection_args::{print_drivers, AskConnectionArgs, ScanConnectionArgs};
 use diff_cmd::DiffArgs;
 use mcp_cmd::McpArgs;
+use patrol_cmd::PatrolCommand;
 
 pub type CliResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -257,6 +259,13 @@ enum Command {
         about = "Compare a project's previous and current snapshots or two snapshot/registry files."
     )]
     Diff(DiffArgs),
+    #[command(
+        about = "Scan or reuse a snapshot, archive it under archives/<timestamp>, diff it against the previous entry, prune old entries, and optionally commit to git and notify."
+    )]
+    Patrol {
+        #[command(subcommand)]
+        command: PatrolCommand,
+    },
 }
 
 fn main() -> std::process::ExitCode {
@@ -374,6 +383,10 @@ fn run() -> CliResult {
             mcp_cmd::run_mcp(&runtime, args)?;
         }
         Some(Command::Diff(args)) => diff_cmd::run_diff(args)?,
+        Some(Command::Patrol { command }) => {
+            let runtime = build_runtime()?;
+            patrol_cmd::run_patrol(&runtime, command)?;
+        }
     }
     Ok(())
 }
@@ -430,5 +443,29 @@ mod tests {
         ])
         .unwrap();
         assert!(matches!(diff.command, Some(Command::Diff(_))));
+
+        let patrol = Cli::try_parse_from([
+            "dbcanon",
+            "patrol",
+            "run",
+            "--snapshot",
+            "snapshot.json",
+            "--archive-dir",
+            "archives",
+            "--retain",
+            "7",
+            "--git",
+        ])
+        .unwrap();
+        match patrol.command {
+            Some(Command::Patrol {
+                command: PatrolCommand::Run(run),
+            }) => {
+                assert_eq!(run.retain, 7);
+                assert!(run.git);
+                assert_eq!(run.archive_dir.as_deref(), Some("archives"));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 }
