@@ -114,7 +114,7 @@ bash scripts/build-app.sh --debug       # debug build for development
 bash scripts/package-app.sh --release   # release build plus NSIS installer in dist-release/
 ```
 
-On Windows, GNU windres cannot handle non-ASCII paths: the `-I` argument is mangled to ANSI and cpp fails with `Bad file descriptor`. The scripts map the target directory to `C:\dbcanon-target`, a junction over `target/`, so the resource compiler only sees ASCII paths and the checkout may live anywhere.
+On Windows, GNU windres cannot handle non-ASCII paths: the `-I` argument is mangled to ANSI and cpp fails with `Bad file descriptor`. The scripts map the target directory to `D:\dbcanon-dev	arget-links\dbcanon-target-<hash>`, a junction over `target/`, so the resource compiler only sees ASCII paths and the checkout may live anywhere.
 
 `[profile.release]` uses `opt-level="s"` + `lto="thin"` + `codegen-units=16` + `panic="unwind"` + `strip="symbols"`: roughly 15 MB for the binary and 4.5 MB for the NSIS installer. Do not revert to `lto=true` + `codegen-units=1` + `panic="abort"`: it builds slowly, and on this toolchain those builds died in the Windows resource step.
 

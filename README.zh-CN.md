@@ -90,7 +90,7 @@ bash scripts/build-app.sh --debug  # 开发用 debug 构建
 bash scripts/package-app.sh --release  # release + NSIS 安装包，输出 dist-release/
 ```
 
-Windows 上 GNU windres 无法在含中文的路径下工作（`-I` 参数会被转成 ANSI 乱码，cpp 报 `Bad file descriptor`）。脚本会把 target 目录映射到 `C:\dbcanon-target`（指向 `target/` 的 junction），让编译器拿到的资源路径全是 ASCII；项目本身可以放在任意中文路径。
+Windows 上 GNU windres 无法在含中文的路径下工作（`-I` 参数会被转成 ANSI 乱码，cpp 报 `Bad file descriptor`）。脚本会把 target 目录映射到 `D:\dbcanon-dev	arget-links\dbcanon-target-<hash>`（指向 `target/` 的 junction），让编译器拿到的资源路径全是 ASCII；项目本身可以放在任意中文路径。
 
 `[profile.release]` 使用 `opt-level="s"` + `lto="thin"` + `codegen-units=16` + `panic="unwind"` + `strip="symbols"`：单文件约 15 MB、NSIS 安装包约 4.5 MB。不要改回 `lto=true` + `codegen-units=1` + `panic="abort"`，那组配置构建慢，且在这台机器上它的构建会死在 Windows 资源编译这一步。
 

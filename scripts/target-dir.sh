@@ -43,7 +43,7 @@ load_target_dir() {
   local physical="$ROOT/target"
   local tag
   tag="$(printf '%s' "$physical" | sha1sum | cut -c1-8)"
-  local link_win="${DBCANON_TARGET_LINK:-C:\\dbcanon-target-$tag}"
+  local link_win="${DBCANON_TARGET_LINK:-D:\\dbcanon-dev\\target-links\\dbcanon-target-$tag}"
   local link_unix
   link_unix="$(cygpath -u "$link_win")"
   if [ -d "$link_unix" ] && [ "$(cat "$link_unix/.dbcanon-link" 2>/dev/null || true)" = "$physical" ]; then
@@ -55,6 +55,7 @@ load_target_dir() {
     rm -rf "$link_unix" 2>/dev/null || true
   fi
   mkdir -p "$physical"
+  mkdir -p "$(dirname "$link_unix")"
   if create_junction "$link_win" "$(cygpath -w "$physical")"; then
     printf '%s' "$physical" > "$link_unix/.dbcanon-link"
     export CARGO_TARGET_DIR="$link_unix"
