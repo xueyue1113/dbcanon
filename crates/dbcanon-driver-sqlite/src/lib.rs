@@ -5,13 +5,17 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use dbcanon_driver::{
+    enum_distribution, group_foreign_keys, low_cardinality_threshold, ForeignKeyColumn,
+};
+use dbcanon_driver::{
     DatabaseCancelFuture, DatabaseCancelHook, Driver, DriverFactory, QueryExecutionContext,
 };
 use dbcanon_sql::{check_readonly_sql, dialect::SqlDialect};
 use dbcanon_types::{
     Catalog, CellValue, ColumnMeta, ColumnProfile, ConnectionConfig, ConnectionStatus,
-    ConnectionTarget, DbCanonError, DriverInfo, DriverKind, ProfileRequest, QueryColumn,
-    QueryLimits, QueryResult, QueryResultView, Routine, TableMeta, TableProfile, TruncationReason,
+    ConnectionTarget, DbCanonError, DriverInfo, DriverKind, ForeignKeys, ProfileRequest,
+    QueryColumn, QueryLimits, QueryResult, QueryResultView, Routine, TableMeta, TableProfile,
+    TruncationReason,
 };
 use rusqlite::{params, types::Value, Connection, OpenFlags, OptionalExtension};
 
@@ -243,6 +247,7 @@ fn read_catalog_from(conn: &Connection) -> Result<Catalog, DbCanonError> {
     drop(stmt);
 
     let mut tables = Vec::new();
+    let mut foreign_keys: Vec<ForeignKeyColumn> = Vec::new();
     for (name, object_type) in objects {
         let mut column_stmt = conn
             .prepare(&format!("PRAGMA table_info({})", identifier(&name)))
@@ -285,6 +290,9 @@ fn read_catalog_from(conn: &Connection) -> Result<Catalog, DbCanonError> {
                 }
             })
             .collect();
+        if object_type == "table" {
+            foreign_keys.extend(table_foreign_keys(conn, &name)?);
+        }
         tables.push(TableMeta {
             name,
             kind: object_type,
@@ -292,9 +300,185 @@ fn read_catalog_from(conn: &Connection) -> Result<Catalog, DbCanonError> {
             columns,
         });
     }
-    Ok(Catalog { tables })
+    Ok(Catalog {
+        tables,
+        foreign_keys: ForeignKeys {
+            constraints: group_foreign_keys(foreign_keys),
+            unavailable_reason: None,
+        },
+    })
 }
 
+fn single_primary_key_column(
+    conn: &Connection,
+    table: &str,
+) -> Result<Option<String>, DbCanonError> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({})", identifier(table)))
+        .map_err(sqlite_error)?;
+    let keys = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(1)?, row.get::<_, i64>(5)?))
+        })
+        .map_err(sqlite_error)?
+        .filter(|row| row.as_ref().map(|(_, pk)| *pk > 0).unwrap_or(false))
+        .map(|row| row.map(|(name, _)| name))
+        .collect::<Result<Vec<String>, _>>()
+        .map_err(sqlite_error)?;
+    Ok(if keys.len() == 1 {
+        keys.into_iter().next()
+    } else {
+        None
+    })
+}
+
+fn is_identifier_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$'
+}
+
+fn ends_with_keyword(text: &str, keyword: &str) -> bool {
+    let trimmed = text.trim_end();
+    let Some(split) = trimmed.len().checked_sub(keyword.len()) else {
+        return false;
+    };
+    if !trimmed.is_char_boundary(split) || !trimmed[split..].eq_ignore_ascii_case(keyword) {
+        return false;
+    }
+    let before = &trimmed[..split];
+    before
+        .as_bytes()
+        .last()
+        .is_none_or(|byte| !is_identifier_byte(*byte))
+}
+
+fn trailing_identifier(text: &str) -> Option<(usize, String)> {
+    let bytes = text.as_bytes();
+    let end = bytes.len();
+    let &last = bytes.last()?;
+    if last == b'"' || last == b'`' || last == b'[' || last == b'\'' {
+        let closing = if last == b']' { b'[' } else { last };
+        let mut opening = None;
+        let mut index = end - 1;
+        while index > 0 {
+            index -= 1;
+            if bytes[index] == closing {
+                if index > 0 && bytes[index - 1] == closing && closing != b'[' {
+                    index -= 1;
+                    continue;
+                }
+                opening = Some(index);
+                break;
+            }
+        }
+        let opening = opening?;
+        let inner = &text[opening + 1..end - 1];
+        return Some((
+            opening,
+            inner.replace(
+                &format!("{}{}", closing as char, closing as char),
+                &String::from(closing as char),
+            ),
+        ));
+    }
+    if !is_identifier_byte(last) {
+        return None;
+    }
+    let mut start = end;
+    while start > 0 && is_identifier_byte(bytes[start - 1]) {
+        start -= 1;
+    }
+    Some((start, text[start..end].to_string()))
+}
+
+fn foreign_key_names(create_sql: Option<&str>) -> Vec<Option<String>> {
+    let Some(sql) = create_sql else {
+        return Vec::new();
+    };
+    let bytes = sql.as_bytes();
+    let mut names = Vec::new();
+    let mut index = 0;
+    let mut quote: Option<u8> = None;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if let Some(active) = quote {
+            if byte == active {
+                if bytes.get(index + 1) == Some(&active) && active != b'[' {
+                    index += 1;
+                } else {
+                    quote = None;
+                }
+            }
+        } else if byte == b'\'' || byte == b'"' || byte == b'`' || byte == b'[' {
+            quote = Some(if byte == b'[' { b']' } else { byte });
+        } else if bytes[index..]
+            .get(..7)
+            .is_some_and(|head| head.eq_ignore_ascii_case(b"FOREIGN"))
+            && (index == 0 || !is_identifier_byte(bytes[index - 1]))
+        {
+            let name = trailing_identifier(sql[..index].trim_end())
+                .filter(|(start, _)| ends_with_keyword(&sql[..*start], "CONSTRAINT"));
+            names.push(name.map(|(_, name)| name));
+        }
+        index += 1;
+    }
+    names
+}
+
+fn table_foreign_keys(
+    conn: &Connection,
+    table: &str,
+) -> Result<Vec<ForeignKeyColumn>, DbCanonError> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA foreign_key_list({})", identifier(table)))
+        .map_err(sqlite_error)?;
+    let mut rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(sqlite_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sqlite_error)?;
+    drop(stmt);
+    let create_sql = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+            params![table],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(sqlite_error)?
+        .flatten();
+    let names = foreign_key_names(create_sql.as_deref());
+    rows.sort_by_key(|row| (row.0, row.1));
+    let mut columns = Vec::new();
+    for (id, _seq, from_column, to_column, to_table) in rows {
+        let to_column = match to_column {
+            Some(column) => column,
+            None => match single_primary_key_column(conn, &to_table)? {
+                Some(column) => column,
+                None => continue,
+            },
+        };
+        columns.push(ForeignKeyColumn {
+            group: id.to_string(),
+            name: names
+                .get(usize::try_from(id).unwrap_or(usize::MAX))
+                .cloned()
+                .flatten(),
+            from_table: table.to_string(),
+            from_column,
+            to_table,
+            to_column,
+        });
+    }
+    Ok(columns)
+}
 fn unique_single_columns(conn: &Connection, table: &str) -> Result<Vec<String>, DbCanonError> {
     let mut unique = Vec::new();
     let mut stmt = conn
@@ -407,7 +591,7 @@ fn read_profile_from(
              CAST(MIN({quoted}) AS TEXT), CAST(MAX({quoted}) AS TEXT) FROM {}",
             identifier(table)
         );
-        let profile = conn
+        let mut profile = conn
             .query_row(&sql, [], |row| {
                 let total: f64 = row.get(0)?;
                 let non_null: f64 = row.get(1)?;
@@ -423,9 +607,18 @@ fn read_profile_from(
                     min_value: row.get(3)?,
                     max_value: row.get(4)?,
                     masked_common_values: Vec::new(),
+                    enum_values: Vec::new(),
                 })
             })
             .map_err(sqlite_error)?;
+        let threshold = low_cardinality_threshold(request);
+        if profile
+            .distinct_count
+            .is_some_and(|count| count <= u64::from(threshold))
+        {
+            profile.enum_values =
+                enum_values_from(conn, table, &column, threshold).unwrap_or_default();
+        }
         columns.push(profile);
     }
     Ok(TableProfile {
@@ -433,6 +626,37 @@ fn read_profile_from(
         columns,
         unavailable_reason: None,
     })
+}
+
+fn enum_values_from(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    threshold: u32,
+) -> Result<Vec<dbcanon_types::EnumValue>, DbCanonError> {
+    let quoted = identifier(column);
+    let limit = threshold.saturating_add(1);
+    let sql = format!(
+        "SELECT CAST({quoted} AS TEXT), COUNT(*) FROM {} WHERE {quoted} IS NOT NULL \
+         GROUP BY {quoted} ORDER BY COUNT(*) DESC, 1 LIMIT {limit}",
+        identifier(table)
+    );
+    let mut stmt = conn.prepare(&sql).map_err(sqlite_error)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(vec![
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<i64>>(1)?.map(|count| count.to_string()),
+            ])
+        })
+        .map_err(sqlite_error)?
+        .collect::<Result<Vec<Vec<Option<String>>>, _>>()
+        .map_err(sqlite_error)?;
+    Ok(enum_distribution(
+        Some(u64::from(threshold)),
+        threshold,
+        &rows,
+    ))
 }
 
 fn run_safe_query_with(
@@ -659,4 +883,135 @@ pub fn build_test_database(name: &str, schema: &str, seed: &str) -> (PathBuf, Te
     connection.execute_batch(seed).unwrap();
     drop(connection);
     (database, TestDatabaseGuard { directory })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn driver_for(path: &Path) -> SqliteDriver {
+        SqliteDriver::new(ConnectionConfig {
+            name: "fixture".to_string(),
+            db_type: DriverKind::Sqlite,
+            database: Some(path.to_string_lossy().into_owned()),
+            host: None,
+            port: None,
+            username: None,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn constraint_names_come_from_the_create_statement_only() {
+        let names = foreign_key_names(Some(
+            "CREATE TABLE t (a TEXT DEFAULT 'FOREIGN', CONSTRAINT \"fk odd\"\"x\" FOREIGN KEY (a) REFERENCES p (x), b TEXT, foreign key (b) references q (y), CONSTRAINT fk_c FOREIGN KEY (b) REFERENCES q (y))",
+        ));
+        assert_eq!(
+            names,
+            vec![
+                Some("fk odd\"x".to_string()),
+                None,
+                Some("fk_c".to_string())
+            ]
+        );
+        assert!(foreign_key_names(None).is_empty());
+        assert_eq!(
+            foreign_key_names(Some("CREATE TABLE t (note TEXT DEFAULT 'FOREIGN KEY')")),
+            Vec::<Option<String>>::new()
+        );
+    }
+
+    fn values(column: &ColumnProfile) -> Vec<(&str, u64)> {
+        column
+            .enum_values
+            .iter()
+            .map(|value| (value.value.as_str(), value.count))
+            .collect()
+    }
+
+    #[test]
+    fn catalog_reads_named_composite_and_implicit_foreign_keys() {
+        let (path, _guard) = build_test_database(
+            "fk-catalog",
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, code TEXT UNIQUE);
+             CREATE TABLE orders (
+               id INTEGER PRIMARY KEY, customer_id INTEGER, region_id INTEGER,
+               CONSTRAINT fk_order_customer FOREIGN KEY (customer_id) REFERENCES customers (id));
+             CREATE TABLE items (a TEXT, b TEXT, PRIMARY KEY (a, b));
+             CREATE TABLE lines (a TEXT, b TEXT, FOREIGN KEY (a, b) REFERENCES items (a, b));
+             CREATE TABLE staff (id INTEGER PRIMARY KEY, manager_id INTEGER REFERENCES staff);
+             CREATE VIEW open_orders AS SELECT id FROM orders;",
+            "",
+        );
+        let catalog = driver_for(&path).read_catalog().unwrap();
+        assert!(catalog.foreign_keys.unavailable_reason.is_none());
+        let keys = &catalog.foreign_keys.constraints;
+        assert_eq!(keys.len(), 3);
+        assert_eq!(keys[0].from_table, "lines");
+        assert_eq!(keys[0].from_columns, vec!["a", "b"]);
+        assert_eq!(keys[0].to_table, "items");
+        assert_eq!(keys[0].to_columns, vec!["a", "b"]);
+        assert_eq!(keys[1].from_table, "orders");
+        assert_eq!(keys[1].name.as_deref(), Some("fk_order_customer"));
+        assert_eq!(keys[1].to_columns, vec!["id"]);
+        assert!(keys.iter().all(|key| key.from_table != "open_orders"));
+        assert_eq!(keys[2].from_table, "staff");
+        assert!(keys[2].name.is_none());
+        assert_eq!(keys[2].to_table, "staff");
+        assert_eq!(keys[2].to_columns, vec!["id"]);
+    }
+
+    #[test]
+    fn profile_lists_only_low_cardinality_columns_without_raw_rows() {
+        let (path, _guard) = build_test_database(
+            "enum-profile",
+            "CREATE TABLE orders (
+               id INTEGER PRIMARY KEY, status TEXT, memo TEXT, flag INTEGER);",
+            "INSERT INTO orders (status, memo, flag) VALUES
+               ('paid', 'note one', 1), ('paid', 'note two', 0), ('paid', 'note three', 1),
+               ('new', 'note four', 0), ('paid', 'note five', 1), ('new', NULL, NULL),
+               ('void', 'free text that is far too long to be an enum label', NULL), ('paid', 'x', 1);",
+        );
+        let driver = driver_for(&path);
+        let profile = driver
+            .read_profile(&ProfileRequest {
+                table: "orders".to_string(),
+                columns: Vec::new(),
+                low_cardinality_threshold: Some(2),
+            })
+            .unwrap();
+        assert!(profile.unavailable_reason.is_none());
+        let column = |name: &str| {
+            profile
+                .columns
+                .iter()
+                .find(|column| column.column == name)
+                .unwrap()
+        };
+        assert!(values(column("status")).is_empty());
+        assert_eq!(values(column("flag")), vec![("1", 4), ("0", 2)]);
+        assert_eq!(column("flag").null_ratio, Some(0.25));
+        assert!(values(column("memo")).is_empty());
+        assert!(values(column("id")).is_empty());
+        let relaxed = driver
+            .read_profile(&ProfileRequest {
+                table: "orders".to_string(),
+                columns: vec!["status".to_string()],
+                low_cardinality_threshold: Some(3),
+            })
+            .unwrap();
+        assert_eq!(
+            values(&relaxed.columns[0]),
+            vec![("paid", 5), ("new", 2), ("void", 1)]
+        );
+        for column in &profile.columns {
+            for value in &column.enum_values {
+                assert!(
+                    !value.value.contains("note ") && !value.value.contains("free text"),
+                    "{}",
+                    value.value
+                );
+            }
+        }
+    }
 }
