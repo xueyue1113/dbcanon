@@ -4,6 +4,8 @@ use std::path::Path;
 
 use dbcanon_export::dictionary::{render_dictionary_html, DictionaryOptions};
 use dbcanon_export::impact::{analyze_downstream, DownstreamReport};
+use dbcanon_export::remediation::{build_remediations, reconcile_remediations, RemediationInput};
+use dbcanon_export::remediation_doc::render_remediation_markdown;
 use dbcanon_types::{ExportLang, ScanSnapshot, SqlDocument};
 
 #[derive(serde::Deserialize)]
@@ -81,10 +83,41 @@ fn main() {
         dbcanon_export::impact::render_downstream_markdown(&report, lang),
     )
     .unwrap();
+    let remediations = build_remediations(&RemediationInput {
+        snapshot: &snapshot,
+        registry: registry.as_ref(),
+        downstream: Some(&report),
+    });
+    let reconciled = reconcile_remediations(&remediations, None, None, &generated_at);
+    fs::write(
+        out.join("remediation.md"),
+        render_remediation_markdown(&reconciled, lang),
+    )
+    .unwrap();
+    let mut verified = 0;
+    if let Ok(path) = std::env::var("RESCAN_SNAPSHOT") {
+        let rescan: ScanSnapshot =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let rescan_registry = std::env::var("RESCAN_REGISTRY")
+            .ok()
+            .and_then(|path| dbcanon_export::read_registry_json(path).ok());
+        let rescanned = reconcile_remediations(
+            &remediations,
+            Some(&rescan),
+            rescan_registry.as_ref(),
+            &generated_at,
+        );
+        verified = rescanned.iter().filter(|entry| entry.verified).count();
+        fs::write(
+            out.join("remediation-rescanned.md"),
+            render_remediation_markdown(&rescanned, lang),
+        )
+        .unwrap();
+    }
     let relations =
         dbcanon_export::relations::build_relations(&snapshot.catalog, Some(&report), &[]);
     println!(
-        "tables {} fields {} html {} bytes downstream tables {} partial {} failures {} relations {} in {:?}",
+        "tables {} fields {} html {} bytes downstream tables {} partial {} failures {} relations {} remediation {} verified {} in {:?}",
         snapshot.catalog.tables.len(),
         snapshot
             .catalog
@@ -97,6 +130,8 @@ fn main() {
         report.partial_statements,
         report.failures.len(),
         relations.relations.len(),
+        reconciled.len(),
+        verified,
         started.elapsed()
     );
 }

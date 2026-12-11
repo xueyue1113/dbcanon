@@ -56,6 +56,7 @@ pub struct RemediationInput<'a> {
 
 pub fn build_remediations(input: &RemediationInput) -> Vec<RemediationItem> {
     let mut items = Vec::new();
+    let known = catalog_field_keys(input.snapshot);
     for table in &input.snapshot.catalog.tables {
         for column in &table.columns {
             let Some(comment) = column.comment.as_deref().map(str::trim) else {
@@ -88,7 +89,10 @@ pub fn build_remediations(input: &RemediationInput) -> Vec<RemediationItem> {
             else {
                 continue;
             };
-            let fields = issue_field_refs(issue);
+            let fields: Vec<(String, String)> = issue_field_refs(issue)
+                .into_iter()
+                .filter(|(table, column)| known.contains(&field_key(table, column)))
+                .collect();
             let first = fields
                 .first()
                 .cloned()
@@ -226,12 +230,18 @@ pub fn reconcile_remediations(
             })
             .collect::<BTreeMap<_, _>>()
     });
+    let column_keys = columns.as_ref().map(|columns| {
+        columns
+            .keys()
+            .map(|(table, column)| field_key(table, column))
+            .collect::<BTreeSet<_>>()
+    });
     let open_issues: Vec<(String, BTreeSet<String>)> = current_registry
         .map(|registry| {
             registry
                 .issues
                 .iter()
-                .map(|issue| (issue.kind.clone(), field_keys(issue)))
+                .map(|issue| (issue.kind.clone(), field_keys(issue, column_keys.as_ref())))
                 .collect()
         })
         .unwrap_or_default();
@@ -255,8 +265,13 @@ pub fn reconcile_remediations(
                 }
                 (KIND_ISSUE_RESOLUTION, Some(_)) => {
                     let kind = item.issue_kind.clone().unwrap_or_default();
+                    let item_keys: BTreeSet<String> = item
+                        .fields
+                        .iter()
+                        .map(|field| field.to_ascii_lowercase())
+                        .collect();
                     let still_open = open_issues.iter().any(|(issue_kind, keys)| {
-                        *issue_kind == kind && keys.iter().any(|key| item.fields.contains(key))
+                        *issue_kind == kind && keys.iter().any(|key| item_keys.contains(key))
                     });
                     if current_registry.is_none() {
                         REASON_NOT_RESCANNED.to_string()
@@ -291,16 +306,33 @@ pub fn reconcile_remediations(
         .collect()
 }
 
-fn field_keys(issue: &Issue) -> BTreeSet<String> {
+fn field_key(table: &str, column: &str) -> String {
+    format!(
+        "{}.{}",
+        table.to_ascii_lowercase(),
+        column.to_ascii_lowercase()
+    )
+}
+
+fn catalog_field_keys(snapshot: &ScanSnapshot) -> BTreeSet<String> {
+    snapshot
+        .catalog
+        .tables
+        .iter()
+        .flat_map(|table| {
+            table
+                .columns
+                .iter()
+                .map(move |column| field_key(&table.name, &column.name))
+        })
+        .collect()
+}
+
+fn field_keys(issue: &Issue, known: Option<&BTreeSet<String>>) -> BTreeSet<String> {
     issue_field_refs(issue)
         .into_iter()
-        .map(|(table, column)| {
-            format!(
-                "{}.{}",
-                table.to_ascii_lowercase(),
-                column.to_ascii_lowercase()
-            )
-        })
+        .map(|(table, column)| field_key(&table, &column))
+        .filter(|key| known.is_none_or(|known| known.contains(key)))
         .collect()
 }
 

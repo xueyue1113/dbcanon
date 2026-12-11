@@ -370,3 +370,38 @@ fn pipes_and_newlines_in_local_text_cannot_break_the_table() {
         .unwrap();
     assert_eq!(line.replace("\\|", "").matches('|').count(), 7);
 }
+
+#[test]
+fn only_real_table_column_pairs_count_as_involved_fields() {
+    let before = snapshot(Some(("金额", "human")), true);
+    let mut registry = registry(true);
+    registry.issues[0].evidence[0].summary =
+        "ODS_ECC_FI_T001.ADRNR（Addr. no.） ↔ dim_shop.shop_id（no.）".to_string();
+    registry.issues[0].evidence[0].source = Some("ODS_ECC_FI_T001.ADRNR".to_string());
+    let items = build_remediations(&RemediationInput {
+        snapshot: &before,
+        registry: Some(&registry),
+        downstream: None,
+    });
+    let resolution = items
+        .iter()
+        .find(|item| item.kind == KIND_ISSUE_RESOLUTION)
+        .unwrap();
+    assert_eq!(resolution.fields, vec!["dim_shop.shop_id"]);
+    let mut current = registry.clone();
+    current.issues[0].evidence[0].summary = "orders.amount（no.） ↔ DIM_SHOP.SHOP_ID".to_string();
+    current.issues[0].evidence[0].source = None;
+    let touched = reconcile_remediations(&items, Some(&before), Some(&current), "t");
+    assert_eq!(
+        find(&touched, "resolution:issue_1").reason,
+        REASON_ISSUE_STILL_OPEN,
+        "matching ignores case"
+    );
+    current.issues[0].evidence[0].summary = "orders.amount（no.） ↔ orders.shop_id".to_string();
+    let gone = reconcile_remediations(&items, Some(&before), Some(&current), "t");
+    assert_eq!(
+        find(&gone, "resolution:issue_1").reason,
+        REASON_SOURCE_ISSUE_GONE,
+        "a shared word such as no. is not a shared field"
+    );
+}
