@@ -164,6 +164,9 @@ const ZH: Dict = {
   facetSuggest: "建议",
   facetNone: "无依据",
   facetConfirmed: "已确认（整组）",
+  facetCountHint:
+    "「已确认（整组）」按字段名计组：组内字段全部确认才算 1 组；总览页的「人工已确认」按字段个数计。两者单位不同，数字不必相等。",
+  ledgerConfirmedHint: "按字段个数统计，不按字段名分组。",
   facetBatch: "全部采纳",
   facetBatchHint: (groups: unknown, fields: unknown) => `${groups} 组 · ${fields} 个字段`,
   batchConfirmTitle: "确认批量采纳",
@@ -524,6 +527,9 @@ const EN: Dict = {
   facetSuggest: "Suggestion",
   facetNone: "No evidence",
   facetConfirmed: "Confirmed (group)",
+  facetCountHint:
+    "Confirmed (group) counts field-name groups, and a group counts only when every field in it is confirmed. Confirmed on the overview counts single fields, so the two numbers use different units and need not match.",
+  ledgerConfirmedHint: "Counts fields, not field-name groups.",
   facetBatch: "Accept all",
   facetBatchHint: (groups: unknown, fields: unknown) => `${groups} groups · ${fields} fields`,
   batchConfirmTitle: "Accept in bulk",
