@@ -284,11 +284,14 @@ fn build_data(
                     .map(|entry| ProfileNode {
                         nr: entry.null_ratio,
                         dc: entry.distinct_count,
-                        ev: entry
+                        ev: if entry
                             .distinct_count
                             .is_some_and(|count| count <= ENUM_DISTINCT_LIMIT)
-                            .then(|| entry.masked_common_values.clone())
-                            .unwrap_or_default(),
+                        {
+                            entry.masked_common_values.clone()
+                        } else {
+                            Vec::new()
+                        },
                     }),
                 iss: issue_list,
             });

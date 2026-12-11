@@ -35,10 +35,11 @@ fn main() {
         .and_then(|meta| meta.get("db_type").cloned())
         .unwrap_or_else(|| "doris".to_string());
     let mut documents: Vec<SqlDocument> = Vec::new();
-    if let Some(text) = fs::read_to_string(assets.join("sql_documents.json")).ok() {
-        if let Ok(stored) = serde_json::from_str::<StoredDocuments>(&text) {
-            documents = stored.documents;
-        }
+    let stored = fs::read_to_string(assets.join("sql_documents.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<StoredDocuments>(&text).ok());
+    if let Some(stored) = stored {
+        documents = stored.documents;
     }
     for path in args.iter().skip(4) {
         if let Ok(text) = fs::read_to_string(path) {

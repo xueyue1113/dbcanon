@@ -139,15 +139,13 @@ pub fn identifier_uses(sql: &str, dialect: SqlDialect) -> Result<Vec<IdentifierU
 }
 
 pub fn document_uses(document: &SqlDocument) -> Result<Vec<Vec<IdentifierUse>>, DbCanonError> {
-    let dialect = SqlDialect::from_name(&document.dialect)
-        .map_err(|reason| DbCanonError::InvalidInput(reason))?;
+    let dialect = SqlDialect::from_name(&document.dialect).map_err(DbCanonError::InvalidInput)?;
     statement_spans(&document.text)
         .into_iter()
         .filter(|span| !document.text[span.start..span.end].trim().is_empty())
         .map(|span| {
             let text = &document.text[span.start..span.end];
-            let leading = text.len() - text.trim_start().len();
-            let base = 1 + text[..leading].matches('\n').count();
+            let base = 1 + document.text[..span.start].matches('\n').count();
             let mut uses = identifier_uses(text, dialect)?;
             for entry in &mut uses {
                 entry.line += base - 1;
@@ -226,7 +224,7 @@ FROM b;"
                 .iter()
                 .find(|entry| entry.value == "b")
                 .map(|entry| entry.line),
-            Some(2)
+            Some(3)
         );
     }
 

@@ -71,8 +71,7 @@ pub fn analyze_downstream(
     dialect: &str,
     documents: &[SqlDocument],
 ) -> Result<DownstreamReport, DbCanonError> {
-    let dialect =
-        SqlDialect::from_name(dialect).map_err(|reason| DbCanonError::InvalidInput(reason))?;
+    let dialect = SqlDialect::from_name(dialect).map_err(DbCanonError::InvalidInput)?;
     let known = KnownCatalog::build(catalog);
     let mut report = DownstreamReport::default();
     let mut table_uses: BTreeMap<String, BTreeSet<DownstreamReference>> = BTreeMap::new();
@@ -226,7 +225,7 @@ fn scan_text(sql: &str, dialect: SqlDialect, known: &KnownCatalog) -> Result<Con
                 let leading = statement.len() - statement.trim_start().len();
                 return Err(format!(
                     "line {}: {error}",
-                    1 + statement[..leading].matches('\n').count()
+                    1 + sql[..span.start + leading].matches('\n').count()
                 ));
             }
         };
@@ -685,5 +684,22 @@ mod tests {
         .unwrap();
         let orders = table_downstream(&report, "orders").unwrap();
         assert_eq!(orders.uses.len(), 1);
+    }
+
+    #[test]
+    fn blank_lines_between_statements_do_not_shift_line_numbers() {
+        let report = analyze_downstream(
+            &catalog(),
+            &[],
+            "mysql",
+            &[document(
+                "load",
+                "SELECT 1;\n\n\nSELECT o.amount\nFROM orders o",
+            )],
+        )
+        .unwrap();
+        let orders = table_downstream(&report, "orders").unwrap();
+        assert_eq!(orders.uses[0].line, 5);
+        assert_eq!(orders.columns[0].uses[0].line, 4);
     }
 }
