@@ -307,6 +307,7 @@ mod tests {
 
     fn catalog() -> Catalog {
         Catalog {
+            foreign_keys: Default::default(),
             tables: vec![TableMeta {
                 name: "orders".to_string(),
                 kind: "table".to_string(),

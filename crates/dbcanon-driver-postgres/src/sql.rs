@@ -45,6 +45,23 @@ pub const CATALOG_INDEXES_SQL: &str = "SELECT n.nspname, c.relname, a.attname, i
        AND c.relkind IN ('r', 'p', 'f', 'v', 'm') \
      ORDER BY n.nspname, c.relname, a.attnum";
 
+pub const CATALOG_FOREIGN_KEYS_SQL: &str = "SELECT n.nspname, c.relname, a.attname, fn.nspname, fc.relname, fa.attname, con.conname \
+            FROM pg_catalog.pg_constraint AS con \
+            JOIN pg_catalog.pg_class AS c ON c.oid = con.conrelid \
+            JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace \
+            JOIN pg_catalog.pg_class AS fc ON fc.oid = con.confrelid \
+            JOIN pg_catalog.pg_namespace AS fn ON fn.oid = fc.relnamespace \
+            CROSS JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS k(att, fatt, ord) \
+            JOIN pg_catalog.pg_attribute AS a ON a.attrelid = c.oid AND a.attnum = k.att \
+            JOIN pg_catalog.pg_attribute AS fa ON fa.attrelid = fc.oid AND fa.attnum = k.fatt \
+            WHERE con.contype = 'f' \
+              AND NOT a.attisdropped AND NOT fa.attisdropped \
+              AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
+              AND n.nspname NOT LIKE 'pg_%' \
+              AND fn.nspname NOT IN ('pg_catalog', 'information_schema') \
+              AND fn.nspname NOT LIKE 'pg_%' \
+            ORDER BY n.nspname, c.relname, con.conname, k.ord";
+
 pub const VIEWS_SQL: &str =
     "SELECT n.nspname, c.relname, c.relkind::text, pg_catalog.pg_get_viewdef(c.oid, true) \
      FROM pg_catalog.pg_class AS c \
@@ -107,52 +124,23 @@ pub fn column_aggregate_sql(
     }
 }
 
+pub fn column_enum_sql(
+    schema: &str,
+    table: &str,
+    column: &str,
+    limit: u32,
+) -> Result<String, DbCanonError> {
+    let column = quote_identifier(column)?;
+    let target = qualified(schema, table)?;
+    let limit = limit.saturating_add(1);
+    Ok(format!(
+        "SELECT {column}::text, COUNT(*) FROM {target} WHERE {column} IS NOT NULL \
+         GROUP BY {column} ORDER BY COUNT(*) DESC, 1 LIMIT {limit}"
+    ))
+}
+
 pub fn supports_bounds(data_type: &str) -> bool {
-    let lowered = data_type.trim().to_ascii_lowercase();
-    if lowered.is_empty() || lowered.ends_with("[]") {
-        return false;
-    }
-    let base = lowered.split(['(', '[']).next().unwrap_or("").trim();
-    matches!(
-        base,
-        "smallint"
-            | "integer"
-            | "int"
-            | "int2"
-            | "int4"
-            | "int8"
-            | "bigint"
-            | "real"
-            | "float4"
-            | "float8"
-            | "double precision"
-            | "numeric"
-            | "decimal"
-            | "money"
-            | "oid"
-            | "date"
-            | "time"
-            | "time without time zone"
-            | "time with time zone"
-            | "timetz"
-            | "timestamp"
-            | "timestamp without time zone"
-            | "timestamp with time zone"
-            | "timestamptz"
-            | "character varying"
-            | "varchar"
-            | "character"
-            | "char"
-            | "bpchar"
-            | "text"
-            | "citext"
-            | "name"
-            | "uuid"
-            | "boolean"
-            | "bool"
-            | "inet"
-            | "cidr"
-    )
+    dbcanon_driver::bounds_allowed(data_type)
 }
 
 #[cfg(test)]
@@ -207,12 +195,12 @@ mod tests {
 
     #[test]
     fn classifies_bound_capable_postgres_types() {
-        assert!(supports_bounds("character varying(64)"));
+        assert!(!supports_bounds("character varying(64)"));
         assert!(supports_bounds("numeric(18,2)"));
         assert!(supports_bounds("timestamp with time zone"));
         assert!(supports_bounds("double precision"));
-        assert!(supports_bounds("uuid"));
-        assert!(supports_bounds("boolean"));
+        assert!(!supports_bounds("uuid"));
+        assert!(!supports_bounds("boolean"));
         assert!(!supports_bounds("jsonb"));
         assert!(!supports_bounds("json"));
         assert!(!supports_bounds("bytea"));

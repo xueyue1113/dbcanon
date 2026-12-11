@@ -2101,6 +2101,7 @@ mod tests {
 
         async fn catalog(&self) -> Result<Catalog, DbCanonError> {
             Ok(Catalog {
+                foreign_keys: Default::default(),
                 tables: vec![TableMeta {
                     name: "orders".to_string(),
                     kind: "table".to_string(),
@@ -2592,6 +2593,7 @@ mod tests {
     fn sample_snapshot() -> dbcanon_types::ScanSnapshot {
         dbcanon_types::ScanSnapshot {
             catalog: dbcanon_types::Catalog {
+                foreign_keys: Default::default(),
                 tables: vec![dbcanon_types::TableMeta {
                     name: "orders".to_string(),
                     kind: "table".to_string(),

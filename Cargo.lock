@@ -1055,6 +1055,7 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "dbcanon-types",
+ "serde_json",
  "tokio",
 ]
 
@@ -1106,6 +1107,7 @@ dependencies = [
  "dbcanon-sql",
  "dbcanon-types",
  "rusqlite",
+ "serde_json",
  "tokio",
 ]
 

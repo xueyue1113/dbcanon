@@ -452,6 +452,7 @@ mod tests {
     fn snapshot() -> ScanSnapshot {
         ScanSnapshot {
             catalog: Catalog {
+                foreign_keys: Default::default(),
                 tables: vec![
                     TableMeta {
                         name: "orders".to_string(),

@@ -721,6 +721,7 @@ mod tests {
     fn sample_snapshot() -> ScanSnapshot {
         ScanSnapshot {
             catalog: dbcanon_types::Catalog {
+                foreign_keys: Default::default(),
                 tables: vec![dbcanon_types::TableMeta {
                     name: "orders".to_string(),
                     kind: "table".to_string(),

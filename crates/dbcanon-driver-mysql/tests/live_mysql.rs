@@ -88,6 +88,7 @@ fn live_profile_uses_aggregate_queries() {
         .block_on(driver.profile(ProfileRequest {
             table: table.name.clone(),
             columns: Vec::new(),
+            low_cardinality_threshold: None,
         }))
         .expect("profile()");
     for column in &profile.columns {

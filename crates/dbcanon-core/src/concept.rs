@@ -1113,11 +1113,13 @@ mod tests {
             min_value: Some(min.to_string()),
             max_value: Some(max.to_string()),
             masked_common_values: Vec::new(),
+            enum_values: Vec::new(),
         }
     }
 
     fn messy_catalog() -> Catalog {
         Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 TableMeta {
                     name: "customers".to_string(),
@@ -1289,6 +1291,7 @@ mod tests {
     #[test]
     fn compatible_generic_comment_still_not_merged() {
         let catalog = Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 TableMeta {
                     name: "t1".to_string(),
@@ -1331,6 +1334,7 @@ mod tests {
     #[test]
     fn missing_profile_marks_unknown_and_uncovered() {
         let catalog = Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 TableMeta {
                     name: "customers".to_string(),
@@ -1370,6 +1374,7 @@ mod tests {
     #[test]
     fn verified_translation_pair_is_not_a_conflict() {
         let catalog = Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 TableMeta {
                     name: "bseg".to_string(),
@@ -1395,6 +1400,7 @@ mod tests {
     #[test]
     fn unverified_translation_pair_is_still_a_conflict() {
         let catalog = Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 TableMeta {
                     name: "t001".to_string(),
@@ -1420,6 +1426,7 @@ mod tests {
     #[test]
     fn non_translation_comments_still_conflict() {
         let catalog = Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 TableMeta {
                     name: "bseg".to_string(),
@@ -1448,6 +1455,7 @@ mod tests {
     #[test]
     fn merged_meaning_lists_every_comment_form() {
         let catalog = Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 TableMeta {
                     name: "bseg".to_string(),
@@ -1488,6 +1496,7 @@ mod tests {
     #[test]
     fn generic_identifier_comments_share_one_meaning() {
         let catalog = Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 TableMeta {
                     name: "t1".to_string(),
@@ -1519,6 +1528,7 @@ mod tests {
     #[test]
     fn generic_identifier_keeps_other_comments_apart() {
         let catalog = Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 TableMeta {
                     name: "t1".to_string(),
@@ -1559,6 +1569,7 @@ mod tests {
     #[test]
     fn generic_identifier_evidence_lists_every_form() {
         let catalog = Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 TableMeta {
                     name: "t1".to_string(),
@@ -1609,6 +1620,7 @@ mod tests {
     #[test]
     fn same_name_different_meaning_is_reported() {
         let catalog = Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 TableMeta {
                     name: "customers".to_string(),
@@ -1837,6 +1849,7 @@ mod tests {
     #[test]
     fn no_comment_same_canonical_gets_distinct_stable_concept_ids() {
         let catalog = Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 TableMeta {
                     name: "customers".to_string(),
@@ -1939,6 +1952,7 @@ mod tests {
     #[test]
     fn semantic_class_blocks_cross_family_merge() {
         let catalog = Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 TableMeta {
                     name: "a".to_string(),

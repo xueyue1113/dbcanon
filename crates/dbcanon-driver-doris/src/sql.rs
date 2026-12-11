@@ -36,6 +36,21 @@ pub fn schema_exists_sql(database: &str) -> Result<String, DbCanonError> {
     ))
 }
 
+pub fn catalog_foreign_keys_sql(database: &str) -> Result<String, DbCanonError> {
+    Ok(format!(
+        "SELECT kcu.TABLE_NAME, kcu.COLUMN_NAME, kcu.REFERENCED_TABLE_NAME, kcu.REFERENCED_COLUMN_NAME, kcu.CONSTRAINT_NAME \
+         FROM information_schema.key_column_usage AS kcu \
+         JOIN information_schema.referential_constraints AS rc \
+           ON rc.CONSTRAINT_SCHEMA = kcu.CONSTRAINT_SCHEMA \
+          AND rc.TABLE_NAME = kcu.TABLE_NAME \
+          AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME \
+         WHERE kcu.TABLE_SCHEMA = {} \
+           AND kcu.REFERENCED_COLUMN_NAME IS NOT NULL \
+         ORDER BY kcu.TABLE_NAME, kcu.CONSTRAINT_NAME, kcu.ORDINAL_POSITION",
+        string_literal(database)?
+    ))
+}
+
 pub fn views_sql(database: &str) -> Result<String, DbCanonError> {
     Ok(format!(
         "SELECT v.TABLE_NAME, v.VIEW_DEFINITION \
@@ -96,33 +111,23 @@ pub fn column_aggregate_sql(
     }
 }
 
+pub fn column_enum_sql(
+    database: &str,
+    table: &str,
+    column: &str,
+    limit: u32,
+) -> Result<String, DbCanonError> {
+    let column = quote_identifier(column)?;
+    let target = qualified(database, table)?;
+    let limit = limit.saturating_add(1);
+    Ok(format!(
+        "SELECT CAST({column} AS STRING), COUNT(*) FROM {target} WHERE {column} IS NOT NULL \
+         GROUP BY {column} ORDER BY COUNT(*) DESC, 1 LIMIT {limit}"
+    ))
+}
+
 pub fn supports_bounds(data_type: &str) -> bool {
-    let lowered = data_type.trim().to_ascii_lowercase();
-    let base = lowered.split(['(', ' ', '<']).next().unwrap_or("");
-    matches!(
-        base,
-        "tinyint"
-            | "smallint"
-            | "int"
-            | "integer"
-            | "bigint"
-            | "largeint"
-            | "float"
-            | "double"
-            | "decimal"
-            | "decimalv2"
-            | "decimalv3"
-            | "date"
-            | "datev2"
-            | "datetime"
-            | "datetimev2"
-            | "char"
-            | "varchar"
-            | "string"
-            | "text"
-            | "boolean"
-            | "bool"
-    )
+    dbcanon_driver::bounds_allowed(data_type)
 }
 
 #[cfg(test)]
@@ -229,11 +234,11 @@ mod tests {
 
     #[test]
     fn classifies_types_that_support_bounds() {
-        assert!(supports_bounds("varchar(64)"));
+        assert!(!supports_bounds("varchar(64)"));
         assert!(supports_bounds("datetime"));
         assert!(supports_bounds("decimalv3(18, 2)"));
         assert!(supports_bounds("largeint"));
-        assert!(supports_bounds("STRING"));
+        assert!(!supports_bounds("STRING"));
         assert!(!supports_bounds("array<int>"));
         assert!(!supports_bounds("bitmap"));
         assert!(!supports_bounds("hll"));

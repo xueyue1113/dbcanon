@@ -983,7 +983,10 @@ fn load_catalog_from_tables(dir: &Path) -> Result<Catalog, DbCanonError> {
             break;
         }
     }
-    Ok(Catalog { tables })
+    Ok(Catalog {
+        tables,
+        foreign_keys: Default::default(),
+    })
 }
 
 fn parse_single_table_markdown(content: &str, fallback_name: &str) -> TableMeta {
@@ -1494,6 +1497,7 @@ mod tests {
     fn sample_snapshot() -> ScanSnapshot {
         ScanSnapshot {
             catalog: Catalog {
+                foreign_keys: Default::default(),
                 tables: vec![
                     TableMeta {
                         name: "orders".to_string(),

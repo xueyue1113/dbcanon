@@ -77,6 +77,17 @@ fn live_catalog_and_routines_are_readable() {
     let driver = live_driver();
     let catalog = runtime.block_on(driver.catalog()).expect("catalog()");
     println!("tables: {}", catalog.tables.len());
+    println!(
+        "foreign_keys: {} reason={:?}",
+        catalog.foreign_keys.constraints.len(),
+        catalog.foreign_keys.unavailable_reason
+    );
+    for key in catalog.foreign_keys.constraints.iter().take(20) {
+        println!(
+            "  {:?} {}.{:?} -> {}.{:?}",
+            key.name, key.from_table, key.from_columns, key.to_table, key.to_columns
+        );
+    }
     for table in &catalog.tables {
         println!(
             "  {} [{}] columns={} comment={:?}",
@@ -127,6 +138,7 @@ fn live_profile_uses_aggregate_queries() {
         .block_on(driver.profile(ProfileRequest {
             table: table.name.clone(),
             columns: Vec::new(),
+            low_cardinality_threshold: None,
         }))
         .expect("profile()");
     println!(
@@ -137,12 +149,13 @@ fn live_profile_uses_aggregate_queries() {
     );
     for column in &profile.columns {
         println!(
-            "  {} null_ratio={:?} distinct={:?} min={:?} max={:?}",
+            "  {} null_ratio={:?} distinct={:?} min={:?} max={:?} enum_values={:?}",
             column.column,
             column.null_ratio,
             column.distinct_count,
             column.min_value,
-            column.max_value
+            column.max_value,
+            column.enum_values
         );
         assert_eq!(column.masked_common_values.len(), 0);
     }

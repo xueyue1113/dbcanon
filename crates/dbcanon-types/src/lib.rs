@@ -201,8 +201,26 @@ pub struct TableMeta {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Catalog {
     pub tables: Vec<TableMeta>,
+    #[serde(default)]
+    pub foreign_keys: ForeignKeys,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForeignKey {
+    pub name: Option<String>,
+    pub from_table: String,
+    pub from_columns: Vec<String>,
+    pub to_table: String,
+    pub to_columns: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ForeignKeys {
+    #[serde(default)]
+    pub constraints: Vec<ForeignKey>,
+    #[serde(default)]
+    pub unavailable_reason: Option<String>,
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Routine {
     pub name: String,
@@ -215,6 +233,8 @@ pub struct Routine {
 pub struct ProfileRequest {
     pub table: String,
     pub columns: Vec<String>,
+    #[serde(default)]
+    pub low_cardinality_threshold: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -225,7 +245,18 @@ pub struct ColumnProfile {
     pub min_value: Option<String>,
     pub max_value: Option<String>,
     pub masked_common_values: Vec<String>,
+    #[serde(default)]
+    pub enum_values: Vec<EnumValue>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnumValue {
+    pub value: String,
+    pub count: u64,
+}
+
+pub const DEFAULT_LOW_CARDINALITY_THRESHOLD: u32 = 20;
+pub const MAX_ENUM_VALUE_CHARS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct TableProfile {

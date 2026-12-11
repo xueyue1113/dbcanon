@@ -67,7 +67,10 @@ mod tests {
 
     fn snapshot(tables: Vec<TableMeta>, profiles: Vec<TableProfile>) -> ScanSnapshot {
         ScanSnapshot {
-            catalog: Catalog { tables },
+            catalog: Catalog {
+                tables,
+                foreign_keys: Default::default(),
+            },
             routines: Vec::new(),
             profiles,
         }

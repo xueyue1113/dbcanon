@@ -2339,6 +2339,7 @@ mod tests {
     fn snapshot() -> ScanSnapshot {
         ScanSnapshot {
             catalog: Catalog {
+                foreign_keys: Default::default(),
                 tables: vec![
                     table(
                         "orders",
@@ -2810,6 +2811,7 @@ mod tests {
     #[test]
     fn same_name_fields_are_sorted_by_occurrence() {
         let catalog = Catalog {
+            foreign_keys: Default::default(),
             tables: vec![
                 table(
                     "t1",
@@ -2944,6 +2946,7 @@ mod tests {
     fn annotation_fixture() -> ScanSnapshot {
         ScanSnapshot {
             catalog: Catalog {
+                foreign_keys: Default::default(),
                 tables: vec![table(
                     "items",
                     "table",

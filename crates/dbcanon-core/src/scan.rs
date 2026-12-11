@@ -41,6 +41,7 @@ pub async fn scan_with_driver(
             } else {
                 Vec::new()
             },
+            low_cardinality_threshold: None,
         })
         .collect();
     let mut indexed = stream_iter(requests.into_iter().enumerate())
@@ -261,6 +262,7 @@ mod tests {
 
         async fn catalog(&self) -> Result<Catalog, DbCanonError> {
             Ok(Catalog {
+                foreign_keys: Default::default(),
                 tables: vec![TableMeta {
                     name: "orders".to_string(),
                     kind: "table".to_string(),
@@ -440,6 +442,7 @@ mod tests {
         }
         async fn catalog(&self) -> Result<Catalog, DbCanonError> {
             Ok(Catalog {
+                foreign_keys: Default::default(),
                 tables: (0..self.table_count)
                     .map(|i| TableMeta {
                         name: format!("table_{i:02}"),

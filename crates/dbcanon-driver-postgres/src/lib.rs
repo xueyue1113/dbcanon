@@ -8,13 +8,15 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use dbcanon_driver::{
-    DatabaseCancelFuture, DatabaseCancelHook, Driver, DriverFactory, QueryExecutionContext,
+    enum_distribution, group_foreign_keys, low_cardinality_threshold, DatabaseCancelFuture,
+    DatabaseCancelHook, Driver, DriverFactory, ForeignKeyColumn, QueryExecutionContext,
 };
 use dbcanon_sql::{check_readonly_sql, dialect::SqlDialect};
 use dbcanon_types::{
     Catalog, CellValue, ColumnMeta, ColumnProfile, ConnectionStatus, ConnectionTarget,
-    DbCanonError, DriverInfo, DriverKind, ProfileRequest, QueryColumn, QueryLimits, QueryResult,
-    QueryResultView, Routine, TableMeta, TableProfile, TruncationReason,
+    DbCanonError, DriverInfo, DriverKind, EnumValue, ForeignKey, ForeignKeys, ProfileRequest,
+    QueryColumn, QueryLimits, QueryResult, QueryResultView, Routine, TableMeta, TableProfile,
+    TruncationReason,
 };
 use futures_util::TryStreamExt;
 use sqlx::postgres::{PgConnection, PgRow, PgValueFormat};
@@ -241,6 +243,21 @@ impl PostgresDriver {
             .collect_metadata(&mut connection, sql::CATALOG_INDEXES_SQL)
             .await
             .unwrap_or_default();
+        let foreign_keys = match self
+            .collect_metadata(&mut connection, sql::CATALOG_FOREIGN_KEYS_SQL)
+            .await
+        {
+            Ok(rows) => ForeignKeys {
+                constraints: extract_foreign_keys(&rows),
+                unavailable_reason: None,
+            },
+            Err(error) => ForeignKeys {
+                constraints: Vec::new(),
+                unavailable_reason: Some(format!(
+                    "foreign keys could not be read from pg_constraint: {error}"
+                )),
+            },
+        };
         let _ = connection.close().await;
 
         let (pk_cols, unique_cols) = extract_key_sets(&index_rows);
@@ -295,7 +312,10 @@ impl PostgresDriver {
             });
         }
         tables.sort_by(|left, right| left.name.cmp(&right.name));
-        Ok(Catalog { tables })
+        Ok(Catalog {
+            tables,
+            foreign_keys,
+        })
     }
 
     pub async fn read_routines(&self) -> Result<Vec<Routine>, DbCanonError> {
@@ -488,6 +508,16 @@ impl PostgresDriver {
                     } else {
                         (None, None)
                     };
+                    let threshold = low_cardinality_threshold(request);
+                    let enum_values = if distinct_count
+                        .is_some_and(|count| count <= u64::from(threshold))
+                    {
+                        self.read_enum_values(&mut connection, &schema, &table, column, threshold)
+                            .await
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
                     match non_null {
                         Some(non_null) => columns.push(ColumnProfile {
                             column: column.clone(),
@@ -500,6 +530,7 @@ impl PostgresDriver {
                             min_value,
                             max_value,
                             masked_common_values: Vec::new(),
+                            enum_values,
                         }),
                         None => reasons.push(format!(
                             "column {column} aggregate returned no readable count"
@@ -521,6 +552,27 @@ impl PostgresDriver {
                 Some(reasons.join("; "))
             },
         })
+    }
+
+    async fn read_enum_values(
+        &self,
+        connection: &mut PgConnection,
+        schema: &str,
+        table: &str,
+        column: &str,
+        threshold: u32,
+    ) -> Result<Vec<EnumValue>, DbCanonError> {
+        let rows = self
+            .collect_metadata(
+                connection,
+                &sql::column_enum_sql(schema, table, column, threshold)?,
+            )
+            .await?;
+        Ok(enum_distribution(
+            Some(u64::from(threshold)),
+            threshold,
+            &rows,
+        ))
     }
 
     pub async fn read_only_query(
@@ -648,6 +700,23 @@ fn format_table_name(schema: &str, relname: &str) -> String {
     } else {
         format!("{schema}.{relname}")
     }
+}
+
+fn extract_foreign_keys(rows: &[Vec<Option<String>>]) -> Vec<ForeignKey> {
+    let columns = rows
+        .iter()
+        .filter_map(|row| {
+            Some(ForeignKeyColumn {
+                group: non_empty(field(row, 6))?.to_string(),
+                name: non_empty(field(row, 6)).map(str::to_string),
+                from_table: format_table_name(non_empty(field(row, 0))?, non_empty(field(row, 1))?),
+                from_column: non_empty(field(row, 2))?.to_string(),
+                to_table: format_table_name(non_empty(field(row, 3))?, non_empty(field(row, 4))?),
+                to_column: non_empty(field(row, 5))?.to_string(),
+            })
+        })
+        .collect();
+    group_foreign_keys(columns)
 }
 
 fn relkind_to_table_kind(relkind: &str) -> String {
@@ -1105,5 +1174,97 @@ mod tests {
         assert_eq!(parse_count("42"), Some(42));
         assert_eq!(parse_count("-1"), None);
         assert_eq!(truncate("abcdef", 3), "abc");
+    }
+
+    fn fk_row(
+        schema: &str,
+        table: &str,
+        column: &str,
+        target_schema: &str,
+        target: &str,
+        target_column: &str,
+        name: &str,
+    ) -> Vec<Option<String>> {
+        vec![
+            Some(schema.to_string()),
+            Some(table.to_string()),
+            Some(column.to_string()),
+            Some(target_schema.to_string()),
+            Some(target.to_string()),
+            Some(target_column.to_string()),
+            Some(name.to_string()),
+        ]
+    }
+
+    #[test]
+    fn foreign_key_rows_group_into_constraints_with_table_names() {
+        let keys = extract_foreign_keys(&[
+            fk_row(
+                "public",
+                "order_items",
+                "order_line",
+                "public",
+                "orders",
+                "line_no",
+                "fk_item_order",
+            ),
+            fk_row(
+                "public",
+                "order_items",
+                "order_id",
+                "public",
+                "orders",
+                "id",
+                "fk_item_order",
+            ),
+            fk_row(
+                "public",
+                "order_items",
+                "sku_code",
+                "erp",
+                "items",
+                "code",
+                "fk_item_sku",
+            ),
+            vec![
+                None,
+                Some("broken".to_string()),
+                None,
+                None,
+                None,
+                None,
+                None,
+            ],
+        ]);
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0].name.as_deref(), Some("fk_item_order"));
+        assert_eq!(keys[0].from_table, "order_items");
+        assert_eq!(keys[0].from_columns, vec!["order_line", "order_id"]);
+        assert_eq!(keys[0].to_columns, vec!["line_no", "id"]);
+        assert_eq!(keys[1].from_columns, vec!["sku_code"]);
+        assert_eq!(keys[1].to_table, "erp.items");
+    }
+
+    #[test]
+    fn foreign_key_statement_reads_pg_constraint_in_ordinal_order() {
+        let statement = sql::CATALOG_FOREIGN_KEYS_SQL;
+        assert!(statement.contains("FROM pg_catalog.pg_constraint AS con"));
+        assert!(statement.contains("con.contype = 'f'"));
+        assert!(statement.contains("con.conrelid"));
+        assert!(statement.contains("con.confrelid"));
+        assert!(statement.contains("con.conkey, con.confkey"));
+        assert!(statement.contains("con.conname"));
+        assert!(statement.ends_with("ORDER BY n.nspname, c.relname, con.conname, k.ord"));
+        assert!(!statement.contains("SELECT *"));
+    }
+
+    #[test]
+    fn enum_statement_is_grouped_capped_and_excludes_nulls() {
+        let statement = sql::column_enum_sql("public", "orders", "status", 20).unwrap();
+        assert_eq!(
+            statement,
+            "SELECT \"status\"::text, COUNT(*) FROM \"public\".\"orders\" WHERE \"status\" IS NOT NULL GROUP BY \"status\" ORDER BY COUNT(*) DESC, 1 LIMIT 21"
+        );
+        assert!(sql::column_enum_sql("public", "orders", "sta\"tus", 20).is_err());
     }
 }
