@@ -133,7 +133,7 @@ mod tests {
     use super::*;
     use dbcanon_query::{ConnectionTarget, QueryExecuteInput, QuerySource};
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn demo_db(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("dbcanon-query-{tag}-{}", std::process::id()));
@@ -147,7 +147,7 @@ mod tests {
         path
     }
 
-    fn target(path: &PathBuf) -> ConnectionTarget {
+    fn target(path: &Path) -> ConnectionTarget {
         ConnectionTarget {
             db_type: "sqlite".to_string(),
             connection_name: "demo".to_string(),

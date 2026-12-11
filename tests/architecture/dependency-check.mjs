@@ -190,10 +190,9 @@ function checkPatrolAndNotify(graph, modeLabel, violations) {
     "rusqlite",
     "sqlx",
     "lettre",
-    "keyring",
   ];
   if (modeLabel === "default") {
-    forbiddenForPatrol.push("dbcanon-ai", "reqwest");
+    forbiddenForPatrol.push("dbcanon-ai", "keyring", "reqwest");
   }
   const forbiddenForNotify = [
     ...drivers,
