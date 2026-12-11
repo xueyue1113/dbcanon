@@ -7,6 +7,7 @@ authors.workspace = true
 description = "Offline exports for dbcanon"
 
 [dependencies]
+dbcanon-sql.workspace = true
 dbcanon-types.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

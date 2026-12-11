@@ -3,6 +3,7 @@ pub mod context;
 pub mod csv;
 pub mod fixes;
 pub mod html;
+pub mod impact;
 pub mod knowledge;
 pub mod markdown;
 pub mod registry;
