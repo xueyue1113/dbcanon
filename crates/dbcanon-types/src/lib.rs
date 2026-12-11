@@ -2,6 +2,7 @@ pub mod annotations;
 pub mod assets;
 pub mod changeset;
 pub mod connection;
+pub mod digest;
 pub mod export;
 pub mod schema;
 pub mod time;

@@ -3,6 +3,7 @@ mod connection_args;
 mod diff_cmd;
 #[cfg(feature = "ai")]
 mod eval;
+mod kb_cmd;
 mod mcp_cmd;
 mod patrol_cmd;
 mod scan_cmd;
@@ -12,6 +13,7 @@ use clap::{Parser, Subcommand};
 use assets_cmd::AssetsCommand;
 use connection_args::{print_drivers, AskConnectionArgs, ScanConnectionArgs};
 use diff_cmd::DiffArgs;
+use kb_cmd::KbCommand;
 use mcp_cmd::McpArgs;
 use patrol_cmd::PatrolCommand;
 
@@ -253,6 +255,13 @@ enum Command {
         #[command(subcommand)]
         command: AssetsCommand,
     },
+    #[command(
+        about = "Ingest Markdown documents into kb/, search them and keep a per-document version trail."
+    )]
+    Kb {
+        #[command(subcommand)]
+        command: KbCommand,
+    },
     #[command(about = "Run a stdio read-only MCP server over generated local context files.")]
     Mcp(McpArgs),
     #[command(
@@ -378,6 +387,7 @@ fn run() -> CliResult {
             let runtime = build_runtime()?;
             assets_cmd::run_assets(&runtime, command)?;
         }
+        Some(Command::Kb { command }) => kb_cmd::run_kb(command)?,
         Some(Command::Mcp(args)) => {
             let runtime = build_runtime()?;
             mcp_cmd::run_mcp(&runtime, args)?;
@@ -467,5 +477,73 @@ mod tests {
             }
             other => panic!("unexpected command: {other:?}"),
         }
+    }
+
+    #[test]
+    fn cli_parses_every_kb_subcommand() {
+        let ingest = Cli::try_parse_from([
+            "dbcanon",
+            "kb",
+            "ingest",
+            "--dir",
+            "docs",
+            "--project",
+            "proj",
+        ])
+        .unwrap();
+        assert!(matches!(
+            ingest.command,
+            Some(Command::Kb {
+                command: KbCommand::Ingest { .. }
+            })
+        ));
+
+        let search = Cli::try_parse_from([
+            "dbcanon",
+            "kb",
+            "search",
+            "--q",
+            "会员编码",
+            "--project",
+            "proj",
+            "--limit",
+            "5",
+            "--format",
+            "json",
+        ])
+        .unwrap();
+        assert!(matches!(
+            search.command,
+            Some(Command::Kb {
+                command: KbCommand::Search { limit: 5, .. }
+            })
+        ));
+
+        let rollback = Cli::try_parse_from([
+            "dbcanon",
+            "kb",
+            "rollback",
+            "doc-1",
+            "--to",
+            "abc",
+            "--project",
+            "proj",
+        ])
+        .unwrap();
+        assert!(matches!(
+            rollback.command,
+            Some(Command::Kb {
+                command: KbCommand::Rollback { .. }
+            })
+        ));
+
+        let reindex =
+            Cli::try_parse_from(["dbcanon", "kb", "reindex", "--project", "proj"]).unwrap();
+        assert!(matches!(
+            reindex.command,
+            Some(Command::Kb {
+                command: KbCommand::Reindex { .. }
+            })
+        ));
     }
 }
