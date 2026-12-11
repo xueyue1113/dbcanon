@@ -1,6 +1,39 @@
+pub mod anthropic;
+pub mod chat;
+pub mod client;
+pub mod draft;
+pub mod explain;
+pub mod guard;
+pub mod metadata;
+pub mod ollama;
 pub mod openai_compatible;
+pub mod parse;
+pub mod provider;
+pub mod secret;
 
-pub use openai_compatible::{
-    ChatMessage, ChatRequest, ChatResponse, Model, ModelConfig, ModelConfigError, ModelError,
-    ModelNotConfigured, OpenAICompatibleModel,
+#[cfg(test)]
+pub(crate) mod testing;
+
+pub use anthropic::AnthropicModel;
+pub use chat::{
+    ChatMessage, ChatRequest, ChatResponse, DisabledModel, Model, ModelError, ModelNotConfigured,
+    DISABLED_MESSAGE_ZH,
 };
+pub use client::{default_http_client, AiClient, ProbeReport};
+pub use draft::{
+    accept_draft, draft_comments, missing_comment_targets, DraftBatch, DraftCommentsInput,
+    DraftError, DraftOptions, DraftTarget, PendingDraft, SameNameComment, SkippedDraft,
+};
+pub use explain::{
+    explain_issue, ExplainIssueInput, ExplainIssueOutput, IssueFieldGroup, IssueMeaning,
+    IssueSample,
+};
+pub use guard::{assert_metadata_payload, GuardError, AI_INFERENCE_LABEL};
+pub use metadata::{FieldMetadata, ProfileSummary};
+pub use ollama::OllamaModel;
+pub use openai_compatible::{ModelConfig, ModelConfigError, OpenAICompatibleModel};
+pub use provider::{
+    build_model, ConfiguredModel, ProviderConfig, ProviderConfigError, ProviderIdentity,
+    ProviderKind, ResolvedProvider,
+};
+pub use secret::{KeyringSecretStore, MemorySecretStore, SecretStore, SecretStoreError};

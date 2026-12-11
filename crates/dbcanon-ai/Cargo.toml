@@ -9,6 +9,7 @@ description = "Optional model adapters for dbcanon"
 [dependencies]
 async-trait.workspace = true
 dbcanon-types.workspace = true
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native", "windows-native", "crypto-rust"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 serde.workspace = true
 serde_json.workspace = true
