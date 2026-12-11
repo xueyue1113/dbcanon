@@ -11,13 +11,13 @@ const registry = {
   field_mappings: [
     { field: { table: "ods_member", column: "member_code" }, concept_id: "c1", status: "Confirmed", confidence: null, evidence: [{ kind: "comment", summary: "会员编号", source: "ods_member.member_code", score: 0.9, data_verified: true }], draft: { state: "prefill", rule: "comment", comment: "会员编号", prefill: true, needs_translation: false } },
     { field: { table: "dwd_order", column: "member_code" }, concept_id: "c1", status: "Inferred", confidence: 0.7, evidence: [{ kind: "comment", summary: "会员编号", source: "dwd_order.member_code", score: 0.8, data_verified: false }], draft: { state: "prefill", rule: "comment", comment: "会员编号", prefill: true, needs_translation: false } },
-    { field: { table: "ads_x", column: "create_time" }, concept_id: "c1", status: "Inferred", confidence: null, evidence: [{ kind: "comment", summary: "创建时间", source: "ads_x.create_time", score: 0.6, data_verified: false }], draft: { state: "prefill", rule: "comment", comment: "创建时间", prefill: true, needs_translation: false } },
+    { field: { table: "ads_x", column: "create_time" }, concept_id: "c1", status: "Inferred", confidence: null, evidence: [{ kind: "comment", summary: "下单时间", source: "ads_x.create_time", score: 0.6, data_verified: false }], draft: { state: "prefill", rule: "comment", comment: "下单时间", prefill: true, needs_translation: false } },
     { field: { table: "dwd_y", column: "create_time" }, concept_id: "c1", status: "Inferred", confidence: null, evidence: [{ kind: "comment", summary: "制单日期", source: "dwd_y.create_time", score: 0.6, data_verified: false }], draft: { state: "prefill", rule: "comment", comment: "制单日期", prefill: true, needs_translation: false } },
     { field: { table: "dwd_z", column: "note" }, concept_id: null, status: "Inferred", confidence: null, evidence: [], draft: { state: "none", rule: "", comment: null, prefill: false, needs_translation: false } },
   ],
   metrics: [],
   issues: [
-    { id: "issue_sndm_1", kind: "same_name_different_meaning", severity: "medium", status: "open", source: "create_time", evidence: [{ kind: "comment", summary: "字段名 create_time 在 ads_x 注释为 创建时间 在 dwd_y 注释为 制单日期", source: null, score: 0.6, data_verified: false }] },
+    { id: "issue_sndm_1", kind: "same_name_different_meaning", severity: "medium", status: "open", source: "create_time", evidence: [{ kind: "comment", summary: "字段名 create_time 在 ads_x 注释为 下单时间 在 dwd_y 注释为 制单日期", source: null, score: 0.6, data_verified: false }] },
   ],
   sources: [],
   coverage: { covered_tables: [], uncovered: [], failures: [] },
@@ -92,7 +92,7 @@ test("dictionary page: render, keyboard propagate+undo, and ask answers honestly
     assert.ok(ui.host.querySelector(".virtual-row"));
     assert.ok(ui.host.querySelector(".dict-evidence"));
     assert.ok(renderText.includes("同名不同义"));
-    assert.ok(renderText.includes("创建时间"));
+    assert.ok(renderText.includes("下单时间"));
     assert.ok(renderText.includes("制单日期"));
 
     const searchBox = ui.host.querySelector(".dict-search");

@@ -19,7 +19,7 @@ interface GroupRowView {
   translationPending: boolean;
   suggestion: string;
   meanings: number;
-  meaningForms: [string, number][];
+  meaningForms: { forms: string[]; fields: number }[];
   commentForms: number;
 }
 
@@ -93,7 +93,7 @@ function projectRoot(): string {
 
 function toGroupRow(row: RegistryRow): GroupRowView {
   return {
-    key: row.key ?? (row.name ?? "").toLowerCase(),
+    key: row.key ?? (row.name ?? ""),
     name: row.name ?? "",
     status: row.status ?? "none",
     tableCount: row.table_count ?? 0,
@@ -287,7 +287,7 @@ async function loadMembers(name: string): Promise<void> {
   try {
     const page = await registryPage({ project_root: projectRoot(), view: "mappings", q: name, offset: 0, limit: 500 });
     const list: MemberRow[] = page.rows
-      .filter((row) => (row.column ?? "").toLowerCase() === name)
+      .filter((row) => (row.column ?? "").trim() === name)
       .map((row) => ({
         table: row.table ?? "",
         column: row.column ?? "",
@@ -316,12 +316,16 @@ function memberMeaning(row: RegistryRow): string {
   return text;
 }
 
-function meaningOptions(group: GroupRowView): { value: string; count: number }[] {
+function meaningOptions(group: GroupRowView): { value: string; count: number; label: string; formsLabel: string }[] {
   if (group.meaningForms.length) {
     return group.meaningForms
-      .map(([value, count]) => ({ value, count }))
-      .sort((left, right) => right.count - left.count)
-      .slice(0, 4);
+      .map((meaning) => ({
+        value: meaning.forms[0] ?? "",
+        count: meaning.fields,
+        label: meaning.forms.length > 1 ? `${meaning.forms[0]}（${meaning.forms.length} 种写法）` : meaning.forms[0] ?? "",
+        formsLabel: meaning.forms.join(" / "),
+      }))
+      .sort((left, right) => right.count - left.count);
   }
   const map = new Map<string, number>();
   for (const member of memberCache.get(group.key) ?? []) {
@@ -329,9 +333,8 @@ function meaningOptions(group: GroupRowView): { value: string; count: number }[]
     map.set(member.meaning, (map.get(member.meaning) ?? 0) + 1);
   }
   return [...map.entries()]
-    .map(([value, count]) => ({ value, count }))
-    .sort((left, right) => right.count - left.count)
-    .slice(0, 4);
+    .map(([value, count]) => ({ value, count, label: value, formsLabel: value }))
+    .sort((left, right) => right.count - left.count);
 }
 
 function pendingAfter(key: string | null): string | null {
@@ -353,7 +356,7 @@ async function fetchMembersFor(names: string[]): Promise<Map<string, MemberRow[]
       try {
         const page = await registryPage({ project_root: projectRoot(), view: "mappings", q: name, offset: 0, limit: 500 });
         const list: MemberRow[] = page.rows
-          .filter((row) => (row.column ?? "").toLowerCase() === name)
+          .filter((row) => (row.column ?? "").trim() === name)
           .map((row) => ({
             table: row.table ?? "",
             column: row.column ?? "",
@@ -706,7 +709,7 @@ watch(search, () => {
                   @click="chooseMeaning(selected, option.value)"
                 >
                   <span class="dict-meaning-key">{{ i + 1 }}</span>
-                  <span class="dict-meaning-text">{{ option.value }}</span>
+                  <span class="dict-meaning-text" :title="option.formsLabel">{{ option.label }}</span>
                   <span class="dict-meaning-count">{{ option.count }} 处</span>
                 </button>
               </div>

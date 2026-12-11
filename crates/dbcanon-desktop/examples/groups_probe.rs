@@ -31,5 +31,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .collect();
         println!("q={} matched={} first={:?}", q, page.matched, names);
     }
+    for name in ["id", "ID"] {
+        if let Some(row) = index
+            .page("groups", name, 0, 500, &[], "zh")
+            .rows
+            .iter()
+            .find(|r| r.name.as_deref() == Some(name))
+        {
+            println!(
+                "row {} status={} tables={} fields={} meanings={} forms={} comment_forms={}",
+                row.name.as_deref().unwrap_or("#"),
+                row.status.as_deref().unwrap_or("#"),
+                row.table_count.unwrap_or(0),
+                row.field_count.unwrap_or(0),
+                row.meanings.unwrap_or(0),
+                row.meaning_forms.as_ref().map(|f| f.len()).unwrap_or(0),
+                row.comment_forms.unwrap_or(0)
+            );
+        }
+    }
     Ok(())
 }
