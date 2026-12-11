@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use dbcanon_types::annotations::COMMENT_SOURCE_DB;
 use dbcanon_types::assets::is_temporary_object;
 use dbcanon_types::{Issue, ScanSnapshot};
 use serde::{Deserialize, Serialize};
@@ -230,12 +231,6 @@ pub fn reconcile_remediations(
             registry
                 .issues
                 .iter()
-                .filter(|issue| {
-                    !issue
-                        .evidence
-                        .iter()
-                        .any(|entry| entry.kind == ISSUE_RESOLUTION)
-                })
                 .map(|issue| (issue.kind.clone(), field_keys(issue)))
                 .collect()
         })
@@ -314,5 +309,8 @@ fn has_source_comment(column: &dbcanon_types::ColumnMeta) -> bool {
         .comment
         .as_deref()
         .is_some_and(|value| !value.trim().is_empty())
-        && column.comment_source.as_deref() != Some("ai")
+        && matches!(
+            column.comment_source.as_deref(),
+            None | Some(COMMENT_SOURCE_DB)
+        )
 }
