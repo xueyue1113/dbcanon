@@ -207,6 +207,29 @@ export async function refreshConnections(): Promise<void> {
   } catch (reason) {
     state.error = describe(reason);
   }
+  const root = projectRoot.value;
+  if (root) void ensureRegistry(root).catch(() => undefined);
+}
+
+const registryLoads = new Map<string, Promise<void>>();
+
+export function ensureRegistry(root: string): Promise<void> {
+  if (!root) return Promise.resolve();
+  const cached = registryLoads.get(root);
+  if (cached) return cached;
+  const pending = api
+    .loadRegistry(root)
+    .then(() => undefined)
+    .catch((reason) => {
+      registryLoads.delete(root);
+      throw reason;
+    });
+  registryLoads.set(root, pending);
+  return pending;
+}
+
+export function forgetRegistry(root: string): void {
+  registryLoads.delete(root);
 }
 
 export function selectConnection(id: string): void {
@@ -219,6 +242,8 @@ export function selectConnection(id: string): void {
     state.surface = "overview";
     state.table = "";
   }
+  const root = projectRoot.value;
+  if (root) void ensureRegistry(root).catch(() => undefined);
   void loadOverview();
 }
 

@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import { registryConfirm, registryPage, registrySummary, registryUndo, type RegistryRow, type RegistrySummary } from "../data/registry";
-import { projectRoot, state, t, toast } from "./state";
+import { ensureRegistry, projectRoot, state, t, toast } from "./state";
 
 type Facet = "all" | "conflict" | "prefill" | "suggest" | "none" | "confirmed";
 
@@ -57,6 +57,7 @@ async function loadSummary(): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
   try {
+    await ensureRegistry(root);
     summary.value = await registrySummary(root);
   } catch (reason) {
     error.value = String(reason);
@@ -72,6 +73,7 @@ async function loadRows(reset: boolean): Promise<void> {
   }
   loading.value = true;
   try {
+    await ensureRegistry(root);
     const page = await registryPage({
       project_root: root,
       view: "groups",
@@ -98,6 +100,7 @@ async function loadFacet(target: Facet): Promise<void> {
   if (target === "all") return;
   facetLoading.value = true;
   try {
+    await ensureRegistry(root);
     const collected: RegistryRow[] = [];
     let offset = 0;
     for (let round = 0; round < 40; round += 1) {
@@ -130,6 +133,7 @@ async function select(row: RegistryRow): Promise<void> {
   if (!root) return;
   membersBusy.value = true;
   try {
+    await ensureRegistry(root);
     const page = await registryPage({
       project_root: root,
       view: "mappings",

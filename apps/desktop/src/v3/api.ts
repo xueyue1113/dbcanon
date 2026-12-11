@@ -115,6 +115,7 @@ export function catalogFields(input: {
 }): Promise<CatalogFieldPage> {
   return invoke<CatalogFieldPage>("catalog_fields", {
     input: {
+      project_root: input.project_root,
       q: input.q ?? "",
       table: input.table ?? null,
       status: input.status ?? null,

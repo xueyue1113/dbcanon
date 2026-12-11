@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
 
 use dbcanon_core::project::ProjectPaths;
 use dbcanon_export::registry::RegistryDocument;
@@ -193,13 +195,57 @@ fn mentions(haystack: &str, needle: &str) -> bool {
     false
 }
 
-fn load_project(root: &Path) -> Result<ProjectData, DbCanonError> {
+type ProjectCache = HashMap<PathBuf, (SystemTime, u64, Arc<ProjectData>)>;
+
+fn project_cache() -> &'static Mutex<ProjectCache> {
+    static CACHE: OnceLock<Mutex<ProjectCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn project_stamp(paths: &ProjectPaths) -> (SystemTime, u64) {
+    let mut stamp = SystemTime::UNIX_EPOCH;
+    let mut size = 0u64;
+    for path in [
+        paths.snapshot_path(),
+        paths.registry_yaml_path(),
+        paths.registry_json_path(),
+    ] {
+        if let Ok(meta) = fs::metadata(&path) {
+            if let Ok(modified) = meta.modified() {
+                if modified > stamp {
+                    stamp = modified;
+                }
+            }
+            size += meta.len();
+        }
+    }
+    (stamp, size)
+}
+
+fn load_project(root: &Path) -> Result<Arc<ProjectData>, DbCanonError> {
     let paths = ProjectPaths::new(root);
     if !paths.has_snapshot() {
         return Err(DbCanonError::Io(
             "no scan snapshot in project; run a scan first".to_string(),
         ));
     }
+    let key = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let (stamp, size) = project_stamp(&paths);
+    if let Ok(cache) = project_cache().lock() {
+        if let Some((cached_stamp, cached_size, data)) = cache.get(&key) {
+            if *cached_stamp == stamp && *cached_size == size {
+                return Ok(Arc::clone(data));
+            }
+        }
+    }
+    let data = Arc::new(read_project(paths)?);
+    if let Ok(mut cache) = project_cache().lock() {
+        cache.insert(key, (stamp, size, Arc::clone(&data)));
+    }
+    Ok(data)
+}
+
+fn read_project(paths: ProjectPaths) -> Result<ProjectData, DbCanonError> {
     let snapshot = paths.load_snapshot()?;
     let registry = if paths.has_registry() {
         paths.load_registry().ok()
@@ -923,5 +969,29 @@ mod tests {
             .unwrap();
         assert_eq!(report.group, "report");
         assert!(report.preview.as_deref().unwrap().contains("概览"));
+    }
+
+    #[test]
+    fn load_project_reuses_the_cache_until_project_files_change() {
+        let dir = fixture("cache");
+        let first = load_project(&dir).unwrap();
+        let second = load_project(&dir).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(first.snapshot_tables.len(), 3);
+        assert!(first.registry.is_some());
+
+        let paths = ProjectPaths::new(&dir);
+        paths
+            .save_registry_replace(&RegistryDocument::new())
+            .unwrap();
+        let third = load_project(&dir).unwrap();
+        assert!(!Arc::ptr_eq(&first, &third));
+        assert_eq!(
+            third
+                .registry
+                .as_ref()
+                .map(|registry| registry.concepts.len()),
+            Some(0)
+        );
     }
 }
