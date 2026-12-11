@@ -103,7 +103,7 @@ function makeInvoke() {
       return summary;
     }
     if (command === "registry_undo") return summary;
-    if (command === "app_version") return { version: "0.0.3", identifier: "app.dbcanon.desktop", target: "windows" };
+    if (command === "app_version") return { version: "0.0.4", identifier: "app.dbcanon.desktop", target: "windows" };
     if (command === "export_inventory") return { ready: false, message: "none", files: [] };
     if (command === "connection_catalog") return [];
     return null;
