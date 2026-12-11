@@ -1,6 +1,9 @@
 pub mod confirmed;
 pub mod context;
 pub mod csv;
+pub mod dictionary;
+pub mod dictionary_script;
+pub mod dictionary_style;
 pub mod fixes;
 pub mod html;
 pub mod impact;
