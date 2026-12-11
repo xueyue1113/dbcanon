@@ -173,6 +173,56 @@ function checkDagRules(graph, modeLabel, violations) {
   }
 }
 
+function checkPatrolAndNotify(graph, modeLabel, violations) {
+  const drivers = [
+    "dbcanon-drivers",
+    "dbcanon-driver-sqlite",
+    "dbcanon-driver-mysql",
+    "dbcanon-driver-postgres",
+    "dbcanon-driver-doris",
+  ];
+  const forbiddenForPatrol = [
+    ...drivers,
+    "dbcanon-query",
+    "dbcanon-cli",
+    "dbcanon-desktop",
+    "dbcanon-notify",
+    "rusqlite",
+    "sqlx",
+    "lettre",
+    "keyring",
+  ];
+  if (modeLabel === "default") {
+    forbiddenForPatrol.push("dbcanon-ai", "reqwest");
+  }
+  const forbiddenForNotify = [
+    ...drivers,
+    "dbcanon-core",
+    "dbcanon-export",
+    "dbcanon-query",
+    "dbcanon-ai",
+    "dbcanon-cli",
+    "dbcanon-desktop",
+    "dbcanon-patrol",
+    "rusqlite",
+    "sqlx",
+    "reqwest",
+  ];
+  assertNonePresent(
+    violations,
+    `[${modeLabel}] dbcanon-patrol`,
+    normalTransitiveDeps(graph, "dbcanon-patrol"),
+    forbiddenForPatrol,
+  );
+  assertNonePresent(
+    violations,
+    `[${modeLabel}] dbcanon-notify`,
+    normalTransitiveDeps(graph, "dbcanon-notify"),
+    forbiddenForNotify,
+  );
+}
+
+
 const defaultMeta = loadMetadata([]);
 const allFeaturesMeta = loadMetadata(["--all-features"]);
 
@@ -183,6 +233,8 @@ const violations = [];
 
 checkDagRules(defaultGraph, "default", violations);
 checkDagRules(allFeaturesGraph, "all-features", violations);
+checkPatrolAndNotify(defaultGraph, "default", violations);
+checkPatrolAndNotify(allFeaturesGraph, "all-features", violations);
 
 const forbiddenDefaultDriverAndAiDeps = [
   "sqlx",
