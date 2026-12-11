@@ -19,12 +19,21 @@ pub fn anthropic_messages_endpoint(base_url: &str) -> String {
     format!("{base}/v1/messages")
 }
 
-#[derive(Debug)]
 pub struct AnthropicModel {
     base_url: String,
     model: String,
     api_key: String,
     client: Client,
+}
+
+impl std::fmt::Debug for AnthropicModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AnthropicModel")
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("api_key", &"[redacted]")
+            .finish()
+    }
 }
 
 impl AnthropicModel {
@@ -196,5 +205,17 @@ mod tests {
     fn rejects_response_without_text() {
         let error = parse_anthropic_body(r#"{"content":[]}"#).unwrap_err();
         assert!(matches!(error, ModelError::Response(_)));
+    }
+
+    #[test]
+    fn debug_redacts_api_key() {
+        let model = AnthropicModel::new(
+            "https://api.anthropic.com",
+            "claude",
+            "sk-ant-secret",
+            Client::new(),
+        );
+        assert!(!format!("{model:?}").contains("sk-ant-secret"));
+        assert!(format!("{model:?}").contains("[redacted]"));
     }
 }

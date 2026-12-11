@@ -12,12 +12,21 @@ pub fn ollama_chat_endpoint(base_url: &str) -> String {
     format!("{base}/api/chat")
 }
 
-#[derive(Debug)]
 pub struct OllamaModel {
     base_url: String,
     model: String,
     api_key: Option<String>,
     client: Client,
+}
+
+impl std::fmt::Debug for OllamaModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OllamaModel")
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
 }
 
 impl OllamaModel {
@@ -153,5 +162,13 @@ mod tests {
         let body = build_ollama_request_body("qwen", &ChatRequest::exchange("s", "u"));
         assert_eq!(body["stream"], serde_json::Value::Bool(false));
         assert_eq!(body["model"], "qwen");
+    }
+
+    #[test]
+    fn debug_redacts_api_key() {
+        let model = OllamaModel::new("http://127.0.0.1:11434", "qwen", Client::new())
+            .with_api_key(Some("sk-secret".to_string()));
+        assert!(!format!("{model:?}").contains("sk-secret"));
+        assert!(format!("{model:?}").contains("[redacted]"));
     }
 }
