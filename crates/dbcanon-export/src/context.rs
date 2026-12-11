@@ -1074,9 +1074,7 @@ fn trap_truncation_pointer(
 }
 
 fn one_line(text: &str) -> String {
-    text.replace("\r\n", "\\n")
-        .replace('\n', "\\n")
-        .replace('\r', "\\n")
+    text.replace("\r\n", "\\n").replace(['\n', '\r'], "\\n")
 }
 
 fn trap_line(trap: &SchemaTrap, lang: ExportLang) -> String {
@@ -2073,7 +2071,7 @@ mod tests {
                     line.chars().count() <= MAX_TRAP_LINE_CHARS,
                     "traps.md line of {} chars exceeds the limit: {}",
                     line.chars().count(),
-                    &line.chars().take(80).collect::<String>()
+                    line.chars().take(80).collect::<String>()
                 );
             }
             let semantic = traps

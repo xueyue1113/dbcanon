@@ -3385,7 +3385,7 @@ mod tests {
         .unwrap();
         fs::write(
             knowledge.join(SCHEMA_JSON_FILE),
-            format!("{{\"source\":{{\"label\":\"/home/alice/db/snapshot.json\"}}}}\n"),
+            "{\"source\":{\"label\":\"/home/alice/db/snapshot.json\"}}\n",
         )
         .unwrap();
         fs::write(
