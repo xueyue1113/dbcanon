@@ -100,7 +100,7 @@ pub struct RowView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meanings: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub meaning_forms: Option<Vec<(String, usize)>>,
+    pub meaning_forms: Option<Vec<RowMeaning>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment_forms: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -222,8 +222,14 @@ pub struct GroupRow {
     pub translation_pending: bool,
     pub suggestion: String,
     pub meanings: usize,
-    pub meaning_forms: Vec<(String, usize)>,
+    pub meaning_forms: Vec<RowMeaning>,
     pub comment_forms: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct RowMeaning {
+    pub forms: Vec<String>,
+    pub fields: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -837,8 +843,20 @@ fn capture_field_name(summary: &str) -> Option<String> {
     if name.is_empty() {
         None
     } else {
-        Some(name.to_lowercase())
+        Some(name)
     }
+}
+
+fn source_comment(mapping: &FieldMapping) -> String {
+    let hit = mapping.evidence.iter().find(|entry| {
+        let kind = entry.kind.to_lowercase();
+        kind.contains("comment") || entry.kind.contains("注释")
+    });
+    let summary = hit.map(|entry| entry.summary.trim()).unwrap_or("");
+    if summary.is_empty() || summary.contains("数据特征缺失") {
+        return String::new();
+    }
+    summary.to_string()
 }
 
 fn group_comment(mapping: &FieldMapping) -> String {
@@ -1015,10 +1033,10 @@ impl RegistryIndex {
         }
         let mut group_map: HashMap<String, (String, Vec<&FieldMapping>)> = HashMap::new();
         for mapping in &registry.field_mappings {
-            let name = mapping.field.column.trim().to_lowercase();
+            let name = mapping.field.column.trim().to_string();
             let entry = group_map
-                .entry(name)
-                .or_insert_with(|| (mapping.field.column.trim().to_string(), Vec::new()));
+                .entry(name.clone())
+                .or_insert_with(|| (name, Vec::new()));
             entry.1.push(mapping);
         }
         let mut groups: Vec<GroupRow> = group_map
@@ -1056,18 +1074,24 @@ impl RegistryIndex {
                     }
                 }
                 let comment_forms = meanings_set.len();
-                let raw_meanings: Vec<(String, Vec<usize>)> = meanings_set
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, text)| (text, vec![index]))
-                    .collect();
-                let merged_meanings = dbcanon_core::concept::merge_meanings(&name, raw_meanings);
-                let meaning_forms: Vec<(String, usize)> = merged_meanings
+                let comments: Vec<String> = members.iter().map(|m| source_comment(m)).collect();
+                let merged_meanings =
+                    dbcanon_core::concept::merged_meaning_groups(&name, &comments);
+                let meaning_forms: Vec<RowMeaning> = merged_meanings
                     .iter()
-                    .map(|(text, indexes)| (text.clone(), indexes.len()))
+                    .map(|group| RowMeaning {
+                        forms: group.forms.clone(),
+                        fields: group.indices.len(),
+                    })
                     .collect();
                 let tables: HashSet<&str> =
                     members.iter().map(|m| m.field.table.as_str()).collect();
+                let judged_tables: HashSet<&str> = merged_meanings
+                    .iter()
+                    .flat_map(|group| group.indices.iter())
+                    .filter_map(|index| members.get(*index))
+                    .map(|m| m.field.table.as_str())
+                    .collect();
                 let status = group_status(
                     &members,
                     facts,
@@ -1107,7 +1131,11 @@ impl RegistryIndex {
                     name: display,
                     search: search_parts.join(" "),
                     field_count: members.len(),
-                    table_count: tables.len(),
+                    table_count: if status == "conflict" {
+                        judged_tables.len()
+                    } else {
+                        tables.len()
+                    },
                     status,
                     caliber,
                     translation_pending: translation_pending && caliber_empty,
@@ -1332,7 +1360,7 @@ impl RegistryIndex {
             .skip(offset)
             .take(limit)
             .map(|group| RowView {
-                key: Some(group.name.to_lowercase()),
+                key: Some(group.name.clone()),
                 kind: Some("group".to_string()),
                 name: Some(group.name.clone()),
                 status: Some(group.status.clone()),
@@ -2237,7 +2265,9 @@ mod tests {
         assert_eq!(conflict.meanings, Some(2));
         let forms = conflict.meaning_forms.expect("meaning forms");
         assert_eq!(forms.len(), 2);
-        assert!(forms.iter().all(|(_, count)| *count == 1));
+        assert!(forms
+            .iter()
+            .all(|form| form.fields == 1 && !form.forms.is_empty()));
         let none = by_name("note");
         assert_eq!(none.status.as_deref(), Some("none"));
         let summary = index.summary("ready", "", "root", Some("doris".to_string()), false, None);

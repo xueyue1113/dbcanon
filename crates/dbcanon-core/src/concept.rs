@@ -379,18 +379,28 @@ pub fn analyze_concepts(
         if idxs.len() < 2 {
             continue;
         }
-        let mut meanings: Vec<(String, Vec<usize>)> = Vec::new();
-        for i in idxs {
-            let normalized = facts[*i].normalized_comment.clone().unwrap_or_default();
-            if normalized.is_empty() || is_generic_comment(&normalized) {
-                continue;
-            }
-            match meanings.iter_mut().find(|(key, _)| *key == normalized) {
-                Some(entry) => entry.1.push(*i),
-                None => meanings.push((normalized, vec![*i])),
-            }
-        }
-        let meanings = merge_meanings(name, meanings);
+        let comments: Vec<String> = idxs
+            .iter()
+            .map(|i| {
+                facts[*i]
+                    .comment
+                    .clone()
+                    .unwrap_or_else(|| facts[*i].normalized_comment.clone().unwrap_or_default())
+            })
+            .collect();
+        let meanings: Vec<(String, Vec<usize>)> = merged_meaning_groups(name, &comments)
+            .into_iter()
+            .map(|group| {
+                (
+                    group.key,
+                    group
+                        .indices
+                        .iter()
+                        .map(|p| idxs[*p])
+                        .collect::<Vec<usize>>(),
+                )
+            })
+            .collect();
         if meanings.len() < 2 {
             continue;
         }
@@ -789,6 +799,51 @@ fn is_generic_identifier_name(name: &str) -> bool {
 
 fn is_generic_identifier_comment(normalized: &str) -> bool {
     GENERIC_IDENTIFIER_COMMENTS.contains(&normalized)
+}
+
+pub struct MergedMeaning {
+    pub key: String,
+    pub forms: Vec<String>,
+    pub indices: Vec<usize>,
+}
+
+pub fn merged_meaning_groups(name: &str, comments: &[String]) -> Vec<MergedMeaning> {
+    let mut order: Vec<String> = Vec::new();
+    let mut buckets: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, comment) in comments.iter().enumerate() {
+        let normalized = normalize_comment(comment);
+        if normalized.is_empty() || is_generic_comment(&normalized) {
+            continue;
+        }
+        if !buckets.contains_key(&normalized) {
+            order.push(normalized.clone());
+        }
+        buckets.entry(normalized).or_default().push(index);
+    }
+    let meanings: Vec<(String, Vec<usize>)> = order
+        .into_iter()
+        .map(|key| {
+            let indices = buckets.remove(&key).unwrap_or_default();
+            (key, indices)
+        })
+        .collect();
+    merge_meanings(name, meanings)
+        .into_iter()
+        .map(|(key, indices)| {
+            let mut forms: Vec<String> = Vec::new();
+            for i in &indices {
+                let raw = comments[*i].clone();
+                if !forms.contains(&raw) {
+                    forms.push(raw);
+                }
+            }
+            MergedMeaning {
+                key,
+                forms,
+                indices,
+            }
+        })
+        .collect()
 }
 
 pub fn merge_meanings(
