@@ -12,6 +12,7 @@ pub mod markdown;
 pub mod registry;
 pub mod relations;
 pub mod remediation;
+pub mod remediation_doc;
 pub mod sqldraft;
 
 use std::fs;
