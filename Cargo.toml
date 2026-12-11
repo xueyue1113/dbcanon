@@ -15,6 +15,8 @@ members = [
     "crates/dbcanon-export",
     "crates/dbcanon-cli",
     "crates/dbcanon-desktop",
+    "crates/dbcanon-patrol",
+    "crates/dbcanon-notify",
 ]
 default-members = ["crates/dbcanon-cli"]
 
@@ -35,6 +37,12 @@ dbcanon-drivers = { path = "crates/dbcanon-drivers", default-features = false }
 dbcanon-core = { path = "crates/dbcanon-core" }
 dbcanon-ai = { path = "crates/dbcanon-ai" }
 dbcanon-export = { path = "crates/dbcanon-export" }
+dbcanon-patrol = { path = "crates/dbcanon-patrol" }
+dbcanon-notify = { path = "crates/dbcanon-notify" }
+keyring = { version = "3", default-features = false, features = ["windows-native", "apple-native", "linux-native"] }
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "rustls-tls", "builder", "hostname"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+webpki-roots = "1"
 async-trait = "0.1"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
