@@ -1,0 +1,873 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use dbcanon_core::project::ProjectPaths;
+use dbcanon_export::context::{
+    build_schema_document, render_agent_integration_files, render_llms_txt, render_traps_markdown,
+    split_confirmed_schema, ContextExportInput, LlmsTxtOptions,
+};
+use dbcanon_export::dictionary::{render_dictionary_html, DictionaryOptions};
+use dbcanon_export::impact::{analyze_downstream, DownstreamReport};
+use dbcanon_export::registry::RegistryDocument;
+use dbcanon_export::relations::ForeignKey;
+use dbcanon_export::remediation::{
+    build_remediations, reconcile_remediations, ReconciledItem, RemediationInput,
+    KIND_SUPPLEMENT_COMMENT,
+};
+use dbcanon_export::remediation_doc::render_remediation_markdown;
+use dbcanon_export::sqldraft::{render_confirmed_sql_draft, ConfirmedDraftItem};
+use dbcanon_sql::dialect::SqlDialect;
+use dbcanon_types::assets::AssetSource;
+use dbcanon_types::{DbCanonError, ExportLang, ScanSnapshot};
+use serde::{Deserialize, Serialize};
+
+use crate::command_result;
+
+pub const HUMAN_DIR: &str = "report";
+pub const PREVIEW_CHARS: usize = 6000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Human,
+    Ai,
+}
+
+impl Group {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Human => "human",
+            Self::Ai => "ai",
+        }
+    }
+}
+
+struct Descriptor {
+    key: &'static str,
+    group: Group,
+    relative: &'static str,
+}
+
+const DESCRIPTORS: [Descriptor; 12] = [
+    Descriptor {
+        key: "dictionary",
+        group: Group::Human,
+        relative: "dictionary.html",
+    },
+    Descriptor {
+        key: "remediation",
+        group: Group::Human,
+        relative: "remediation.md",
+    },
+    Descriptor {
+        key: "inventory",
+        group: Group::Human,
+        relative: "field-inventory.csv",
+    },
+    Descriptor {
+        key: "downstream",
+        group: Group::Human,
+        relative: "downstream.md",
+    },
+    Descriptor {
+        key: "llms",
+        group: Group::Ai,
+        relative: "llms.txt",
+    },
+    Descriptor {
+        key: "traps",
+        group: Group::Ai,
+        relative: "traps.md",
+    },
+    Descriptor {
+        key: "schema",
+        group: Group::Ai,
+        relative: "schema.json",
+    },
+    Descriptor {
+        key: "concepts",
+        group: Group::Ai,
+        relative: "concepts.inferred.json",
+    },
+    Descriptor {
+        key: "agents",
+        group: Group::Ai,
+        relative: "AGENTS.md",
+    },
+    Descriptor {
+        key: "claude",
+        group: Group::Ai,
+        relative: "CLAUDE.md",
+    },
+    Descriptor {
+        key: "cursor",
+        group: Group::Ai,
+        relative: ".cursor/rules/db-context.mdc",
+    },
+    Descriptor {
+        key: "mcp",
+        group: Group::Ai,
+        relative: "mcp.example.json",
+    },
+];
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ExportInput {
+    pub project_root: String,
+    #[serde(default)]
+    pub lang: Option<String>,
+    #[serde(default)]
+    pub keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ArtifactInput {
+    pub project_root: String,
+    pub key: String,
+    #[serde(default)]
+    pub lang: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ArtifactInfo {
+    pub key: String,
+    pub group: String,
+    pub path: String,
+    pub relative: String,
+    pub bytes: u64,
+    pub exists: bool,
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportBundleResult {
+    pub directory: String,
+    pub files: Vec<ArtifactInfo>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RemediationEntry {
+    pub id: String,
+    pub table: String,
+    pub column: Option<String>,
+    pub kind: String,
+    pub local_text: String,
+    pub suggestion: String,
+    pub issue_kind: Option<String>,
+    pub fields: Vec<String>,
+    pub reason: Option<String>,
+    pub verified: bool,
+    pub verified_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RemediationPreview {
+    pub items: Vec<RemediationEntry>,
+    pub markdown: String,
+    pub sql_draft: String,
+    pub generated_at: String,
+    pub total: usize,
+    pub supplement: usize,
+    pub resolutions: usize,
+    pub cleanup: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RemediationResolved {
+    pub items: Vec<RemediationEntry>,
+    pub markdown: String,
+    pub has_previous: bool,
+    pub note: String,
+}
+
+struct Workspace {
+    paths: ProjectPaths,
+    snapshot: ScanSnapshot,
+    registry: RegistryDocument,
+    downstream: DownstreamReport,
+    dialect: SqlDialect,
+    dialect_name: String,
+    lang: ExportLang,
+    generated_at: String,
+}
+
+impl Workspace {
+    fn load(root_text: &str, lang: Option<&str>) -> Result<Self, DbCanonError> {
+        let text = root_text.trim();
+        if text.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "project root is required".to_string(),
+            ));
+        }
+        let paths = ProjectPaths::new(PathBuf::from(text));
+        if !paths.has_snapshot() {
+            return Err(DbCanonError::Io(
+                "no scan snapshot in project; run a scan first".to_string(),
+            ));
+        }
+        let raw = paths.load_snapshot()?;
+        let registry = paths
+            .load_registry()
+            .unwrap_or_else(|_| RegistryDocument::new());
+        let annotations = paths.load_project_annotations().unwrap_or_default();
+        let catalog = dbcanon_core::annotations::apply_annotations(&raw.catalog, &annotations);
+        let snapshot = ScanSnapshot {
+            catalog,
+            routines: raw.routines,
+            profiles: raw.profiles,
+        };
+        let (dialect, dialect_name) = match paths.load_meta() {
+            Ok(meta) => (meta.dialect(), meta.dialect_name().to_string()),
+            Err(_) => (SqlDialect::Sqlite, "sqlite".to_string()),
+        };
+        let documents = paths
+            .load_sql_documents()
+            .map(|stored| stored.documents)
+            .unwrap_or_default();
+        let downstream = analyze_downstream(
+            &snapshot.catalog,
+            &snapshot.routines,
+            &dialect_name,
+            &documents,
+        )
+        .unwrap_or_default();
+        let lang = match lang.map(str::trim) {
+            Some(value) if value.eq_ignore_ascii_case("en") => ExportLang::En,
+            _ => ExportLang::Zh,
+        };
+        Ok(Self {
+            paths,
+            snapshot,
+            registry,
+            downstream,
+            dialect,
+            dialect_name,
+            lang,
+            generated_at: dbcanon_types::time::now_iso8601(),
+        })
+    }
+
+    fn source_label(&self) -> String {
+        self.paths
+            .snapshot_path()
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "snapshot.json".to_string())
+    }
+
+    fn foreign_keys(&self) -> Vec<ForeignKey> {
+        self.snapshot
+            .catalog
+            .foreign_keys
+            .constraints
+            .iter()
+            .flat_map(|constraint| {
+                let width = constraint
+                    .from_columns
+                    .len()
+                    .min(constraint.to_columns.len());
+                (0..width).map(move |index| ForeignKey {
+                    table: constraint.from_table.clone(),
+                    column: constraint.from_columns[index].clone(),
+                    ref_table: constraint.to_table.clone(),
+                    ref_column: constraint.to_columns[index].clone(),
+                })
+            })
+            .collect()
+    }
+
+    fn dictionary(&self) -> String {
+        render_dictionary_html(
+            &self.snapshot,
+            Some(&self.registry),
+            Some(&self.downstream),
+            &self.foreign_keys(),
+            DictionaryOptions {
+                lang: self.lang,
+                generated_at: &self.generated_at,
+                source_label: &self.source_label(),
+            },
+        )
+    }
+
+    fn reconciled_current(&self) -> Vec<ReconciledItem> {
+        let items = build_remediations(&RemediationInput {
+            snapshot: &self.snapshot,
+            registry: Some(&self.registry),
+            downstream: Some(&self.downstream),
+        });
+        reconcile_remediations(
+            &items,
+            Some(&self.snapshot),
+            Some(&self.registry),
+            &self.generated_at,
+        )
+    }
+
+    fn supplement_draft(&self, entries: &[ReconciledItem]) -> String {
+        let items: Vec<ConfirmedDraftItem> = entries
+            .iter()
+            .filter(|entry| entry.item.kind == KIND_SUPPLEMENT_COMMENT)
+            .map(|entry| {
+                let column = entry.item.column.clone().unwrap_or_default();
+                let data_type = self.column_type(&entry.item.table, &column);
+                ConfirmedDraftItem {
+                    table: entry.item.table.clone(),
+                    column,
+                    data_type,
+                    meaning: entry.item.local_text.clone(),
+                    definition: None,
+                }
+            })
+            .collect();
+        render_confirmed_sql_draft(&self.dialect_name, &self.generated_at, &items)
+    }
+
+    fn column_type(&self, table: &str, column: &str) -> Option<String> {
+        self.snapshot
+            .catalog
+            .tables
+            .iter()
+            .find(|item| item.name == table)
+            .and_then(|item| item.columns.iter().find(|item| item.name == column))
+            .map(|item| item.data_type.clone())
+    }
+
+    fn field_inventory_csv(&self) -> Result<String, DbCanonError> {
+        let rows = dbcanon_core::assets::field_inventory(&self.snapshot);
+        Ok(dbcanon_core::assets::render_field_inventory_csv_with_lang(
+            &rows, self.lang,
+        ))
+    }
+
+    fn schema_document(&self) -> Result<dbcanon_types::schema::SchemaDocument, DbCanonError> {
+        let semantics =
+            dbcanon_core::publish::build_semantics(&self.registry, &self.snapshot.catalog);
+        let unparseable: Vec<String> =
+            dbcanon_core::assets::view_inventory(&self.snapshot, self.dialect)
+                .into_iter()
+                .filter(|view| {
+                    view.definition_status == dbcanon_types::assets::VIEW_DEFINITION_UNPARSEABLE
+                })
+                .map(|view| view.name)
+                .collect();
+        build_schema_document(&ContextExportInput {
+            tool_version: env!("CARGO_PKG_VERSION"),
+            generated_at: &self.generated_at,
+            lang: self.lang,
+            source: AssetSource {
+                kind: "snapshot".to_string(),
+                label: self.source_label(),
+                dialect: self.dialect_name.clone(),
+            },
+            snapshot: &self.snapshot,
+            registry: &self.registry,
+            semantics: &semantics,
+            unparseable_views: &unparseable,
+        })
+    }
+
+    fn ai_files(&self) -> Result<Vec<(&'static str, String)>, DbCanonError> {
+        let document = self.schema_document()?;
+        let split = split_confirmed_schema(&document);
+        let llms = render_llms_txt(
+            &split.confirmed,
+            LlmsTxtOptions {
+                table_link_prefix: "knowledge/tables",
+                inferred_concepts_link: Some("knowledge/concepts.inferred.json"),
+                unconfirmed_concepts: split.inferred.concepts.len(),
+                unconfirmed_metrics: split.inferred.metrics.len(),
+                ..LlmsTxtOptions::default()
+            },
+        );
+        let traps = render_traps_markdown(&document);
+        let schema = serde_json::to_string_pretty(&split.confirmed)
+            .map_err(|error| DbCanonError::Parse(format!("schema serialize failed: {error}")))?;
+        let concepts = serde_json::to_string_pretty(&split.inferred)
+            .map_err(|error| DbCanonError::Parse(format!("concepts serialize failed: {error}")))?;
+        let integration = render_agent_integration_files(
+            &document,
+            &[
+                dbcanon_types::AgentTarget::Cursor,
+                dbcanon_types::AgentTarget::Claude,
+                dbcanon_types::AgentTarget::Agents,
+            ],
+            "knowledge/tables",
+            ".",
+        )?;
+        let mut files: Vec<(&'static str, String)> = vec![
+            ("llms", llms),
+            ("traps", traps),
+            ("schema", schema),
+            ("concepts", concepts),
+        ];
+        for (name, body) in integration {
+            let key = match name.as_str() {
+                dbcanon_export::context::AGENTS_MD_FILE => "agents",
+                dbcanon_export::context::CLAUDE_MD_FILE => "claude",
+                dbcanon_export::context::CURSOR_RULE_FILE => "cursor",
+                dbcanon_export::context::MCP_EXAMPLE_FILE => "mcp",
+                _ => continue,
+            };
+            files.push((key, body));
+        }
+        Ok(files)
+    }
+
+    fn contents(&self) -> Result<Vec<(&'static str, Group, String)>, DbCanonError> {
+        let reconciled = self.reconciled_current();
+        let mut out: Vec<(&'static str, Group, String)> = vec![
+            ("dictionary", Group::Human, self.dictionary()),
+            (
+                "remediation",
+                Group::Human,
+                render_remediation_markdown(&reconciled, self.lang),
+            ),
+            ("inventory", Group::Human, self.field_inventory_csv()?),
+            (
+                "downstream",
+                Group::Human,
+                dbcanon_export::impact::render_downstream_markdown(&self.downstream, self.lang),
+            ),
+        ];
+        for (key, body) in self.ai_files()? {
+            out.push((key, Group::Ai, body));
+        }
+        Ok(out)
+    }
+}
+
+fn report_dir(workspace: &Workspace) -> PathBuf {
+    workspace.paths.root.join(HUMAN_DIR)
+}
+
+fn knowledge_dir(workspace: &Workspace) -> PathBuf {
+    dbcanon_core::publish::knowledge_dir(&workspace.paths.root)
+}
+
+fn preview_of(text: &str) -> String {
+    text.chars().take(PREVIEW_CHARS).collect()
+}
+
+fn info_for(key: &str, group: Group, path: &Path, relative: &str) -> ArtifactInfo {
+    let exists = path.is_file();
+    let bytes = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+    let text = if exists {
+        fs::read_to_string(path).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    ArtifactInfo {
+        key: key.to_string(),
+        group: group.as_str().to_string(),
+        path: path.to_string_lossy().into_owned(),
+        relative: relative.to_string(),
+        bytes,
+        exists,
+        preview: preview_of(&text),
+    }
+}
+
+fn write_human(
+    workspace: &Workspace,
+    items: &[(&'static str, String)],
+) -> Result<PathBuf, DbCanonError> {
+    let directory = report_dir(workspace);
+    let mut files: Vec<(String, String)> = Vec::new();
+    for (key, body) in items {
+        let descriptor = DESCRIPTORS
+            .iter()
+            .find(|descriptor| descriptor.key == *key)
+            .ok_or_else(|| DbCanonError::InvalidInput(format!("unknown artifact key: {key}")))?;
+        files.push((descriptor.relative.to_string(), body.clone()));
+    }
+    let rendered: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(name, body)| (name.as_str(), body.as_str()))
+        .collect();
+    dbcanon_export::replace_directory_atomically(&directory, &rendered)?;
+    Ok(directory)
+}
+
+fn write_ai(
+    workspace: &Workspace,
+    items: &[(&'static str, String)],
+) -> Result<PathBuf, DbCanonError> {
+    let directory = knowledge_dir(workspace);
+    for (key, body) in items {
+        let descriptor = DESCRIPTORS
+            .iter()
+            .find(|descriptor| descriptor.key == *key)
+            .ok_or_else(|| DbCanonError::InvalidInput(format!("unknown artifact key: {key}")))?;
+        let path = directory.join(descriptor.relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| DbCanonError::Io(format!("mkdir failed: {error}")))?;
+        }
+        dbcanon_export::write_text_atomic(&path, body)?;
+    }
+    Ok(directory)
+}
+
+fn write_all(
+    workspace: &Workspace,
+    selected: Option<&[String]>,
+) -> Result<Vec<ArtifactInfo>, DbCanonError> {
+    let contents = workspace.contents()?;
+    let wanted = |key: &str| match selected {
+        Some(keys) => keys.iter().any(|value| value == key),
+        None => true,
+    };
+    let human: Vec<(&'static str, String)> = contents
+        .iter()
+        .filter(|(key, group, _)| *group == Group::Human && wanted(key))
+        .map(|(key, _, body)| (*key, body.clone()))
+        .collect();
+    let ai: Vec<(&'static str, String)> = contents
+        .iter()
+        .filter(|(key, group, _)| *group == Group::Ai && wanted(key))
+        .map(|(key, _, body)| (*key, body.clone()))
+        .collect();
+    if !human.is_empty() {
+        write_human(workspace, &human)?;
+    }
+    if !ai.is_empty() {
+        write_ai(workspace, &ai)?;
+    }
+    let mut infos = Vec::new();
+    for (key, group, _) in &contents {
+        if !wanted(key) {
+            continue;
+        }
+        let descriptor = DESCRIPTORS
+            .iter()
+            .find(|descriptor| descriptor.key == *key)
+            .ok_or_else(|| DbCanonError::InvalidInput(format!("unknown artifact key: {key}")))?;
+        let base = match group {
+            Group::Human => report_dir(workspace),
+            Group::Ai => knowledge_dir(workspace),
+        };
+        infos.push(info_for(
+            key,
+            *group,
+            &base.join(descriptor.relative),
+            descriptor.relative,
+        ));
+    }
+    Ok(infos)
+}
+
+fn entries(rows: &[ReconciledItem]) -> Vec<RemediationEntry> {
+    rows.iter()
+        .map(|row| RemediationEntry {
+            id: row.item.id.clone(),
+            table: row.item.table.clone(),
+            column: row.item.column.clone(),
+            kind: row.item.kind.clone(),
+            local_text: row.item.local_text.clone(),
+            suggestion: row.item.suggestion.clone(),
+            issue_kind: row.item.issue_kind.clone(),
+            fields: row.item.fields.clone(),
+            reason: Some(row.reason.clone()),
+            verified: row.verified,
+            verified_at: row.verified_at.clone(),
+        })
+        .collect()
+}
+
+fn count_kind(rows: &[ReconciledItem], kind: &str) -> usize {
+    rows.iter().filter(|row| row.item.kind == kind).count()
+}
+
+#[tauri::command]
+pub fn export_status(input: ExportInput) -> Result<ExportBundleResult, String> {
+    command_result(|| {
+        let workspace = Workspace::load(&input.project_root, input.lang.as_deref())?;
+        let mut files = Vec::new();
+        for descriptor in DESCRIPTORS.iter() {
+            let group = descriptor.group;
+            let base = match group {
+                Group::Ai => knowledge_dir(&workspace),
+                Group::Human => report_dir(&workspace),
+            };
+            files.push(info_for(
+                descriptor.key,
+                group,
+                &base.join(descriptor.relative),
+                descriptor.relative,
+            ));
+        }
+        Ok(ExportBundleResult {
+            directory: report_dir(&workspace).to_string_lossy().into_owned(),
+            files,
+        })
+    })
+}
+
+#[tauri::command]
+pub fn export_bundle(input: ExportInput) -> Result<ExportBundleResult, String> {
+    command_result(|| {
+        let workspace = Workspace::load(&input.project_root, input.lang.as_deref())?;
+        let selected = if input.keys.is_empty() {
+            None
+        } else {
+            Some(input.keys.as_slice())
+        };
+        let files = write_all(&workspace, selected)?;
+        let directory = files
+            .iter()
+            .find(|file| file.group == "human")
+            .map(|file| {
+                Path::new(&file.path)
+                    .parent()
+                    .map(|parent| parent.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            })
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| report_dir(&workspace).to_string_lossy().into_owned());
+        Ok(ExportBundleResult { directory, files })
+    })
+}
+
+#[tauri::command]
+pub fn export_artifact(input: ArtifactInput) -> Result<ArtifactInfo, String> {
+    command_result(|| {
+        let workspace = Workspace::load(&input.project_root, input.lang.as_deref())?;
+        let keys = vec![input.key.trim().to_string()];
+        let mut files = write_all(&workspace, Some(keys.as_slice()))?;
+        files.pop().ok_or_else(|| {
+            DbCanonError::InvalidInput(format!("unknown artifact key: {}", input.key))
+        })
+    })
+}
+
+#[tauri::command]
+pub fn remediation_preview(input: ExportInput) -> Result<RemediationPreview, String> {
+    command_result(|| {
+        let workspace = Workspace::load(&input.project_root, input.lang.as_deref())?;
+        let reconciled = workspace.reconciled_current();
+        Ok(RemediationPreview {
+            items: entries(&reconciled),
+            markdown: render_remediation_markdown(&reconciled, workspace.lang),
+            sql_draft: workspace.supplement_draft(&reconciled),
+            generated_at: workspace.generated_at.clone(),
+            total: reconciled.len(),
+            supplement: count_kind(&reconciled, KIND_SUPPLEMENT_COMMENT),
+            resolutions: count_kind(&reconciled, "issue_resolution"),
+            cleanup: count_kind(&reconciled, "cleanup_temporary"),
+        })
+    })
+}
+
+#[tauri::command]
+pub fn remediation_resolved_list(input: ExportInput) -> Result<RemediationResolved, String> {
+    command_result(|| {
+        let workspace = Workspace::load(&input.project_root, input.lang.as_deref())?;
+        let previous = workspace.paths.load_previous_snapshot()?;
+        let Some(previous) = previous else {
+            return Ok(RemediationResolved {
+                items: Vec::new(),
+                markdown: String::new(),
+                has_previous: false,
+                note: "还没有上一次扫描留档，先执行一次复扫再对账".to_string(),
+            });
+        };
+        let previous_catalog = dbcanon_core::annotations::apply_annotations(&previous.catalog, &[]);
+        let previous_snapshot = ScanSnapshot {
+            catalog: previous_catalog,
+            routines: previous.routines,
+            profiles: previous.profiles,
+        };
+        let items = build_remediations(&RemediationInput {
+            snapshot: &previous_snapshot,
+            registry: Some(&workspace.registry),
+            downstream: Some(&workspace.downstream),
+        });
+        let reconciled = reconcile_remediations(
+            &items,
+            Some(&workspace.snapshot),
+            Some(&workspace.registry),
+            &workspace.generated_at,
+        );
+        let resolved: Vec<ReconciledItem> =
+            reconciled.into_iter().filter(|row| row.verified).collect();
+        Ok(RemediationResolved {
+            markdown: render_remediation_markdown(&resolved, workspace.lang),
+            items: entries(&resolved),
+            has_previous: true,
+            note: String::new(),
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dbcanon_core::project::{ProjectMeta, StoredSqlDocuments};
+    use dbcanon_types::{Catalog, ColumnMeta, DriverKind, SourceKind, SqlDocument, TableMeta};
+
+    fn fixture_with(tag: &str, kind: DriverKind) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("dbcanon-export-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let paths = ProjectPaths::new(&dir);
+        let snapshot = ScanSnapshot {
+            catalog: Catalog {
+                tables: vec![TableMeta {
+                    name: "orders".to_string(),
+                    kind: "table".to_string(),
+                    comment: Some("订单".to_string()),
+                    columns: vec![ColumnMeta {
+                        name: "member_code".to_string(),
+                        data_type: "varchar(32)".to_string(),
+                        nullable: true,
+                        comment: None,
+                        primary_key: false,
+                        unique: false,
+                        comment_source: None,
+                    }],
+                }],
+                foreign_keys: Default::default(),
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        let documents = StoredSqlDocuments {
+            documents: vec![SqlDocument {
+                source_kind: SourceKind::SqlFile,
+                source_name: "report.sql".to_string(),
+                relative_path: Some("queries/report.sql".to_string()),
+                dialect: "sqlite".to_string(),
+                text: "select member_code from orders".to_string(),
+            }],
+            failures: Vec::new(),
+        };
+        paths
+            .save_scan_inputs(&ProjectMeta::new(kind), &snapshot, &documents)
+            .unwrap();
+        dbcanon_core::annotations::set_human_annotation(
+            &paths.annotations_path(),
+            "orders",
+            "member_code",
+            Some("下单会员编号"),
+        )
+        .unwrap();
+        dir
+    }
+
+    fn fixture(tag: &str) -> PathBuf {
+        fixture_with(tag, DriverKind::Sqlite)
+    }
+
+    #[test]
+    fn bundle_writes_human_and_ai_artifacts_from_real_project() {
+        let dir = fixture("bundle");
+        let result = export_bundle(ExportInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            lang: Some("zh".to_string()),
+            keys: Vec::new(),
+        })
+        .unwrap();
+        assert_eq!(result.files.len(), DESCRIPTORS.len());
+        for file in &result.files {
+            assert!(file.bytes > 0, "empty artifact {}", file.key);
+            assert!(!file.preview.is_empty(), "no preview for {}", file.key);
+        }
+        let dictionary = fs::read_to_string(dir.join(HUMAN_DIR).join("dictionary.html")).unwrap();
+        assert!(dictionary.contains("离线数据字典"));
+        let remediation = fs::read_to_string(dir.join(HUMAN_DIR).join("remediation.md")).unwrap();
+        assert!(remediation.contains("member_code"));
+        let inventory =
+            fs::read_to_string(dir.join(HUMAN_DIR).join("field-inventory.csv")).unwrap();
+        assert!(inventory.contains("member_code"));
+        let llms = fs::read_to_string(dbcanon_core::publish::knowledge_dir(&dir).join("llms.txt"))
+            .unwrap();
+        assert!(llms.contains("orders"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn single_artifact_export_touches_only_that_file() {
+        let dir = fixture("single");
+        let info = export_artifact(ArtifactInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            key: "inventory".to_string(),
+            lang: None,
+        })
+        .unwrap();
+        assert_eq!(info.key, "inventory");
+        assert!(Path::new(&info.path).is_file());
+        assert!(!dir.join(HUMAN_DIR).join("dictionary.html").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_and_resolved_list_report_real_state() {
+        let dir = fixture("preview");
+        let preview = remediation_preview(ExportInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            lang: Some("zh".to_string()),
+            keys: Vec::new(),
+        })
+        .unwrap();
+        assert_eq!(preview.total, 1);
+        assert_eq!(preview.supplement, 1);
+        assert!(preview.sql_draft.contains("未执行"));
+        assert!(preview.sql_draft.contains("member_code"));
+        assert!(preview.sql_draft.contains("手工处理"));
+        assert!(preview.markdown.contains("member_code"));
+
+        let resolved = remediation_resolved_list(ExportInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            lang: None,
+            keys: Vec::new(),
+        })
+        .unwrap();
+        assert!(!resolved.has_previous);
+        assert!(resolved.items.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_snapshot_is_reported_not_faked() {
+        let dir = std::env::temp_dir().join(format!("dbcanon-export-empty-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let error = export_bundle(ExportInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            lang: None,
+            keys: Vec::new(),
+        })
+        .unwrap_err();
+        assert!(error.contains("snapshot"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn empty_scan() -> ScanSnapshot {
+        ScanSnapshot {
+            catalog: dbcanon_types::Catalog::default(),
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn mysql_draft_emits_alter_table_comment_sql() {
+        let dir = fixture_with("mysql", DriverKind::Mysql);
+        let preview = remediation_preview(ExportInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            lang: Some("zh".to_string()),
+            keys: Vec::new(),
+        })
+        .unwrap();
+        assert!(preview.sql_draft.contains("ALTER TABLE"));
+        assert!(preview.sql_draft.contains("MODIFY COLUMN"));
+        assert!(preview.sql_draft.contains("COMMENT '下单会员编号'"));
+        assert!(preview.sql_draft.contains("varchar(32)"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_scan_has_no_tables() {
+        assert!(empty_scan().catalog.tables.is_empty());
+    }
+}

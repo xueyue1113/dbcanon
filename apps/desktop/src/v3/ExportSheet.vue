@@ -2,33 +2,46 @@
 import { computed, onMounted, ref } from "vue";
 import Icon from "./Icon.vue";
 import { copyText } from "./clipboard";
-import { exportReport, loadRegistry, publishDictionary } from "../api";
-import { inventory, loadInventory, projectRoot, state, t, toast } from "./state";
+import { openPath } from "../api";
+import { exportArtifact, exportBundle, exportStatus, type ArtifactInfo, type ExportBundleResult } from "./api";
+import { projectRoot, state, t, toast } from "./state";
 
 const track = ref<"human" | "ai">("human");
-const selected = ref("");
+const selectedKey = ref("");
 const busy = ref(false);
 const error = ref("");
+const result = ref<ExportBundleResult | null>(null);
 
-const files = computed(() => (inventory.value?.files ?? []).filter((file) => file.group === (track.value === "human" ? "report" : "knowledge")));
+const files = computed(() => (result.value?.files ?? []).filter((file) => file.group === track.value));
 
-const current = computed(() => files.value.find((file) => file.path === selected.value) ?? files.value[0] ?? null);
+const current = computed(() => files.value.find((file) => file.key === selectedKey.value) ?? files.value[0] ?? null);
 
-const humanStubs = [
-  { name: "dictionary.html", note: "exportNotWired" },
-  { name: "remediation.md", note: "exportNotWired" },
-  { name: "field-inventory.csv", note: "exportNotWired" },
-];
+const labelOf = (key: string): string => t(`artifact_${key}`);
 
-async function publish(): Promise<void> {
+async function refresh(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) return;
+  try {
+    result.value = await exportStatus({ project_root: root, lang: state.lang });
+    if (!files.value.some((file) => file.key === selectedKey.value)) {
+      selectedKey.value = files.value[0]?.key ?? "";
+    }
+  } catch (reason) {
+    error.value = String(reason);
+  }
+}
+
+async function exportAll(): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
   busy.value = true;
+  error.value = "";
   try {
-    const result = await publishDictionary(root);
-    await loadRegistry(root);
-    await loadInventory();
-    toast(t("published", result.files.length));
+    const bundle = await exportBundle({ project_root: root, lang: state.lang });
+    result.value = bundle;
+    const first = files.value[0];
+    if (first) selectedKey.value = first.key;
+    toast(t("exportDone", bundle.files.length));
   } catch (reason) {
     error.value = String(reason);
   } finally {
@@ -36,18 +49,36 @@ async function publish(): Promise<void> {
   }
 }
 
-async function report(): Promise<void> {
+async function exportOne(file: ArtifactInfo): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
   busy.value = true;
+  error.value = "";
   try {
-    const result = await exportReport(root);
-    await loadInventory();
-    toast(result.directory);
+    const info = await exportArtifact({ project_root: root, key: file.key, lang: state.lang });
+    if (result.value) {
+      result.value = {
+        ...result.value,
+        files: result.value.files.map((item) => (item.key === info.key ? info : item)),
+      };
+    }
+    selectedKey.value = info.key;
+    toast(t("exportOneDone", labelOf(info.key)));
   } catch (reason) {
     error.value = String(reason);
   } finally {
     busy.value = false;
+  }
+}
+
+async function openDirectory(): Promise<void> {
+  if (!current.value) return;
+  const separator = current.value.path.includes("\\") ? "\\" : "/";
+  const directory = current.value.path.split(separator).slice(0, -1).join(separator);
+  try {
+    await openPath(directory);
+  } catch (reason) {
+    error.value = String(reason);
   }
 }
 
@@ -58,7 +89,7 @@ async function copyCurrent(): Promise<void> {
 }
 
 onMounted(() => {
-  void loadInventory();
+  void refresh();
 });
 </script>
 
@@ -78,48 +109,52 @@ onMounted(() => {
           <button class="seg-tab" :class="{ active: track === 'ai' }" @click="track = 'ai'">{{ t("exportAi") }}</button>
         </div>
 
-        <div class="export-split" style="grid-template-columns: 280px 1fr">
+        <div class="export-split" style="grid-template-columns: 320px 1fr">
           <div class="export-sidebar">
-            <template v-if="track === 'human'">
-              <div style="font-size: 12px; font-weight: 600; margin: 2px 0 6px">{{ t("exportHumanDesc") }}</div>
-              <div v-for="stub in humanStubs" :key="stub.name" class="export-file-btn" style="opacity: 0.55; cursor: not-allowed">
-                {{ stub.name }}
-              </div>
-              <p class="section-note" style="margin: 8px 2px">{{ t("exportNotWired") }}</p>
-            </template>
-            <template v-else>
-              <div style="font-size: 12px; font-weight: 600; margin: 2px 0 6px">{{ t("exportAiDesc") }}</div>
-            </template>
-            <div style="font-size: 12px; font-weight: 600; margin: 12px 0 4px">{{ track === "human" ? "report/" : "knowledge/" }}</div>
+            <div style="font-size: 12px; font-weight: 600; margin: 2px 0 6px">
+              {{ track === "human" ? t("exportHumanDesc") : t("exportAiDesc") }}
+            </div>
+            <div style="font-size: 12px; font-weight: 600; margin: 8px 0 4px" class="mono">
+              {{ track === "human" ? "report/" : "knowledge/" }}
+            </div>
             <button
               v-for="file in files"
-              :key="file.path"
+              :key="file.key"
               class="export-file-btn"
-              :class="{ active: current?.path === file.path }"
-              @click="selected = file.path"
+              :class="{ active: current?.key === file.key }"
+              @click="selectedKey = file.key"
             >
-              {{ file.path }}
+              <span style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
+                <span>{{ labelOf(file.key) }}</span>
+                <span class="mono tabular" style="font-size: 10.5px; color: var(--ink-3)">
+                  {{ file.exists ? `${(file.bytes / 1024).toFixed(1)} KB` : t("exportMissing") }}
+                </span>
+              </span>
             </button>
-            <div v-if="!files.length" class="section-note" style="padding: 8px 2px">{{ t("exportNoFiles") }}</div>
+            <div v-if="!files.length" class="section-note" style="padding: 8px 2px">{{ t("exportEmpty") }}</div>
           </div>
 
-          <div class="code-well" style="display: flex; flex-direction: column; min-height: 320px">
+          <div class="code-well" style="display: flex; flex-direction: column; min-height: 340px">
             <div class="code-well-head">
-              <span class="mono" style="font-weight: 600">{{ current?.path ?? t("exportSelect") }}</span>
+              <span class="mono" style="font-weight: 600">{{ current?.relative ?? t("exportSelect") }}</span>
               <div style="display: flex; gap: 6px">
-                <span v-if="current" class="mono tabular" style="font-size: 11.5px; color: var(--ink-3)">{{ current.bytes.toLocaleString("en-US") }} B</span>
-                <button class="btn btn-sm" :disabled="!current" @click="copyCurrent()">{{ t("exportCopy") }}</button>
+                <button class="btn btn-sm" :disabled="!current" @click="current && exportOne(current)">{{ t("exportOne") }}</button>
+                <button class="btn btn-sm" :disabled="!current" @click="openDirectory()">{{ t("exportOpenDir") }}</button>
+                <button class="btn btn-sm" :disabled="!current?.preview" @click="copyCurrent()">{{ t("exportCopy") }}</button>
               </div>
             </div>
-            <pre class="code-pre" style="flex: 1; max-height: 420px">{{ current?.preview ?? t("exportSelect") }}</pre>
+            <pre class="code-pre" style="flex: 1; max-height: 430px">{{ current?.preview || t("exportEmpty") }}</pre>
           </div>
         </div>
 
         <p v-if="error" class="section-note" style="color: var(--issue); margin-top: 10px">{{ error }}</p>
 
-        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px">
-          <button class="btn" :disabled="busy" @click="report()">{{ t("exportReport") }}</button>
-          <button class="btn btn-primary" :disabled="busy" @click="publish()">{{ t("exportPublish") }}</button>
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px">
+          <span class="mono section-note">{{ result?.directory ?? projectRoot }}</span>
+          <div style="display: flex; gap: 8px">
+            <button class="btn" :disabled="busy" @click="refresh()">{{ t("exportRefresh") }}</button>
+            <button class="btn btn-primary" :disabled="busy" @click="exportAll()">{{ t("exportAll") }}</button>
+          </div>
         </div>
       </div>
     </div>

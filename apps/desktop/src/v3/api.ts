@@ -122,6 +122,89 @@ export function annotationSave(input: {
   });
 }
 
+export interface ArtifactInfo {
+  key: string;
+  group: "human" | "ai";
+  path: string;
+  relative: string;
+  bytes: number;
+  exists: boolean;
+  preview: string;
+}
+
+export interface ExportBundleResult {
+  directory: string;
+  files: ArtifactInfo[];
+}
+
+export interface ExportInput {
+  project_root: string;
+  lang?: string;
+  keys?: string[];
+}
+
+export function exportStatus(input: ExportInput): Promise<ExportBundleResult> {
+  return invoke<ExportBundleResult>("export_status", {
+    input: { project_root: input.project_root, lang: input.lang ?? null, keys: input.keys ?? [] },
+  });
+}
+
+export function exportBundle(input: ExportInput): Promise<ExportBundleResult> {
+  return invoke<ExportBundleResult>("export_bundle", {
+    input: { project_root: input.project_root, lang: input.lang ?? null, keys: input.keys ?? [] },
+  });
+}
+
+export function exportArtifact(input: { project_root: string; key: string; lang?: string }): Promise<ArtifactInfo> {
+  return invoke<ArtifactInfo>("export_artifact", {
+    input: { project_root: input.project_root, key: input.key, lang: input.lang ?? null },
+  });
+}
+
+export interface RemediationEntry {
+  id: string;
+  table: string;
+  column: string | null;
+  kind: string;
+  local_text: string;
+  suggestion: string;
+  issue_kind: string | null;
+  fields: string[];
+  reason: string | null;
+  verified: boolean;
+  verified_at: string | null;
+}
+
+export interface RemediationPreview {
+  items: RemediationEntry[];
+  markdown: string;
+  sql_draft: string;
+  generated_at: string;
+  total: number;
+  supplement: number;
+  resolutions: number;
+  cleanup: number;
+}
+
+export function remediationPreview(input: ExportInput): Promise<RemediationPreview> {
+  return invoke<RemediationPreview>("remediation_preview", {
+    input: { project_root: input.project_root, lang: input.lang ?? null, keys: [] },
+  });
+}
+
+export interface RemediationResolved {
+  items: RemediationEntry[];
+  markdown: string;
+  has_previous: boolean;
+  note: string;
+}
+
+export function remediationResolved(input: ExportInput): Promise<RemediationResolved> {
+  return invoke<RemediationResolved>("remediation_resolved_list", {
+    input: { project_root: input.project_root, lang: input.lang ?? null, keys: [] },
+  });
+}
+
 export function catalogOverview(projectRoot: string): Promise<CatalogOverview> {
   return invoke<CatalogOverview>("catalog_overview", { input: { project_root: projectRoot } });
 }

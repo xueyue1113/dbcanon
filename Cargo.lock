@@ -1043,6 +1043,7 @@ dependencies = [
  "dbcanon-drivers",
  "dbcanon-export",
  "dbcanon-query",
+ "dbcanon-sql",
  "dbcanon-types",
  "keyring",
  "rusqlite",

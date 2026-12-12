@@ -12,6 +12,14 @@ import {
   type RegistrySummary,
 } from "../data/registry";
 import { ensureRegistry, projectRoot, state, t, toast } from "./state";
+import { copyText } from "./clipboard";
+import {
+  exportArtifact,
+  remediationPreview,
+  remediationResolved,
+  type RemediationPreview,
+  type RemediationResolved,
+} from "./api";
 
 type Facet = "all" | "conflict" | "prefill" | "suggest" | "none" | "confirmed";
 
@@ -45,6 +53,75 @@ const batchDone = ref(0);
 const batchTotal = ref(0);
 const batchUndoable = ref(false);
 const search = ref("");
+const remediation = ref<RemediationPreview | null>(null);
+const remediationBusy = ref(false);
+const resolved = ref<RemediationResolved | null>(null);
+const resolvedBusy = ref(false);
+const remediationError = ref("");
+
+function kindLabel(kind: string): string {
+  return t(`remed_kind_${kind}`);
+}
+
+function actionLabel(code: string): string {
+  return t(`remed_action_${code}`);
+}
+
+function reasonLabel(code: string | null): string {
+  return code ? t(`remed_reason_${code}`) : "";
+}
+
+async function loadRemediation(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || remediationBusy.value) return;
+  remediationBusy.value = true;
+  remediationError.value = "";
+  try {
+    remediation.value = await remediationPreview({ project_root: root, lang: state.lang });
+  } catch (reason) {
+    remediationError.value = String(reason);
+  } finally {
+    remediationBusy.value = false;
+  }
+}
+
+async function loadResolved(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || resolvedBusy.value) return;
+  resolvedBusy.value = true;
+  remediationError.value = "";
+  try {
+    resolved.value = await remediationResolved({ project_root: root, lang: state.lang });
+  } catch (reason) {
+    remediationError.value = String(reason);
+  } finally {
+    resolvedBusy.value = false;
+  }
+}
+
+async function exportRemediation(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) return;
+  try {
+    const info = await exportArtifact({ project_root: root, key: "remediation", lang: state.lang });
+    toast(t("exportOneDone", t("artifact_remediation")));
+    remediation.value = await remediationPreview({ project_root: root, lang: state.lang });
+    if (!info.exists) toast(String(info.path));
+  } catch (reason) {
+    remediationError.value = String(reason);
+  }
+}
+
+async function copyDraftSql(): Promise<void> {
+  if (!remediation.value?.sql_draft) return;
+  await copyText(remediation.value.sql_draft);
+  toast(t("toastCopied"));
+}
+
+watch(tab, (value) => {
+  if (value === "remediation" && !remediation.value) void loadRemediation();
+  if (value === "resolved" && !resolved.value) void loadResolved();
+});
 
 const PAGE = 60;
 let loadSeq = 0;
@@ -440,14 +517,80 @@ onMounted(() => {
     </template>
 
     <div v-else-if="tab === 'remediation'" class="well" style="padding: 18px; margin-top: 18px">
-      <h2 class="section-title">{{ t("issueTabRemediation") }}</h2>
-      <p class="section-note">{{ t("exportNotWired") }}</p>
-      <p class="section-note">{{ t("remedTarget") }}: <span class="mono">{{ projectRoot || "—" }}</span></p>
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px">
+        <h2 class="section-title">{{ t("issueTabRemediation") }}</h2>
+        <div style="display: flex; gap: 8px">
+          <button class="btn btn-sm" :disabled="remediationBusy" @click="loadRemediation()">{{ t("remedRefresh") }}</button>
+          <button class="btn btn-sm" :disabled="!remediation" @click="copyDraftSql()">{{ t("remedCopySql") }}</button>
+          <button class="btn btn-sm btn-teal" :disabled="remediationBusy" @click="exportRemediation()">{{ t("remedExport") }}</button>
+        </div>
+      </div>
+      <p v-if="remediation" class="section-note" style="margin: 8px 0">
+        {{ t("remedSummary", remediation.total, remediation.supplement, remediation.resolutions, remediation.cleanup) }}
+      </p>
+      <p v-if="remediationBusy" class="section-note">{{ t("loading") }}</p>
+      <p v-if="!remediation && !remediationBusy" class="section-note">
+        <button class="btn btn-sm" @click="loadRemediation()">{{ t("remedGenerate") }}</button>
+      </p>
+      <div v-if="remediation && remediation.items.length" class="triage-list" style="margin-top: 10px">
+        <div v-for="item in remediation.items" :key="item.id" class="triage-item" style="cursor: default">
+          <span style="display: flex; align-items: center; gap: 8px; min-width: 0">
+            <span class="status-mark pending">{{ kindLabel(item.kind) }}</span>
+            <span class="mono" style="font-weight: 600">{{ item.table }}<span v-if="item.column">.{{ item.column }}</span></span>
+          </span>
+          <span style="display: flex; align-items: center; gap: 10px; color: var(--ink-3); font-size: 11.5px">
+            <span>{{ actionLabel(item.suggestion) }}</span>
+            <span v-if="item.local_text" class="mono">{{ item.local_text }}</span>
+          </span>
+        </div>
+      </div>
+      <p v-else-if="remediation" class="section-note">{{ t("remedNoItems") }}</p>
+      <div v-if="remediation" class="code-well" style="margin-top: 12px">
+        <div class="code-well-head">
+          <span class="mono" style="font-weight: 600">{{ t("remedMarkdown") }}</span>
+          <span class="mono tabular" style="font-size: 11.5px; color: var(--ink-3)">{{ remediation.generated_at }}</span>
+        </div>
+        <pre class="code-pre" style="max-height: 260px">{{ remediation.markdown }}</pre>
+      </div>
+      <div v-if="remediation" class="code-well" style="margin-top: 10px">
+        <div class="code-well-head">
+          <span class="mono" style="font-weight: 600">{{ t("remedDraftSql") }}</span>
+          <span class="mono section-note">{{ t("remedTarget") }}: {{ projectRoot || "—" }}</span>
+        </div>
+        <pre class="code-pre" style="max-height: 220px">{{ remediation.sql_draft }}</pre>
+      </div>
     </div>
 
     <div v-else class="well" style="padding: 18px; margin-top: 18px">
-      <h2 class="section-title">{{ t("issueTabResolved") }}</h2>
-      <p class="section-note">{{ t("patrolNotWired") }}</p>
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px">
+        <h2 class="section-title">{{ t("issueTabResolved") }}</h2>
+        <button class="btn btn-sm" :disabled="resolvedBusy" @click="loadResolved()">{{ t("remedRefresh") }}</button>
+      </div>
+      <p v-if="resolvedBusy" class="section-note">{{ t("loading") }}</p>
+      <p v-if="resolved && !resolved.has_previous" class="section-note">{{ resolved.note }}</p>
+      <p v-else-if="resolved" class="section-note" style="margin: 8px 0">
+        {{ t("remedResolvedHint", resolved.items.length) }}
+      </p>
+      <div v-if="resolved && resolved.items.length" class="triage-list" style="margin-top: 10px">
+        <div v-for="item in resolved.items" :key="item.id" class="triage-item" style="cursor: default">
+          <span style="display: flex; align-items: center; gap: 8px; min-width: 0">
+            <span class="status-mark confirmed"><Icon name="check" :size="11" /><span>{{ t("statusConfirmed") }}</span></span>
+            <span class="mono" style="font-weight: 600">{{ item.table }}<span v-if="item.column">.{{ item.column }}</span></span>
+          </span>
+          <span style="display: flex; align-items: center; gap: 10px; color: var(--ink-3); font-size: 11.5px">
+            <span>{{ reasonLabel(item.reason) }}</span>
+            <span v-if="item.verified_at" class="mono">{{ t("remedVerifiedAt", item.verified_at) }}</span>
+          </span>
+        </div>
+      </div>
+      <p v-else-if="resolved" class="section-note">{{ t("remedResolvedEmpty") }}</p>
+      <p v-if="remediationError" class="section-note" style="color: var(--issue)">{{ remediationError }}</p>
+      <div v-if="resolved && resolved.markdown" class="code-well" style="margin-top: 12px">
+        <div class="code-well-head">
+          <span class="mono" style="font-weight: 600">{{ t("remedMarkdown") }}</span>
+        </div>
+        <pre class="code-pre" style="max-height: 260px">{{ resolved.markdown }}</pre>
+      </div>
     </div>
 
     <div v-if="batchOpen" class="backdrop" @click.self="batchRunning || (batchOpen = false)">

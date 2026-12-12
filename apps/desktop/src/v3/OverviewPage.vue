@@ -3,10 +3,8 @@ import { computed, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import {
   activeConnection,
-  inventory,
   fieldPage,
   go,
-  loadInventory,
   openTable,
   overview,
   overviewLoading,
@@ -17,7 +15,8 @@ import {
   t,
   toast,
 } from "./state";
-import type { CatalogColumn } from "./api";
+import { exportBundle, exportStatus, type ArtifactInfo, type CatalogColumn } from "./api";
+import { openPath } from "../api";
 
 const tab = ref<"overview" | "dictionary" | "exports">("overview");
 const prefixFilter = ref("all");
@@ -30,7 +29,10 @@ const dictPage = ref(0);
 const dictQuery = ref("");
 const dictStatus = ref("all");
 const dictBusy = ref(false);
-const exportSelected = ref("");
+const artifactKey = ref("");
+const artifacts = ref<ArtifactInfo[]>([]);
+const artifactDir = ref("");
+const artifactBusy = ref(false);
 
 const OBJECT_PAGE = 40;
 const objectPage = ref(0);
@@ -75,16 +77,60 @@ const issueGroups = computed(() =>
 
 const dictPages = computed(() => Math.max(1, Math.ceil(dictMatched.value / PAGE)));
 
-const inventoryFileList = computed(() => inventory.value?.files ?? []);
+const humanArtifacts = computed(() => artifacts.value.filter((file) => file.group === "human"));
 
-const inventoryFiles = computed(() => ({
-  files: inventoryFileList.value.filter((file) => file.group === "report"),
-  knowledge: inventoryFileList.value.filter((file) => file.group === "knowledge"),
-}));
+const aiArtifacts = computed(() => artifacts.value.filter((file) => file.group === "ai"));
 
-const selectedFile = computed(
-  () => inventoryFileList.value.find((file) => file.path === exportSelected.value) ?? null,
+const selectedArtifact = computed(
+  () => artifacts.value.find((file) => file.key === artifactKey.value) ?? artifacts.value[0] ?? null,
 );
+
+function artifactLabel(key: string): string {
+  return t(`artifact_${key}`);
+}
+
+async function loadArtifacts(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) return;
+  try {
+    const bundle = await exportStatus({ project_root: root, lang: state.lang });
+    artifacts.value = bundle.files;
+    artifactDir.value = bundle.directory;
+    if (!artifacts.value.some((file) => file.key === artifactKey.value)) {
+      artifactKey.value = artifacts.value[0]?.key ?? "";
+    }
+  } catch (reason) {
+    toast(String(reason));
+  }
+}
+
+async function exportAll(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) return;
+  artifactBusy.value = true;
+  try {
+    const bundle = await exportBundle({ project_root: root, lang: state.lang });
+    artifacts.value = bundle.files;
+    artifactDir.value = bundle.directory;
+    toast(t("exportDone", bundle.files.length));
+  } catch (reason) {
+    toast(String(reason));
+  } finally {
+    artifactBusy.value = false;
+  }
+}
+
+async function openArtifactDir(): Promise<void> {
+  const target = selectedArtifact.value;
+  if (!target || !artifactDir.value) return;
+  const separator = target.path.includes("\\") ? "\\" : "/";
+  const directory = target.path.split(separator).slice(0, -1).join(separator);
+  try {
+    await openPath(directory);
+  } catch (reason) {
+    toast(String(reason));
+  }
+}
 
 async function loadDict(page = dictPage.value): Promise<void> {
   if (dictBusy.value) return;
@@ -122,7 +168,7 @@ watch([dictQuery, dictStatus], () => {
 
 watch(tab, (value) => {
   if (value === "dictionary" && dictRows.value.length === 0) void loadDict(0);
-  if (value === "exports" && !inventory.value) void loadInventory();
+  if (value === "exports" && artifacts.value.length === 0) void loadArtifacts();
 });
 
 
@@ -390,41 +436,51 @@ function meaningLabel(row: CatalogColumn): string {
       </template>
 
       <template v-else>
-        <div class="export-split" style="grid-template-columns: 270px 1fr; margin-top: 16px">
+        <div class="export-split" style="grid-template-columns: 290px 1fr; margin-top: 16px">
           <div class="export-sidebar">
             <div style="font-size: 12px; font-weight: 600; margin: 2px 0 4px">{{ t("exportHuman") }}</div>
             <button
-              v-for="file in inventoryFiles.files"
-              :key="file.path"
+              v-for="file in humanArtifacts"
+              :key="file.key"
               class="export-file-btn"
-              :class="{ active: exportSelected === file.path }"
-              @click="exportSelected = file.path"
+              :class="{ active: selectedArtifact?.key === file.key }"
+              @click="artifactKey = file.key"
             >
-              {{ file.path.split('/').pop() }}
+              <span style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
+                <span>{{ artifactLabel(file.key) }}</span>
+                <span class="mono tabular" style="font-size: 10.5px; color: var(--ink-3)">
+                  {{ file.exists ? `${(file.bytes / 1024).toFixed(1)} KB` : t("exportMissing") }}
+                </span>
+              </span>
             </button>
             <div style="font-size: 12px; font-weight: 600; margin: 12px 0 4px">{{ t("exportAi") }}</div>
             <button
-              v-for="file in inventoryFiles.knowledge"
-              :key="file.path"
+              v-for="file in aiArtifacts"
+              :key="file.key"
               class="export-file-btn"
-              :class="{ active: exportSelected === file.path }"
-              @click="exportSelected = file.path"
+              :class="{ active: selectedArtifact?.key === file.key }"
+              @click="artifactKey = file.key"
             >
-              {{ file.path.split('/').pop() }}
+              <span style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
+                <span>{{ artifactLabel(file.key) }}</span>
+                <span class="mono tabular" style="font-size: 10.5px; color: var(--ink-3)">
+                  {{ file.exists ? `${(file.bytes / 1024).toFixed(1)} KB` : t("exportMissing") }}
+                </span>
+              </span>
             </button>
-            <div v-if="!inventoryFileList.length" class="section-note" style="padding: 8px 2px">{{ t("exportNoFiles") }}</div>
           </div>
           <div class="code-well" style="display: flex; flex-direction: column">
             <div class="code-well-head">
-              <span class="mono" style="font-weight: 600">{{ selectedFile?.path ?? t("exportSelect") }}</span>
-              <span class="mono tabular" style="font-size: 11.5px; color: var(--ink-3)">
-                {{ selectedFile ? `${selectedFile.bytes.toLocaleString('en-US')} B` : "" }}
-              </span>
+              <span class="mono" style="font-weight: 600">{{ selectedArtifact?.relative ?? t("exportSelect") }}</span>
+              <div style="display: flex; gap: 6px">
+                <button class="btn btn-sm" :disabled="!selectedArtifact" @click="openArtifactDir()">{{ t("exportOpenDir") }}</button>
+                <button class="btn btn-sm btn-teal" :disabled="artifactBusy" @click="exportAll()">{{ t("exportAll") }}</button>
+              </div>
             </div>
-            <pre class="code-pre" style="flex: 1; max-height: 460px">{{ selectedFile?.preview ?? "" }}</pre>
+            <pre class="code-pre" style="flex: 1; max-height: 460px">{{ selectedArtifact?.preview || t("exportEmpty") }}</pre>
           </div>
         </div>
-        <p class="section-note" style="margin-top: 12px">{{ t("exportNotWired") }}</p>
+        <p class="mono section-note" style="margin-top: 10px">{{ artifactDir }}</p>
       </template>
     </template>
   </div>

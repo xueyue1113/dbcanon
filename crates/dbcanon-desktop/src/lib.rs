@@ -4,6 +4,7 @@ mod connections;
 mod query;
 pub mod registry_query;
 mod registry_store;
+mod remediation;
 mod secrets;
 mod shell;
 
@@ -42,6 +43,9 @@ use crate::query::{
     query_cancel, query_execute, query_history_list, saved_sql_list, saved_sql_open, saved_sql_save,
 };
 use crate::registry_query::{RegistryIndex, RegistryPage, RegistrySummary};
+use crate::remediation::{
+    export_artifact, export_bundle, export_status, remediation_preview, remediation_resolved_list,
+};
 use crate::secrets::{KeyringKeyProvider, SecretCodec};
 
 const DEFAULT_CONNECTION_NAME: &str = "desktop-scan";
@@ -2200,6 +2204,11 @@ pub fn run() {
             catalog_fields,
             table_detail,
             annotation_save,
+            export_bundle,
+            export_status,
+            export_artifact,
+            remediation_preview,
+            remediation_resolved_list,
             export_inventory
         ])
         .run(tauri::generate_context!())
