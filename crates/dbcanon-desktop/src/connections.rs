@@ -20,6 +20,170 @@ pub const DATA_DIR_ENV: &str = "DBCANON_DATA_DIR";
 pub const LEGACY_DATA_DIR_ENV: &str = "GOV_DATA_DIR";
 pub const LEGACY_PASSWORD_ENV: &str = "DBCANON_DORIS_PASSWORD";
 pub const DRAFT_CONNECTION_ID: &str = "draft";
+pub const META_FILE: &str = "connection-meta.json";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ConnectionMeta {
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub group: String,
+    #[serde(default)]
+    pub schemas: Vec<String>,
+    #[serde(default)]
+    pub excluded_tables: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConnectionMetaEntry {
+    pub connection_id: String,
+    pub color: String,
+    pub group: String,
+    pub schemas: Vec<String>,
+    pub excluded_tables: Vec<String>,
+}
+
+fn meta_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(META_FILE)
+}
+
+fn read_meta_map(data_dir: &Path) -> std::collections::BTreeMap<String, ConnectionMeta> {
+    std::fs::read_to_string(meta_path(data_dir))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn write_meta_map(
+    data_dir: &Path,
+    map: &std::collections::BTreeMap<String, ConnectionMeta>,
+) -> Result<(), DbCanonError> {
+    std::fs::create_dir_all(data_dir).map_err(|error| DbCanonError::Io(error.to_string()))?;
+    let text = serde_json::to_string_pretty(map)
+        .map_err(|error| DbCanonError::Parse(format!("connection meta failed: {error}")))?;
+    std::fs::write(meta_path(data_dir), text).map_err(|error| DbCanonError::Io(error.to_string()))
+}
+
+pub fn meta_for(data_dir: &Path, connection_id: &str) -> ConnectionMeta {
+    read_meta_map(data_dir)
+        .remove(connection_id)
+        .unwrap_or_default()
+}
+
+pub fn matches_glob(pattern: &str, value: &str) -> bool {
+    let pattern: Vec<char> = pattern.trim().chars().collect();
+    let value: Vec<char> = value.chars().collect();
+    let (mut p, mut v) = (0usize, 0usize);
+    let mut star: Option<usize> = None;
+    let mut mark = 0usize;
+    while v < value.len() {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p].eq_ignore_ascii_case(&value[v])) {
+            p += 1;
+            v += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star = Some(p);
+            mark = v;
+            p += 1;
+        } else if let Some(star_index) = star {
+            p = star_index + 1;
+            mark += 1;
+            v = mark;
+        } else {
+            return false;
+        }
+    }
+    while p < pattern.len() && pattern[p] == '*' {
+        p += 1;
+    }
+    p == pattern.len()
+}
+
+pub fn scope_allows(meta: &ConnectionMeta, table_name: &str) -> bool {
+    let (schema, bare) = match table_name.rsplit_once('.') {
+        Some((schema, bare)) => (schema, bare),
+        None => ("", table_name),
+    };
+    if !meta.schemas.is_empty()
+        && !meta
+            .schemas
+            .iter()
+            .any(|item| item.eq_ignore_ascii_case(schema) || item.eq_ignore_ascii_case(table_name))
+    {
+        return false;
+    }
+    !meta
+        .excluded_tables
+        .iter()
+        .any(|pattern| matches_glob(pattern, bare) || matches_glob(pattern, table_name))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ConnectionMetaInput {
+    pub connection_id: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub group: String,
+    #[serde(default)]
+    pub schemas: Vec<String>,
+    #[serde(default)]
+    pub excluded_tables: Vec<String>,
+}
+
+#[tauri::command]
+pub fn connection_meta_list() -> Result<Vec<ConnectionMetaEntry>, String> {
+    crate::command_result(|| {
+        let map = read_meta_map(&app_data_dir());
+        Ok(map
+            .into_iter()
+            .map(|(connection_id, meta)| ConnectionMetaEntry {
+                connection_id,
+                color: meta.color,
+                group: meta.group,
+                schemas: meta.schemas,
+                excluded_tables: meta.excluded_tables,
+            })
+            .collect())
+    })
+}
+
+#[tauri::command]
+pub fn connection_meta_save(input: ConnectionMetaInput) -> Result<ConnectionMetaEntry, String> {
+    crate::command_result(|| {
+        let id = input.connection_id.trim().to_string();
+        if id.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "connection id is required".to_string(),
+            ));
+        }
+        let meta = ConnectionMeta {
+            color: input.color.trim().to_string(),
+            group: input.group.trim().to_string(),
+            schemas: input
+                .schemas
+                .iter()
+                .map(|item| item.trim().to_string())
+                .filter(|item| !item.is_empty())
+                .collect(),
+            excluded_tables: input
+                .excluded_tables
+                .iter()
+                .map(|item| item.trim().to_string())
+                .filter(|item| !item.is_empty())
+                .collect(),
+        };
+        let mut map = read_meta_map(&app_data_dir());
+        map.insert(id.clone(), meta.clone());
+        write_meta_map(&app_data_dir(), &map)?;
+        Ok(ConnectionMetaEntry {
+            connection_id: id,
+            color: meta.color,
+            group: meta.group,
+            schemas: meta.schemas,
+            excluded_tables: meta.excluded_tables,
+        })
+    })
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ConnectionSaveInput {
@@ -1163,6 +1327,54 @@ mod tests {
         assert!(result.ok, "{}", result.message);
         assert_eq!(result.status, "ok");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn glob_matching_handles_star_and_question_mark() {
+        assert!(matches_glob("tmp_*", "tmp_orders"));
+        assert!(matches_glob("*_bak", "orders_bak"));
+        assert!(matches_glob("ord?rs", "orders"));
+        assert!(!matches_glob("tmp_*", "orders"));
+        assert!(matches_glob("*", "anything"));
+        assert!(!matches_glob("", "anything"));
+    }
+
+    #[test]
+    fn scope_filters_schema_and_excluded_tables() {
+        let scope = ConnectionMeta {
+            color: String::new(),
+            group: String::new(),
+            schemas: vec!["public".to_string()],
+            excluded_tables: vec!["tmp_*".to_string()],
+        };
+        assert!(scope_allows(&scope, "public.orders"));
+        assert!(!scope_allows(&scope, "sales.orders"));
+        assert!(!scope_allows(&scope, "public.tmp_dump"));
+        let all = ConnectionMeta::default();
+        assert!(scope_allows(&all, "anything"));
+    }
+
+    #[test]
+    fn meta_round_trips_per_connection() {
+        let dir = temp_dir("meta");
+        let mut map = read_meta_map(&dir);
+        map.insert(
+            "conn-meta-1".to_string(),
+            ConnectionMeta {
+                color: "amber".to_string(),
+                group: "生产".to_string(),
+                schemas: vec!["public".to_string()],
+                excluded_tables: vec!["tmp_*".to_string()],
+            },
+        );
+        write_meta_map(&dir, &map).unwrap();
+        let loaded = meta_for(&dir, "conn-meta-1");
+        assert_eq!(loaded.color, "amber");
+        assert_eq!(loaded.schemas, vec!["public".to_string()]);
+        assert!(scope_allows(&loaded, "public.orders"));
+        let other = meta_for(&dir, "conn-unknown");
+        assert!(other.color.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

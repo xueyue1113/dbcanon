@@ -537,3 +537,67 @@ export function notifyPreviewDigest(input: { project_root: string; lang?: string
     input: { project_root: input.project_root, lang: input.lang ?? null },
   });
 }
+
+export interface AgentEnvView {
+  cli_path: string | null;
+  cli_version: string | null;
+  project_root: string;
+  hint: string;
+}
+
+export function agentEnv(input: { project_root: string; target?: string; allow_readonly_query: boolean }): Promise<AgentEnvView> {
+  return invoke<AgentEnvView>("agent_env", {
+    input: {
+      project_root: input.project_root,
+      target: input.target ?? null,
+      allow_readonly_query: input.allow_readonly_query,
+    },
+  });
+}
+
+export interface AgentConfigView {
+  target: string;
+  format: string;
+  suggested_path: string;
+  content: string;
+  command: string;
+  note: string;
+  writable: boolean;
+  written_path: string | null;
+}
+
+export function agentConfig(input: {
+  project_root: string;
+  target: string;
+  allow_readonly_query: boolean;
+}): Promise<AgentConfigView> {
+  return invoke<AgentConfigView>("agent_config", {
+    input: {
+      project_root: input.project_root,
+      target: input.target,
+      allow_readonly_query: input.allow_readonly_query,
+    },
+  });
+}
+
+export interface ConnectionMetaView {
+  connection_id: string;
+  color: string;
+  group: string;
+  schemas: string[];
+  excluded_tables: string[];
+}
+
+export function connectionMetaList(): Promise<ConnectionMetaView[]> {
+  return invoke<ConnectionMetaView[]>("connection_meta_list", {});
+}
+
+export function connectionMetaSave(input: {
+  connection_id: string;
+  color: string;
+  group: string;
+  schemas: string[];
+  excluded_tables: string[];
+}): Promise<ConnectionMetaView> {
+  return invoke<ConnectionMetaView>("connection_meta_save", { input });
+}

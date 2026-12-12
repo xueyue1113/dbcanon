@@ -4,6 +4,7 @@ import Icon from "./Icon.vue";
 import {
   activeConnection,
   activeConnectionId,
+  connectionMeta,
   connections,
   expandedGroups,
   filteredTables,
@@ -36,6 +37,25 @@ interface PlanGroup {
   total: number;
   open: boolean;
   items: typeof filteredTables.value;
+}
+
+const COLOR_TOKENS: Record<string, string> = {
+  teal: "var(--teal)",
+  blue: "#2563EB",
+  violet: "#7C3AED",
+  amber: "#D97706",
+  rose: "#DB2777",
+  slate: "#64748B",
+  lime: "#65A30D",
+};
+
+function metaColor(id: string): string {
+  const meta = connectionMeta.value[id];
+  return COLOR_TOKENS[meta?.color ?? ""] ?? "var(--ink-3)";
+}
+
+function metaGroup(id: string): string {
+  return connectionMeta.value[id]?.group ?? "";
 }
 
 const plan = computed<{ groups: PlanGroup[]; hidden: number }>(() => {
@@ -111,9 +131,24 @@ function iconFor(kind: string): string {
             :class="{ active: item.id === activeConnectionId }"
             @click="switchConnection(item.id)"
           >
-            <span class="mono">{{ item.name }}</span>
+            <span style="display: inline-flex; align-items: center; gap: 6px; min-width: 0">
+              <span class="conn-dot" :style="{ background: metaColor(item.id) }"></span>
+              <span class="mono">{{ item.name }}</span>
+              <span v-if="metaGroup(item.id)" class="kind-mini">{{ metaGroup(item.id) }}</span>
+            </span>
             <span style="display: inline-flex; align-items: center; gap: 4px">
               <span class="kind-mini">{{ item.type_key }}</span>
+              <button
+                class="btn btn-sm"
+                style="padding: 1px 6px"
+                @click.stop="
+                  state.connEditId = item.id;
+                  connMenuOpen = false;
+                  state.connOpen = true;
+                "
+              >
+                {{ t("connEdit") }}
+              </button>
               <Icon v-if="item.id === activeConnectionId" name="check" :size="12" />
             </span>
           </button>
@@ -123,6 +158,7 @@ function iconFor(kind: string): string {
           class="conn-menu-item"
           @click="
             connMenuOpen = false;
+            state.connEditId = '';
             state.connOpen = true;
           "
         >

@@ -3,13 +3,18 @@ import { computed, onMounted, reactive, ref } from "vue";
 import Icon from "./Icon.vue";
 import { appVersion, checkUpdate as runUpdateCheck } from "../lib/update";
 import { copyText } from "./clipboard";
+import { projectRoot as currentProjectRoot } from "./state";
 import {
+  agentConfig,
+  agentEnv,
   aiConfigGet,
   aiConfigSave,
   aiProbe,
   notifyConfigGet,
   notifyConfigSave,
   notifySendTest,
+  type AgentConfigView,
+  type AgentEnvView,
   type AiConfigView,
   type AiProbeView,
   type ChannelView,
@@ -62,7 +67,55 @@ const visibleSections = computed(() => {
   return SECTIONS.filter((section) => !needle || t(section.label).toLowerCase().includes(needle));
 });
 
-const notWired = computed(() => active.value === "agents");
+const AGENT_TARGETS = ["claude", "cursor", "codex", "windsurf", "antigravity"];
+const agentTarget = ref("claude");
+const agentReadonly = ref(false);
+const agentEnvView = ref<AgentEnvView | null>(null);
+const agentConfigView = ref<AgentConfigView | null>(null);
+const agentBusy = ref(false);
+const agentError = ref("");
+
+async function loadAgent(): Promise<void> {
+  const root = currentProjectRoot.value;
+  if (!root) return;
+  agentBusy.value = true;
+  agentError.value = "";
+  try {
+    agentEnvView.value = await agentEnv({
+      project_root: root,
+      target: agentTarget.value,
+      allow_readonly_query: agentReadonly.value,
+    });
+    agentConfigView.value = await agentConfig({
+      project_root: root,
+      target: agentTarget.value,
+      allow_readonly_query: agentReadonly.value,
+    });
+  } catch (reason) {
+    agentError.value = String(reason);
+  } finally {
+    agentBusy.value = false;
+  }
+}
+
+async function writeAgent(): Promise<void> {
+  const config = agentConfigView.value;
+  if (!config) return;
+  if (config.written_path) {
+    toast(t("settingAgentWritten", config.written_path));
+  }
+  try {
+    await copyText(config.content);
+  } catch {
+    agentError.value = String(t("exportCopy"));
+  }
+}
+
+async function copyAgent(): Promise<void> {
+  if (!agentConfigView.value) return;
+  await copyText(agentConfigView.value.content);
+  toast(t("settingAgentCopied"));
+}
 
 const AI_KINDS = ["disabled", "ollama", "openai_compatible", "deepseek", "anthropic"];
 
@@ -271,6 +324,7 @@ async function copyDiagnostics(): Promise<void> {
 onMounted(async () => {
   void loadAi();
   void loadNotify();
+  void loadAgent();
   try {
     version.value = (await appVersion()).version;
   } catch {
@@ -305,8 +359,6 @@ onMounted(async () => {
           </div>
 
           <div class="settings-pane">
-            <div v-if="notWired" class="gov-banner" style="margin-bottom: 14px">{{ t("settingNotWired") }}</div>
-
             <template v-if="active === 'language'">
               <div class="setting-row">
                 <span class="setting-label">{{ t("settingLangUi") }}</span>
@@ -515,9 +567,39 @@ onMounted(async () => {
             </template>
 
             <template v-else-if="active === 'agents'">
-              <div class="setting-row"><span class="setting-label">{{ t("settingAgentClient") }}</span><select class="select" disabled><option>{{ t("settingNotWired") }}</option></select></div>
-              <div class="setting-row"><span class="setting-label">{{ t("settingAgentMcp") }}</span><input class="input mono" disabled /></div>
-              <div class="setting-row"><span class="setting-label">{{ t("settingAgentTools") }}</span><span class="section-note">{{ t("settingNotWired") }}</span></div>
+              <div class="setting-row">
+                <span class="setting-label">{{ t("settingAgentCli") }}</span>
+                <span class="mono section-note">{{ agentEnvView?.cli_path ?? t("settingAgentCliMissing") }}</span>
+              </div>
+              <div class="setting-row">
+                <span class="setting-label">{{ t("settingAgentTarget") }}</span>
+                <select v-model="agentTarget" class="select" @change="loadAgent()">
+                  <option v-for="item in AGENT_TARGETS" :key="item" :value="item">{{ item }}</option>
+                </select>
+              </div>
+              <div class="setting-row">
+                <span class="setting-label">{{ t("settingAgentReadonly") }}</span>
+                <button class="gov-switch" :class="{ active: agentReadonly }" @click="agentReadonly = !agentReadonly; loadAgent()">
+                  <span class="switch-track" :class="{ on: agentReadonly }"><span class="switch-thumb"></span></span>
+                </button>
+              </div>
+              <p class="section-note" style="margin: 2px 0 10px">{{ t("settingAgentReadonlyHint") }}</p>
+              <p v-if="agentEnvView" class="section-note" style="margin-bottom: 10px">{{ agentEnvView.hint }}</p>
+              <div class="setting-row">
+                <span class="setting-label">{{ t("settingAgentFile") }}</span>
+                <span class="mono section-note">{{ agentConfigView?.written_path ?? agentConfigView?.suggested_path ?? "—" }}</span>
+              </div>
+              <div class="setting-row">
+                <span class="setting-label">{{ t("settingAgentCommand") }}</span>
+                <span class="mono section-note">{{ agentConfigView?.command ?? "—" }}</span>
+              </div>
+              <p v-if="agentConfigView" class="section-note" style="margin: 6px 0">{{ agentConfigView.note }}</p>
+              <pre v-if="agentConfigView" class="code-pre" style="max-height: 220px">{{ agentConfigView.content }}</pre>
+              <div style="display: flex; gap: 8px; margin-top: 10px">
+                <button class="btn btn-sm btn-teal" :disabled="agentBusy || !agentConfigView" @click="writeAgent()">{{ t("settingAgentWrite") }}</button>
+                <button class="btn btn-sm" :disabled="!agentConfigView" @click="copyAgent()">{{ t("settingAgentCopyJson") }}</button>
+              </div>
+              <p v-if="agentError" class="section-note" style="color: var(--issue)">{{ agentError }}</p>
             </template>
 
             <template v-else-if="active === 'updates'">

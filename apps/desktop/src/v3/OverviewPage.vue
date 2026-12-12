@@ -208,7 +208,7 @@ function meaningLabel(row: CatalogColumn): string {
         <h2 class="section-title">{{ t("emptyTitle") }}</h2>
         <p class="section-note">{{ t("emptyHint") }}</p>
         <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px">
-          <button class="btn btn-primary" @click="state.connOpen = true">{{ t("emptyConnect") }}</button>
+          <button class="btn btn-primary" @click="state.connEditId = ''; state.connOpen = true">{{ t("emptyConnect") }}</button>
           <button class="btn" @click="runDemo()">{{ t("emptyDemo") }}</button>
           <button class="btn" disabled>{{ t("emptyPaste") }}</button>
         </div>

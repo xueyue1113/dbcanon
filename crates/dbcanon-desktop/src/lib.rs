@@ -1,3 +1,4 @@
+mod agent;
 mod ai;
 mod catalog;
 mod confirm;
@@ -35,6 +36,7 @@ use serde::Serialize;
 use tauri::State;
 use tauri_plugin_updater::UpdaterExt;
 
+use crate::agent::{agent_config, agent_env};
 use crate::ai::{
     ai_config_get, ai_config_save, ai_draft_accept, ai_draft_comments, ai_draft_reject,
     ai_explain_issue, ai_probe,
@@ -46,6 +48,7 @@ use crate::connections::{
     app_data_dir, connection_test_draft, ConnectionSaveInput, ConnectionSaveResult,
     ConnectionStore, PASSWORD_KEY,
 };
+use crate::connections::{connection_meta_list, connection_meta_save};
 use crate::notify::{
     notify_config_get, notify_config_save, notify_preview_digest, notify_send_test,
 };
@@ -433,7 +436,19 @@ fn scan(input: ConnectionInput, state: State<'_, DesktopState>) -> Result<ScanRe
             .collect();
         let password = resolve_password(&input)?;
         let driver = connections::build_driver(&target.config, password.as_deref())?;
-        let snapshot = run_scan(driver.as_ref(), input.with_profile)?;
+        let mut snapshot = run_scan(driver.as_ref(), input.with_profile)?;
+        if let Some(connection_id) = input
+            .connection_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            let scope = connections::meta_for(&app_data_dir(), connection_id);
+            snapshot
+                .catalog
+                .tables
+                .retain(|table| connections::scope_allows(&scope, &table.name));
+        }
         let documents = read_sql_documents(&input, &root)?;
         let service = ApplicationService::new();
         let paths = ProjectPaths::new(&root);
@@ -2240,6 +2255,10 @@ pub fn run() {
             catalog_fields,
             table_detail,
             annotation_save,
+            agent_env,
+            agent_config,
+            connection_meta_list,
+            connection_meta_save,
             ai_config_get,
             ai_config_save,
             ai_probe,

@@ -24,7 +24,7 @@ const actions: Action[] = [
   { key: "actionExport", run: () => (state.exportOpen = true) },
   { key: "actionSettings", run: () => (state.settingsOpen = true) },
   { key: "actionDemo", run: () => void runDemo() },
-  { key: "actionNewConn", run: () => (state.connOpen = true) },
+  { key: "actionNewConn", run: () => ((state.connEditId = ""), (state.connOpen = true)) },
   { key: "actionQuery", run: () => go("query") },
 ];
 

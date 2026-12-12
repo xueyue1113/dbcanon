@@ -29,6 +29,7 @@ export interface ShellState {
   settingsOpen: boolean;
   exportOpen: boolean;
   connOpen: boolean;
+  connEditId: string;
   cmdkOpen: boolean;
   busy: string;
   toast: string;
@@ -94,6 +95,7 @@ export const state = reactive<ShellState>({
   settingsOpen: false,
   exportOpen: false,
   connOpen: false,
+  connEditId: "",
   cmdkOpen: false,
   busy: "",
   toast: "",
@@ -178,6 +180,27 @@ export function goForward(): void {
 }
 
 export const connections = ref<ConnectionRecord[]>([]);
+
+export interface ConnectionMetaState {
+  connection_id: string;
+  color: string;
+  group: string;
+  schemas: string[];
+  excluded_tables: string[];
+}
+
+export const connectionMeta = ref<Record<string, ConnectionMetaState>>({});
+
+export async function loadConnectionMeta(): Promise<void> {
+  try {
+    const rows = await invoke<ConnectionMetaState[]>("connection_meta_list");
+    const map: Record<string, ConnectionMetaState> = {};
+    for (const row of rows) map[row.connection_id] = row;
+    connectionMeta.value = map;
+  } catch {
+    connectionMeta.value = {};
+  }
+}
 export const activeConnectionId = ref<string>(
   localStorage.getItem("dbcanon.v3.connection") ?? "",
 );
@@ -211,6 +234,7 @@ export const workload = ref<Workload | null>(null);
 export async function refreshConnections(): Promise<void> {
   try {
     connections.value = await invoke<ConnectionRecord[]>("connection_list");
+    void loadConnectionMeta();
     if (!connections.value.some((item) => item.id === activeConnectionId.value)) {
       activeConnectionId.value = connections.value[0]?.id ?? "";
     }
