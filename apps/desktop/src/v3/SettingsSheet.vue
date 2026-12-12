@@ -1,8 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import Icon from "./Icon.vue";
 import { appVersion, checkUpdate as runUpdateCheck } from "../lib/update";
 import { copyText } from "./clipboard";
+import {
+  aiConfigGet,
+  aiConfigSave,
+  aiProbe,
+  type AiConfigView,
+  type AiProbeView,
+} from "./api";
 import {
   prefs,
   projectRoot,
@@ -50,7 +57,70 @@ const visibleSections = computed(() => {
   return SECTIONS.filter((section) => !needle || t(section.label).toLowerCase().includes(needle));
 });
 
-const notWired = computed(() => active.value === "notifications" || active.value === "ai" || active.value === "agents");
+const notWired = computed(() => active.value === "notifications" || active.value === "agents");
+
+const AI_KINDS = ["disabled", "ollama", "openai_compatible", "deepseek", "anthropic"];
+
+const aiForm = reactive({
+  kind: "disabled",
+  base_url: "",
+  model: "",
+  api_key: "",
+});
+const aiView = ref<AiConfigView | null>(null);
+const aiProbeResult = ref<AiProbeView | null>(null);
+const aiBusy = ref(false);
+const aiError = ref("");
+
+function aiKindLabel(kind: string): string {
+  return t(`aiKind_${kind}`);
+}
+
+async function loadAi(): Promise<void> {
+  try {
+    const view = await aiConfigGet();
+    aiView.value = view;
+    aiForm.kind = view.kind;
+    aiForm.base_url = view.base_url ?? "";
+    aiForm.model = view.model ?? "";
+    aiForm.api_key = "";
+  } catch (reason) {
+    aiError.value = String(reason);
+  }
+}
+
+async function saveAi(): Promise<void> {
+  aiBusy.value = true;
+  aiError.value = "";
+  try {
+    const view = await aiConfigSave({
+      kind: aiForm.kind,
+      base_url: aiForm.base_url.trim() || null,
+      model: aiForm.model.trim() || null,
+      api_key: aiForm.api_key.trim() ? aiForm.api_key : null,
+    });
+    aiView.value = view;
+    aiForm.api_key = "";
+    toast(t("settingAiSaved"));
+  } catch (reason) {
+    aiError.value = String(reason);
+  } finally {
+    aiBusy.value = false;
+  }
+}
+
+async function probeAi(): Promise<void> {
+  aiBusy.value = true;
+  aiError.value = "";
+  aiProbeResult.value = null;
+  try {
+    aiProbeResult.value = await aiProbe();
+  } catch (reason) {
+    aiError.value = String(reason);
+  } finally {
+    aiBusy.value = false;
+  }
+}
 
 function pick(section: Section): void {
   active.value = section;
@@ -85,6 +155,7 @@ async function copyDiagnostics(): Promise<void> {
 }
 
 onMounted(async () => {
+  void loadAi();
   try {
     version.value = (await appVersion()).version;
   } catch {
@@ -228,10 +299,41 @@ onMounted(async () => {
             </template>
 
             <template v-else-if="active === 'ai'">
-              <div class="setting-row"><span class="setting-label">{{ t("settingAiProvider") }}</span><select class="select" disabled><option>{{ t("settingNotWired") }}</option></select></div>
-              <div class="setting-row"><span class="setting-label">{{ t("settingAiModel") }}</span><input class="input" disabled /></div>
-              <div class="setting-row"><span class="setting-label">{{ t("settingAiKey") }}</span><input class="input" type="password" disabled /></div>
-              <div class="setting-row"><span class="setting-label">{{ t("settingAiTest") }}</span><button class="btn btn-sm" disabled>{{ t("settingAiTest") }}</button></div>
+              <div v-if="aiView && !aiView.feature_enabled" class="gov-banner" style="margin-bottom: 12px">
+                {{ t("settingAiFeatureOff") }}
+              </div>
+              <div class="setting-row">
+                <span class="setting-label">{{ t("settingAiProvider") }}</span>
+                <select v-model="aiForm.kind" class="select">
+                  <option v-for="kind in AI_KINDS" :key="kind" :value="kind">{{ aiKindLabel(kind) }}</option>
+                </select>
+              </div>
+              <div class="setting-row">
+                <span class="setting-label">{{ t("settingAiBaseUrl") }}</span>
+                <input v-model="aiForm.base_url" class="input mono" type="text" placeholder="http://127.0.0.1:11434" />
+              </div>
+              <div class="setting-row">
+                <span class="setting-label">{{ t("settingAiModel") }}</span>
+                <input v-model="aiForm.model" class="input mono" type="text" placeholder="qwen2.5" />
+              </div>
+              <div class="setting-row">
+                <span class="setting-label">{{ t("settingAiKey") }}</span>
+                <div style="display: flex; flex-direction: column; gap: 4px; flex: 1">
+                  <input v-model="aiForm.api_key" class="input" type="password" autocomplete="off" :placeholder="aiView?.has_key ? t('settingAiKeySaved') : t('settingAiKeyAbsent')" />
+                </div>
+              </div>
+              <p class="section-note" style="margin: 4px 0 10px">{{ t("settingAiPrivacy") }}</p>
+              <div class="setting-row">
+                <span class="setting-label">{{ t("settingAiTest") }}</span>
+                <div style="display: flex; gap: 8px">
+                  <button class="btn btn-sm" :disabled="aiBusy" @click="saveAi()">{{ t("settingAiSave") }}</button>
+                  <button class="btn btn-sm btn-teal" :disabled="aiBusy" @click="probeAi()">{{ t("settingAiTest") }}</button>
+                </div>
+              </div>
+              <p v-if="aiProbeResult" class="section-note" style="color: var(--teal)">
+                {{ t("aiProbeOk", aiProbeResult.latency_ms, aiProbeResult.model) }}
+              </p>
+              <p v-if="aiError" class="section-note" style="color: var(--issue)">{{ aiError }}</p>
             </template>
 
             <template v-else-if="active === 'agents'">

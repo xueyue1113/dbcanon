@@ -238,3 +238,107 @@ export function tableDetail(projectRoot: string, table: string): Promise<TableDe
 export function exportInventory(projectRoot: string): Promise<ExportInventory> {
   return invoke<ExportInventory>("export_inventory", { input: { project_root: projectRoot } });
 }
+
+export interface AiConfigView {
+  feature_enabled: boolean;
+  kind: string;
+  base_url: string | null;
+  model: string | null;
+  has_key: boolean;
+}
+
+export function aiConfigGet(): Promise<AiConfigView> {
+  return invoke<AiConfigView>("ai_config_get", {});
+}
+
+export function aiConfigSave(input: {
+  kind: string;
+  base_url: string | null;
+  model: string | null;
+  api_key: string | null;
+}): Promise<AiConfigView> {
+  return invoke<AiConfigView>("ai_config_save", { input });
+}
+
+export interface AiProbeView {
+  ok: boolean;
+  provider: string;
+  model: string;
+  latency_ms: number;
+  reply: string;
+}
+
+export function aiProbe(): Promise<AiProbeView> {
+  return invoke<AiProbeView>("ai_probe", {});
+}
+
+export interface AiExplainView {
+  explanation: string;
+  suggested_action: string;
+  confidence: number | null;
+  provider: string;
+  model: string;
+}
+
+export function aiExplainIssue(input: {
+  project_root: string;
+  field_name: string;
+  kind?: string | null;
+  severity?: string | null;
+  issue_id?: string | null;
+}): Promise<AiExplainView> {
+  return invoke<AiExplainView>("ai_explain_issue", {
+    input: {
+      project_root: input.project_root,
+      field_name: input.field_name,
+      kind: input.kind ?? null,
+      severity: input.severity ?? null,
+      issue_id: input.issue_id ?? null,
+    },
+  });
+}
+
+export interface AiDraftView {
+  table: string;
+  column: string;
+  comment: string;
+  basis: string;
+  confidence: number | null;
+  status: string;
+}
+
+export interface AiDraftResult {
+  drafts: AiDraftView[];
+  skipped: number;
+  provider: string;
+  model: string;
+  requested: number;
+}
+
+export function aiDraftComments(input: {
+  project_root: string;
+  table?: string | null;
+  limit?: number;
+}): Promise<AiDraftResult> {
+  return invoke<AiDraftResult>("ai_draft_comments", {
+    input: { project_root: input.project_root, table: input.table ?? null, limit: input.limit ?? 20 },
+  });
+}
+
+export interface AiAcceptView {
+  note: string;
+  table: string;
+  column: string;
+}
+
+export function aiDraftAccept(input: {
+  project_root: string;
+  table: string;
+  column: string;
+}): Promise<AiAcceptView> {
+  return invoke<AiAcceptView>("ai_draft_accept", { input });
+}
+
+export function aiDraftReject(input: { project_root: string; table: string; column: string }): Promise<number> {
+  return invoke<number>("ai_draft_reject", { input });
+}

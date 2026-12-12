@@ -14,9 +14,11 @@ import {
 import { ensureRegistry, projectRoot, state, t, toast } from "./state";
 import { copyText } from "./clipboard";
 import {
+  aiExplainIssue,
   exportArtifact,
   remediationPreview,
   remediationResolved,
+  type AiExplainView,
   type RemediationPreview,
   type RemediationResolved,
 } from "./api";
@@ -58,6 +60,30 @@ const remediationBusy = ref(false);
 const resolved = ref<RemediationResolved | null>(null);
 const resolvedBusy = ref(false);
 const remediationError = ref("");
+const explainBusy = ref(false);
+const explainView = ref<AiExplainView | null>(null);
+const explainError = ref("");
+
+async function explainIssue(): Promise<void> {
+  const root = projectRoot.value;
+  const row = selected.value;
+  if (!root || !row?.name || explainBusy.value) return;
+  explainBusy.value = true;
+  explainError.value = "";
+  explainView.value = null;
+  try {
+    explainView.value = await aiExplainIssue({
+      project_root: root,
+      field_name: row.name,
+      kind: row.kind ?? null,
+      severity: row.severity ?? null,
+    });
+  } catch (reason) {
+    explainError.value = String(reason);
+  } finally {
+    explainBusy.value = false;
+  }
+}
 
 function kindLabel(kind: string): string {
   return t(`remed_kind_${kind}`);
@@ -186,6 +212,8 @@ async function loadPage(reset: boolean): Promise<void> {
 
 async function select(row: RegistryRow): Promise<void> {
   selected.value = row;
+  explainView.value = null;
+  explainError.value = "";
   members.value = [];
   membersBusy.value = true;
   customMeaning.value = row.caliber ?? "";
@@ -512,6 +540,26 @@ onMounted(() => {
             </div>
           </template>
           <p v-else class="section-note">{{ t("evidenceEmpty") }}</p>
+          <div class="well" style="margin-top: 12px; padding: 12px">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
+              <strong style="font-size: 12.5px">{{ t("issueExplain") }}</strong>
+              <button class="btn btn-sm btn-teal" :disabled="explainBusy || !selected" @click="explainIssue()">
+                <Icon name="sparkles" :size="13" />
+                <span>{{ explainBusy ? t("aiExplainBusy") : t("issueExplain") }}</span>
+              </button>
+            </div>
+            <p v-if="explainView" style="font-size: 12.5px; margin-top: 8px">{{ explainView.explanation }}</p>
+            <p v-if="explainView" class="section-note" style="margin-top: 6px">
+              <strong>{{ t("aiSuggestedAction") }}：</strong>{{ explainView.suggested_action }}
+            </p>
+            <p v-if="explainView?.confidence !== null && explainView" class="mono section-note" style="margin-top: 4px">
+              {{ t("aiConfidence", explainView.confidence) }} · {{ explainView.provider }} · {{ explainView.model }}
+            </p>
+            <p v-if="!explainView && !explainBusy && !explainError" class="section-note" style="margin-top: 6px">
+              {{ t("aiExplainEmpty") }}
+            </p>
+            <p v-if="explainError" class="section-note" style="margin-top: 6px; color: var(--issue)">{{ explainError }}</p>
+          </div>
         </div>
       </div>
     </template>

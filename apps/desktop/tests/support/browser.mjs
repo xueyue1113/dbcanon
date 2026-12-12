@@ -40,6 +40,8 @@ export async function mountApp(invoke) {
     HTMLElement: window.HTMLElement,
     HTMLInputElement: window.HTMLInputElement,
     HTMLSelectElement: window.HTMLSelectElement,
+    Document: window.Document,
+    ShadowRoot: window.ShadowRoot,
     Node: window.Node,
     Event: window.Event,
     KeyboardEvent: window.KeyboardEvent,

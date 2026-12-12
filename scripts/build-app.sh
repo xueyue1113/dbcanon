@@ -22,7 +22,7 @@ if [ ! -d apps/desktop/node_modules ]; then
 fi
 ( cd apps/desktop && npm run build )
 
-ARGS=(-p dbcanon-desktop --features "sqlite mysql postgres doris tauri/custom-protocol")
+ARGS=(-p dbcanon-desktop --features "sqlite mysql postgres doris ai tauri/custom-protocol")
 if [ "$PROFILE" = "release" ]; then
   ARGS+=(--release)
 fi

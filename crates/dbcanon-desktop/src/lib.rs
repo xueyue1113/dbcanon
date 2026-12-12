@@ -1,3 +1,4 @@
+mod ai;
 mod catalog;
 mod confirm;
 mod connections;
@@ -32,6 +33,10 @@ use serde::Serialize;
 use tauri::State;
 use tauri_plugin_updater::UpdaterExt;
 
+use crate::ai::{
+    ai_config_get, ai_config_save, ai_draft_accept, ai_draft_comments, ai_draft_reject,
+    ai_explain_issue, ai_probe,
+};
 use crate::catalog::{
     annotation_save, catalog_fields, catalog_overview, export_inventory, table_detail,
 };
@@ -365,6 +370,28 @@ fn share_registry(active: &ActiveWorkspace) {
         &ProjectPaths::new(&active.root),
         Arc::clone(&active.registry),
     );
+}
+
+#[cfg(feature = "ai")]
+pub(crate) fn store_registry(
+    state: &DesktopState,
+    root: &Path,
+    registry: RegistryDocument,
+) -> Result<(), DbCanonError> {
+    registry.validate()?;
+    ProjectPaths::new(root).save_registry_replace(&registry)?;
+    let shared = Arc::new(registry);
+    if let Ok(mut active) = state.active.lock() {
+        if let Some(active) = active.as_mut() {
+            if active.root == root {
+                push_undo(active);
+                active.registry = Arc::clone(&shared);
+                active.index = RegistryIndex::build(Arc::clone(&shared));
+            }
+        }
+    }
+    registry_store::offer(&ProjectPaths::new(root), shared);
+    Ok(())
 }
 
 fn push_undo(active: &mut ActiveWorkspace) {
@@ -2204,6 +2231,13 @@ pub fn run() {
             catalog_fields,
             table_detail,
             annotation_save,
+            ai_config_get,
+            ai_config_save,
+            ai_probe,
+            ai_explain_issue,
+            ai_draft_comments,
+            ai_draft_accept,
+            ai_draft_reject,
             export_bundle,
             export_status,
             export_artifact,

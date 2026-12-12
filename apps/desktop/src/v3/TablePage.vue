@@ -14,7 +14,7 @@ import {
   t,
   toast,
 } from "./state";
-import { annotationSave } from "./api";
+import { aiDraftAccept, aiDraftComments, aiDraftReject, annotationSave } from "./api";
 import type { CatalogColumn } from "./api";
 import { useQueryPreset } from "./queryBus";
 
@@ -111,6 +111,54 @@ async function saveNote(row: CatalogColumn): Promise<void> {
   }
 }
 
+const drafting = ref(false);
+
+function hasDraft(row: CatalogColumn): boolean {
+  return row.draft_state === "suggestion" || row.draft_state === "prefill";
+}
+
+async function draftWithAi(): Promise<void> {
+  const root = projectRoot.value;
+  const current = table.value;
+  if (!root || !current || drafting.value) return;
+  drafting.value = true;
+  try {
+    const result = await aiDraftComments({ project_root: root, table: current.name, limit: 20 });
+    await loadTable(current.name);
+    toast(t("aiDraftDone", result.drafts.length));
+  } catch (reason) {
+    toast(String(reason));
+  } finally {
+    drafting.value = false;
+  }
+}
+
+async function acceptDraft(row: CatalogColumn): Promise<void> {
+  const root = projectRoot.value;
+  const current = table.value;
+  if (!root || !current) return;
+  try {
+    await aiDraftAccept({ project_root: root, table: current.name, column: row.name });
+    await loadTable(current.name);
+    toast(t("aiDraftAccepted"));
+  } catch (reason) {
+    toast(String(reason));
+  }
+}
+
+async function rejectDraft(row: CatalogColumn): Promise<void> {
+  const root = projectRoot.value;
+  const current = table.value;
+  if (!root || !current) return;
+  try {
+    await aiDraftReject({ project_root: root, table: current.name, column: row.name });
+    await loadTable(current.name);
+    toast(t("aiDraftRejected"));
+  } catch (reason) {
+    toast(String(reason));
+  }
+}
+
 async function clearNote(row: CatalogColumn): Promise<void> {
   noteTarget.value = row.name;
   noteDraft.value = "";
@@ -157,6 +205,10 @@ function verifySql(): void {
           <p class="page-subtitle">{{ table.comment ?? t("tableMissing") }}</p>
         </div>
         <div class="title-actions">
+          <button class="btn btn-teal-soft" :disabled="drafting" @click="draftWithAi()">
+            <Icon name="sparkles" :size="14" />
+            <span>{{ drafting ? t("aiDrafting") : t("aiDraftButton") }}</span>
+          </button>
           <button class="btn btn-teal-soft" @click="copyForAi()">
             <Icon name="copy" :size="14" />
             <span>{{ t("copyForAi") }}</span>
@@ -297,6 +349,15 @@ function verifySql(): void {
                       <span>{{ statusLabel(row) }}</span>
                     </span>
                     <span style="font-size: 11.5px; color: var(--ink-3)">{{ provenanceOf(row) }}</span>
+                  </div>
+                  <div v-if="hasDraft(row)" class="gov-inline-bar" @click.stop>
+                    <span class="status-mark pending">
+                      <Icon name="sparkles" :size="11" />
+                      <span>{{ t("aiDraftBadge") }}</span>
+                    </span>
+                    <span style="font-size: 12.5px">{{ row.draft_comment }}</span>
+                    <button class="btn btn-sm btn-teal" @click="acceptDraft(row)">{{ t("aiDraftAccept") }}</button>
+                    <button class="btn btn-sm" @click="rejectDraft(row)">{{ t("aiDraftReject") }}</button>
                   </div>
                   <div v-if="editing" class="gov-inline-bar" @click.stop>
                     <template v-if="noteTarget === row.name">
