@@ -5,7 +5,6 @@ import { filterConcepts, filterIssues, filterMappings, filterMetrics, matches } 
 import { buildInspector } from "../src/lib/evidence.ts";
 import { defaultSettings, parseSettings, resolvedTheme, serializeSettings } from "../src/lib/settings.ts";
 import { parseConnectionUrl } from "../src/lib/connections.ts";
-import { translate } from "../src/lib/i18n.ts";
 
 const evidence = {
   kind: "sql",
@@ -220,6 +219,4 @@ test("parseConnectionUrl extracts postgres, mysql, doris, and sqlite targets", (
   assert.equal(sq?.sqlite_path, "E:/work/demo.db");
 
   assert.equal(parseConnectionUrl("not-a-url"), null);
-  assert.equal(translate("en", "mode.context"), "Digital Assets");
-  assert.equal(translate("zh", "mode.context"), "数字资产");
 });

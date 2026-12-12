@@ -1,5 +1,5 @@
 import type { ThemeMode } from "../types";
-import type { UiLang } from "./i18n";
+export type UiLang = "zh" | "en";
 
 export interface WorkbenchSettings {
   theme: ThemeMode;

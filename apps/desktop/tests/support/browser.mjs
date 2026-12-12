@@ -25,7 +25,6 @@ export async function mountApp(invoke) {
       lib: {
         entry: {
           App: path.join(root, "src/App.vue"),
-          store: path.join(root, "src/stores/workbench.ts"),
         },
         formats: ["es"],
         fileName: (_format, name) => name,
@@ -56,7 +55,6 @@ export async function mountApp(invoke) {
   }
   const stamp = Date.now();
   const appModule = await import(`${pathToFileURL(path.join(output, "App")).href}?v=${stamp}`);
-  const storeModule = await import(`${pathToFileURL(path.join(output, "store")).href}?v=${stamp}`);
   const host = window.document.createElement("div");
   window.document.body.appendChild(host);
   const app = vue.createApp(appModule.default);
@@ -65,7 +63,6 @@ export async function mountApp(invoke) {
   return {
     window,
     host,
-    store: storeModule.workbench,
     text: () => host.textContent.replace(/\s+/g, " "),
     html: () => host.innerHTML,
     clickLabel(label) {

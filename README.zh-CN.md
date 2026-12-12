@@ -4,7 +4,7 @@
 
 **面向 AI 编程工具与存量数据库的 Git 原生语义上下文层。**
 
-只读连接数据库 → 提取结构、语义陷阱与人工确认的口径（canon）→ 发布供 Cursor、Claude Code、Codex、Windsurf 与 Antigravity 读取的上下文与零凭据 MCP 服务。
+只读连接数据库 → 提取结构、语义问题与人工确认的口径（canon）→ 发布供 Cursor、Claude Code、Codex、Windsurf 与 Antigravity 读取的上下文与零凭据 MCP 服务。
 
 开源 · 本地优先 · 构造级只读 · 默认零凭据 MCP
 
@@ -18,7 +18,7 @@
 
 AI 编程助手在知道表和字段真实含义时能高效地写出准确 SQL；而在面对同名异义字段、未标注的临时/备份表、或互相冲突的指标口径时，极易产生静默错误。
 
-`dbcanon` 只采集**元数据与聚合画像**（不读业务行），识别语义陷阱与口径冲突，在重扫时保留人工已确认结论，并生成适合提交到 Git 的 Markdown、`llms.txt`、`traps.md`、`schema.json`、`registry.yaml`，同时内置**默认零凭据的只读 MCP 服务**。
+`dbcanon` 只采集**元数据与聚合画像**（不读业务行），识别语义问题与口径冲突，在重扫时保留人工已确认结论，并生成适合提交到 Git 的 Markdown、`llms.txt`、`traps.md`、`schema.json`、`registry.yaml`，同时内置**默认零凭据的只读 MCP 服务**。
 
 - **构造级只读**：所有即席或 MCP 只读查询在到达驱动前必须经过 `dbcanon-sql` 的 AST 白名单校验；`fixes.md` 仅输出纯文本治理建议，不生成可执行写脚本。
 - **默认零凭据 MCP**：`dbcanon mcp <dir>` 默认仅读取本地上下文产物，不连接数据库、不使用任何数据库凭据；仅在显式开启 `--allow-readonly-query` 时才暴露受 AST 白名单与行数/字节/超时限制保护的 `query_readonly`。
@@ -90,7 +90,7 @@ bash scripts/build-app.sh --debug  # 开发用 debug 构建
 bash scripts/package-app.sh --release  # release + NSIS 安装包，输出 dist-release/
 ```
 
-Windows 上 GNU windres 无法在含中文的路径下工作（`-I` 参数会被转成 ANSI 乱码，cpp 报 `Bad file descriptor`）。脚本会把 target 目录映射到 `D:\dbcanon-dev	arget-links\dbcanon-target-<hash>`（指向 `target/` 的 junction），让编译器拿到的资源路径全是 ASCII；项目本身可以放在任意中文路径。
+Windows 上 GNU windres 无法在含中文的路径下工作（`-I` 参数会被转成 ANSI 乱码，cpp 报 `Bad file descriptor`）。脚本会把 target 目录映射到 `%LOCALAPPDATA%\dbcanon\target\dbcanon-target-<hash>`（可用 `DBCANON_TARGET_LINK_BASE` 改基目录，或用 `DBCANON_TARGET_LINK` 指定完整路径）下的 junction，指向 `target/`，让编译器拿到的资源路径全是 ASCII；项目本身可以放在任意中文路径。
 
 `[profile.release]` 使用 `opt-level="s"` + `lto="thin"` + `codegen-units=16` + `panic="unwind"` + `strip="symbols"`：单文件约 15 MB、NSIS 安装包约 4.5 MB。不要改回 `lto=true` + `codegen-units=1` + `panic="abort"`，那组配置构建慢，且在这台机器上它的构建会死在 Windows 资源编译这一步。
 
@@ -134,6 +134,7 @@ npm --prefix apps/desktop run build
 
 - [架构与 Crate 单向依赖](docs/architecture.md)
 - [MCP 服务与 AI 工具集成](docs/mcp.md)
+- [巡查、留档与通知](docs/patrol.md)
 - [安全模型与只读边界](docs/security.md)
 - [新增数据库驱动指南](docs/adding-a-driver.md)
 - [贡献指南](CONTRIBUTING.md)

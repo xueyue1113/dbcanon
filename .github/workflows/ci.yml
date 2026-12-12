@@ -87,6 +87,9 @@ jobs:
       - name: Run frontend tests
         run: npm --prefix apps/desktop test
 
+      - name: Typecheck frontend
+        run: npm --prefix apps/desktop run typecheck
+
       - name: Build frontend bundle
         run: npm --prefix apps/desktop run build
 
@@ -133,3 +136,61 @@ jobs:
 
       - name: Run dbcanon-desktop Rust tests (all drivers)
         run: cargo test -p dbcanon-desktop --features "sqlite mysql postgres doris"
+
+  live-readonly-integration:
+    name: Live Read-Only Integration (PostgreSQL 16 & MySQL 8)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dbcanon
+          POSTGRES_PASSWORD: dbcanon
+          POSTGRES_DB: dbcanon_live
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 12
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: dbcanon
+          MYSQL_DATABASE: dbcanon_live
+          MYSQL_USER: dbcanon
+          MYSQL_PASSWORD: dbcanon
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pdbcanon"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DBCANON_POSTGRES_HOST: 127.0.0.1
+      DBCANON_POSTGRES_PORT: "5432"
+      DBCANON_POSTGRES_DATABASE: dbcanon_live
+      DBCANON_POSTGRES_USERNAME: dbcanon
+      DBCANON_POSTGRES_PASSWORD: dbcanon
+      DBCANON_MYSQL_HOST: 127.0.0.1
+      DBCANON_MYSQL_PORT: "3306"
+      DBCANON_MYSQL_DATABASE: dbcanon_live
+      DBCANON_MYSQL_USERNAME: dbcanon
+      DBCANON_MYSQL_PASSWORD: dbcanon
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Live PostgreSQL read-only tests
+        run: cargo test -p dbcanon-driver-postgres --test live_postgres -- --ignored --test-threads=1
+
+      - name: Live MySQL read-only tests
+        run: cargo test -p dbcanon-driver-mysql --test live_mysql -- --ignored --test-threads=1

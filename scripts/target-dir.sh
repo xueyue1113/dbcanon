@@ -41,11 +41,31 @@ load_target_dir() {
     return 0
   fi
   local physical="$ROOT/target"
+  if ! command -v cygpath >/dev/null 2>&1 || ! command -v powershell >/dev/null 2>&1; then
+    mkdir -p "$physical"
+    export CARGO_TARGET_DIR="$physical"
+    return 0
+  fi
   local tag
   tag="$(printf '%s' "$physical" | sha1sum | cut -c1-8)"
-  local link_win="${DBCANON_TARGET_LINK:-D:\\dbcanon-dev\\target-links\\dbcanon-target-$tag}"
   local link_unix
-  link_unix="$(cygpath -u "$link_win")"
+  if [ -n "${DBCANON_TARGET_LINK:-}" ]; then
+    link_unix="$(cygpath -u "$DBCANON_TARGET_LINK")"
+  else
+    local base_unix
+    if [ -n "${DBCANON_TARGET_LINK_BASE:-}" ]; then
+      base_unix="$(cygpath -u "$DBCANON_TARGET_LINK_BASE")"
+    elif [ -n "${LOCALAPPDATA:-}" ]; then
+      base_unix="$(cygpath -u "$LOCALAPPDATA")/dbcanon/target"
+    elif [ -n "${XDG_CACHE_HOME:-}" ]; then
+      base_unix="$XDG_CACHE_HOME/dbcanon/target"
+    else
+      base_unix="${TMPDIR:-/tmp}/dbcanon-target"
+    fi
+    link_unix="$base_unix/dbcanon-target-$tag"
+  fi
+  local link_win
+  link_win="$(cygpath -w "$link_unix")"
   if [ -d "$link_unix" ] && [ "$(cat "$link_unix/.dbcanon-link" 2>/dev/null || true)" = "$physical" ]; then
     export CARGO_TARGET_DIR="$link_unix"
     return 0

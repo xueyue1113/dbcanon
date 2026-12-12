@@ -4,7 +4,7 @@
 
 **A Git-native semantic context layer for AI coding tools and databases.**
 
-Connect read-only to existing databases → extract schemas, semantic traps, and human-confirmed canon → publish token-efficient context for Cursor, Claude Code, Codex, Windsurf, and Antigravity.
+Connect read-only to existing databases → extract schemas, semantic issues, and human-confirmed canon → publish token-efficient context for Cursor, Claude Code, Codex, Windsurf, and Antigravity.
 
 Open Source · Local-First · Read-Only by Construction · Zero-Credential MCP Default
 
@@ -18,7 +18,7 @@ Open Source · Local-First · Read-Only by Construction · Zero-Credential MCP D
 
 AI coding assistants are good at writing SQL once they know what your tables actually mean—and dangerous when they guess from ambiguous column names, unlabelled backup tables, or conflicting metric definitions across legacy queries.
 
-`dbcanon` extracts **metadata and aggregate profiles only** (never business rows), detects semantic traps and naming collisions, preserves human-confirmed definitions across rescans, and exports Git-friendly Markdown, `llms.txt`, `traps.md`, `schema.json`, and `registry.yaml` alongside a **zero-credential read-only MCP server**.
+`dbcanon` extracts **metadata and aggregate profiles only** (never business rows), detects semantic issues and naming collisions, preserves human-confirmed definitions across rescans, and exports Git-friendly Markdown, `llms.txt`, `traps.md`, `schema.json`, and `registry.yaml` alongside a **zero-credential read-only MCP server**.
 
 - **Read-only by construction**: Write SQL (`INSERT`, `UPDATE`, `DELETE`, `DDL`, `GRANT`, `PRAGMA`, `COPY`, etc.) is rejected by the `dbcanon-sql` AST whitelist before reaching any driver. `fixes.md` contains plain-text guidance only.
 - **Zero-credential MCP by default**: `dbcanon mcp <dir>` reads your local Git-tracked context artifacts with **no database connection or credentials**. Optionally pass `--allow-readonly-query` to expose `query_readonly` behind the AST whitelist and hard row/byte/timeout limits.
@@ -89,7 +89,7 @@ dbcanon diff ./my-db-canon
 | Artifact | Purpose |
 | --- | --- |
 | `llms.txt` | Compact database overview, table index, confirmed concepts, and trap entrypoints |
-| `traps.md` | Metric conflicts, semantic traps, cross-table same-name fields, and temporary/backup tables to avoid |
+| `traps.md` | Metric conflicts, semantic issues, cross-table same-name fields, and temporary/backup tables to avoid |
 | `schema.json` | Validated machine-readable schema and semantic contract (`schema_version: "v0.01"`) |
 | `registry.yaml` | Human-confirmed canon, concepts, field mappings, metrics, and issue statuses |
 | `knowledge/tables/*.md` | Per-table Markdown documentation for Git review and AI retrieval |
@@ -114,7 +114,7 @@ bash scripts/build-app.sh --debug       # debug build for development
 bash scripts/package-app.sh --release   # release build plus NSIS installer in dist-release/
 ```
 
-On Windows, GNU windres cannot handle non-ASCII paths: the `-I` argument is mangled to ANSI and cpp fails with `Bad file descriptor`. The scripts map the target directory to `D:\dbcanon-dev	arget-links\dbcanon-target-<hash>`, a junction over `target/`, so the resource compiler only sees ASCII paths and the checkout may live anywhere.
+On Windows, GNU windres cannot handle non-ASCII paths: the `-I` argument is mangled to ANSI and cpp fails with `Bad file descriptor`. The scripts map the target directory to a per-checkout junction under `%LOCALAPPDATA%\dbcanon\target\dbcanon-target-<hash>` (override the base with `DBCANON_TARGET_LINK_BASE`, or the full path with `DBCANON_TARGET_LINK`), pointing at `target/`, so the resource compiler only sees ASCII paths and the checkout may live anywhere.
 
 `[profile.release]` uses `opt-level="s"` + `lto="thin"` + `codegen-units=16` + `panic="unwind"` + `strip="symbols"`: roughly 15 MB for the binary and 4.5 MB for the NSIS installer. Do not revert to `lto=true` + `codegen-units=1` + `panic="abort"`: it builds slowly, and on this toolchain those builds died in the Windows resource step.
 
@@ -160,6 +160,7 @@ node tests/architecture/dependency-check.mjs
 
 - [Architecture & Crate DAG](docs/architecture.md)
 - [MCP Server & AI Tool Integration](docs/mcp.md)
+- [Patrol, Archives and Notifications](docs/patrol.md)
 - [Security Model & Read-Only Guarantees](docs/security.md)
 - [Adding a New Database Driver](docs/adding-a-driver.md)
 - [Contributing Guide](CONTRIBUTING.md)
