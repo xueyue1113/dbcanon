@@ -58,3 +58,5 @@ connections.json
 /dist-release/
 *.nsis.zip
 *.nsis.zip.sig
+# Frontend test harness build output
+.test-client-*/
