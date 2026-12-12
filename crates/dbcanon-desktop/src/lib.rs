@@ -2,6 +2,8 @@ mod ai;
 mod catalog;
 mod confirm;
 mod connections;
+mod notify;
+mod patrol;
 mod query;
 pub mod registry_query;
 mod registry_store;
@@ -43,6 +45,13 @@ use crate::catalog::{
 use crate::connections::{
     app_data_dir, connection_test_draft, ConnectionSaveInput, ConnectionSaveResult,
     ConnectionStore, PASSWORD_KEY,
+};
+use crate::notify::{
+    notify_config_get, notify_config_save, notify_preview_digest, notify_send_test,
+};
+use crate::patrol::{
+    patrol_config_get, patrol_config_save, patrol_diff_entries, patrol_entry_detail,
+    patrol_history_list, patrol_pin_entry, patrol_run_now, patrol_schedule_script,
 };
 use crate::query::{
     query_cancel, query_execute, query_history_list, saved_sql_list, saved_sql_open, saved_sql_save,
@@ -2238,6 +2247,18 @@ pub fn run() {
             ai_draft_comments,
             ai_draft_accept,
             ai_draft_reject,
+            patrol_config_get,
+            patrol_config_save,
+            patrol_run_now,
+            patrol_history_list,
+            patrol_entry_detail,
+            patrol_diff_entries,
+            patrol_pin_entry,
+            patrol_schedule_script,
+            notify_config_get,
+            notify_config_save,
+            notify_send_test,
+            notify_preview_digest,
             export_bundle,
             export_status,
             export_artifact,

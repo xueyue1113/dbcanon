@@ -1043,6 +1043,8 @@ dependencies = [
  "dbcanon-driver-sqlite",
  "dbcanon-drivers",
  "dbcanon-export",
+ "dbcanon-notify",
+ "dbcanon-patrol",
  "dbcanon-query",
  "dbcanon-sql",
  "dbcanon-types",

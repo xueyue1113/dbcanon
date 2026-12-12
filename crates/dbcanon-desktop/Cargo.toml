@@ -31,6 +31,8 @@ dbcanon-driver-sqlite = { workspace = true, optional = true }
 dbcanon-drivers.workspace = true
 dbcanon-export.workspace = true
 dbcanon-sql.workspace = true
+dbcanon-patrol.workspace = true
+dbcanon-notify.workspace = true
 dbcanon-types.workspace = true
 keyring = { version = "3.6.3", default-features = false, features = ["apple-native", "windows-native", "crypto-rust"] }
 serde.workspace = true

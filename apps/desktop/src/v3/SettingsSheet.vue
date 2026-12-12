@@ -7,8 +7,13 @@ import {
   aiConfigGet,
   aiConfigSave,
   aiProbe,
+  notifyConfigGet,
+  notifyConfigSave,
+  notifySendTest,
   type AiConfigView,
   type AiProbeView,
+  type ChannelView,
+  type NotifyView,
 } from "./api";
 import {
   prefs,
@@ -57,7 +62,7 @@ const visibleSections = computed(() => {
   return SECTIONS.filter((section) => !needle || t(section.label).toLowerCase().includes(needle));
 });
 
-const notWired = computed(() => active.value === "notifications" || active.value === "agents");
+const notWired = computed(() => active.value === "agents");
 
 const AI_KINDS = ["disabled", "ollama", "openai_compatible", "deepseek", "anthropic"];
 
@@ -74,6 +79,115 @@ const aiError = ref("");
 
 function aiKindLabel(kind: string): string {
   return t(`aiKind_${kind}`);
+}
+
+const notify = ref<NotifyView | null>(null);
+const notifyBusy = ref(false);
+const notifyError = ref("");
+const notifyResults = ref<ChannelView[]>([]);
+const smtpForm = reactive({
+  host: "",
+  port: "",
+  security: "starttls",
+  username: "",
+  from: "",
+  to: "",
+  password: "",
+});
+const webhookForm = ref<{ kind: string; name: string; url: string; masked: string }[]>([]);
+const WEBHOOK_KINDS = ["feishu", "dingtalk", "wecom", "slack", "generic"];
+
+function applyNotify(view: NotifyView): void {
+  notify.value = view;
+  smtpForm.host = view.smtp?.host ?? "";
+  smtpForm.port = view.smtp?.port ? String(view.smtp.port) : "";
+  smtpForm.security = view.smtp?.security ?? "starttls";
+  smtpForm.username = view.smtp?.username ?? "";
+  smtpForm.from = view.smtp?.from ?? "";
+  smtpForm.to = (view.smtp?.to ?? []).join(", ");
+  smtpForm.password = "";
+  webhookForm.value = view.webhooks.map((item) => ({
+    kind: item.kind,
+    name: item.name ?? "",
+    url: "",
+    masked: item.url_masked,
+  }));
+}
+
+async function loadNotify(): Promise<void> {
+  try {
+    applyNotify(await notifyConfigGet());
+  } catch (reason) {
+    notifyError.value = String(reason);
+  }
+}
+
+async function saveNotify(): Promise<void> {
+  notifyBusy.value = true;
+  notifyError.value = "";
+  notifyResults.value = [];
+  try {
+    const host = smtpForm.host.trim();
+    const view = await notifyConfigSave({
+      smtp: host
+        ? {
+            host,
+            port: smtpForm.port.trim() ? Number(smtpForm.port) : null,
+            security: smtpForm.security,
+            username: smtpForm.username.trim() || null,
+            from: smtpForm.from.trim(),
+            to: smtpForm.to.split(",").map((item) => item.trim()).filter(Boolean),
+            password: smtpForm.password.trim() || null,
+            clear: false,
+          }
+        : {
+            host: "",
+            port: null,
+            security: "starttls",
+            username: null,
+            from: "",
+            to: [],
+            password: null,
+            clear: true,
+          },
+      webhooks: webhookForm.value.map((item) => ({
+        kind: item.kind,
+        name: item.name.trim() || null,
+        url: item.url.trim() || null,
+        remove: false,
+      })),
+      policy: notify.value?.policy ?? null,
+    });
+    applyNotify(view);
+    toast(t("settingNotifySaved"));
+  } catch (reason) {
+    notifyError.value = String(reason);
+  } finally {
+    notifyBusy.value = false;
+  }
+}
+
+async function sendNotifyTest(): Promise<void> {
+  notifyBusy.value = true;
+  notifyError.value = "";
+  notifyResults.value = [];
+  try {
+    const report = await notifySendTest(state.lang);
+    notifyResults.value = report.results;
+    toast(report.all_ok ? t("settingNotifyTestDone") : t("connTestFail"));
+  } catch (reason) {
+    notifyError.value = String(reason);
+  } finally {
+    notifyBusy.value = false;
+  }
+}
+
+function addWebhook(): void {
+  webhookForm.value.push({ kind: "feishu", name: "", url: "", masked: "" });
+}
+
+function removeWebhook(index: number): void {
+  webhookForm.value.splice(index, 1);
 }
 
 async function loadAi(): Promise<void> {
@@ -156,6 +270,7 @@ async function copyDiagnostics(): Promise<void> {
 
 onMounted(async () => {
   void loadAi();
+  void loadNotify();
   try {
     version.value = (await appVersion()).version;
   } catch {
@@ -290,12 +405,75 @@ onMounted(async () => {
             </template>
 
             <template v-else-if="active === 'notifications'">
-              <div class="setting-row"><span class="setting-label">{{ t("settingSmtpHost") }}</span><input class="input" disabled /></div>
-              <div class="setting-row"><span class="setting-label">{{ t("settingSmtpPort") }}</span><input class="input" disabled /></div>
-              <div class="setting-row"><span class="setting-label">{{ t("settingSender") }}</span><input class="input" disabled /></div>
-              <div class="setting-row"><span class="setting-label">{{ t("settingTestMail") }}</span><button class="btn btn-sm" disabled>{{ t("settingTestMail") }}</button></div>
-              <div class="setting-row"><span class="setting-label">{{ t("settingWebhook") }}</span><input class="input" disabled /></div>
-              <div class="setting-row"><span class="setting-label">{{ t("settingTestPush") }}</span><button class="btn btn-sm" disabled>{{ t("settingTestPush") }}</button></div>
+              <div class="setting-row">
+                <span class="setting-label">{{ t("settingSmtpHost") }}</span>
+                <input v-model="smtpForm.host" class="input mono" type="text" placeholder="smtp.example.com" />
+              </div>
+              <div class="setting-row">
+                <span class="setting-label">{{ t("settingSmtpPort") }}</span>
+                <div style="display: flex; gap: 8px">
+                  <input v-model="smtpForm.port" class="input mono" type="number" style="width: 110px" placeholder="587" />
+                  <select v-model="smtpForm.security" class="select" style="width: 140px">
+                    <option value="starttls">STARTTLS</option>
+                    <option value="tls">TLS</option>
+                    <option value="plain">PLAIN</option>
+                  </select>
+                </div>
+              </div>
+              <div class="setting-row">
+                <span class="setting-label">{{ t("settingSmtpUser") }}</span>
+                <input v-model="smtpForm.username" class="input mono" type="text" />
+              </div>
+              <div class="setting-row">
+                <span class="setting-label">{{ t("settingSmtpPassword") }}</span>
+                <input v-model="smtpForm.password" class="input" type="password" autocomplete="off" :placeholder="notify?.smtp?.has_password ? t('settingAiKeySaved') : t('settingAiKeyAbsent')" />
+              </div>
+              <div class="setting-row">
+                <span class="setting-label">{{ t("settingSender") }}</span>
+                <input v-model="smtpForm.from" class="input mono" type="text" placeholder="dbcanon@example.com" />
+              </div>
+              <div class="setting-row">
+                <span class="setting-label">{{ t("settingMailTo") }}</span>
+                <input v-model="smtpForm.to" class="input mono" type="text" placeholder="dba@example.com, owner@example.com" />
+              </div>
+
+              <div class="section-head" style="margin-top: 14px">
+                <h2 class="section-title">{{ t("settingWebhook") }}</h2>
+                <button class="btn btn-sm" @click="addWebhook()">{{ t("settingWebhookAdd") }}</button>
+              </div>
+              <div v-for="(hook, index) in webhookForm" :key="index" class="setting-row">
+                <span class="setting-label">{{ t("settingWebhookKind") }}</span>
+                <div style="display: flex; gap: 6px; flex-wrap: wrap; flex: 1">
+                  <select v-model="hook.kind" class="select" style="width: 120px">
+                    <option v-for="kind in WEBHOOK_KINDS" :key="kind" :value="kind">{{ kind }}</option>
+                  </select>
+                  <input v-model="hook.name" class="input" style="width: 120px" type="text" :placeholder="t('settingWebhookName')" />
+                  <input v-model="hook.url" class="input mono" style="flex: 1; min-width: 180px" type="text" :placeholder="hook.masked || t('settingWebhookUrl')" />
+                  <button class="btn btn-sm" @click="removeWebhook(index)">{{ t("settingWebhookRemove") }}</button>
+                </div>
+              </div>
+              <p v-if="!webhookForm.length" class="section-note">{{ t("settingNotifyEmpty") }}</p>
+              <p class="section-note" style="margin: 8px 0">{{ t("settingNotifySecretHint") }}</p>
+
+              <div class="setting-row">
+                <span class="setting-label">{{ t("settingNotifyPolicy") }}</span>
+                <span class="section-note">
+                  {{ notify?.policy.send_on_new_issues ? t("patrolPolicyNew") : "—" }} ·
+                  {{ notify?.policy.send_on_structural_changes ? t("patrolPolicyStructural") : "—" }}
+                </span>
+              </div>
+
+              <div class="setting-row">
+                <span class="setting-label">{{ t("settingTestMail") }}</span>
+                <div style="display: flex; gap: 8px">
+                  <button class="btn btn-sm" :disabled="notifyBusy" @click="saveNotify()">{{ t("settingNotifySave") }}</button>
+                  <button class="btn btn-sm btn-teal" :disabled="notifyBusy" @click="sendNotifyTest()">{{ t("settingTestMail") }}</button>
+                </div>
+              </div>
+              <div v-for="result in notifyResults" :key="result.channel" class="section-note" :style="{ color: result.ok ? 'var(--teal)' : 'var(--issue)' }">
+                {{ result.message }}
+              </div>
+              <p v-if="notifyError" class="section-note" style="color: var(--issue)">{{ notifyError }}</p>
             </template>
 
             <template v-else-if="active === 'ai'">
