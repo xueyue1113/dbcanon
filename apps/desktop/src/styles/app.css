@@ -2603,6 +2603,43 @@
       transform: scale(1.06);
     }
 
+    .cw-probe {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 12px 20px 0;
+      padding: 9px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--line-hair);
+      background: var(--bg-well);
+      font-size: 12.5px;
+    }
+
+    .cw-probe.ok {
+      background: var(--teal-wash);
+      border-color: var(--teal-line);
+      color: var(--teal);
+    }
+
+    .cw-probe.fail {
+      background: var(--issue-wash);
+      border-color: var(--issue-line);
+      color: var(--issue);
+    }
+
+    .cw-probe-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      flex-shrink: 0;
+    }
+
+    .cw-probe-text {
+      font-weight: 600;
+    }
+
     .cw-footer {
       display: flex;
       align-items: center;

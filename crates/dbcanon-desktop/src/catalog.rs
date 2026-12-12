@@ -6,6 +6,7 @@ use std::time::SystemTime;
 
 use dbcanon_core::project::ProjectPaths;
 use dbcanon_export::registry::RegistryDocument;
+use dbcanon_types::annotations::AnnotationSource;
 use dbcanon_types::{ColumnMeta, DbCanonError, TableMeta};
 use serde::{Deserialize, Serialize};
 
@@ -153,6 +154,7 @@ struct ProjectData {
     paths: ProjectPaths,
     snapshot_tables: Vec<TableMeta>,
     registry: Option<Arc<RegistryDocument>>,
+    human_notes: HashMap<(String, String), String>,
     issue_mentions: Vec<IssueMention>,
     index: OnceLock<CatalogIndex>,
 }
@@ -191,6 +193,7 @@ fn project_stamp(paths: &ProjectPaths) -> (SystemTime, u64) {
         paths.snapshot_path(),
         paths.registry_yaml_path(),
         paths.registry_json_path(),
+        paths.annotations_path(),
     ] {
         if let Ok(meta) = fs::metadata(&path) {
             if let Ok(modified) = meta.modified() {
@@ -230,6 +233,10 @@ fn load_project(root: &Path) -> Result<Arc<ProjectData>, DbCanonError> {
 fn read_project(paths: ProjectPaths) -> Result<ProjectData, DbCanonError> {
     let snapshot = paths.load_snapshot()?;
     let registry = crate::registry_store::get_or_load(&paths, || paths.load_registry().ok());
+    let human_notes = paths
+        .load_project_annotations()
+        .map(|entries| human_note_index(&entries))
+        .unwrap_or_default();
     let mut issue_mentions = Vec::new();
     if let Some(registry) = registry.as_ref() {
         for issue in &registry.issues {
@@ -256,6 +263,7 @@ fn read_project(paths: ProjectPaths) -> Result<ProjectData, DbCanonError> {
         paths,
         snapshot_tables: snapshot.catalog.tables,
         registry,
+        human_notes,
         issue_mentions,
         index: OnceLock::new(),
     })
@@ -294,16 +302,41 @@ fn confirmed_note(mapping: &dbcanon_types::FieldMapping) -> Option<String> {
         .map(|entry| entry.summary.clone())
 }
 
+fn human_note_index(
+    entries: &[dbcanon_types::annotations::AnnotationEntry],
+) -> HashMap<(String, String), String> {
+    let mut notes: HashMap<(String, String), String> = HashMap::new();
+    for entry in entries {
+        if entry.source != AnnotationSource::Human {
+            continue;
+        }
+        let (Some(column), Some(comment)) = (entry.column.as_ref(), entry.comment.as_ref()) else {
+            continue;
+        };
+        let text = comment.trim();
+        if text.is_empty() {
+            continue;
+        }
+        notes.insert((entry.table.clone(), column.clone()), text.to_string());
+    }
+    notes
+}
+
 fn column_view(
     table: &TableMeta,
     column: &ColumnMeta,
     mappings: &HashMap<(String, String), &dbcanon_types::FieldMapping>,
     concepts: &HashMap<String, String>,
+    human_notes: &HashMap<(String, String), String>,
 ) -> CatalogColumn {
     let (schema, bare) = table_parts(&table.name);
     let mapping = mappings
         .get(&(table.name.clone(), column.name.clone()))
         .or_else(|| mappings.get(&(bare.clone(), column.name.clone())));
+    let annotation_note = human_notes
+        .get(&(table.name.clone(), column.name.clone()))
+        .or_else(|| human_notes.get(&(bare.clone(), column.name.clone())))
+        .cloned();
     let draft_state = mapping
         .and_then(|item| item.draft.as_ref())
         .map(|draft| draft.state.clone())
@@ -311,8 +344,10 @@ fn column_view(
     let draft_comment = mapping
         .and_then(|item| item.draft.as_ref())
         .and_then(|draft| draft.comment.clone());
-    let note = mapping.and_then(|item| confirmed_note(item));
-    let status = mapping
+    let note = annotation_note
+        .clone()
+        .or_else(|| mapping.and_then(|item| confirmed_note(item)));
+    let mut status = mapping
         .map(|item| match item.status {
             dbcanon_types::AssetStatus::Confirmed => "confirmed",
             dbcanon_types::AssetStatus::Conflict => "conflict",
@@ -321,6 +356,9 @@ fn column_view(
         })
         .unwrap_or("pending")
         .to_string();
+    if status == "pending" && annotation_note.is_some() {
+        status = "confirmed".to_string();
+    }
     let concept_name = mapping
         .and_then(|item| item.concept_id.as_ref())
         .and_then(|id| concepts.get(id).cloned());
@@ -409,7 +447,7 @@ fn build_index(data: &ProjectData) -> CatalogIndex {
         let views: Vec<CatalogColumn> = table
             .columns
             .iter()
-            .map(|column| column_view(table, column, &mappings, &concepts))
+            .map(|column| column_view(table, column, &mappings, &concepts, &data.human_notes))
             .collect();
         columns.insert(table.name.clone(), views);
         column_sets.insert(
@@ -797,6 +835,54 @@ pub fn export_inventory(input: ProjectRootInput) -> Result<ExportInventory, Stri
     })
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct AnnotationSaveInput {
+    pub project_root: String,
+    pub table: String,
+    pub column: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AnnotationSaveResult {
+    pub note: Option<String>,
+    pub counts: CatalogCounts,
+}
+
+#[tauri::command]
+pub fn annotation_save(input: AnnotationSaveInput) -> Result<AnnotationSaveResult, String> {
+    command_result(|| {
+        let root_text = input.project_root.trim();
+        if root_text.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "project root is required".to_string(),
+            ));
+        }
+        let root = PathBuf::from(root_text);
+        let data = load_project(&root)?;
+        let table = find_table(&data.snapshot_tables, &input.table)
+            .ok_or_else(|| DbCanonError::InvalidInput(format!("no table named {}", input.table)))?;
+        let column = input.column.trim();
+        if column.is_empty() || !table.columns.iter().any(|item| item.name == column) {
+            return Err(DbCanonError::InvalidInput(format!(
+                "no column named {} in {}",
+                input.column, table.name
+            )));
+        }
+        let paths = ProjectPaths::new(&root);
+        let note = dbcanon_core::annotations::set_human_annotation(
+            &paths.annotations_path(),
+            &table.name,
+            column,
+            input.note.as_deref(),
+        )?;
+        let refreshed = load_project(&root)?;
+        let counts = refreshed.catalog().counts.clone();
+        Ok(AnnotationSaveResult { note, counts })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1059,5 +1145,78 @@ mod tests {
                 .map(|registry| registry.concepts.len()),
             Some(0)
         );
+    }
+
+    #[test]
+    fn annotation_save_notes_fields_without_concept_and_updates_coverage() {
+        let dir = fixture("notesave");
+        let root = dir.to_string_lossy().into_owned();
+        let before = catalog_overview(ProjectRootInput {
+            project_root: root.clone(),
+        })
+        .unwrap();
+
+        let saved = annotation_save(AnnotationSaveInput {
+            project_root: root.clone(),
+            table: "orders".to_string(),
+            column: "member_code".to_string(),
+            note: Some("下单会员编号".to_string()),
+        })
+        .unwrap();
+        assert_eq!(saved.note.as_deref(), Some("下单会员编号"));
+        assert!(saved.counts.covered_fields > before.counts.covered_fields);
+
+        let detail = table_detail(TableDetailInput {
+            project_root: root.clone(),
+            table: "orders".to_string(),
+        })
+        .unwrap();
+        let column = detail
+            .columns
+            .iter()
+            .find(|item| item.name == "member_code")
+            .unwrap();
+        assert!(column.concept_id.is_none());
+        assert_eq!(column.confirmed_note.as_deref(), Some("下单会员编号"));
+        assert_eq!(column.meaning, "下单会员编号");
+        assert_eq!(column.status, "confirmed");
+        assert!(!column.missing);
+
+        let cleared = annotation_save(AnnotationSaveInput {
+            project_root: root.clone(),
+            table: "orders".to_string(),
+            column: "member_code".to_string(),
+            note: None,
+        })
+        .unwrap();
+        assert!(cleared.note.is_none());
+        let detail = table_detail(TableDetailInput {
+            project_root: root,
+            table: "orders".to_string(),
+        })
+        .unwrap();
+        let column = detail
+            .columns
+            .iter()
+            .find(|item| item.name == "member_code")
+            .unwrap();
+        assert!(column.confirmed_note.is_none());
+        assert!(column.missing);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn annotation_save_rejects_unknown_column() {
+        let dir = fixture("notemiss");
+        let error = annotation_save(AnnotationSaveInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            table: "orders".to_string(),
+            column: "nope".to_string(),
+            note: Some("x".to_string()),
+        })
+        .unwrap_err();
+        assert!(error.contains("nope"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

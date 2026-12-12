@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
 import Icon from "./Icon.vue";
-import { connectionCatalog, connectionSave, connectionTest } from "../api";
-import type { ConnectionForm, ConnectionTypeDescriptor } from "../ipc";
+import { connectionCatalog, connectionSave, connectionTestDraft } from "../api";
+import type { ConnectionForm, ConnectionTestResult, ConnectionTypeDescriptor } from "../ipc";
 import { refreshConnections, selectConnection, state, t, toast } from "./state";
 
 const step = ref<1 | 2>(1);
@@ -10,6 +10,8 @@ const search = ref("");
 const chosen = ref<ConnectionTypeDescriptor | null>(null);
 const error = ref("");
 const busy = ref(false);
+const probe = ref<ConnectionTestResult | null>(null);
+const probeMs = ref(0);
 
 const form = reactive<ConnectionForm>({
   project_root: "",
@@ -49,20 +51,26 @@ function next(): void {
 
 async function test(): Promise<void> {
   error.value = "";
+  probe.value = null;
+  if (!form.project_root.trim()) {
+    error.value = t("connRequired");
+    return;
+  }
   busy.value = true;
+  const started = Date.now();
   try {
-    await save();
-    const result = await connectionTest(name.value);
-    toast(result.ok ? t("connTestOk") : `${t("connTestFail")}: ${result.message}`);
+    probe.value = await connectionTestDraft(form, name.value, password.value || null);
   } catch (reason) {
     error.value = String(reason);
   } finally {
+    probeMs.value = Date.now() - started;
     busy.value = false;
   }
 }
 
 async function save(): Promise<void> {
   error.value = "";
+  probe.value = null;
   if (!form.project_root.trim() || !name.value.trim()) {
     error.value = t("connRequired");
     return;
@@ -184,10 +192,18 @@ onMounted(async () => {
 
         <p v-if="error" class="section-note" style="color: var(--issue)">{{ error }}</p>
 
+        <div v-if="probe" class="cw-probe" :class="probe.ok ? 'ok' : 'fail'">
+          <span class="cw-probe-dot"></span>
+          <span class="cw-probe-text">{{ probe.ok ? t("connTestOk") : t("connTestFail") }}</span>
+          <span class="section-note">{{ probe.message }}</span>
+          <span v-if="probe.info" class="mono section-note">{{ probe.info.product }} {{ probe.info.version ?? "" }}</span>
+          <span class="mono section-note tabular">{{ probeMs }} ms</span>
+        </div>
+
         <div class="cw-footer">
           <button class="btn" @click="step = 1">{{ t("connBack") }}</button>
           <div style="display: flex; gap: 8px">
-            <button class="btn" :disabled="busy" @click="test()">{{ t("connTest") }}</button>
+            <button class="btn" :disabled="busy" @click="test()">{{ busy ? t("connTesting") : t("connTest") }}</button>
             <button class="btn btn-primary" :disabled="busy" @click="save()">{{ t("connSave") }}</button>
           </div>
         </div>

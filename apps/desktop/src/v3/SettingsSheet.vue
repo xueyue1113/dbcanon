@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import Icon from "./Icon.vue";
-import { appVersion, checkUpdate } from "../lib/update";
+import { appVersion, checkUpdate as runUpdateCheck } from "../lib/update";
 import { copyText } from "./clipboard";
 import {
   prefs,
@@ -56,13 +56,21 @@ function pick(section: Section): void {
   active.value = section;
 }
 
-async function checkUpdate(): Promise<void> {
+async function onCheckUpdate(): Promise<void> {
+  if (updateState.value === "checking") return;
   updateState.value = "checking";
   try {
-    const result = await checkUpdate();
-    updateState.value = result.available ? "idle" : "latest";
-  } catch {
+    const result = await runUpdateCheck();
+    if (result.available) {
+      updateState.value = "idle";
+      toast(t("settingUpdateFound", result.latest ?? "—"));
+      return;
+    }
+    updateState.value = "latest";
+    toast(t("settingUpdateLatest"));
+  } catch (reason) {
     updateState.value = "idle";
+    toast(`${t("settingUpdateFailed")}: ${String(reason)}`);
   }
 }
 
@@ -239,7 +247,7 @@ onMounted(async () => {
               </div>
               <div class="setting-row">
                 <span class="setting-label">{{ t("settingCheckUpdate") }}</span>
-                <button class="btn btn-sm" :disabled="updateState === 'checking'" @click="checkUpdate()">
+                <button class="btn btn-sm" :disabled="updateState === 'checking'" @click="onCheckUpdate()">
                   {{ updateState === "latest" ? t("settingUpdateLatest") : t("settingCheckUpdate") }}
                 </button>
               </div>

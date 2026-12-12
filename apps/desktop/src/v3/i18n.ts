@@ -1,6 +1,6 @@
 export type Lang = "zh" | "en";
 
-type Entry = string | ((...args: unknown[]) => string);
+type Entry = string | ((...args: never[]) => string);
 type Dict = Record<string, Entry>;
 
 const ZH: Dict = {
@@ -114,6 +114,9 @@ const ZH: Dict = {
   verifySql: "验证 SQL",
   notePlaceholder: "填写处理结论，说明不改源库…",
   noteSave: "保存说明（重扫不覆盖）",
+  noteSaved: (pct: unknown) => `备注已保存，字段覆盖率 ${pct}%`,
+  noteCleared: "备注已清除",
+  noteClear: "清除备注",
   cancel: "取消",
   relationTitle: "局部关联",
   relationNote: "仅基于同名字段推断，外键元数据下一阶段提供",
@@ -287,6 +290,8 @@ const ZH: Dict = {
   settingCheckUpdate: "检查更新",
   settingUpdateIdle: "未检查",
   settingUpdateLatest: "已是最新",
+  settingUpdateFound: (version: unknown) => `发现新版本 ${version}`,
+  settingUpdateFailed: "检查更新失败",
   aboutTitle: "dbcanon",
   aboutPosition: "开源、轻量、本地优先的数据字典与语义层工具。",
   aboutPromise: "只读承诺 · 零遥测 · 凭据加密存放在系统密钥环",
@@ -332,6 +337,7 @@ const ZH: Dict = {
   connRequired: "请填写必填项",
   connTestOk: "连接成功",
   connTestFail: "连接失败",
+  connTesting: "测试中…",
   connSaved: "已保存连接",
   cmdkTitle: "搜索表、字段、问题与动作",
   cmdkEmpty: "没有匹配结果",
@@ -477,6 +483,9 @@ const EN: Dict = {
   verifySql: "Verify SQL",
   notePlaceholder: "Write the resolution note; the source database is never changed…",
   noteSave: "Save note (keeps across rescans)",
+  noteSaved: (pct: unknown) => `Note saved, field coverage ${pct}%`,
+  noteCleared: "Note cleared",
+  noteClear: "Clear note",
   cancel: "Cancel",
   relationTitle: "Local relations",
   relationNote: "Inferred from shared column names only; foreign keys arrive next phase",
@@ -650,6 +659,8 @@ const EN: Dict = {
   settingCheckUpdate: "Check for updates",
   settingUpdateIdle: "Not checked",
   settingUpdateLatest: "Up to date",
+  settingUpdateFound: (version: unknown) => `New version ${version} available`,
+  settingUpdateFailed: "Update check failed",
   aboutTitle: "dbcanon",
   aboutPosition: "Open, light, local-first dictionary and semantic layer.",
   aboutPromise: "Read-only promise · zero telemetry · credentials in the OS keyring",
@@ -695,6 +706,7 @@ const EN: Dict = {
   connRequired: "Fill the required fields",
   connTestOk: "Connection ok",
   connTestFail: "Connection failed",
+  connTesting: "Testing…",
   connSaved: "Connection saved",
   cmdkTitle: "Search tables, fields, issues and actions",
   cmdkEmpty: "No matching result",
@@ -731,20 +743,24 @@ const EN: Dict = {
 
 const DICTS: Record<Lang, Dict> = { zh: ZH, en: EN };
 
+function callEntry(entry: (...args: never[]) => string, args: unknown[]): string {
+  return (entry as (...values: unknown[]) => string)(...args);
+}
+
 export function translate(lang: Lang, key: string, ...args: unknown[]): string {
   const entry = DICTS[lang][key];
   if (entry === undefined) {
     const fallback = DICTS.zh[key];
-    return typeof fallback === "function" ? String(fallback(...args)) : (fallback ?? key);
+    return typeof fallback === "function" ? callEntry(fallback, args) : (fallback ?? key);
   }
-  return typeof entry === "function" ? String(entry(...args)) : entry;
+  return typeof entry === "function" ? callEntry(entry, args) : entry;
 }
 
 export function englishLeaks(): string[] {
   const leaks: string[] = [];
   for (const [key, value] of Object.entries(EN)) {
     if (key === "settingLangZh") continue;
-    const text = typeof value === "function" ? String(value(2)) : value;
+    const text = typeof value === "function" ? callEntry(value, [2]) : value;
     if (/[一-鿿]/.test(text)) leaks.push(`${key}: ${text}`);
   }
   return leaks;

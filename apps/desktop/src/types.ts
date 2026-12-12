@@ -182,12 +182,12 @@ export interface QueryResultView {
   has_more: boolean;
 }
 
+export type TruncationReason = QueryResultView["truncation"];
+
 export interface QueryError {
   kind: string;
   message: string;
-}
-
-export interface QueryAuditEntry {
+}export interface QueryAuditEntry {
   id: string;
   executed_at: string;
   execution_id: string;

@@ -2,7 +2,6 @@
 import { computed, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import { copyText } from "./clipboard";
-import { registryConfirm } from "../data/registry";
 import {
   detail,
   detailError,
@@ -15,6 +14,7 @@ import {
   t,
   toast,
 } from "./state";
+import { annotationSave } from "./api";
 import type { CatalogColumn } from "./api";
 import { useQueryPreset } from "./queryBus";
 
@@ -93,26 +93,28 @@ function startNote(row: CatalogColumn): void {
 
 async function saveNote(row: CatalogColumn): Promise<void> {
   const root = projectRoot.value;
-  if (!root) return;
-  if (!row.concept_id) {
-    toast(t("evidenceEmpty"));
-    return;
-  }
+  const current = table.value;
+  if (!root || !current) return;
+  const note = noteDraft.value.trim();
   try {
-    await registryConfirm(root, [
-      {
-        table: table.value?.name ?? "",
-        column: row.name,
-        concept_id: row.concept_id,
-        note: noteDraft.value.trim() || null,
-      },
-    ]);
+    const saved = await annotationSave({
+      project_root: root,
+      table: current.name,
+      column: row.name,
+      note: note ? note : null,
+    });
     noteTarget.value = null;
-    await loadTable(table.value?.name ?? "");
-    toast(t("queueFresh"));
+    await loadTable(current.name);
+    toast(note ? t("noteSaved", saved.counts.coverage_pct) : t("noteCleared"));
   } catch (reason) {
     toast(String(reason));
   }
+}
+
+async function clearNote(row: CatalogColumn): Promise<void> {
+  noteTarget.value = row.name;
+  noteDraft.value = "";
+  await saveNote(row);
 }
 
 async function copyForAi(): Promise<void> {
@@ -300,6 +302,7 @@ function verifySql(): void {
                     <template v-if="noteTarget === row.name">
                       <input v-model="noteDraft" class="input" style="flex: 1; min-width: 190px" type="text" :placeholder="t('notePlaceholder')" />
                       <button class="btn btn-sm btn-teal" @click="saveNote(row)">{{ t("noteSave") }}</button>
+                      <button v-if="row.confirmed_note" class="btn btn-sm" @click="clearNote(row)">{{ t("noteClear") }}</button>
                       <button class="btn btn-sm" @click="noteTarget = null">{{ t("cancel") }}</button>
                     </template>
                     <template v-else>

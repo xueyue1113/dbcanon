@@ -82,6 +82,7 @@ test("command names match the rust handlers", () => {
     connectionSave: "connection_save",
     connectionDelete: "connection_delete",
     connectionTest: "connection_test",
+    connectionTestDraft: "connection_test_draft",
     connectionImportLegacy: "connection_import_legacy",
     queryExecute: "query_execute",
     queryCancel: "query_cancel",

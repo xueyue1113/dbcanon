@@ -9,7 +9,7 @@ use dbcanon_types::connection::{
 };
 use dbcanon_types::{ConnectionConfig, DbCanonError, DriverKind};
 use rusqlite::{params, Connection};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::secrets::SecretCodec;
 
@@ -19,6 +19,70 @@ pub const PASSWORD_KEY: &str = "password";
 pub const DATA_DIR_ENV: &str = "DBCANON_DATA_DIR";
 pub const LEGACY_DATA_DIR_ENV: &str = "GOV_DATA_DIR";
 pub const LEGACY_PASSWORD_ENV: &str = "DBCANON_DORIS_PASSWORD";
+pub const DRAFT_CONNECTION_ID: &str = "draft";
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ConnectionSaveInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: String,
+    pub driver: String,
+    #[serde(default)]
+    pub project_root: String,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub database: Option<String>,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub sqlite_path: Option<String>,
+    #[serde(default)]
+    pub sql_directory: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConnectionSaveResult {
+    pub connection: ConnectionProfile,
+}
+
+fn draft_profile(input: &ConnectionSaveInput) -> Result<ConnectionProfile, DbCanonError> {
+    let type_key = input.driver.trim().to_lowercase();
+    if type_key.is_empty() {
+        return Err(DbCanonError::InvalidInput("driver is required".to_string()));
+    }
+    Ok(ConnectionProfile {
+        id: DRAFT_CONNECTION_ID.to_string(),
+        name: input.name.trim().to_string(),
+        type_key,
+        project_root: input.project_root.trim().to_string(),
+        host: clean_text(input.host.clone()),
+        port: input.port,
+        database: clean_text(input.database.clone()),
+        username: clean_text(input.username.clone()),
+        sqlite_path: clean_text(input.sqlite_path.clone()),
+        sql_directory: clean_text(input.sql_directory.clone()),
+        ssl: false,
+        read_only: true,
+        save_password: false,
+        has_password: false,
+        created_at: String::new(),
+        updated_at: String::new(),
+    })
+}
+
+#[tauri::command]
+pub fn connection_test_draft(input: ConnectionSaveInput) -> Result<ConnectionTestResult, String> {
+    crate::command_result(|| {
+        let profile = draft_profile(&input)?;
+        Ok(run_test(&profile, input.password.as_deref()))
+    })
+}
 
 pub fn app_data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os(DATA_DIR_ENV).filter(|value| !value.is_empty()) {
@@ -1098,6 +1162,52 @@ mod tests {
         let result = run_test(&sqlite_profile(&dir, &db), None);
         assert!(result.ok, "{}", result.message);
         assert_eq!(result.status, "ok");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn draft_probe_succeeds_and_writes_no_connection() {
+        let dir = temp_dir("draft");
+        let db = dir.join("draft.db");
+        std::fs::File::create(&db).unwrap();
+        let input = ConnectionSaveInput {
+            id: None,
+            name: "draft".to_string(),
+            driver: "SQLite".to_string(),
+            project_root: dir.to_string_lossy().into_owned(),
+            host: None,
+            port: None,
+            database: None,
+            username: None,
+            sqlite_path: Some(db.to_string_lossy().into_owned()),
+            sql_directory: None,
+            password: None,
+        };
+        let result = connection_test_draft(input).unwrap();
+        assert!(result.ok, "{}", result.message);
+        assert!(!dir.join(DB_FILE).exists());
+        assert!(list_connections(&dir).unwrap().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn draft_probe_reports_missing_driver_without_touching_the_store() {
+        let dir = temp_dir("draftdriver");
+        let input = ConnectionSaveInput {
+            id: None,
+            name: "draft".to_string(),
+            driver: "  ".to_string(),
+            project_root: dir.to_string_lossy().into_owned(),
+            host: None,
+            port: None,
+            database: None,
+            username: None,
+            sqlite_path: None,
+            sql_directory: None,
+            password: None,
+        };
+        assert!(connection_test_draft(input).unwrap_err().contains("driver"));
+        assert!(!dir.join(DB_FILE).exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

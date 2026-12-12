@@ -2,7 +2,7 @@ import type { ConnectionForm, ConnectionRecord, ConnectionTypeDescriptor, Connec
 
 export type { ConnectionForm };
 
-export type ConnectionStatus = "尚未读取" | "已加载" | "读取失败" | "打开失败";
+export type ConnectionStatus = "尚未读取" | "已加载" | "缺少资产清单" | "读取失败" | "打开失败";
 
 export interface ConnectionProfile {
   id: string;

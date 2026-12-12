@@ -1,0 +1,333 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mountApp } from "./support/browser.mjs";
+import "./support/ts-loader.mjs";
+
+const summary = {
+  status: "ready",
+  message: "",
+  project_root: "E:/work/demo",
+  db_type: "sqlite",
+  has_snapshot: true,
+  total_fields: 2,
+  confirmed: 0,
+  pending: 2,
+  batchable: 0,
+  must_decide: 0,
+  low_count: 0,
+  decision_count: 0,
+  concepts_total: 0,
+  mappings_total: 2,
+  metrics_total: 0,
+  issues_total: 0,
+  actionable_total: 0,
+  concept_groups: 0,
+  hidden: { ambiguous_name: 0, parse_uncovered: 0, resolved: 0 },
+  coverage: { covered_tables: [], uncovered: [], failures: [] },
+  sources: [],
+  group_facets: {
+    all_groups: 0,
+    all_fields: 2,
+    conflict_groups: 0,
+    conflict_fields: 0,
+    prefill_groups: 0,
+    prefill_fields: 0,
+    suggest_groups: 0,
+    suggest_fields: 0,
+    none_groups: 0,
+    none_fields: 0,
+    confirmed_groups: 0,
+    confirmed_fields: 0,
+  },
+};
+
+const catalog = {
+  ready: true,
+  message: "",
+  db_type: "sqlite",
+  tables: [
+    {
+      name: "orders",
+      schema: "main",
+      kind: "table",
+      comment: "订单",
+      prefix: "",
+      column_count: 2,
+      confirmed_count: 0,
+      missing_count: 1,
+      issue_count: 0,
+    },
+  ],
+  counts: { tables: 1, views: 0, fields: 2, confirmed_fields: 0, covered_fields: 1, coverage_pct: 50, issues: 0, drafts_pending: 0 },
+};
+
+const columns = [
+  {
+    table: "orders",
+    schema: "main",
+    table_kind: "table",
+    name: "id",
+    data_type: "bigint",
+    nullable: false,
+    primary_key: true,
+    unique: true,
+    source_comment: "订单主键",
+    comment_source: "database",
+    concept_id: "concept-order-id",
+    concept_name: "订单主键",
+    status: "confirmed",
+    draft_state: "none",
+    draft_comment: null,
+    confirmed_note: null,
+    meaning: "订单主键",
+    missing: false,
+  },
+  {
+    table: "orders",
+    schema: "main",
+    table_kind: "table",
+    name: "member_code",
+    data_type: "varchar",
+    nullable: true,
+    primary_key: false,
+    unique: false,
+    source_comment: null,
+    comment_source: null,
+    concept_id: null,
+    concept_name: null,
+    status: "pending",
+    draft_state: "none",
+    draft_comment: null,
+    confirmed_note: null,
+    meaning: "",
+    missing: true,
+  },
+];
+
+const tableDetail = {
+  table: catalog.tables[0],
+  columns,
+  related: [],
+  downstream_views: [],
+  downstream_sql: [],
+  issues: [],
+};
+
+const driverCatalog = [
+  {
+    key: "sqlite",
+    label: "SQLite",
+    default_port: null,
+    form_kind: "file",
+    runtime_mode: "file",
+    support_level: "understand",
+    local_file: true,
+    required_fields: [],
+    fields: [],
+    capabilities: [],
+    enabled: true,
+    note: null,
+  },
+  {
+    key: "mysql",
+    label: "MySQL",
+    default_port: 3306,
+    form_kind: "standard",
+    runtime_mode: "native",
+    support_level: "understand",
+    local_file: false,
+    required_fields: [],
+    fields: [],
+    capabilities: [],
+    enabled: true,
+    note: null,
+  },
+];
+
+function makeInvoke() {
+  const calls = [];
+  const args = [];
+  const invoke = async (command, payload) => {
+    calls.push(command);
+    args.push(payload);
+    if (command === "connection_list") {
+      return [
+        {
+          id: "conn-1",
+          name: "demo",
+          type_key: "sqlite",
+          project_root: "E:/work/demo",
+          host: null,
+          port: null,
+          database: null,
+          username: null,
+          sqlite_path: "demo.db",
+          sql_directory: null,
+          ssl: false,
+          read_only: true,
+          save_password: false,
+          has_password: false,
+          created_at: "",
+          updated_at: "2026-12-11T02:00:00Z",
+        },
+      ];
+    }
+    if (command === "connection_catalog") return driverCatalog;
+    if (command === "connection_save") return { connection: { id: "conn-saved", name: "draft" } };
+    if (command === "connection_test") return { ok: false, status: "failed", message: "wrong path", info: null };
+    if (command === "connection_test_draft") {
+      return {
+        ok: true,
+        status: "ok",
+        message: "sqlite ok",
+        info: { product: "SQLite", version: "3.45.0", database: "draft.db" },
+      };
+    }
+    if (command === "catalog_overview") return catalog;
+    if (command === "catalog_fields") return { total: 2, matched: 2, offset: 0, limit: 60, rows: columns };
+    if (command === "table_detail") return tableDetail;
+    if (command === "registry_summary") return summary;
+    if (command === "app_version") return { version: "0.0.4", identifier: "app.dbcanon.desktop", target: "windows" };
+    if (command === "update_check") return { current: "0.0.4", latest: null, notes: null, published: null, available: false };
+    if (command === "export_inventory") return { ready: false, message: "none", files: [] };
+    if (command === "annotation_save") {
+      return { note: payload.input.note, counts: { ...catalog.counts, covered_fields: 2, coverage_pct: 100 } };
+    }
+    return null;
+  };
+  invoke.calls = calls;
+  invoke.args = args;
+  invoke.count = (command) => calls.filter((item) => item === command).length;
+  invoke.last = (command) => [...args].reverse().find((item, index) => calls[calls.length - 1 - index] === command);
+  return invoke;
+}
+
+function setInput(window, element, value) {
+  element.value = value;
+  element.dispatchEvent(new window.Event("input", { bubbles: true }));
+}
+
+async function waitFor(check, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  throw new Error("condition not met in time");
+}
+
+test("settings update check runs the ipc once instead of recursing", { timeout: 20000 }, async () => {
+  const invoke = makeInvoke();
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.host.querySelector(".footer-action") !== null);
+    ui.host.querySelector(".footer-action").click();
+    await waitFor(() => ui.text().includes("更新管理"));
+    const section = [...ui.host.querySelectorAll(".settings-nav-btn")].find((item) =>
+      item.textContent.trim() === "更新管理",
+    );
+    section.click();
+    await waitFor(() => ui.text().includes("检查更新"));
+    const button = [...ui.host.querySelectorAll("button")].find((item) => item.textContent.trim() === "检查更新");
+    button.click();
+    await waitFor(() => invoke.count("update_check") > 0);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(invoke.count("update_check"), 1);
+    await waitFor(() => ui.text().includes("已是最新"));
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("conn wizard probes the draft without saving or closing the sheet", { timeout: 20000 }, async () => {
+  const invoke = makeInvoke();
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.host.querySelector(".conn-btn") !== null);
+    ui.host.querySelector(".conn-btn").click();
+    await waitFor(() => ui.host.querySelector(".conn-menu") !== null);
+    const newItem = [...ui.host.querySelectorAll(".conn-menu-item")].find((item) =>
+      item.textContent.includes("新建连接"),
+    );
+    newItem.click();
+    await waitFor(() => ui.host.querySelector(".conn-wizard-sheet") !== null);
+    await waitFor(() => ui.host.querySelectorAll(".cw-driver-card").length > 0);
+    const card = [...ui.host.querySelectorAll(".cw-driver-card")].find((item) =>
+      item.textContent.includes("SQLite"),
+    );
+    card.click();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const next = [...ui.host.querySelectorAll("button")].find((item) => item.textContent.trim() === "下一步");
+    next.click();
+    await waitFor(() => ui.host.querySelectorAll(".cw-row input").length >= 3);
+
+    const inputs = [...ui.host.querySelectorAll(".cw-row input")];
+    setInput(ui.window, inputs[0], "本机演示库");
+    setInput(ui.window, inputs[1], "E:/work/demo");
+    setInput(ui.window, inputs[2], "fixtures/demo.db");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    const probeButton = [...ui.host.querySelectorAll("button")].find((item) => item.textContent.trim() === "测试");
+    probeButton.click();
+    await waitFor(() => ui.host.querySelector(".cw-probe") !== null);
+
+    assert.equal(invoke.count("connection_save"), 0);
+    assert.equal(invoke.count("connection_test"), 0);
+    assert.equal(invoke.count("connection_test_draft"), 1);
+    const probeArgs = invoke.last("connection_test_draft");
+    assert.equal(probeArgs.input.driver, "sqlite");
+    assert.equal(probeArgs.input.sqlite_path, "fixtures/demo.db");
+    assert.equal(probeArgs.input.project_root, "E:/work/demo");
+    assert.ok(ui.host.querySelector(".cw-probe.ok") !== null);
+    assert.ok(ui.host.querySelector(".conn-wizard-sheet") !== null);
+    assert.ok(ui.text().includes("连接成功"));
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("table page saves a manual note for a field without a concept", { timeout: 20000 }, async () => {
+  const invoke = makeInvoke();
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.host.querySelectorAll(".domain-group-btn").length > 0);
+    for (const group of ui.host.querySelectorAll(".domain-group-btn")) {
+      group.click();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await waitFor(() => ui.host.querySelectorAll(".tree-item").length > 0);
+    const treeItem = [...ui.host.querySelectorAll(".tree-item")].find((item) =>
+      item.textContent.includes("orders"),
+    );
+    treeItem.click();
+    await waitFor(() => ui.text().includes("member_code"));
+
+    const toggle = ui.host.querySelector(".gov-switch");
+    toggle.click();
+    await waitFor(() => ui.host.querySelector(".gov-inline-bar") !== null);
+
+    const row = [...ui.host.querySelectorAll("tr")].find((item) => item.textContent.includes("member_code"));
+    const noteButton = [...row.querySelectorAll("button")].find((item) =>
+      item.textContent.includes("记录处理说明"),
+    );
+    noteButton.click();
+    await waitFor(() => row.querySelector("input") !== null);
+    setInput(ui.window, row.querySelector("input"), "下单会员编号");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    const saveButton = [...row.querySelectorAll("button")].find((item) =>
+      item.textContent.includes("保存说明"),
+    );
+    saveButton.click();
+    await waitFor(() => invoke.count("annotation_save") === 1);
+
+    const saved = invoke.last("annotation_save");
+    assert.equal(saved.input.table, "orders");
+    assert.equal(saved.input.column, "member_code");
+    assert.equal(saved.input.note, "下单会员编号");
+    assert.equal(saved.input.project_root, "E:/work/demo");
+    await waitFor(() => ui.text().includes("备注已保存"));
+  } finally {
+    await ui.cleanup();
+  }
+});

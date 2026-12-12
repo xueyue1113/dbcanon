@@ -101,6 +101,27 @@ export interface ExportInventory {
   files: InventoryFile[];
 }
 
+export interface AnnotationSaveResult {
+  note: string | null;
+  counts: CatalogCounts;
+}
+
+export function annotationSave(input: {
+  project_root: string;
+  table: string;
+  column: string;
+  note: string | null;
+}): Promise<AnnotationSaveResult> {
+  return invoke<AnnotationSaveResult>("annotation_save", {
+    input: {
+      project_root: input.project_root,
+      table: input.table,
+      column: input.column,
+      note: input.note,
+    },
+  });
+}
+
 export function catalogOverview(projectRoot: string): Promise<CatalogOverview> {
   return invoke<CatalogOverview>("catalog_overview", { input: { project_root: projectRoot } });
 }

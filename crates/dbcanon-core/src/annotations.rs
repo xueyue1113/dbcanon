@@ -1,10 +1,13 @@
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
 
 use dbcanon_types::annotations::{
     AnnotationEntry, AnnotationReportRow, AnnotationSource, ResolvedComment,
 };
 use dbcanon_types::{Catalog, DbCanonError};
 use serde::Deserialize;
+use serde_yaml::{Mapping, Value};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 struct RawAnnotationFile {
@@ -299,6 +302,118 @@ pub fn load_annotations_if_present(
     }
 }
 
+fn read_annotation_root(path: &Path) -> Result<Mapping, DbCanonError> {
+    if !path.is_file() {
+        return Ok(Mapping::new());
+    }
+    let text = fs::read_to_string(path).map_err(|error| {
+        DbCanonError::Io(format!(
+            "annotations read failed: {}: {error}",
+            path.display()
+        ))
+    })?;
+    if text.trim().is_empty() {
+        return Ok(Mapping::new());
+    }
+    let value: Value = serde_yaml::from_str(&text)
+        .map_err(|error| DbCanonError::Parse(format!("annotations parse failed: {error}")))?;
+    match value {
+        Value::Null => Ok(Mapping::new()),
+        Value::Mapping(map) => Ok(map),
+        _ => Err(DbCanonError::Parse(
+            "annotations root must be a mapping".to_string(),
+        )),
+    }
+}
+
+fn take_mapping(parent: &mut Mapping, key: &str) -> Result<Mapping, DbCanonError> {
+    match parent.remove(Value::String(key.to_string())) {
+        Some(Value::Mapping(map)) => Ok(map),
+        Some(Value::Null) | None => Ok(Mapping::new()),
+        Some(_) => Err(DbCanonError::Parse(format!(
+            "annotations entry {key} must be a mapping"
+        ))),
+    }
+}
+
+fn put_mapping(parent: &mut Mapping, key: &str, value: Mapping) {
+    if value.is_empty() {
+        parent.remove(Value::String(key.to_string()));
+    } else {
+        parent.insert(Value::String(key.to_string()), Value::Mapping(value));
+    }
+}
+
+fn write_annotation_root(path: &Path, root: Mapping) -> Result<(), DbCanonError> {
+    let text = if root.is_empty() {
+        "tables: {}\n".to_string()
+    } else {
+        let value = Value::Mapping(root);
+        let mut rendered = serde_yaml::to_string(&value).map_err(|error| {
+            DbCanonError::Parse(format!("annotations serialize failed: {error}"))
+        })?;
+        if !rendered.ends_with('\n') {
+            rendered.push('\n');
+        }
+        rendered
+    };
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| DbCanonError::Io(format!("annotations mkdir failed: {error}")))?;
+    }
+    let temp = path.with_extension("yaml.tmp");
+    fs::write(&temp, text)
+        .map_err(|error| DbCanonError::Io(format!("annotations write failed: {error}")))?;
+    fs::rename(&temp, path).map_err(|error| {
+        let _ = fs::remove_file(&temp);
+        DbCanonError::Io(format!("annotations replace failed: {error}"))
+    })
+}
+
+pub fn set_human_annotation(
+    path: &Path,
+    table: &str,
+    column: &str,
+    comment: Option<&str>,
+) -> Result<Option<String>, DbCanonError> {
+    let table_key = table.trim();
+    let column_key = column.trim();
+    if table_key.is_empty() || column_key.is_empty() {
+        return Err(DbCanonError::InvalidInput(
+            "table and column are required".to_string(),
+        ));
+    }
+    let text = comment.map(str::trim).unwrap_or_default();
+    let mut root = read_annotation_root(path)?;
+    let mut tables = take_mapping(&mut root, "tables")?;
+    let mut table_entry = take_mapping(&mut tables, table_key)?;
+    let mut columns = take_mapping(&mut table_entry, "columns")?;
+    if text.is_empty() {
+        columns.remove(Value::String(column_key.to_string()));
+    } else {
+        let mut entry = Mapping::new();
+        entry.insert(
+            Value::String("comment".to_string()),
+            Value::String(text.to_string()),
+        );
+        entry.insert(
+            Value::String("source".to_string()),
+            Value::String(AnnotationSource::Human.as_str().to_string()),
+        );
+        entry.insert(Value::String("confirmed".to_string()), Value::Bool(true));
+        columns.insert(Value::String(column_key.to_string()), Value::Mapping(entry));
+    }
+    put_mapping(&mut table_entry, "columns", columns);
+    put_mapping(&mut tables, table_key, table_entry);
+    put_mapping(&mut root, "tables", tables);
+    write_annotation_root(path, root)?;
+    Ok(if text.is_empty() {
+        None
+    } else {
+        Some(text.to_string())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,15 +546,76 @@ mod tests {
         let entries = parse_annotations(text).unwrap();
         let amount = entries
             .iter()
-            .find(|e| e.column.as_deref() == Some("amount"))
+            .find(|entry| entry.column.as_deref() == Some("amount"))
             .unwrap();
         assert_eq!(amount.source, AnnotationSource::Human);
         assert!(amount.confirmed);
         let note = entries
             .iter()
-            .find(|e| e.column.as_deref() == Some("note"))
+            .find(|entry| entry.column.as_deref() == Some("note"))
             .unwrap();
         assert_eq!(note.source, AnnotationSource::Ai);
         assert!(!note.confirmed);
+    }
+
+    #[test]
+    fn human_annotation_write_keeps_existing_entries_and_prunes_on_clear() {
+        let dir = std::env::temp_dir().join(format!("dbcanon-notes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("annotations.yaml");
+        std::fs::write(
+            &path,
+            "tables:\n  orders:\n    comment: \"订单\"\n    columns:\n      amount: { comment: \"金额\" }\n",
+        )
+        .unwrap();
+
+        let saved = set_human_annotation(&path, "orders", "status", Some(" 单据状态 ")).unwrap();
+        assert_eq!(saved.as_deref(), Some("单据状态"));
+        let entries = load_annotations(&path).unwrap();
+        let status = entries
+            .iter()
+            .find(|entry| entry.column.as_deref() == Some("status"))
+            .unwrap();
+        assert_eq!(status.source, AnnotationSource::Human);
+        assert!(status.confirmed);
+        assert_eq!(status.comment.as_deref(), Some("单据状态"));
+        let amount = entries
+            .iter()
+            .find(|entry| entry.column.as_deref() == Some("amount"))
+            .unwrap();
+        assert_eq!(amount.comment.as_deref(), Some("金额"));
+        let table_level = entries.iter().find(|entry| entry.column.is_none()).unwrap();
+        assert_eq!(table_level.comment.as_deref(), Some("订单"));
+
+        let cleared = set_human_annotation(&path, "orders", "status", Some("   ")).unwrap();
+        assert!(cleared.is_none());
+        let entries = load_annotations(&path).unwrap();
+        assert!(entries
+            .iter()
+            .all(|entry| entry.column.as_deref() != Some("status")));
+        assert!(entries
+            .iter()
+            .any(|entry| entry.column.as_deref() == Some("amount")));
+
+        set_human_annotation(&path, "orders", "amount", None).unwrap();
+        set_human_annotation(&path, "orders", "status", Some("再次写入")).unwrap();
+        let entries = load_annotations(&path).unwrap();
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry.column.is_some())
+                .count(),
+            1
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn human_annotation_rejects_blank_column() {
+        let path = std::env::temp_dir().join("dbcanon-notes-blank/annotations.yaml");
+        assert!(set_human_annotation(&path, "orders", "  ", Some("备注")).is_err());
+        assert!(set_human_annotation(&path, "", "amount", Some("备注")).is_err());
     }
 }

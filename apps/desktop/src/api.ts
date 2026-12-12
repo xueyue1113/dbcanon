@@ -168,6 +168,14 @@ export async function connectionTest(connectionId: string): Promise<ConnectionTe
   return invoke<ConnectionTestResult>(commands.connectionTest, { input: { connection_id: connectionId } });
 }
 
+export async function connectionTestDraft(
+  form: ConnectionForm,
+  name: string,
+  password: string | null,
+): Promise<ConnectionTestResult> {
+  return invoke<ConnectionTestResult>(commands.connectionTestDraft, connectionSaveArgs(form, name, null, password));
+}
+
 export async function connectionImportLegacy(profiles: unknown[]): Promise<number> {
   return invoke<number>(commands.connectionImportLegacy, { input: { profiles } });
 }

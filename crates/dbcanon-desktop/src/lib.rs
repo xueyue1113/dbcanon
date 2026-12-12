@@ -31,8 +31,13 @@ use serde::Serialize;
 use tauri::State;
 use tauri_plugin_updater::UpdaterExt;
 
-use crate::catalog::{catalog_fields, catalog_overview, export_inventory, table_detail};
-use crate::connections::{app_data_dir, ConnectionStore, PASSWORD_KEY};
+use crate::catalog::{
+    annotation_save, catalog_fields, catalog_overview, export_inventory, table_detail,
+};
+use crate::connections::{
+    app_data_dir, connection_test_draft, ConnectionSaveInput, ConnectionSaveResult,
+    ConnectionStore, PASSWORD_KEY,
+};
 use crate::query::{
     query_cancel, query_execute, query_history_list, saved_sql_list, saved_sql_open, saved_sql_save,
 };
@@ -1675,36 +1680,6 @@ pub(crate) fn command_result<T>(
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct ConnectionSaveInput {
-    #[serde(default)]
-    pub id: Option<String>,
-    #[serde(default)]
-    pub name: String,
-    pub driver: String,
-    #[serde(default)]
-    pub project_root: String,
-    #[serde(default)]
-    pub host: Option<String>,
-    #[serde(default)]
-    pub port: Option<u16>,
-    #[serde(default)]
-    pub database: Option<String>,
-    #[serde(default)]
-    pub username: Option<String>,
-    #[serde(default)]
-    pub sqlite_path: Option<String>,
-    #[serde(default)]
-    pub sql_directory: Option<String>,
-    #[serde(default)]
-    pub password: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ConnectionSaveResult {
-    pub connection: ConnectionProfile,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 pub struct ConnectionIdInput {
     pub connection_id: String,
 }
@@ -2196,6 +2171,7 @@ pub fn run() {
             connection_save,
             connection_delete,
             connection_test,
+            connection_test_draft,
             connection_import_legacy,
             assets_load,
             open_path,
@@ -2223,6 +2199,7 @@ pub fn run() {
             catalog_overview,
             catalog_fields,
             table_detail,
+            annotation_save,
             export_inventory
         ])
         .run(tauri::generate_context!())
