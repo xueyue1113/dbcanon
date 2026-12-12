@@ -2,7 +2,7 @@
 
 这是虚构的 SQLite 验证库，用来检验语义层构建规则，不是客户数据。
 
-## 四类陷阱
+## 四类问题
 
 - customers.cust_id、orders.customer_no、order_refunds.kh_id：名称不同，但都指向客户编号候选。
 - orders.amount 和 order_refunds.amount：注释都为“金额”，但分别属于订单和退款，不应仅凭注释合并。

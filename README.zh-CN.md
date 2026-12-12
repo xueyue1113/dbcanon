@@ -4,7 +4,7 @@
 
 **面向 AI 编程工具与存量数据库的 Git 原生语义上下文层。**
 
-只读连接数据库 → 提取结构、语义问题与人工确认的口径（canon）→ 发布供 Cursor、Claude Code、Codex、Windsurf 与 Antigravity 读取的上下文与零凭据 MCP 服务。
+只读连接数据库 → 提取结构、语义问题与人工确认的字段含义→ 发布供 Cursor、Claude Code、Codex、Windsurf 与 Antigravity 读取的上下文与零凭据 MCP 服务。
 
 开源 · 本地优先 · 构造级只读 · 默认零凭据 MCP
 
@@ -16,14 +16,19 @@
 
 ## 为什么是 dbcanon
 
-AI 编程助手在知道表和字段真实含义时能高效地写出准确 SQL；而在面对同名异义字段、未标注的临时/备份表、或互相冲突的指标口径时，极易产生静默错误。
+AI 编程助手在知道表和字段真实含义时能高效地写出准确 SQL；而在面对同名异义字段、未标注的临时/备份表、或互相冲突的指标定义时，极易产生静默错误。
 
-`dbcanon` 只采集**元数据与聚合画像**（不读业务行），识别语义问题与口径冲突，在重扫时保留人工已确认结论，并生成适合提交到 Git 的 Markdown、`llms.txt`、`traps.md`、`schema.json`、`registry.yaml`，同时内置**默认零凭据的只读 MCP 服务**。
+`dbcanon` 只采集**元数据与聚合画像**（不读业务行），识别语义问题与含义冲突，在重扫时保留人工已确认结论，并生成适合提交到 Git 的 Markdown、`llms.txt`、`traps.md`、`schema.json`、`registry.yaml`，同时内置**默认零凭据的只读 MCP 服务**。
 
-- **构造级只读**：所有即席或 MCP 只读查询在到达驱动前必须经过 `dbcanon-sql` 的 AST 白名单校验；`fixes.md` 仅输出纯文本治理建议，不生成可执行写脚本。
+- **构造级只读**：所有即席或 MCP 只读查询在到达驱动前必须经过 `dbcanon-sql` 的 AST 白名单校验；`fixes.md` 仅输出纯文本修复建议，不生成可执行写脚本。
 - **默认零凭据 MCP**：`dbcanon mcp <dir>` 默认仅读取本地上下文产物，不连接数据库、不使用任何数据库凭据；仅在显式开启 `--allow-readonly-query` 时才暴露受 AST 白名单与行数/字节/超时限制保护的 `query_readonly`。
 - **纯 Rust TLS（零 OpenSSL）**：PostgreSQL、MySQL 与 Apache Doris 驱动均采用 `sqlx` + `tls-rustls-ring`，不依赖系统 `openssl` 或 `openssl-sys`。
-- **人工口径优先**：执行 `dbcanon scan --diff` 或 `dbcanon diff` 时，已确认的概念、字段映射、指标与已处理问题不会被重扫覆盖。
+- **人工确认优先**：执行 `dbcanon scan --diff` 或 `dbcanon diff` 时，已确认的概念、字段映射、指标与已处理问题不会被重扫覆盖。
+- **桌面端四个工作区**：数据资产总览、只读查询、问题清单、巡查与留档；字段备注按（表，字段）写入 `annotations.yaml`，重扫不覆盖。所有核心能力（导出、AI、通知、外部 Agent）归口在设置页。
+- **导出矩阵**：一键生成离线 `dictionary.html`、`remediation.md`（含可复制的 `COMMENT ON` / `ALTER TABLE ... COMMENT` 草稿）、`field-inventory.csv`，以及给 AI 的 `llms.txt`、`traps.md`、`schema.json`、`AGENTS.md`、`CLAUDE.md` 与 Cursor 规则。
+- **内置 AI 协作（可选 `ai` feature）**：为缺失注释批量起草，草稿一律标记「AI 草稿待确认」，人工采纳后才落为备注；模型调用只发送表结构元数据（经 `assert_metadata_payload` 守卫），API Key 仅存系统钥匙串。
+- **巡查与留档**：对比上次留档、按保留份数清理（可 Pin 保护）、可选自动 `git commit`、按策略发送邮件或 Webhook（密码与地址只进钥匙串），并导出 Windows / macOS / Linux 三平台系统定时任务。
+- **外部 Agent 一键配置**：检测本机 `dbcanon` CLI，为 Claude Code、Cursor、Codex、Windsurf 与 Antigravity 生成 `mcpServers` 配置并写入项目；`--allow-readonly-query` 默认关闭。
 
 ## 支持的数据库
 
@@ -75,7 +80,7 @@ dbcanon mcp ./my-db-canon
 
 默认只暴露 5 个本地只读上下文工具：`list_tables`、`describe_table`、`search_semantics`、`get_traps`、`get_metrics`。详见 [docs/mcp.md](docs/mcp.md)。
 
-### 3. 增量变更对比（保留人工口径）
+### 3. 增量变更对比（保留人工确认）
 
 ```bash
 dbcanon scan --url sqlite://app.db --project-dir ./my-db-canon --diff

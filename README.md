@@ -4,7 +4,7 @@
 
 **A Git-native semantic context layer for AI coding tools and databases.**
 
-Connect read-only to existing databases → extract schemas, semantic issues, and human-confirmed canon → publish token-efficient context for Cursor, Claude Code, Codex, Windsurf, and Antigravity.
+Connect read-only to existing databases → extract schemas, semantic issues, and human-confirmed field meanings → publish token-efficient context for Cursor, Claude Code, Codex, Windsurf, and Antigravity.
 
 Open Source · Local-First · Read-Only by Construction · Zero-Credential MCP Default
 
@@ -23,7 +23,12 @@ AI coding assistants are good at writing SQL once they know what your tables act
 - **Read-only by construction**: Write SQL (`INSERT`, `UPDATE`, `DELETE`, `DDL`, `GRANT`, `PRAGMA`, `COPY`, etc.) is rejected by the `dbcanon-sql` AST whitelist before reaching any driver. `fixes.md` contains plain-text guidance only.
 - **Zero-credential MCP by default**: `dbcanon mcp <dir>` reads your local Git-tracked context artifacts with **no database connection or credentials**. Optionally pass `--allow-readonly-query` to expose `query_readonly` behind the AST whitelist and hard row/byte/timeout limits.
 - **Pure-Rust TLS, zero OpenSSL**: PostgreSQL, MySQL, and Apache Doris drivers use `sqlx` with `tls-rustls-ring`—no system `openssl` or `openssl-sys` dependency.
-- **Human canon survives rescans**: Confirmed concepts, field mappings, confirmed metrics, and resolved issues are preserved when running `dbcanon scan --diff` or `dbcanon diff`.
+- **Human confirmations survive rescans**: Confirmed concepts, field mappings, confirmed metrics, and resolved issues are preserved when running `dbcanon scan --diff` or `dbcanon diff`.
+- **Four desktop workspaces**: asset overview, read-only query, issue list, and patrol with archives. Manual field notes are keyed by (table, column) in `annotations.yaml` and survive rescans; exports, AI, notifications and external-agent setup live in Settings.
+- **Export matrix**: one click produces an offline `dictionary.html`, `remediation.md` (with copy-ready `COMMENT ON` / `ALTER TABLE ... COMMENT` drafts), `field-inventory.csv`, plus `llms.txt`, `traps.md`, `schema.json`, `AGENTS.md`, `CLAUDE.md` and Cursor rules for AI tools.
+- **Optional built-in AI (`ai` feature)**: draft missing comments in batches; every draft stays `AI draft, pending` until a human accepts it. Model calls carry table-structure metadata only (enforced by `assert_metadata_payload`), and API keys live in the OS keyring.
+- **Patrol and archives**: diff against the previous archive, prune by retention with pin protection, optionally `git commit`, notify by email or webhook under a trigger policy (credentials in the keyring), and export OS schedules for Windows, macOS and Linux.
+- **External agent setup**: detects the local `dbcanon` CLI and writes `mcpServers` config for Claude Code, Cursor, Codex, Windsurf and Antigravity; `--allow-readonly-query` stays off by default.
 
 ## Supported Databases
 
