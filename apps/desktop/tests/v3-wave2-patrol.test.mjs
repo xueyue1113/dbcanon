@@ -106,6 +106,7 @@ const notifyView = {
 
 function makeInvoke() {
   const calls = [];
+  let cli = "C:/tools/dbcanon.exe";
   const payloads = [];
   const invoke = async (command, args) => {
     calls.push(command);
@@ -168,6 +169,14 @@ function makeInvoke() {
     if (command === "patrol_entry_detail") {
       return { entry: entries[0], issues_markdown: "# 问题清单\n\n- i1 同名字段冲突" };
     }
+    if (command === "agent_env") {
+      return {
+        cli_path: cli,
+        cli_version: cli ? "dbcanon 0.0.4" : null,
+        project_root: "E:/work/demo",
+        hint: cli ? "" : "install the CLI",
+      };
+    }
     if (command === "patrol_schedule_script") {
       return {
         file_name: "dbcanon-patrol.ps1",
@@ -195,6 +204,9 @@ function makeInvoke() {
       };
     }
     return null;
+  };
+  invoke.setCli = (value) => {
+    cli = value;
   };
   invoke.calls = calls;
   invoke.payloads = payloads;
@@ -263,6 +275,7 @@ test("patrol page compares archives, opens detail and exports the schedule", { t
     await waitFor(() => invoke.count("patrol_schedule_script") === 1);
     await waitFor(() => ui.text().includes("dbcanon-patrol.ps1"));
     assert.equal(invoke.last("patrol_schedule_script").input.os, "windows");
+    assert.equal(invoke.last("patrol_schedule_script").input.cli_path, "C:/tools/dbcanon.exe");
 
     buttonByText(ui, "保存计划").click();
     await waitFor(() => invoke.count("patrol_config_save") === 1);
@@ -356,4 +369,23 @@ test("patrol and notification copy keys exist in both dictionaries", () => {
     "settingNotifySecretHint",
   ];
   for (const key of keys) assert.ok(hasKey(key), `missing i18n key: ${key}`);
+});
+
+test("schedule export refuses to write a script without the CLI", { timeout: 20000 }, async () => {
+  const invoke = makeInvoke();
+  invoke.setCli(null);
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.host.querySelectorAll(".rail-nav .nav-item").length >= 4);
+    buttonByText(ui, "巡查与留档").click();
+    await waitFor(() => invoke.count("patrol_history_list") === 1);
+    buttonByText(ui, "配置计划").click();
+    await waitFor(() => buttonByText(ui, "Windows") !== undefined);
+    buttonByText(ui, "Windows").click();
+    await waitFor(() => invoke.count("agent_env") === 1);
+    await waitFor(() => ui.text().includes("未检测到 dbcanon 命令行"));
+    assert.equal(invoke.count("patrol_schedule_script"), 0);
+  } finally {
+    await ui.cleanup();
+  }
 });

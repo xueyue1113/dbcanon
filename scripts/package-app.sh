@@ -55,6 +55,11 @@ if [ -n "$EXTRA_CONFIG" ]; then
     VERSION="$OVERRIDE_VERSION"
   fi
 fi
+if [ -n "$EXTRA_CONFIG" ] && [ -n "${OVERRIDE_VERSION:-}" ]; then
+  echo "Version override in effect: $VERSION (source files keep their own version)" >&2
+else
+  node "$ROOT/scripts/check-versions.mjs"
+fi
 TAG="v$VERSION"
 
 if [ ! -x "$TAURI" ]; then

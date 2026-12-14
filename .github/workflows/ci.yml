@@ -39,6 +39,9 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Verify release version coherence
+        run: node scripts/check-versions.mjs
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
@@ -136,6 +139,32 @@ jobs:
 
       - name: Run dbcanon-desktop Rust tests (all drivers)
         run: cargo test -p dbcanon-desktop --features "sqlite mysql postgres doris"
+
+  smoke:
+    name: End-to-end smoke (scan, patrol, report)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build CLI
+        run: cargo build -p dbcanon-cli --features sqlite
+
+      - name: Run end-to-end smoke
+        env:
+          DBCANON_BIN: target/debug/dbcanon
+        run: bash scripts/smoke.sh
 
   live-readonly-integration:
     name: Live Read-Only Integration (PostgreSQL 16 & MySQL 8)

@@ -111,6 +111,8 @@ pub struct PatrolScriptInput {
     pub project_root: String,
     #[serde(default)]
     pub os: Option<String>,
+    #[serde(default)]
+    pub cli_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -567,6 +569,35 @@ pub fn patrol_pin_entry(input: PatrolPinInput) -> Result<PatrolView, String> {
     })
 }
 
+fn resolve_cli_exe(explicit: Option<&str>) -> Result<String, DbCanonError> {
+    if let Some(value) = explicit.map(str::trim).filter(|text| !text.is_empty()) {
+        let path = PathBuf::from(value);
+        if path.is_file() {
+            return Ok(path.to_string_lossy().into_owned());
+        }
+        return Err(DbCanonError::InvalidInput(format!(
+            "命令行路径不存在: {value}"
+        )));
+    }
+    match crate::agent::resolve_cli() {
+        Some(path) => Ok(path.to_string_lossy().into_owned()),
+        None => Err(DbCanonError::InvalidInput(format!(
+            "未找到 {} 命令行，定时任务无法执行；请先安装 CLI，或用 {} 指向可执行文件",
+            crate::agent::CLI_NAME,
+            crate::agent::CLI_ENV
+        ))),
+    }
+}
+
+fn systemd_quote(value: &str) -> String {
+    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    if escaped.contains(' ') || escaped.contains('\t') {
+        format!("\"{escaped}\"")
+    } else {
+        escaped
+    }
+}
+
 fn ps_single_quote(value: &str) -> String {
     value.replace('\'', "''")
 }
@@ -577,7 +608,7 @@ fn windows_script(exe: &str, project: &str, archive: &str) -> String {
 $exe = '{exe}'\n\
 $project = '{project}'\n\
 $archive = '{archive}'\n\
-& $exe patrol run --project-dir $project --archive-dir $archive --commit\n\
+& $exe patrol run --project-dir $project --archive-dir $archive --git\n\
 ",
         exe = ps_single_quote(exe),
         project = ps_single_quote(project),
@@ -595,7 +626,7 @@ fn macos_plist(exe: &str, project: &str, archive: &str, interval_hours: u32) -> 
     <string>{exe}</string><string>patrol</string><string>run</string>\n\
     <string>--project-dir</string><string>{project}</string>\n\
     <string>--archive-dir</string><string>{archive}</string>\n\
-    <string>--commit</string>\n\
+    <string>--git</string>\n\
   </array>\n\
   <key>StartInterval</key><integer>{seconds}</integer>\n\
   <key>RunAtLoad</key><true/>\n\
@@ -611,10 +642,10 @@ fn linux_unit(exe: &str, project: &str, archive: &str) -> String {
     format!(
         "[Unit]\nDescription=dbcanon read-only patrol\n\n\
 [Service]\nType=oneshot\n\
-ExecStart={exe} patrol run --project-dir {project} --archive-dir {archive} --commit\n",
-        exe = exe,
-        project = project,
-        archive = archive
+ExecStart={exe} patrol run --project-dir {project} --archive-dir {archive} --git\n",
+        exe = systemd_quote(exe),
+        project = systemd_quote(project),
+        archive = systemd_quote(archive)
     )
 }
 
@@ -641,7 +672,7 @@ pub fn patrol_schedule_script(input: PatrolScriptInput) -> Result<PatrolScript, 
         let root = require_root(&input.project_root)?;
         let stored = read_stored(&root);
         let archive = archive_root(&root, &stored);
-        let exe = "dbcanon";
+        let exe = resolve_cli_exe(input.cli_path.as_deref())?;
         let project = root.to_string_lossy().into_owned();
         let archive_text = archive.to_string_lossy().into_owned();
         let target = input
@@ -661,17 +692,17 @@ pub fn patrol_schedule_script(input: PatrolScriptInput) -> Result<PatrolScript, 
         let (file_name, content) = match target.as_str() {
             "windows" => (
                 SCHEDULE_WINDOWS.to_string(),
-                windows_script(exe, &project, &archive_text),
+                windows_script(&exe, &project, &archive_text),
             ),
             "macos" => (
                 SCHEDULE_MACOS.to_string(),
-                macos_plist(exe, &project, &archive_text, hours),
+                macos_plist(&exe, &project, &archive_text, hours),
             ),
             "linux" => (
                 SCHEDULE_LINUX.to_string(),
                 format!(
                     "{}\n{}",
-                    linux_unit(exe, &project, &archive_text),
+                    linux_unit(&exe, &project, &archive_text),
                     linux_timer(hours)
                 ),
             ),
@@ -848,27 +879,66 @@ mod tests {
     fn schedule_scripts_are_generated_per_platform() {
         let dir = fixture("script");
         let root = dir.to_string_lossy().into_owned();
+        let cli = dir.join("path with space").join("dbcanon");
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::write(&cli, b"bin").unwrap();
+        let cli_text = cli.to_string_lossy().into_owned();
         let windows = patrol_schedule_script(PatrolScriptInput {
             project_root: root.clone(),
             os: Some("windows".to_string()),
+            cli_path: Some(cli_text.clone()),
         })
         .unwrap();
         assert_eq!(windows.file_name, SCHEDULE_WINDOWS);
         assert!(windows.content.contains("patrol run --project-dir"));
+        assert!(windows.content.contains("--archive-dir"));
+        assert!(windows.content.contains("--git"));
+        assert!(!windows.content.contains("--commit"));
+        assert!(windows.content.contains(&cli_text.replace('\'', "''")));
         assert!(std::path::Path::new(&windows.written_path).is_file());
         let macos = patrol_schedule_script(PatrolScriptInput {
             project_root: root.clone(),
             os: Some("macos".to_string()),
+            cli_path: Some(cli_text.clone()),
         })
         .unwrap();
         assert!(macos.content.contains("<key>StartInterval</key>"));
+        assert!(macos.content.contains("<string>--git</string>"));
+        assert!(!macos.content.contains("--commit"));
         let linux = patrol_schedule_script(PatrolScriptInput {
-            project_root: root,
+            project_root: root.clone(),
             os: Some("linux".to_string()),
+            cli_path: Some(cli_text.clone()),
         })
         .unwrap();
         assert!(linux.content.contains("OnUnitActiveSec"));
+        assert!(linux.content.contains(" --git"));
+        assert!(linux.content.contains("ExecStart="));
+        assert!(linux.content.contains("path with space"));
+        let missing = patrol_schedule_script(PatrolScriptInput {
+            project_root: root,
+            os: Some("linux".to_string()),
+            cli_path: Some(dir.join("nowhere").to_string_lossy().into_owned()),
+        })
+        .unwrap_err();
+        assert!(missing.contains("命令行路径不存在"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn systemd_quoting_only_kicks_in_when_needed() {
+        assert_eq!(
+            systemd_quote("/usr/local/bin/dbcanon"),
+            "/usr/local/bin/dbcanon"
+        );
+        assert_eq!(
+            systemd_quote("/opt/my tools/dbcanon"),
+            "\"/opt/my tools/dbcanon\""
+        );
+        assert_eq!(
+            systemd_quote("C:\\tools\\dbcanon.exe"),
+            "C:\\\\tools\\\\dbcanon.exe"
+        );
     }
 
     #[test]

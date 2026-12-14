@@ -458,8 +458,14 @@ export interface PatrolScriptView {
   written_path: string;
 }
 
-export function patrolScheduleScript(input: { project_root: string; os: string }): Promise<PatrolScriptView> {
-  return invoke<PatrolScriptView>("patrol_schedule_script", { input });
+export function patrolScheduleScript(input: {
+  project_root: string;
+  os: string;
+  cli_path?: string | null;
+}): Promise<PatrolScriptView> {
+  return invoke<PatrolScriptView>("patrol_schedule_script", {
+    input: { project_root: input.project_root, os: input.os, cli_path: input.cli_path ?? null },
+  });
 }
 
 export interface SmtpView {

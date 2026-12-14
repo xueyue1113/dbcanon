@@ -12,6 +12,7 @@ import {
   patrolPinEntry,
   patrolRunNow,
   patrolScheduleScript,
+  agentEnv,
   type ArchiveEntryView,
   type DigestPreviewView,
   type PatrolDetailView,
@@ -177,8 +178,18 @@ async function compare(): Promise<void> {
 async function exportScript(os: string): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
+  error.value = "";
   try {
-    const script = await patrolScheduleScript({ project_root: root, os });
+    const discovered = await agentEnv({ project_root: root, allow_readonly_query: false });
+    if (!discovered.cli_path) {
+      error.value = t("patrolScriptNoCli");
+      return;
+    }
+    const script = await patrolScheduleScript({
+      project_root: root,
+      os,
+      cli_path: discovered.cli_path,
+    });
     toast(t("patrolScriptSaved", script.written_path));
     void copyText(script.content).catch(() => undefined);
   } catch (reason) {

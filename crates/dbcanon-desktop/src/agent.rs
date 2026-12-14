@@ -121,7 +121,7 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-fn resolve_cli() -> Option<PathBuf> {
+pub(crate) fn resolve_cli() -> Option<PathBuf> {
     if let Some(value) = std::env::var_os(CLI_ENV).filter(|value| !value.is_empty()) {
         let path = PathBuf::from(value);
         if is_executable(&path) {

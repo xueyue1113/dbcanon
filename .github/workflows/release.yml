@@ -112,13 +112,24 @@ jobs:
           npm --prefix apps/desktop ci
           npm --prefix apps/desktop run build
 
+      - name: Verify release version matches tag
+        shell: bash
+        run: |
+          node scripts/check-versions.mjs
+          expected="${GITHUB_REF_NAME#v}"
+          actual="$(node -p "require('./crates/dbcanon-desktop/tauri.conf.json').version")"
+          if [ "$expected" != "$actual" ]; then
+            echo "tag $GITHUB_REF_NAME does not match product version $actual" >&2
+            exit 1
+          fi
+
       - name: Build Tauri bundle
         working-directory: crates/dbcanon-desktop
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          npm --prefix ../../apps/desktop exec -- tauri build --config tauri.conf.json --bundles ${{ matrix.bundles }} -- --features "sqlite mysql postgres doris"
+          npm --prefix ../../apps/desktop exec -- tauri build --config tauri.conf.json --bundles ${{ matrix.bundles }} -- --features "sqlite mysql postgres doris ai"
 
       - name: Collect desktop artifacts
         shell: bash
