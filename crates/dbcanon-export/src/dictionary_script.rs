@@ -221,13 +221,13 @@ function kpiHtml(){
   {k:'tables',v:c.t,f:'',tone:''},
   {k:'views',v:c.v,f:'',tone:''},
   {k:'columns',v:c.f,f:'',tone:''},
-  {k:'miss_table',v:c.mc,f:'miss_table',tone:missingTables?'warn':''},
+  {k:'miss_table',v:missingTables,f:'miss_table',tone:missingTables?'warn':''},
   {k:'miss_col',v:c.m,f:'miss_col',tone:c.m?'warn':''},
   {k:'issue',v:c.i,f:'issue',tone:c.i?'bad':''}
  ];
  return items.map(function(it){
   var label=it.k==='issue'?l('issues'):l(it.k);
-  return '<button type="button" class="kpi '+it.tone+(it.f&&state.filter===it.f?' on':'')+'"'+(it.f?' data-f="'+it.f+'"':' disabled')+'><span class="kpi-v">'+esc(it.v)+'</span><span class="kpi-k">'+esc(label)+'</span>'+ (it.k==='miss_table'&&c.mcv?'<span class="kpi-sub">'+esc('+'+c.mcv+' '+l('views'))+'</span>':'') +'</button>';
+  return '<button type="button" class="kpi '+it.tone+(it.f&&state.filter===it.f?' on':'')+'"'+(it.f?' data-f="'+it.f+'"':' disabled')+'><span class="kpi-v">'+esc(it.v)+'</span><span class="kpi-k">'+esc(label)+'</span>'+ (it.k==='miss_table'&&c.mcv?'<span class="kpi-sub">'+esc(l('tables')+' '+(c.mc||0)+' · '+l('views')+' '+c.mcv)+'</span>':'') +'</button>';
  }).join('');
 }
 function toastLike(message){

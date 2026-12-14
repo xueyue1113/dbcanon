@@ -107,7 +107,7 @@ try {
 
   const expected = await page.evaluate(() => {
     const raw = JSON.parse(document.getElementById("dbcanon-data").textContent);
-    const missingTable = raw.tables.filter((t) => t.k !== "view" && !(t.c || "").trim()).length;
+    const missingTable = raw.tables.filter((t) => !(t.c || "").trim()).length;
     const missingView = raw.tables.filter((t) => t.k === "view" && !(t.c || "").trim()).length;
     const missingColumn = raw.tables.reduce(
       (sum, t) => sum + t.cs.filter((c) => !(c.c || "").trim()).length,
