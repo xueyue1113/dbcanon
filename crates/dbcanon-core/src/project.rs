@@ -366,17 +366,24 @@ impl ProjectPaths {
 
     pub fn load_registry(&self) -> Result<RegistryDocument, DbCanonError> {
         let yaml = self.registry_yaml_path();
-        if yaml.is_file() {
-            return read_registry_yaml(&yaml);
-        }
         let json = self.registry_json_path();
-        if json.is_file() {
-            return read_registry_json(&json);
+        let yaml_modified = yaml.metadata().and_then(|meta| meta.modified()).ok();
+        let json_modified = json.metadata().and_then(|meta| meta.modified()).ok();
+        match (yaml_modified, json_modified) {
+            (_, Some(json_time)) => {
+                let yaml_is_newer = yaml_modified.is_some_and(|yaml_time| yaml_time > json_time);
+                if yaml_is_newer {
+                    read_registry_yaml(&yaml)
+                } else {
+                    read_registry_json(&json)
+                }
+            }
+            (Some(_), None) => read_registry_yaml(&yaml),
+            (None, None) => Err(DbCanonError::Io(format!(
+                "no registry file found in project: {}",
+                self.root.display()
+            ))),
         }
-        Err(DbCanonError::Io(format!(
-            "no registry file found in project: {}",
-            self.root.display()
-        )))
     }
 
     pub fn export_report_bundle(
@@ -518,6 +525,27 @@ mod tests {
         let registry = sample_registry();
         write_registry_json(paths.registry_json_path(), &registry).unwrap();
         assert_eq!(paths.load_registry().unwrap(), registry);
+        fs::remove_dir_all(&paths.root).unwrap();
+    }
+
+    #[test]
+    fn registry_loading_prefers_json_unless_yaml_is_newer() {
+        let paths = ProjectPaths::new(temp_root("registry-pick"));
+        let mut json_copy = sample_registry();
+        json_copy.concepts[0].name = "JSON 版本".to_string();
+        paths.save_registry_replace(&json_copy).unwrap();
+        assert_eq!(paths.load_registry().unwrap().concepts[0].name, "JSON 版本");
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut yaml_copy = sample_registry();
+        yaml_copy.concepts[0].name = "YAML 手改".to_string();
+        dbcanon_export::registry::write_yaml_with_policy(
+            paths.registry_yaml_path(),
+            &yaml_copy,
+            WritePolicy::Replace,
+        )
+        .unwrap();
+        assert_eq!(paths.load_registry().unwrap().concepts[0].name, "YAML 手改");
         fs::remove_dir_all(&paths.root).unwrap();
     }
 

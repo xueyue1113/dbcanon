@@ -13,6 +13,11 @@ struct Entry {
     registry: Arc<RegistryDocument>,
 }
 
+fn load_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
 fn store() -> &'static Mutex<HashMap<PathBuf, Entry>> {
     static STORE: OnceLock<Mutex<HashMap<PathBuf, Entry>>> = OnceLock::new();
     STORE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -62,6 +67,10 @@ pub fn get_or_load(
     paths: &ProjectPaths,
     load: impl FnOnce() -> Option<RegistryDocument>,
 ) -> Option<Arc<RegistryDocument>> {
+    if let Some(registry) = get(paths) {
+        return Some(registry);
+    }
+    let _guard = load_lock().lock().ok()?;
     if let Some(registry) = get(paths) {
         return Some(registry);
     }
