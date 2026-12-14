@@ -8,6 +8,7 @@ import {
   goBack,
   goForward,
   overview,
+  projectStatus,
   runScan,
   state,
   t,
@@ -22,18 +23,39 @@ const crumb = computed(() => {
   return t("navOverview");
 });
 
-const scannedAt = computed(() => {
-  const stamp = activeConnection.value?.updated_at;
-  if (!stamp) return "—";
+const SCAN_STALE_MS = 7 * 24 * 60 * 60 * 1000;
+
+function relativeAge(ageMs: number): string {
+  const minutes = Math.max(1, Math.round(ageMs / 60000));
+  if (minutes < 60) return t("lastScanMinutes", minutes);
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return t("lastScanHours", hours);
+  return t("lastScanDays", Math.round(hours / 24));
+}
+
+const scanStamp = computed(() => {
+  const stamp = projectStatus.value?.scanned_at;
+  if (!stamp) return null;
   const date = new Date(stamp);
-  if (Number.isNaN(date.getTime())) return "—";
-  return date.toLocaleString(state.lang === "zh" ? "zh-CN" : "en-US", {
+  return Number.isNaN(date.getTime()) ? null : date;
+});
+
+const scanStale = computed(() => {
+  const date = scanStamp.value;
+  return date !== null && Date.now() - date.getTime() > SCAN_STALE_MS;
+});
+
+const scannedAt = computed(() => {
+  const date = scanStamp.value;
+  if (!date) return t("lastScanNone");
+  const absolute = date.toLocaleString(state.lang === "zh" ? "zh-CN" : "en-US", {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
   });
+  return `${absolute} · ${relativeAge(Date.now() - date.getTime())}`;
 });
 
 async function scan(): Promise<void> {
@@ -78,7 +100,13 @@ async function scan(): Promise<void> {
         <span class="nav-pill-dot"></span>
         <span>{{ t("readonly") }}</span>
       </span>
-      <span class="scan-meta">{{ t("lastScan") }} {{ scannedAt }}</span>
+      <span
+        class="scan-meta"
+        :class="{ stale: scanStale }"
+        :title="scanStale ? t('lastScanStaleTip') : undefined"
+      >
+        {{ t("lastScan") }} {{ scannedAt }}
+      </span>
     </div>
     <div class="header-actions">
       <button class="btn" @click="scan()">

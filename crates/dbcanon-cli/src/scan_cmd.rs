@@ -932,7 +932,9 @@ mod tests {
         assert!(root.join("sql_documents.json").is_file());
         assert!(root.join("project.json").is_file());
         assert_eq!(paths.load_snapshot().unwrap(), snapshot);
-        assert_eq!(paths.load_meta().unwrap(), meta);
+        let stored_meta = paths.load_meta().unwrap();
+        assert_eq!(stored_meta.db_type, meta.db_type);
+        assert!(stored_meta.scanned_at.is_some());
         assert_eq!(paths.load_sql_documents().unwrap(), documents);
         fs::remove_dir_all(&root).unwrap();
     }

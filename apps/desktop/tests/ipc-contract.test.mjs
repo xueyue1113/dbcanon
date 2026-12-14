@@ -76,6 +76,7 @@ test("command names match the rust handlers", () => {
     assetsLoad: "assets_load",
     contextPreview: "context_preview",
     bootstrapDemo: "bootstrap_demo",
+    projectStatus: "project_status",
     openPath: "open_path",
     connectionCatalog: "connection_catalog",
     connectionList: "connection_list",

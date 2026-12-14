@@ -37,6 +37,21 @@ export async function scan(form: ConnectionForm, connectionId?: string | null): 
   return invoke<ScanResult>(commands.scan, scanArgs(form, connectionId));
 }
 
+export interface ProjectStatusView {
+  project_root: string;
+  has_snapshot: boolean;
+  scanned_at: string | null;
+  snapshot_bytes: number;
+  registry_bytes: number;
+  annotations_bytes: number;
+}
+
+export async function projectStatus(projectRoot: string): Promise<ProjectStatusView> {
+  return invoke<ProjectStatusView>(commands.projectStatus, {
+    input: { project_root: projectRoot },
+  });
+}
+
 export async function loadRegistry(projectRoot: string): Promise<LoadRegistryOutcome> {
   return invoke<LoadRegistryOutcome>(commands.loadRegistry, loadRegistryArgs(projectRoot));
 }

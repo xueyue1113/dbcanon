@@ -43,7 +43,8 @@ use crate::ai::{
     ai_draft_reject, ai_explain_issue, ai_probe,
 };
 use crate::catalog::{
-    annotation_save, catalog_fields, catalog_overview, export_inventory, table_detail,
+    annotation_save, catalog_fields, catalog_overview, export_inventory, project_status,
+    table_detail,
 };
 use crate::connections::{
     app_data_dir, connection_test_draft, ConnectionSaveInput, ConnectionSaveResult,
@@ -2266,6 +2267,7 @@ pub fn run() {
             saved_sql_save,
             saved_sql_open,
             catalog_overview,
+            project_status,
             catalog_fields,
             table_detail,
             annotation_save,

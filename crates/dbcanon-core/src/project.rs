@@ -26,15 +26,20 @@ pub const CONNECTION_FILE: &str = "connection.json";
 pub const ANNOTATIONS_FILE: &str = "annotations.yaml";
 pub const PREVIOUS_SNAPSHOT_FILE: &str = "snapshot.previous.json";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectMeta {
     #[serde(alias = "driver")]
     pub db_type: DriverKind,
+    #[serde(default)]
+    pub scanned_at: Option<String>,
 }
 
 impl ProjectMeta {
     pub fn new(db_type: DriverKind) -> Self {
-        Self { db_type }
+        Self {
+            db_type,
+            scanned_at: None,
+        }
     }
 
     pub fn dialect(&self) -> SqlDialect {
@@ -318,7 +323,11 @@ impl ProjectPaths {
         documents: &StoredSqlDocuments,
     ) -> Result<(), DbCanonError> {
         self.ensure_layout()?;
-        write_json_file(&self.meta_path(), meta)?;
+        let mut meta = meta.clone();
+        meta.scanned_at = Some(dbcanon_types::time::iso8601_utc(
+            std::time::SystemTime::now(),
+        ));
+        write_json_file(&self.meta_path(), &meta)?;
         write_json_file(&self.snapshot_path(), snapshot)?;
         write_json_file(&self.sql_documents_path(), documents)?;
         Ok(())
@@ -529,6 +538,44 @@ mod tests {
     }
 
     #[test]
+    fn save_scan_inputs_records_the_scan_time() {
+        use dbcanon_types::{Catalog, ColumnMeta, ScanSnapshot, TableMeta};
+        let paths = ProjectPaths::new(temp_root("scan-time"));
+        let snapshot = ScanSnapshot {
+            catalog: Catalog {
+                tables: vec![TableMeta {
+                    name: "orders".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![ColumnMeta {
+                        name: "id".to_string(),
+                        data_type: "bigint".to_string(),
+                        nullable: false,
+                        comment: None,
+                        primary_key: true,
+                        unique: false,
+                        comment_source: None,
+                    }],
+                }],
+                foreign_keys: Default::default(),
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        paths
+            .save_scan_inputs(
+                &ProjectMeta::new(DriverKind::Sqlite),
+                &snapshot,
+                &StoredSqlDocuments::default(),
+            )
+            .unwrap();
+        let stamp = paths.load_meta().unwrap().scanned_at.expect("scan time");
+        assert!(stamp.ends_with('Z'), "{stamp}");
+        assert!(stamp.len() >= 20, "{stamp}");
+        fs::remove_dir_all(&paths.root).unwrap();
+    }
+
+    #[test]
     fn registry_loading_prefers_json_unless_yaml_is_newer() {
         let paths = ProjectPaths::new(temp_root("registry-pick"));
         let mut json_copy = sample_registry();
@@ -673,8 +720,10 @@ mod tests {
         assert!(paths.sql_documents_path().is_file());
         assert!(paths.meta_path().is_file());
         assert_eq!(paths.load_snapshot().unwrap(), snapshot);
-        assert_eq!(paths.load_meta().unwrap(), meta);
-        assert_eq!(paths.load_meta().unwrap().dialect(), SqlDialect::Sqlite);
+        let stored = paths.load_meta().unwrap();
+        assert_eq!(stored.db_type, meta.db_type);
+        assert!(stored.scanned_at.is_some());
+        assert_eq!(stored.dialect(), SqlDialect::Sqlite);
         assert_eq!(paths.load_sql_documents().unwrap(), documents);
         fs::remove_dir_all(&paths.root).unwrap();
     }

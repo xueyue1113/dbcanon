@@ -566,6 +566,49 @@ fn build_index(data: &ProjectData) -> CatalogIndex {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ProjectStatus {
+    pub project_root: String,
+    pub has_snapshot: bool,
+    pub scanned_at: Option<String>,
+    pub snapshot_bytes: u64,
+    pub registry_bytes: u64,
+    pub annotations_bytes: u64,
+}
+
+#[tauri::command]
+pub fn project_status(input: ProjectRootInput) -> Result<ProjectStatus, String> {
+    command_result(|| {
+        let root_text = input.project_root.trim();
+        if root_text.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "project root is required".to_string(),
+            ));
+        }
+        let paths = ProjectPaths::new(PathBuf::from(root_text));
+        let has_snapshot = paths.has_snapshot();
+        let mut scanned_at = paths
+            .load_meta()
+            .ok()
+            .and_then(|meta| meta.scanned_at.clone());
+        if scanned_at.is_none() && has_snapshot {
+            scanned_at = fs::metadata(paths.snapshot_path())
+                .and_then(|meta| meta.modified())
+                .ok()
+                .map(dbcanon_types::time::iso8601_utc);
+        }
+        let size = |path: PathBuf| fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+        Ok(ProjectStatus {
+            project_root: root_text.to_string(),
+            has_snapshot,
+            scanned_at,
+            snapshot_bytes: size(paths.snapshot_path()),
+            registry_bytes: size(paths.registry_json_path()),
+            annotations_bytes: size(paths.annotations_path()),
+        })
+    })
+}
+
 #[tauri::command]
 pub fn catalog_overview(input: ProjectRootInput) -> Result<CatalogOverview, String> {
     command_result(|| {
@@ -1203,6 +1246,39 @@ mod tests {
         assert!(column.confirmed_note.is_none());
         assert!(column.missing);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn project_status_reports_the_stored_scan_time() {
+        let dir = fixture("status");
+        let status = project_status(ProjectRootInput {
+            project_root: dir.to_string_lossy().into_owned(),
+        })
+        .unwrap();
+        assert!(status.has_snapshot);
+        assert!(status.scanned_at.is_some());
+        assert!(status.snapshot_bytes > 0);
+        assert!(status.registry_bytes > 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn project_status_falls_back_to_the_snapshot_mtime() {
+        let dir = fixture("status-mtime");
+        let paths = ProjectPaths::new(&dir);
+        let mut meta = paths.load_meta().unwrap();
+        meta.scanned_at = None;
+        fs::write(
+            paths.meta_path(),
+            serde_json::to_string_pretty(&meta).unwrap(),
+        )
+        .unwrap();
+        let status = project_status(ProjectRootInput {
+            project_root: dir.to_string_lossy().into_owned(),
+        })
+        .unwrap();
+        assert!(status.scanned_at.is_some());
         let _ = fs::remove_dir_all(&dir);
     }
 

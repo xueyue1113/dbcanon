@@ -212,6 +212,21 @@ export const activeConnection = computed(
 
 export const projectRoot = computed(() => activeConnection.value?.project_root ?? "");
 
+export const projectStatus = ref<api.ProjectStatusView | null>(null);
+
+export async function loadProjectStatus(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) {
+    projectStatus.value = null;
+    return;
+  }
+  try {
+    projectStatus.value = await api.projectStatus(root);
+  } catch {
+    projectStatus.value = null;
+  }
+}
+
 export const overview = ref<CatalogOverview | null>(null);
 export const overviewLoading = ref(false);
 export const overviewError = ref("");
@@ -243,6 +258,7 @@ export async function refreshConnections(): Promise<void> {
   }
   const root = projectRoot.value;
   if (root) void ensureRegistry(root).catch(() => undefined);
+  void loadProjectStatus();
 }
 
 let loadedRegistryRoot = "";
@@ -283,6 +299,7 @@ export function selectConnection(id: string): void {
   }
   const root = projectRoot.value;
   if (root) void ensureRegistry(root).catch(() => undefined);
+  void loadProjectStatus();
   void loadOverview();
 }
 
@@ -367,6 +384,7 @@ export async function runScan(): Promise<void> {
     await api.scan(form, connection.id);
     await api.loadRegistry(connection.project_root);
     loadedRegistryRoot = connection.project_root;
+    await loadProjectStatus();
     await loadOverview();
     if (state.surface === "table" && state.table) await loadTable(state.table);
     toast(t("queueFresh"));

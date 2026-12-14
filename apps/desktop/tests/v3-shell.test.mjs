@@ -70,7 +70,7 @@ const catalog = {
   counts: { tables: 2, views: 1, fields: 5, confirmed_fields: 1, covered_fields: 4, coverage_pct: 80, issues: 1, drafts_pending: 2 },
 };
 
-function makeInvoke() {
+function makeInvoke(scannedAt = "2026-12-14T02:00:00Z") {
   const calls = [];
   const confirmed = [];
   const batches = [];
@@ -104,6 +104,16 @@ function makeInvoke() {
     }
     if (command === "registry_undo") return summary;
     if (command === "app_version") return { version: "0.0.4", identifier: "app.dbcanon.desktop", target: "windows" };
+    if (command === "project_status") {
+      return {
+        project_root: "E:/work/demo",
+        has_snapshot: true,
+        scanned_at: args?.input?.project_root ? scannedAt : null,
+        snapshot_bytes: 1024,
+        registry_bytes: 2048,
+        annotations_bytes: 64,
+      };
+    }
     if (command === "export_inventory") return { ready: false, message: "none", files: [] };
     if (command === "connection_catalog") return [];
     return null;
@@ -236,6 +246,31 @@ test("v3 shell writes a custom meaning and accepts a facet in bulk", async () =>
       invoke.confirmed.map((item) => item.meaning),
       ["客户号，一客一号"],
     );
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("top bar shows the real scan time, not the connection edit time", async () => {
+  const ui = await mountApp(makeInvoke("2026-12-14T02:00:00Z"));
+  try {
+    await waitFor(ui, "上次扫描");
+    await waitFor(ui, "2026/12/14");
+    assert.ok(!ui.text().includes("2026/12/11"), "connection updated_at must not be shown as scan time");
+    assert.equal(ui.host.querySelector(".scan-meta.stale"), null);
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("a stale snapshot is flagged in the top bar", async () => {
+  const ui = await mountApp(makeInvoke("2026-12-01T00:00:00Z"));
+  try {
+    await waitFor(ui, "上次扫描");
+    await waitFor(ui, "2026/12/01");
+    const meta = ui.host.querySelector(".scan-meta.stale");
+    assert.ok(meta, "stale class is missing");
+    assert.ok((meta.getAttribute("title") || "").includes("7 天"));
   } finally {
     await ui.cleanup();
   }
