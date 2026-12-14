@@ -249,7 +249,7 @@ fn hours_since(created_at: &str, interval_hours: u32, _now: SystemTime) -> Optio
     ))
 }
 
-fn view_of(root: &Path, stored: &StoredPatrol) -> PatrolView {
+pub(crate) fn view_of(root: &Path, stored: &StoredPatrol) -> PatrolView {
     let archive = archive_root(root, stored);
     let store = ArchiveStore::open(&archive).ok();
     let entries = store.as_ref().map(|item| item.entries().len()).unwrap_or(0);

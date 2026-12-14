@@ -19,7 +19,7 @@ reviewed, committed and diffed like any other artefact.
 ## CLI usage
 
 ```bash
-dbcanon patrol run --project-dir ./my-project --archive-dir ./my-project/archives --commit
+dbcanon patrol run --project-dir ./my-project --archive-dir ./my-project/archives --git
 dbcanon patrol list --archive-dir ./my-project/archives
 dbcanon patrol diff --archive-dir ./my-project/archives <from-id> <to-id>
 dbcanon patrol star --archive-dir ./my-project/archives <entry-id>
@@ -34,6 +34,22 @@ The desktop app exposes the same behaviour from **Patrol & Archives**:
 - generated OS schedules (Windows Task Scheduler PowerShell, macOS `launchd`,
   Linux `systemd` unit plus timer) written to `<project>/.dbcanon/schedule/`
 - an email digest preview that renders the real message without configuring SMTP
+
+## Automatic runs
+
+Two independent mechanisms keep patrol running, and they can be used together:
+
+1. **While the desktop app is open**, a background scheduler checks every minute
+   whether any saved project with patrol enabled has reached its next run time and
+   executes it. A failed run is retried at most every ten minutes instead of on every
+   tick. A tray icon mirrors the app: left click restores the window, the menu offers
+   *open*, *run patrol for the current project* and *quit*.
+2. **While the app is closed**, the exported OS schedule takes over. It requires the
+   `dbcanon` CLI on the machine: the desktop writes the absolute path it detected
+   (`DBCANON_CLI_PATH` or `PATH`) into the generated script and refuses to export
+   anything when no CLI is found, so a broken schedule is never handed out.
+
+The exported scripts call `dbcanon patrol run --project-dir <dir> --archive-dir <dir> --git`.
 
 ## Notification secrets
 

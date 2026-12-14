@@ -241,6 +241,7 @@ onMounted(() => {
       <span class="policy-sep">·</span>
       <span class="mono section-note">{{ history?.archive_dir ?? plan?.archive_dir ?? "—" }}</span>
     </div>
+    <p v-if="form.enabled" class="section-note" style="margin-top: 6px">{{ t("patrolInAppHint") }}</p>
     <p v-if="lastRun" class="mono section-note" style="margin-top: 6px">{{ lastRun }}</p>
     <p v-if="error" class="section-note" style="color: var(--issue)">{{ error }}</p>
 

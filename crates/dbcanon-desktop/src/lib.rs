@@ -9,6 +9,7 @@ mod query;
 pub mod registry_query;
 mod registry_store;
 mod remediation;
+mod scheduler;
 mod secrets;
 mod shell;
 
@@ -369,6 +370,15 @@ pub struct SnapshotSummary {
 #[derive(Debug, Default)]
 pub struct DesktopState {
     active: Mutex<Option<ActiveWorkspace>>,
+}
+
+impl DesktopState {
+    pub(crate) fn active_root(&self) -> Option<PathBuf> {
+        self.active
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|active| active.root.clone()))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -2201,11 +2211,13 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(DesktopState::default())
         .manage(query::QueryRuntime::new())
+        .manage(scheduler::SchedulerRuntime::default())
         .setup(|app| {
             let _ = connections::migrate_legacy_connections(&app_data_dir());
             if let Some(window) = tauri::Manager::get_webview_window(app, "main") {
                 shell::configure(&window);
             }
+            scheduler::install(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

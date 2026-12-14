@@ -27,7 +27,7 @@ AI coding assistants are good at writing SQL once they know what your tables act
 - **Four desktop workspaces**: asset overview, read-only query, issue list, and patrol with archives. Manual field notes are keyed by (table, column) in `annotations.yaml` and survive rescans; exports, AI, notifications and external-agent setup live in Settings.
 - **Export matrix**: one click produces an offline `dictionary.html`, `remediation.md` (with copy-ready `COMMENT ON` / `ALTER TABLE ... COMMENT` drafts), `field-inventory.csv`, plus `llms.txt`, `traps.md`, `schema.json`, `AGENTS.md`, `CLAUDE.md` and Cursor rules for AI tools.
 - **Optional built-in AI (`ai` feature)**: draft missing comments in batches; every draft stays `AI draft, pending` until a human accepts it. Model calls carry table-structure metadata only (enforced by `assert_metadata_payload`), and API keys live in the OS keyring.
-- **Patrol and archives**: diff against the previous archive, prune by retention with pin protection, optionally `git commit`, notify by email or webhook under a trigger policy (credentials in the keyring), and export OS schedules for Windows, macOS and Linux.
+- **Patrol and archives**: diff against the previous archive, prune by retention with pin protection, optionally `git commit`, notify by email or webhook under a trigger policy (credentials in the keyring). Runs automatically on schedule while the app is open, with a tray entry point, and exports OS schedules for Windows, macOS and Linux to cover the closed-app case.
 - **External agent setup**: detects the local `dbcanon` CLI and writes `mcpServers` config for Claude Code, Cursor, Codex, Windsurf and Antigravity; `--allow-readonly-query` stays off by default.
 
 ## Supported Databases
