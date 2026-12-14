@@ -145,6 +145,22 @@ pub struct AiDraftTargetInput {
     pub column: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct AiDraftBatchInput {
+    pub project_root: String,
+    #[serde(default)]
+    pub table: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AiAcceptBatchView {
+    pub accepted: usize,
+    pub skipped: usize,
+    pub tables: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AiAcceptView {
     pub note: String,
@@ -540,6 +556,39 @@ fn pending_draft(
     Ok((draft, mapping.field.table.clone()))
 }
 
+fn accepted_note(
+    table: &str,
+    column: &str,
+    draft: &dbcanon_types::FieldDraftState,
+) -> Result<String, DbCanonError> {
+    let comment = draft.comment.clone().unwrap_or_default();
+    #[cfg(feature = "ai")]
+    {
+        use dbcanon_ai::draft::PENDING_STATUS;
+        let pending = dbcanon_ai::draft::PendingDraft {
+            table: table.to_string(),
+            column: column.to_string(),
+            comment: comment.clone(),
+            basis: String::new(),
+            confidence: None,
+            status: PENDING_STATUS.to_string(),
+            rule: draft.rule.clone(),
+            inference_label: String::new(),
+        };
+        dbcanon_ai::draft::accept_draft(&pending, table, column)
+            .map_err(|error| DbCanonError::InvalidInput(error.to_string()))
+    }
+    #[cfg(not(feature = "ai"))]
+    {
+        if draft.state != AI_DRAFT_STATE || comment.trim().is_empty() {
+            return Err(DbCanonError::InvalidInput(format!(
+                "{table}.{column} 的草稿不是待确认状态，不能采纳"
+            )));
+        }
+        Ok(comment.trim().to_string())
+    }
+}
+
 #[tauri::command]
 pub fn ai_draft_accept(input: AiDraftTargetInput) -> Result<AiAcceptView, String> {
     command_result(|| {
@@ -553,32 +602,7 @@ pub fn ai_draft_accept(input: AiDraftTargetInput) -> Result<AiAcceptView, String
         let table = input.table.trim();
         let column = input.column.trim();
         let (draft, canonical) = pending_draft(&root, table, column)?;
-        let comment = draft.comment.clone().unwrap_or_default();
-        #[cfg(feature = "ai")]
-        let note = {
-            use dbcanon_ai::draft::PENDING_STATUS;
-            let pending = dbcanon_ai::draft::PendingDraft {
-                table: table.to_string(),
-                column: column.to_string(),
-                comment: comment.clone(),
-                basis: String::new(),
-                confidence: None,
-                status: PENDING_STATUS.to_string(),
-                rule: draft.rule.clone(),
-                inference_label: String::new(),
-            };
-            dbcanon_ai::draft::accept_draft(&pending, table, column)
-                .map_err(|error| DbCanonError::InvalidInput(error.to_string()))?
-        };
-        #[cfg(not(feature = "ai"))]
-        let note = {
-            if draft.state != AI_DRAFT_STATE || comment.trim().is_empty() {
-                return Err(DbCanonError::InvalidInput(
-                    "草稿不是待确认状态，不能采纳".to_string(),
-                ));
-            }
-            comment.trim().to_string()
-        };
+        let note = accepted_note(table, column, &draft)?;
         let paths = ProjectPaths::new(&root);
         dbcanon_core::annotations::set_human_annotation(
             &paths.annotations_path(),
@@ -598,6 +622,70 @@ pub fn ai_draft_accept(input: AiDraftTargetInput) -> Result<AiAcceptView, String
             note,
             table: canonical,
             column: column.to_string(),
+        })
+    })
+}
+
+#[tauri::command]
+pub fn ai_draft_accept_batch(input: AiDraftBatchInput) -> Result<AiAcceptBatchView, String> {
+    command_result(|| {
+        let root_text = input.project_root.trim();
+        if root_text.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "project root is required".to_string(),
+            ));
+        }
+        let paths = ProjectPaths::new(PathBuf::from(root_text));
+        let mut registry = paths.load_registry()?;
+        let table_filter = clean(input.table.clone());
+        let limit = input.limit.unwrap_or(200).clamp(1, 500);
+        let mut picked: Vec<(usize, String, String, String)> = Vec::new();
+        let mut skipped = 0usize;
+        for (index, mapping) in registry.field_mappings.iter().enumerate() {
+            let Some(draft) = mapping.draft.as_ref() else {
+                continue;
+            };
+            let table = mapping.field.table.clone();
+            let column = mapping.field.column.clone();
+            if let Some(filter) = table_filter.as_deref() {
+                if !table.eq_ignore_ascii_case(filter) {
+                    continue;
+                }
+            }
+            if picked.len() >= limit {
+                break;
+            }
+            match accepted_note(&table, &column, draft) {
+                Ok(note) if !note.trim().is_empty() => picked.push((index, table, column, note)),
+                _ => skipped += 1,
+            }
+        }
+        if picked.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "没有待采纳的 AI 草稿".to_string(),
+            ));
+        }
+        for (_, table, column, note) in &picked {
+            dbcanon_core::annotations::set_human_annotation(
+                &paths.annotations_path(),
+                table,
+                column,
+                Some(note),
+            )?;
+        }
+        let mut tables: Vec<String> = Vec::new();
+        for (index, table, _, _) in &picked {
+            registry.field_mappings[*index].draft = None;
+            if !tables.iter().any(|item| item.eq_ignore_ascii_case(table)) {
+                tables.push(table.clone());
+            }
+        }
+        registry.validate()?;
+        paths.save_registry_replace(&registry)?;
+        Ok(AiAcceptBatchView {
+            accepted: picked.len(),
+            skipped,
+            tables,
         })
     })
 }
@@ -794,6 +882,69 @@ mod tests {
             .find(|mapping| mapping.field.column == "member_code")
             .unwrap();
         assert!(mapping.draft.is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_accepts_pending_drafts_and_skips_blank_ones() {
+        let dir = fixture("acceptbatch");
+        let paths = ProjectPaths::new(&dir);
+        let mut registry = paths.load_registry().unwrap();
+        let base = registry.field_mappings[0].clone();
+        for (column, comment) in [
+            ("promo_code", Some("活动编码")),
+            ("blank_note", Some("   ")),
+        ] {
+            let mut mapping = base.clone();
+            mapping.field.column = column.to_string();
+            mapping.draft = Some(dbcanon_types::FieldDraftState {
+                state: AI_DRAFT_STATE.to_string(),
+                rule: "ai_inferred".to_string(),
+                comment: comment.map(str::to_string),
+                prefill: false,
+                needs_translation: false,
+            });
+            registry.field_mappings.push(mapping);
+        }
+        paths.save_registry_replace(&registry).unwrap();
+
+        let view = ai_draft_accept_batch(AiDraftBatchInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            table: Some("orders".to_string()),
+            limit: None,
+        })
+        .unwrap();
+        assert_eq!(view.accepted, 2);
+        assert_eq!(view.skipped, 1);
+        assert_eq!(view.tables, vec!["orders".to_string()]);
+
+        let entries =
+            dbcanon_core::annotations::load_annotations(&paths.annotations_path()).unwrap();
+        for note in ["下单会员编号", "活动编码"] {
+            assert!(entries
+                .iter()
+                .any(|entry| entry.comment.as_deref() == Some(note)));
+        }
+        let reloaded = paths.load_registry().unwrap();
+        let remaining: Vec<&str> = reloaded
+            .field_mappings
+            .iter()
+            .filter(|mapping| mapping.draft.is_some())
+            .map(|mapping| mapping.field.column.as_str())
+            .collect();
+        assert_eq!(remaining, vec!["blank_note"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_reports_when_nothing_is_pending() {
+        let dir = fixture("acceptnone");
+        ai_draft_accept_batch(AiDraftBatchInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            table: Some("missing_table".to_string()),
+            limit: None,
+        })
+        .unwrap_err();
         let _ = fs::remove_dir_all(&dir);
     }
 

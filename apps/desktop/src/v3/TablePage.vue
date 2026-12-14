@@ -14,7 +14,13 @@ import {
   t,
   toast,
 } from "./state";
-import { aiDraftAccept, aiDraftComments, aiDraftReject, annotationSave } from "./api";
+import {
+  aiDraftAccept,
+  aiDraftAcceptBatch,
+  aiDraftComments,
+  aiDraftReject,
+  annotationSave,
+} from "./api";
 import type { CatalogColumn } from "./api";
 import { useQueryPreset } from "./queryBus";
 
@@ -117,6 +123,25 @@ function hasDraft(row: CatalogColumn): boolean {
   return row.draft_state === "suggestion" || row.draft_state === "prefill";
 }
 
+const acceptingAll = ref(false);
+const draftCount = computed(() => columns.value.filter(hasDraft).length);
+
+async function acceptAllDrafts(): Promise<void> {
+  const root = projectRoot.value;
+  const current = table.value;
+  if (!root || !current || acceptingAll.value) return;
+  acceptingAll.value = true;
+  try {
+    const result = await aiDraftAcceptBatch({ project_root: root, table: current.name });
+    await loadTable(current.name);
+    toast(t("aiDraftAcceptedAll", result.accepted));
+  } catch (reason) {
+    toast(String(reason));
+  } finally {
+    acceptingAll.value = false;
+  }
+}
+
 async function draftWithAi(): Promise<void> {
   const root = projectRoot.value;
   const current = table.value;
@@ -208,6 +233,15 @@ function verifySql(): void {
           <button class="btn btn-teal-soft" :disabled="drafting" @click="draftWithAi()">
             <Icon name="sparkles" :size="14" />
             <span>{{ drafting ? t("aiDrafting") : t("aiDraftButton") }}</span>
+          </button>
+          <button
+            v-if="draftCount > 0"
+            class="btn btn-teal"
+            :disabled="acceptingAll"
+            @click="acceptAllDrafts()"
+          >
+            <Icon name="check" :size="14" />
+            <span>{{ t("aiDraftAcceptAll", draftCount) }}</span>
           </button>
           <button class="btn btn-teal-soft" @click="copyForAi()">
             <Icon name="copy" :size="14" />

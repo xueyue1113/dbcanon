@@ -5,6 +5,7 @@ import {
   activeConnection,
   fieldPage,
   go,
+  loadOverview,
   openTable,
   overview,
   overviewLoading,
@@ -15,10 +16,32 @@ import {
   t,
   toast,
 } from "./state";
-import { exportBundle, exportStatus, type ArtifactInfo, type CatalogColumn } from "./api";
+import {
+  aiDraftAcceptBatch,
+  exportBundle,
+  exportStatus,
+  type ArtifactInfo,
+  type CatalogColumn,
+} from "./api";
 import { openPath } from "../api";
 
 const tab = ref<"overview" | "dictionary" | "exports">("overview");
+const acceptingDrafts = ref(false);
+
+async function acceptAllProjectDrafts(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || acceptingDrafts.value) return;
+  acceptingDrafts.value = true;
+  try {
+    const result = await aiDraftAcceptBatch({ project_root: root });
+    await loadOverview();
+    toast(t("aiDraftAcceptedAll", result.accepted));
+  } catch (reason) {
+    toast(String(reason));
+  } finally {
+    acceptingDrafts.value = false;
+  }
+}
 const prefixFilter = ref("all");
 const tableQuery = ref("");
 const expanded = ref<Record<string, boolean>>({});
@@ -254,6 +277,15 @@ function meaningLabel(row: CatalogColumn): string {
           <div class="ledger-label">{{ t("ledgerIssues") }}</div>
           <div class="ledger-val" :class="{ issue: (counts?.issues ?? 0) > 0 }">{{ counts?.issues ?? 0 }}</div>
           <div class="ledger-sub">{{ counts?.drafts_pending ?? 0 }} {{ t("statusPrefill") }}</div>
+          <button
+            v-if="(counts?.drafts_pending ?? 0) > 0"
+            class="btn btn-sm btn-teal"
+            style="margin-top: 8px"
+            :disabled="acceptingDrafts"
+            @click="acceptAllProjectDrafts()"
+          >
+            {{ t("aiDraftAcceptAll", counts?.drafts_pending ?? 0) }}
+          </button>
         </div>
       </div>
 

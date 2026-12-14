@@ -339,6 +339,20 @@ export function aiDraftAccept(input: {
   return invoke<AiAcceptView>("ai_draft_accept", { input });
 }
 
+export interface AiAcceptBatchView {
+  accepted: number;
+  skipped: number;
+  tables: string[];
+}
+
+export function aiDraftAcceptBatch(input: {
+  project_root: string;
+  table?: string | null;
+  limit?: number;
+}): Promise<AiAcceptBatchView> {
+  return invoke<AiAcceptBatchView>("ai_draft_accept_batch", { input });
+}
+
 export function aiDraftReject(input: { project_root: string; table: string; column: string }): Promise<number> {
   return invoke<number>("ai_draft_reject", { input });
 }

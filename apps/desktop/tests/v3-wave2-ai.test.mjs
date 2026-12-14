@@ -155,6 +155,9 @@ function makeInvoke() {
       };
     }
     if (command === "ai_draft_accept") return { note: "订单主键标识", table: "orders", column: "id" };
+    if (command === "ai_draft_accept_batch") {
+      return { accepted: 1, skipped: 0, tables: ["orders"] };
+    }
     if (command === "ai_draft_reject") return 1;
     if (command === "ai_explain_issue") {
       return {
@@ -291,6 +294,42 @@ test("issues page explains a selected problem through ai", { timeout: 20000 }, a
     await waitFor(() => ui.text().includes("同名字段在不同表承担了不同含义"));
     assert.ok(ui.text().includes("建议动作"));
   } finally {
+    await ui.cleanup();
+  }
+});
+
+test("table page accepts every pending draft at once", { timeout: 20000 }, async () => {
+  const invoke = makeInvoke();
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.host.querySelectorAll(".domain-group-btn").length > 0);
+    await openTree(ui, "orders");
+    await waitFor(() => buttonByText(ui, "AI 起草缺失注释") !== undefined);
+    buttonByText(ui, "AI 起草缺失注释").click();
+    await waitFor(() => ui.text().includes("AI 草稿待确认"));
+
+    await waitFor(() => buttonByText(ui, "全部采纳（1）") !== undefined);
+    buttonByText(ui, "全部采纳（1）").click();
+    await waitFor(() => invoke.count("ai_draft_accept_batch") === 1);
+    assert.equal(invoke.last("ai_draft_accept_batch").input.table, "orders");
+    await waitFor(() => ui.text().includes("已采纳 1 条 AI 草稿"));
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("overview accepts every pending draft across the project", { timeout: 20000 }, async () => {
+  const invoke = makeInvoke();
+  catalog.counts.drafts_pending = 2;
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => buttonByText(ui, "全部采纳（2）") !== undefined);
+    buttonByText(ui, "全部采纳（2）").click();
+    await waitFor(() => invoke.count("ai_draft_accept_batch") === 1);
+    assert.equal(invoke.last("ai_draft_accept_batch").input.table, undefined);
+    await waitFor(() => ui.text().includes("已采纳 1 条 AI 草稿"));
+  } finally {
+    catalog.counts.drafts_pending = 0;
     await ui.cleanup();
   }
 });

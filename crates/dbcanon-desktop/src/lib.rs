@@ -39,8 +39,8 @@ use tauri_plugin_updater::UpdaterExt;
 
 use crate::agent::{agent_config, agent_env};
 use crate::ai::{
-    ai_config_get, ai_config_save, ai_draft_accept, ai_draft_comments, ai_draft_reject,
-    ai_explain_issue, ai_probe,
+    ai_config_get, ai_config_save, ai_draft_accept, ai_draft_accept_batch, ai_draft_comments,
+    ai_draft_reject, ai_explain_issue, ai_probe,
 };
 use crate::catalog::{
     annotation_save, catalog_fields, catalog_overview, export_inventory, table_detail,
@@ -2279,6 +2279,7 @@ pub fn run() {
             ai_explain_issue,
             ai_draft_comments,
             ai_draft_accept,
+            ai_draft_accept_batch,
             ai_draft_reject,
             patrol_config_get,
             patrol_config_save,
