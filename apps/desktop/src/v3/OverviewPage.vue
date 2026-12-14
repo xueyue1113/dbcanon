@@ -18,6 +18,7 @@ import {
 } from "./state";
 import {
   aiDraftAcceptBatch,
+  aiDraftComments,
   exportBundle,
   exportStatus,
   type ArtifactInfo,
@@ -27,6 +28,27 @@ import { openPath } from "../api";
 
 const tab = ref<"overview" | "dictionary" | "exports">("overview");
 const acceptingDrafts = ref(false);
+const draftingProject = ref(false);
+
+async function draftForProject(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || draftingProject.value) return;
+  draftingProject.value = true;
+  let total = 0;
+  try {
+    for (let round = 0; round < 5; round += 1) {
+      const result = await aiDraftComments({ project_root: root, limit: 20 });
+      total += result.drafts.length;
+      if (result.drafts.length < 20) break;
+    }
+    await loadOverview();
+    toast(total > 0 ? t("aiDraftProjectDone", total) : t("aiDraftProjectEmpty"));
+  } catch (reason) {
+    toast(String(reason));
+  } finally {
+    draftingProject.value = false;
+  }
+}
 
 async function acceptAllProjectDrafts(): Promise<void> {
   const root = projectRoot.value;
@@ -250,6 +272,16 @@ function meaningLabel(row: CatalogColumn): string {
     </div>
 
     <template v-if="overview && overview.ready">
+      <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px">
+        <button
+          class="btn btn-teal-soft"
+          :disabled="draftingProject"
+          @click="draftForProject()"
+        >
+          {{ draftingProject ? t("aiDrafting") : t("aiDraftProjectButton") }}
+        </button>
+        <span class="section-note" style="align-self: center">{{ t("aiDraftProjectHint") }}</span>
+      </div>
       <div class="editorial-ledger" aria-label="Database Ledger">
         <div class="ledger-cell">
           <div class="ledger-label">{{ t("ledgerTables") }}</div>

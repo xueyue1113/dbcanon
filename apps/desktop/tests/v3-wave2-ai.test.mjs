@@ -333,3 +333,17 @@ test("overview accepts every pending draft across the project", { timeout: 20000
     await ui.cleanup();
   }
 });
+
+test("overview drafts missing comments for the whole project", { timeout: 20000 }, async () => {
+  const invoke = makeInvoke();
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => buttonByText(ui, "为整个项目起草缺失注释") !== undefined);
+    buttonByText(ui, "为整个项目起草缺失注释").click();
+    await waitFor(() => invoke.count("ai_draft_comments") === 1);
+    assert.equal(invoke.last("ai_draft_comments").input.table, null);
+    await waitFor(() => ui.text().includes("本轮新增 1 条草稿"));
+  } finally {
+    await ui.cleanup();
+  }
+});

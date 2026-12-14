@@ -17,3 +17,9 @@
 
 - 工作区路径含中文，`cargo` 需 `CARGO_TARGET_DIR=C:/dbcanon-target`（或走 `scripts/target-dir.sh` 的 junction），否则 `dlltool` 报错。
 - 零注释守卫扫描 `scripts/*.mjs`：新增 Node 脚本不得包含任何注释。
+
+## 发布策略（2026-12-15 用户指示）
+
+- **暂不发布远端更新**：不执行 `scripts/publish-release.sh`，不再尝试推送到 `xueyue.zckj.store`。
+- 版本升级一律「本地构建 + 本地覆盖安装」：`bash scripts/package-app.sh --release` 后用 `dbcanon_<ver>_x64-setup.exe /S /D=D:/Program Files\dbcanon`。
+- 交付时说明本地已装版本号与提交号即可，不承诺线上可用。

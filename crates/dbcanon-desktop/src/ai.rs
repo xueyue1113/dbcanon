@@ -442,6 +442,31 @@ fn draft_mapping(table: &str, column: &str) -> FieldMapping {
     }
 }
 
+#[cfg(feature = "ai")]
+fn pending_draft_keys(
+    registry: &dbcanon_export::registry::RegistryDocument,
+) -> std::collections::HashSet<(String, String)> {
+    registry
+        .field_mappings
+        .iter()
+        .filter(|mapping| {
+            mapping.draft.as_ref().is_some_and(|draft| {
+                draft.state == AI_DRAFT_STATE
+                    && draft
+                        .comment
+                        .as_deref()
+                        .is_some_and(|comment| !comment.trim().is_empty())
+            })
+        })
+        .map(|mapping| {
+            (
+                mapping.field.table.to_ascii_lowercase(),
+                mapping.field.column.to_ascii_lowercase(),
+            )
+        })
+        .collect()
+}
+
 #[tauri::command]
 pub fn ai_draft_comments(
     input: AiDraftInput,
@@ -462,6 +487,9 @@ pub fn ai_draft_comments(
                 missing_comment_targets, DraftCommentsInput, DraftOptions, DraftTarget,
             };
             let limit = input.limit.unwrap_or(20).clamp(1, 60);
+            let paths = ProjectPaths::new(&root);
+            let mut registry = paths.load_registry()?;
+            let already_drafted = pending_draft_keys(&registry);
             let mut targets: Vec<DraftTarget> = missing_comment_targets(
                 &snapshot.catalog,
                 &snapshot.profiles,
@@ -470,6 +498,12 @@ pub fn ai_draft_comments(
             if let Some(table) = clean(input.table.clone()) {
                 targets.retain(|target| target.table == table);
             }
+            targets.retain(|target| {
+                !already_drafted.contains(&(
+                    target.table.to_ascii_lowercase(),
+                    target.column.to_ascii_lowercase(),
+                ))
+            });
             targets.truncate(limit);
             if targets.is_empty() {
                 return Ok(AiDraftResult {
@@ -486,7 +520,6 @@ pub fn ai_draft_comments(
                 &DraftOptions::default(),
             ))
             .map_err(|error| DbCanonError::InvalidInput(format!("{error}；{}", hint())))?;
-            let mut registry = ProjectPaths::new(&root).load_registry()?;
             let mut drafts = Vec::new();
             for draft in &batch.drafts {
                 let entry = registry.field_mappings.iter_mut().find(|mapping| {
@@ -977,6 +1010,17 @@ mod tests {
         };
         let error = issue_context(&dir, "unknown_field", &input).unwrap_err();
         assert!(error.to_string().contains("unknown_field"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "ai")]
+    #[test]
+    fn pending_draft_keys_reports_fields_that_already_have_drafts() {
+        let dir = fixture("draftkeys");
+        let registry = ProjectPaths::new(&dir).load_registry().unwrap();
+        let keys = pending_draft_keys(&registry);
+        assert!(keys.contains(&("orders".to_string(), "member_code".to_string())));
+        assert_eq!(keys.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 
