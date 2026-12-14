@@ -613,6 +613,9 @@ mod tests {
         assert_eq!(data["counts"]["m"], 4);
         assert!(html.contains("class=\"kpis\""));
         assert!(html.contains("class=\"brandbar\""));
+        assert!(html.contains("chipLabel"));
+        assert!(html.contains("exportGaps"));
+        assert!(html.contains("gapCsv"));
         assert!(html.contains("\"bn\":\"dbcanon\""));
         assert!(html.contains(crate::brand::PRODUCT_VERSION));
         assert!(html.contains("缺表注释"));

@@ -62,7 +62,7 @@ function check(name, condition, detail) {
 
 const url = `file:///${resolved.replace(/\\/g, "/")}`;
 const browser = await playwright.chromium.launch();
-const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, offline: true });
+const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, offline: true, acceptDownloads: true });
 const page = await context.newPage();
 const errors = [];
 const external = [];
@@ -163,6 +163,60 @@ try {
   await page.keyboard.press("Control+k");
   const focused = await page.evaluate(() => document.activeElement && document.activeElement.id);
   check("Ctrl+K focuses the search box", focused === "search", String(focused));
+
+  await page.keyboard.type("amount");
+  await page.waitForTimeout(150);
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(200);
+  const cleared = await page.evaluate(() => document.getElementById("search").value);
+  const clearedCount = await page.locator(".side-item").count();
+  check("Escape clears the search", cleared === "" && clearedCount === data.tables.length, `${cleared}/${clearedCount}`);
+
+  const chipCounts = await page.evaluate(() =>
+    [...document.querySelectorAll(".filter")].map((node) => ({
+      filter: node.getAttribute("data-f"),
+      value: Number(node.textContent.trim().split(/\s+/).pop()),
+    })),
+  );
+  const expectedCounts = await page.evaluate(() => {
+    const raw = JSON.parse(document.getElementById("dbcanon-data").textContent);
+    const count = (predicate) => raw.tables.filter(predicate).length;
+    return {
+      all: raw.tables.length,
+      miss_table: count((t) => !(t.c || "").trim()),
+      miss_col: count((t) => t.cs.some((c) => !(c.c || "").trim())),
+      issue: count((t) => (t.iss || []).length > 0),
+      view: count((t) => t.k === "view"),
+    };
+  });
+  const chipsMatch = Object.entries(expectedCounts).every(([filter, value]) => {
+    const chip = chipCounts.find((item) => item.filter === filter);
+    return chip !== undefined && chip.value === value;
+  });
+  check("filter chips show their counts", chipsMatch, JSON.stringify({ chipCounts, expectedCounts }));
+
+  const downloadPromise = page.waitForEvent("download", { timeout: 10000 });
+  await page.click("#gapdl");
+  const download = await downloadPromise;
+  const downloadPath = await download.path();
+  const csv = fs.readFileSync(downloadPath, "utf8");
+  const lines = csv.replace(/^\uFEFF/, "").split("\r\n").filter((line) => line.length > 0);
+  const expectedRows = await page.evaluate(() => {
+    const raw = JSON.parse(document.getElementById("dbcanon-data").textContent);
+    const tables = raw.tables.filter((t) => !(t.c || "").trim()).length;
+    const columns = raw.tables.reduce(
+      (sum, t) => sum + t.cs.filter((c) => !(c.c || "").trim()).length,
+      0,
+    );
+    return tables + columns;
+  });
+  check("gap CSV is downloaded", csv.startsWith("\uFEFF"), csv.slice(0, 3));
+  check("gap CSV has the header row", lines[0].includes("对象类型") && lines[0].includes("字段"), lines[0]);
+  check("gap CSV lists every missing comment", lines.length - 1 === expectedRows, `${lines.length - 1} vs ${expectedRows}`);
+  const toastShown = await page.evaluate(
+    () => (document.getElementById("toast") || { className: "" }).className.includes("on"),
+  );
+  check("gap export confirms with a toast", toastShown);
 
   await page.evaluate(() => {
     window.__copied = null;

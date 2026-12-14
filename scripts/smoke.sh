@@ -102,6 +102,10 @@ if ! grep -q "缺表注释" "$PROJECT/report/dict.html"; then
   echo "dict.html is missing the Chinese missing-comment labels" >&2
   exit 1
 fi
+if ! grep -q "gapdl" "$PROJECT/report/dict.html"; then
+  echo "dict.html is missing the gap export button" >&2
+  exit 1
+fi
 if ! grep -q "class=\"brandbar\"" "$PROJECT/report/dict.html"; then
   echo "dict.html is missing the product brand" >&2
   exit 1
