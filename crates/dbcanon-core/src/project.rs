@@ -6,8 +6,8 @@ use dbcanon_export::registry::{
     RegistrySource, WritePolicy, SOURCE_FAILED,
 };
 use dbcanon_export::{
-    export_bundle, read_registry_json, read_registry_yaml, write_registry_json,
-    write_registry_yaml, BundleOptions, BundleResult,
+    export_bundle_with, read_registry_json, read_registry_yaml, write_registry_json,
+    write_registry_yaml, BundleContext, BundleOptions, BundleResult,
 };
 use dbcanon_sql::dialect::SqlDialect;
 use dbcanon_types::{
@@ -335,6 +335,16 @@ impl ProjectPaths {
         read_json_file(&path)
     }
 
+    pub fn annotated_snapshot(&self) -> Result<ScanSnapshot, DbCanonError> {
+        let mut snapshot = self.load_snapshot()?;
+        if let Ok(entries) =
+            crate::annotations::load_annotations_if_present(&self.annotations_path())
+        {
+            snapshot.catalog = crate::annotations::apply_annotations(&snapshot.catalog, &entries);
+        }
+        Ok(snapshot)
+    }
+
     pub fn load_snapshot(&self) -> Result<ScanSnapshot, DbCanonError> {
         let path = self.snapshot_path();
         if !path.is_file() {
@@ -375,7 +385,33 @@ impl ProjectPaths {
         options: BundleOptions,
     ) -> Result<BundleResult, DbCanonError> {
         self.ensure_layout()?;
-        export_bundle(self.report_dir(), registry, options)
+        let snapshot = self.annotated_snapshot().ok();
+        let downstream = snapshot.as_ref().and_then(|snapshot| {
+            let documents = self
+                .load_sql_documents()
+                .map(|stored| stored.documents)
+                .unwrap_or_default();
+            let dialect = self
+                .load_meta()
+                .map(|meta| meta.dialect_name().to_string())
+                .unwrap_or_else(|_| "sqlite".to_string());
+            dbcanon_export::impact::analyze_downstream(
+                &snapshot.catalog,
+                &snapshot.routines,
+                &dialect,
+                &documents,
+            )
+            .ok()
+        });
+        export_bundle_with(
+            self.report_dir(),
+            registry,
+            BundleContext {
+                snapshot: snapshot.as_ref(),
+                downstream: downstream.as_ref(),
+            },
+            options,
+        )
     }
 }
 
@@ -482,6 +518,55 @@ mod tests {
         let registry = sample_registry();
         write_registry_json(paths.registry_json_path(), &registry).unwrap();
         assert_eq!(paths.load_registry().unwrap(), registry);
+        fs::remove_dir_all(&paths.root).unwrap();
+    }
+
+    #[test]
+    fn export_report_bundle_merges_human_annotations_into_the_dictionary() {
+        use dbcanon_types::{Catalog, ColumnMeta, DriverKind, ScanSnapshot, TableMeta};
+        let paths = ProjectPaths::new(temp_root("annotated-dict"));
+        let snapshot = ScanSnapshot {
+            catalog: Catalog {
+                tables: vec![TableMeta {
+                    name: "orders".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![ColumnMeta {
+                        name: "amount".to_string(),
+                        data_type: "REAL".to_string(),
+                        nullable: true,
+                        comment: None,
+                        primary_key: false,
+                        unique: false,
+                        comment_source: None,
+                    }],
+                }],
+                foreign_keys: Default::default(),
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        paths
+            .save_scan_inputs(
+                &ProjectMeta::new(DriverKind::Sqlite),
+                &snapshot,
+                &StoredSqlDocuments::default(),
+            )
+            .unwrap();
+        crate::annotations::set_human_annotation(
+            &paths.annotations_path(),
+            "orders",
+            "amount",
+            Some("金额"),
+        )
+        .unwrap();
+        paths
+            .export_report_bundle(&sample_registry(), BundleOptions::default())
+            .unwrap();
+        let html = fs::read_to_string(paths.report_dir().join("dict.html")).unwrap();
+        assert!(html.contains("id=\"dbcanon-data\""));
+        assert!(html.contains("金额"));
+        assert!(html.contains("\"human\""));
         fs::remove_dir_all(&paths.root).unwrap();
     }
 

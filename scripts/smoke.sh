@@ -90,8 +90,16 @@ done
 for file in llms.txt traps.md schema.json concepts.inferred.json; do
   expect_file "$PROJECT/$file"
 done
-if ! grep -qi "<table" "$PROJECT/report/dict.html"; then
-  echo "dict.html has no table markup" >&2
+if ! grep -q "id=\"dbcanon-data\"" "$PROJECT/report/dict.html"; then
+  echo "dict.html is not the interactive dictionary" >&2
+  exit 1
+fi
+if ! grep -q "class=\"kpis\"" "$PROJECT/report/dict.html"; then
+  echo "dict.html is missing the missing-comment counters" >&2
+  exit 1
+fi
+if ! grep -q "缺表注释" "$PROJECT/report/dict.html"; then
+  echo "dict.html is missing the Chinese missing-comment labels" >&2
   exit 1
 fi
 if ! grep -q "dbcanon" "$PROJECT/llms.txt"; then

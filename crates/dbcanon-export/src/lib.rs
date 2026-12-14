@@ -19,7 +19,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use dbcanon_types::DbCanonError;
+use dbcanon_types::{DbCanonError, ExportLang, ScanSnapshot};
 
 use fixes::{fixes_for_registry, FixDialect, FixOptions};
 use registry::{
@@ -48,6 +48,7 @@ pub struct BundleResult {
 pub struct BundleOptions {
     pub fix_dialect: FixDialect,
     pub fix_options: FixOptions,
+    pub lang: ExportLang,
 }
 
 impl Default for BundleOptions {
@@ -55,13 +56,29 @@ impl Default for BundleOptions {
         Self {
             fix_dialect: FixDialect::Sqlite,
             fix_options: FixOptions::default(),
+            lang: ExportLang::Zh,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BundleContext<'a> {
+    pub snapshot: Option<&'a ScanSnapshot>,
+    pub downstream: Option<&'a impact::DownstreamReport>,
 }
 
 pub fn export_bundle(
     directory: impl AsRef<Path>,
     registry: &RegistryDocument,
+    options: BundleOptions,
+) -> Result<BundleResult, DbCanonError> {
+    export_bundle_with(directory, registry, BundleContext::default(), options)
+}
+
+pub fn export_bundle_with(
+    directory: impl AsRef<Path>,
+    registry: &RegistryDocument,
+    context: BundleContext<'_>,
     options: BundleOptions,
 ) -> Result<BundleResult, DbCanonError> {
     registry.validate()?;
@@ -74,7 +91,27 @@ pub fn export_bundle(
     let registry_json = registry::to_json(registry)?;
     let issues_json = registry::to_json(&issue_document)?;
     let coverage_json = registry::to_json(&coverage_document)?;
-    let dict_html = html::render_registry_html(registry);
+    let dict_html = match context.snapshot {
+        Some(snapshot) => {
+            let generated_at = dbcanon_types::time::iso8601_utc(std::time::SystemTime::now());
+            let source_label = match options.lang {
+                ExportLang::Zh => "项目扫描快照",
+                ExportLang::En => "project scan snapshot",
+            };
+            dictionary::render_dictionary_html(
+                snapshot,
+                Some(registry),
+                context.downstream,
+                &relations::foreign_keys_from_catalog(&snapshot.catalog),
+                dictionary::DictionaryOptions {
+                    lang: options.lang,
+                    generated_at: &generated_at,
+                    source_label,
+                },
+            )
+        }
+        None => html::render_registry_html(registry),
+    };
     let issues_html = html::render_issues_html(&issue_document);
     let coverage_html = html::render_coverage_html(&coverage_document);
     let fixes_md = fixes::render_fixes_markdown(&fix_report);
@@ -364,6 +401,78 @@ mod tests {
             std::env::temp_dir().join(format!("gov-export-{label}-{}-{nanos}", std::process::id()));
         assert!(!path.exists());
         path
+    }
+
+    fn snapshot_with_one_commented_table() -> dbcanon_types::ScanSnapshot {
+        use dbcanon_types::{Catalog, ColumnMeta, ScanSnapshot, TableMeta};
+        ScanSnapshot {
+            catalog: Catalog {
+                tables: vec![TableMeta {
+                    name: "orders".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![
+                        ColumnMeta {
+                            name: "order_id".to_string(),
+                            data_type: "INTEGER".to_string(),
+                            nullable: false,
+                            comment: Some("订单号".to_string()),
+                            primary_key: true,
+                            unique: false,
+                            comment_source: Some("source".to_string()),
+                        },
+                        ColumnMeta {
+                            name: "amount".to_string(),
+                            data_type: "REAL".to_string(),
+                            nullable: true,
+                            comment: None,
+                            primary_key: false,
+                            unique: false,
+                            comment_source: None,
+                        },
+                    ],
+                }],
+                foreign_keys: Default::default(),
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn bundle_with_a_snapshot_ships_the_interactive_dictionary() {
+        let dir = temp_dir("interactive");
+        let registry = sample_registry();
+        let snapshot = snapshot_with_one_commented_table();
+        let result = export_bundle_with(
+            &dir,
+            &registry,
+            BundleContext {
+                snapshot: Some(&snapshot),
+                downstream: None,
+            },
+            BundleOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(result.files.len(), 8);
+        let html = fs::read_to_string(dir.join("dict.html")).unwrap();
+        assert!(html.contains("id=\"dbcanon-data\""));
+        assert!(html.contains("class=\"kpis\""));
+        assert!(html.contains("缺表注释"));
+        assert!(html.contains("\"mcv\""));
+        assert!(html.contains("订单号"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn bundle_without_a_snapshot_keeps_the_static_dictionary() {
+        let dir = temp_dir("static");
+        let registry = sample_registry();
+        export_bundle(&dir, &registry, BundleOptions::default()).unwrap();
+        let html = fs::read_to_string(dir.join("dict.html")).unwrap();
+        assert!(!html.contains("id=\"dbcanon-data\""));
+        assert!(html.contains("离线语义字典"));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

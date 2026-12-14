@@ -1183,6 +1183,7 @@ fn export_report(
         let options = BundleOptions {
             fix_dialect: FixDialect::for_driver(active.db_type),
             fix_options: Default::default(),
+            lang: dbcanon_types::ExportLang::Zh,
         };
         let paths = ProjectPaths::new(&active.root);
         if paths.report_dir().exists() {

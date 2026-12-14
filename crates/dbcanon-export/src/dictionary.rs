@@ -105,6 +105,7 @@ struct Counts {
     f: usize,
     m: usize,
     mc: usize,
+    mcv: usize,
     i: usize,
 }
 
@@ -224,6 +225,7 @@ fn build_data(
         f: 0,
         m: 0,
         mc: 0,
+        mcv: 0,
         i: issues.len(),
     };
     let mut tables = Vec::with_capacity(snapshot.catalog.tables.len());
@@ -301,7 +303,11 @@ fn build_data(
             .as_deref()
             .is_none_or(|value| value.trim().is_empty())
         {
-            counts.mc += 1;
+            if view {
+                counts.mcv += 1;
+            } else {
+                counts.mc += 1;
+            }
         }
         let mut table_issues: Vec<usize> = columns
             .iter()
@@ -573,6 +579,34 @@ mod tests {
             generated_at: "2026-12-11T00:00:00Z",
             source_label: "snapshot.json",
         }
+    }
+
+    #[test]
+    fn counts_separate_missing_table_comments_from_views() {
+        let html = render_dictionary_html(
+            &snapshot(false),
+            Some(&registry()),
+            None,
+            &[],
+            options(ExportLang::Zh),
+        );
+        let json = html
+            .split("id=\"dbcanon-data\">")
+            .nth(1)
+            .unwrap()
+            .split("</script>")
+            .next()
+            .unwrap();
+        let data: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(data["counts"]["t"], 3);
+        assert_eq!(data["counts"]["v"], 1);
+        assert_eq!(data["counts"]["f"], 6);
+        assert_eq!(data["counts"]["mc"], 2);
+        assert_eq!(data["counts"]["mcv"], 1);
+        assert_eq!(data["counts"]["m"], 4);
+        assert!(html.contains("class=\"kpis\""));
+        assert!(html.contains("缺表注释"));
+        assert!(html.contains("缺字段注释"));
     }
 
     #[test]

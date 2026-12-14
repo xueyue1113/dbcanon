@@ -6,7 +6,7 @@ use dbcanon_export::registry::{
     CoverageEntry, CoverageInfo, RegistryDocument, RegistrySource, SCHEMA_VERSION, SOURCE_COVERED,
     SOURCE_FAILED, SOURCE_UNCOVERED,
 };
-use dbcanon_export::{export_bundle, BundleOptions, BundleResult};
+use dbcanon_export::{export_bundle_with, BundleContext, BundleOptions, BundleResult};
 use dbcanon_sql::extract::{extract_document, find_metric_conflicts, ExtractionReport};
 use dbcanon_types::{
     AssetStatus, DbCanonError, Evidence, Issue, Metric, Routine, ScanSnapshot, SourceKind,
@@ -330,9 +330,19 @@ impl ApplicationService {
         &self,
         directory: impl AsRef<std::path::Path>,
         output: &PipelineOutput,
+        snapshot: Option<&dbcanon_types::ScanSnapshot>,
+        upstream: Option<&dbcanon_export::impact::DownstreamReport>,
         options: BundleOptions,
     ) -> Result<BundleResult, DbCanonError> {
-        export_bundle(directory, &output.registry, options)
+        export_bundle_with(
+            directory,
+            &output.registry,
+            BundleContext {
+                snapshot,
+                downstream: upstream,
+            },
+            options,
+        )
     }
 }
 
@@ -768,7 +778,13 @@ mod tests {
             .unwrap();
         let root = temp_root("bundle");
         let bundle = service
-            .export_report_bundle(&root, &output, BundleOptions::default())
+            .export_report_bundle(
+                &root,
+                &output,
+                Some(&snapshot),
+                None,
+                BundleOptions::default(),
+            )
             .unwrap();
         assert!(root.join("dict.html").is_file());
         assert!(root.join("issues.json").is_file());

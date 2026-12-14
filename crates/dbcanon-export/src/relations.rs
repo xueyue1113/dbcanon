@@ -39,6 +39,26 @@ pub struct RelationIndex {
     pub omitted: BTreeMap<String, usize>,
 }
 
+pub fn foreign_keys_from_catalog(catalog: &dbcanon_types::Catalog) -> Vec<ForeignKey> {
+    catalog
+        .foreign_keys
+        .constraints
+        .iter()
+        .flat_map(|constraint| {
+            let width = constraint
+                .from_columns
+                .len()
+                .min(constraint.to_columns.len());
+            (0..width).map(move |index| ForeignKey {
+                table: constraint.from_table.clone(),
+                column: constraint.from_columns[index].clone(),
+                ref_table: constraint.to_table.clone(),
+                ref_column: constraint.to_columns[index].clone(),
+            })
+        })
+        .collect()
+}
+
 pub fn is_key_like(column: &str) -> bool {
     let name = column.trim().to_ascii_lowercase();
     KEY_NAME_EXACT.contains(&name.as_str())

@@ -224,12 +224,29 @@ pub fn report_command(
     )?;
     fold_source_failures(&mut output.registry, &documents.failures);
     paths.save_registry_replace(&output.registry)?;
+    let mut export_snapshot = snapshot.clone();
+    if let Ok(entries) =
+        dbcanon_core::annotations::load_annotations_if_present(&paths.annotations_path())
+    {
+        export_snapshot.catalog =
+            dbcanon_core::annotations::apply_annotations(&export_snapshot.catalog, &entries);
+    }
+    let downstream = dbcanon_export::impact::analyze_downstream(
+        &export_snapshot.catalog,
+        &export_snapshot.routines,
+        meta.dialect_name(),
+        &documents.documents,
+    )
+    .ok();
     let bundle = service
         .export_report_bundle(
             paths.report_dir(),
             &output,
+            Some(&export_snapshot),
+            downstream.as_ref(),
             BundleOptions {
                 fix_dialect: FixDialect::for_driver(meta.db_type),
+                lang: export_lang,
                 ..BundleOptions::default()
             },
         )
