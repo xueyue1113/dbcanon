@@ -2069,7 +2069,8 @@ async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
     update
         .download_and_install(|_, _| {}, || {})
         .await
-        .map_err(describe_update_error)
+        .map_err(describe_update_error)?;
+    app.restart()
 }
 
 const DEMO_SCHEMA_SQL: &str = include_str!("../../../fixtures/messy-demo/schema.sql");

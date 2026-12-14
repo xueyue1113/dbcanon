@@ -112,6 +112,9 @@ struct Counts {
 #[derive(Serialize)]
 struct Data {
     lang: &'static str,
+    bn: &'static str,
+    bv: &'static str,
+    bm: &'static str,
     generated_at: String,
     source_label: String,
     counts: Counts,
@@ -146,13 +149,14 @@ pub fn render_dictionary_html(
         "<!DOCTYPE html>\n<html lang=\"{html_lang}\"><head><meta charset=\"utf-8\">\
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
 <meta name=\"color-scheme\" content=\"light\"><title>{title}</title>\
-<style>{style}</style></head><body>\
+<style>{style}{brand_style}</style></head><body>\
 <div id=\"app\"></div>\
 <script type=\"application/json\" id=\"dbcanon-data\">{json}</script>\
 <script>{script}</script>\
 <noscript><p class=\"noscript\">{noscript}</p></noscript>\
 </body></html>\n",
         style = super::dictionary_style::STYLE,
+        brand_style = crate::brand::BRAND_STYLE,
         script = super::dictionary_script::SCRIPT,
     )
 }
@@ -381,6 +385,9 @@ fn build_data(
     }
     Data {
         lang: options.lang.as_str(),
+        bn: crate::brand::PRODUCT_NAME,
+        bv: crate::brand::PRODUCT_VERSION,
+        bm: crate::brand::MARK,
         generated_at: options.generated_at.to_string(),
         source_label: options.source_label.to_string(),
         counts,
@@ -605,6 +612,9 @@ mod tests {
         assert_eq!(data["counts"]["mcv"], 1);
         assert_eq!(data["counts"]["m"], 4);
         assert!(html.contains("class=\"kpis\""));
+        assert!(html.contains("class=\"brandbar\""));
+        assert!(html.contains("\"bn\":\"dbcanon\""));
+        assert!(html.contains(crate::brand::PRODUCT_VERSION));
         assert!(html.contains("缺表注释"));
         assert!(html.contains("缺字段注释"));
     }

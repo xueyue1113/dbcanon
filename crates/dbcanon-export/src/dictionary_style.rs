@@ -4,6 +4,12 @@ pub const STYLE: &str = r##"
 html,body{margin:0;height:100%}
 body{background:var(--bg);color:var(--ink);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif}
 #app{display:flex;flex-direction:column;height:100vh}
+.brandbar{display:flex;align-items:center;gap:8px;padding:5px 20px;background:#0b1728;color:#dbe6f3;font-size:12px;flex:none}
+.brand-logo{display:inline-flex;width:16px;height:16px}
+.brand-svg{width:16px;height:16px;fill:none;stroke:#7fb0ff;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.brand-name{font-weight:700;letter-spacing:.02em}
+.brand-version{color:#8fa8c4;font-family:var(--mono)}
+.brand-hint{margin-left:auto;color:#8fa8c4}
 .top{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:12px 20px;background:#13233a;color:#fff}
 .brand{display:flex;flex-direction:column;min-width:220px}
 .brand h1{margin:0;font-size:17px;font-weight:600}

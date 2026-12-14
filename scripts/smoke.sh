@@ -102,6 +102,18 @@ if ! grep -q "缺表注释" "$PROJECT/report/dict.html"; then
   echo "dict.html is missing the Chinese missing-comment labels" >&2
   exit 1
 fi
+if ! grep -q "class=\"brandbar\"" "$PROJECT/report/dict.html"; then
+  echo "dict.html is missing the product brand" >&2
+  exit 1
+fi
+if ! grep -q ">dbcanon<" "$PROJECT/report/issues.html" "$PROJECT/report/coverage.html"; then
+  echo "static report pages are missing the product name" >&2
+  exit 1
+fi
+if ! grep -q "\"bn\":\"dbcanon\"" "$PROJECT/report/dict.html"; then
+  echo "dict.html is missing the product name" >&2
+  exit 1
+fi
 if ! grep -q "dbcanon" "$PROJECT/llms.txt"; then
   echo "llms.txt does not describe the project" >&2
   exit 1

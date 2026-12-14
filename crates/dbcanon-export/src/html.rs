@@ -73,15 +73,21 @@ fn push_head(out: &mut String, title: &str) {
         out,
         "<!DOCTYPE html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-         <title>{title}</title><style>{style}</style></head><body>\
-         <header><h1>{title}</h1><p>本地离线报告 · 无需网络或外部脚本</p></header><main>",
+         <title>{title}</title><style>{style}{brand_style}</style></head><body>\
+         <header>{brand}<h1>{title}</h1><p>本地离线报告 · 无需网络或外部脚本</p></header><main>",
         title = escape_html(title),
-        style = STYLE
+        style = STYLE,
+        brand_style = crate::brand::BRAND_STYLE,
+        brand = crate::brand::brand_bar("本地离线报告 · 无需网络")
     );
 }
 
 fn push_foot(out: &mut String) {
-    out.push_str("</main><footer>由 dbcanon-export 纯渲染生成；内容均来自本地输入，未执行数据库访问。</footer></body></html>\n");
+    out.push_str(&format!(
+        "</main><footer>由 {} v{} 生成 · 纯本地渲染；内容均来自本地输入，未执行数据库访问。</footer></body></html>\n",
+        crate::brand::PRODUCT_NAME,
+        crate::brand::PRODUCT_VERSION
+    ));
 }
 
 fn push_summary(out: &mut String, registry: &RegistryDocument) {
@@ -401,6 +407,20 @@ mod tests {
         assert!(!html.contains(concat!("https", ":", "/", "/")));
         assert!(!html.contains("<link"));
         assert!(!html.contains("src="));
+    }
+
+    #[test]
+    fn every_generated_page_carries_the_product_brand() {
+        let registry = minimal_registry();
+        let issues = render_issues_html(&IssueDocument::new(Vec::new()));
+        let coverage =
+            render_coverage_html(&CoverageDocument::new(CoverageInfo::default(), Vec::new()));
+        for html in [render_registry_html(&registry), issues, coverage] {
+            assert!(html.contains("class=\"brandbar\""));
+            assert!(html.contains(">dbcanon<"));
+            assert!(html.contains(crate::brand::PRODUCT_VERSION));
+            assert!(html.contains("brand-svg"));
+        }
     }
 
     #[test]

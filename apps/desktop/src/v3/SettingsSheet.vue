@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
 import Icon from "./Icon.vue";
-import { appVersion, checkUpdate as runUpdateCheck } from "../lib/update";
+import {
+  appVersion,
+  checkUpdate as runUpdateCheck,
+  installUpdate,
+  type UpdateCheck as UpdateCheckView,
+} from "../lib/update";
 import { copyText } from "./clipboard";
 import { projectRoot as currentProjectRoot } from "./state";
 import {
@@ -60,7 +65,9 @@ const SECTIONS: { key: Section; label: string }[] = [
 const active = ref<Section>("language");
 const search = ref("");
 const version = ref("");
-const updateState = ref<"idle" | "latest" | "checking">("idle");
+const updateState = ref<"idle" | "latest" | "checking" | "found" | "installing">("idle");
+const updateInfo = ref<UpdateCheckView | null>(null);
+const updateError = ref("");
 
 const visibleSections = computed(() => {
   const needle = search.value.trim().toLowerCase();
@@ -294,20 +301,34 @@ function pick(section: Section): void {
 }
 
 async function onCheckUpdate(): Promise<void> {
-  if (updateState.value === "checking") return;
+  if (updateState.value === "checking" || updateState.value === "installing") return;
   updateState.value = "checking";
+  updateError.value = "";
+  updateInfo.value = null;
   try {
     const result = await runUpdateCheck();
+    updateInfo.value = result;
     if (result.available) {
-      updateState.value = "idle";
-      toast(t("settingUpdateFound", result.latest ?? "—"));
+      updateState.value = "found";
       return;
     }
     updateState.value = "latest";
     toast(t("settingUpdateLatest"));
   } catch (reason) {
     updateState.value = "idle";
-    toast(`${t("settingUpdateFailed")}: ${String(reason)}`);
+    updateError.value = `${t("settingUpdateFailed")}: ${String(reason)}`;
+  }
+}
+
+async function onInstallUpdate(): Promise<void> {
+  if (updateState.value === "installing") return;
+  updateState.value = "installing";
+  updateError.value = "";
+  try {
+    await installUpdate();
+  } catch (reason) {
+    updateState.value = "found";
+    updateError.value = String(reason);
   }
 }
 
@@ -609,10 +630,45 @@ onMounted(async () => {
               </div>
               <div class="setting-row">
                 <span class="setting-label">{{ t("settingCheckUpdate") }}</span>
-                <button class="btn btn-sm" :disabled="updateState === 'checking'" @click="onCheckUpdate()">
-                  {{ updateState === "latest" ? t("settingUpdateLatest") : t("settingCheckUpdate") }}
-                </button>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap">
+                  <button
+                    class="btn btn-sm"
+                    :disabled="updateState === 'checking' || updateState === 'installing'"
+                    @click="onCheckUpdate()"
+                  >
+                    {{
+                      updateState === "checking"
+                        ? t("loading")
+                        : updateState === "latest"
+                          ? t("settingUpdateLatest")
+                          : t("settingCheckUpdate")
+                    }}
+                  </button>
+                  <button
+                    v-if="updateState === 'found' || updateState === 'installing'"
+                    class="btn btn-sm btn-teal"
+                    :disabled="updateState === 'installing'"
+                    @click="onInstallUpdate()"
+                  >
+                    {{ updateState === "installing" ? t("settingUpdateInstalling") : t("settingUpdateInstall") }}
+                  </button>
+                </div>
               </div>
+              <div v-if="updateInfo?.available" class="well" style="padding: 12px; margin-top: 4px">
+                <p style="margin: 0 0 4px; font-size: 13px">
+                  <strong>{{ t("settingUpdateFound", updateInfo.latest ?? "—") }}</strong>
+                </p>
+                <p v-if="updateInfo.published" class="mono section-note" style="margin: 0 0 4px">
+                  {{ t("settingUpdatePublished", updateInfo.published) }}
+                </p>
+                <p v-if="updateInfo.notes" class="section-note" style="margin: 0; white-space: pre-wrap">
+                  {{ updateInfo.notes }}
+                </p>
+              </div>
+              <p v-if="updateState === 'installing'" class="section-note">
+                {{ t("settingUpdateInstallingHint") }}
+              </p>
+              <p v-if="updateError" class="section-note" style="color: var(--issue)">{{ updateError }}</p>
             </template>
 
             <template v-else>

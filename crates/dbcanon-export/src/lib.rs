@@ -1,3 +1,4 @@
+pub mod brand;
 pub mod confirmed;
 pub mod context;
 pub mod csv;
