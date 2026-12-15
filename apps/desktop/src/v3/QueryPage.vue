@@ -35,6 +35,22 @@ const active = computed(() => tabs.value.find((tab) => tab.id === activeId.value
 
 const validation = computed(() => validateSql(active.value?.sql ?? ""));
 
+const editorRef = ref<HTMLTextAreaElement | null>(null);
+const gutterRef = ref<HTMLDivElement | null>(null);
+const sqlLineCount = computed(() => Math.max(1, (active.value?.sql ?? "").split("\n").length));
+const lineNumbers = computed(() => Array.from({ length: sqlLineCount.value }, (_, index) => index + 1));
+
+function syncEditorScroll(): void {
+  if (gutterRef.value && editorRef.value) gutterRef.value.scrollTop = editorRef.value.scrollTop;
+}
+
+function onEditorKeydown(event: KeyboardEvent): void {
+  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+    event.preventDefault();
+    void run();
+  }
+}
+
 const presets = computed(() => {
   const table = state.table || "orders";
   return [
@@ -228,95 +244,169 @@ onMounted(() => {
 
     <div class="query-workspace">
       <div class="query-toolbar">
-        <div class="seg-tabs" style="padding: 2px; flex-wrap: wrap; max-width: 60%">
+        <div class="seg-tabs query-tabs">
           <button
             v-for="tab in tabs"
             :key="tab.id"
+            type="button"
             class="seg-tab"
             :class="{ active: tab.id === activeId }"
-            style="padding: 4px 9px; font-size: 11.5px"
             @click="activeId = tab.id"
           >
             <span class="mono">{{ tab.title }}</span>
-            <span v-if="tabs.length > 1" style="margin-left: 6px" @click.stop="closeTab(tab.id)">×</span>
+            <span v-if="tabs.length > 1" class="query-tab-close" @click.stop="closeTab(tab.id)">×</span>
           </button>
         </div>
-        <div style="display: flex; align-items: center; gap: 8px">
-          <label class="section-note">{{ t("rowLimit") }} <input v-model.number="limit" class="input" type="number" style="width: 72px" /></label>
-          <label class="section-note">{{ t("timeoutSeconds") }} <input v-model.number="timeout" class="input" type="number" style="width: 64px" /></label>
-          <button class="btn btn-sm" :disabled="!validation.ok || active.running" @click="run()">
-            <Icon name="play" :size="13" />
-            <span>{{ t("runQuery") }}</span>
-          </button>
-          <button v-if="active.running" class="btn btn-sm" @click="cancel()">{{ t("cancelQuery") }}</button>
+        <div class="query-limits">
+          <label class="query-limit-field">
+            <span>{{ t("rowLimit") }}</span>
+            <input v-model.number="limit" class="input" type="number" />
+          </label>
+          <label class="query-limit-field">
+            <span>{{ t("timeoutSeconds") }}</span>
+            <input v-model.number="timeout" class="input" type="number" />
+          </label>
         </div>
       </div>
 
-      <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px">
-        <span class="section-note">{{ t("presets") }}:</span>
-        <button v-for="preset in presets" :key="preset.key" class="btn btn-sm" @click="active.sql = preset.sql">{{ t(preset.key) }}</button>
-        <button class="btn btn-sm" @click="saveSql()">{{ t("saveSql") }}</button>
+      <div class="query-preset-row">
+        <span class="query-preset-label">{{ t("presets") }}</span>
+        <button
+          v-for="preset in presets"
+          :key="preset.key"
+          type="button"
+          class="btn btn-sm query-preset-chip"
+          @click="active.sql = preset.sql"
+        >
+          {{ t(preset.key) }}
+        </button>
       </div>
 
-      <textarea v-model="active.sql" class="textarea editor" :style="{ fontSize: `${prefs.editorSize}px` }" spellcheck="false"></textarea>
-
-      <div style="display: flex; align-items: center; gap: 8px; margin: 8px 0; flex-wrap: wrap">
-        <span class="status-mark" :class="validation.ok ? 'confirmed' : 'issue'">
-          <Icon :name="validation.ok ? 'check' : 'alert'" :size="11" />
-          <span>{{ validation.ok ? t("readonlyOk") : t("readonlyFail") }}</span>
-        </span>
-        <span v-if="!validation.ok" class="section-note">{{ validation.reason }}</span>
-        <button v-if="resultView()" class="btn btn-sm" @click="copyMarkdown()">{{ t("copyMarkdown") }}</button>
-        <button v-if="resultView()" class="btn btn-sm" @click="downloadCsv()">{{ t("exportCsv") }}</button>
-        <span v-if="active.outcome" class="mono tabular" style="font-size: 11.5px; color: var(--ink-3)">
-          {{ t("resultRows", (active.outcome.result?.rows ?? []).length) }} · {{ active.outcome.audit.elapsed_ms }} ms
-          <template v-if="active.outcome.audit.truncation"> · {{ t("resultTruncated") }} {{ truncationLabel(active.outcome.audit.truncation) }}</template>
-        </span>
+      <div class="sql-editor-card" :class="{ invalid: !validation.ok }">
+        <div class="sql-editor-head">
+          <div class="sql-editor-meta">
+            <span class="sql-editor-badge">SQL</span>
+            <span class="sql-editor-readonly">{{ t("queryReadonlyBadge") }}</span>
+            <span class="sql-editor-dot"></span>
+            <span class="sql-editor-lines">{{ t("queryLineCount", sqlLineCount) }}</span>
+          </div>
+          <div class="sql-editor-actions">
+            <button type="button" class="btn btn-sm btn-quiet" :disabled="active.running" @click="saveSql()">
+              {{ t("saveSql") }}
+            </button>
+            <button v-if="active.running" type="button" class="btn btn-sm" @click="cancel()">
+              {{ t("cancelQuery") }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm btn-teal"
+              :disabled="!validation.ok || active.running"
+              @click="run()"
+            >
+              <Icon name="play" :size="12" />
+              <span>{{ t("runQuery") }}</span>
+            </button>
+          </div>
+        </div>
+        <div class="sql-editor-body">
+          <div ref="gutterRef" class="sql-gutter" aria-hidden="true">
+            <span v-for="line in lineNumbers" :key="line" class="sql-gutter-line">{{ line }}</span>
+          </div>
+          <textarea
+            ref="editorRef"
+            v-model="active.sql"
+            class="sql-editor-input"
+            :style="{ fontSize: `${prefs.editorSize}px` }"
+            spellcheck="false"
+            wrap="off"
+            :placeholder="t('queryEditorPlaceholder')"
+            @scroll="syncEditorScroll"
+            @keydown="onEditorKeydown"
+          ></textarea>
+        </div>
+        <div class="sql-editor-foot">
+          <div class="sql-editor-status">
+            <span class="status-mark" :class="validation.ok ? 'confirmed' : 'issue'">
+              <Icon :name="validation.ok ? 'check' : 'alert'" :size="11" />
+              <span>{{ validation.ok ? t("readonlyOk") : t("readonlyFail") }}</span>
+            </span>
+            <span v-if="!validation.ok" class="sql-editor-error">{{ validation.reason }}</span>
+          </div>
+          <span class="sql-editor-shortcut">{{ t("queryRunHint") }}</span>
+        </div>
       </div>
 
-      <p v-if="error" class="section-note" style="color: var(--issue)">{{ error }}</p>
+      <p v-if="error" class="query-error">{{ error }}</p>
 
-      <div class="table-wrap" style="max-height: calc(100vh - 520px); min-height: 200px; overflow: auto">
-        <table v-if="resultView()" class="precision-table">
-          <thead>
-            <tr>
-              <th v-for="column in resultView()?.columns ?? []" :key="column.name">
-                <span class="mono">{{ column.name }}</span>
-                <span class="section-note"> {{ column.data_type }}</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="(row, index) in resultView()?.rows ?? []" :key="index">
-              <td v-for="(value, cellIndex) in row" :key="cellIndex" class="mono tabular" style="font-size: 12px">{{ cell(value) }}</td>
-            </tr>
-          </tbody>
-        </table>
-        <p v-else class="section-note" style="padding: 16px">{{ t("resultEmpty") }}</p>
+      <div class="query-result-card">
+        <div class="query-result-head">
+          <div class="query-result-title">
+            <strong>{{ t("queryResultTitle") }}</strong>
+            <span v-if="active.outcome" class="mono tabular query-result-meta">
+              {{ t("resultRows", (active.outcome.result?.rows ?? []).length) }} · {{ active.outcome.audit.elapsed_ms }} ms
+              <template v-if="active.outcome.audit.truncation"> · {{ t("resultTruncated") }} {{ truncationLabel(active.outcome.audit.truncation) }}</template>
+            </span>
+          </div>
+          <div class="query-result-actions">
+            <button v-if="resultView()" type="button" class="btn btn-sm" @click="copyMarkdown()">{{ t("copyMarkdown") }}</button>
+            <button v-if="resultView()" type="button" class="btn btn-sm" @click="downloadCsv()">{{ t("exportCsv") }}</button>
+          </div>
+        </div>
+        <div class="table-wrap query-result-table">
+          <table v-if="resultView()" class="precision-table">
+            <thead>
+              <tr>
+                <th v-for="column in resultView()?.columns ?? []" :key="column.name">
+                  <span class="mono">{{ column.name }}</span>
+                  <span class="section-note"> {{ column.data_type }}</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(row, index) in resultView()?.rows ?? []" :key="index">
+                <td v-for="(value, cellIndex) in row" :key="cellIndex" class="mono tabular" style="font-size: 12px">{{ cell(value) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-else class="query-result-empty">
+            <Icon name="terminal" :size="22" />
+            <span>{{ t("resultEmpty") }}</span>
+          </div>
+        </div>
       </div>
 
-      <div class="export-split" style="grid-template-columns: 1fr 1fr; margin-top: 14px">
-        <div class="well" style="padding: 10px">
-          <div class="section-head"><h2 class="section-title">{{ t("historyTitle") }}</h2></div>
+      <div class="query-history-grid">
+        <div class="well query-side-card">
+          <div class="query-side-head">
+            <h2 class="section-title">{{ t("historyTitle") }}</h2>
+          </div>
           <div v-if="!(history?.entries ?? []).length" class="section-note">{{ t("historyEmpty") }}</div>
           <button
             v-for="entry in history?.entries ?? []"
             :key="entry.id"
-            class="export-file-btn"
-            style="width: 100%; text-align: left"
+            type="button"
+            class="export-file-btn query-history-row"
             @click="active.sql = entry.sql"
           >
-            <span class="mono" style="font-size: 11.5px">{{ entry.executed_at }}</span>
-            <span style="margin-left: 8px">{{ entry.success ? "✓" : "✕" }}</span>
-            <span class="mono" style="margin-left: 8px; font-size: 11.5px">{{ entry.sql.slice(0, 60) }}</span>
+            <span class="mono query-history-time">{{ entry.executed_at }}</span>
+            <span class="query-history-mark" :class="entry.success ? 'ok' : 'fail'">{{ entry.success ? "✓" : "✕" }}</span>
+            <span class="mono query-history-sql">{{ entry.sql.slice(0, 60) }}</span>
           </button>
         </div>
-        <div class="well" style="padding: 10px">
-          <div class="section-head"><h2 class="section-title">{{ t("savedTitle") }}</h2></div>
+        <div class="well query-side-card">
+          <div class="query-side-head">
+            <h2 class="section-title">{{ t("savedTitle") }}</h2>
+          </div>
           <div v-if="!saved.length" class="section-note">{{ t("savedEmpty") }}</div>
-          <button v-for="entry in saved" :key="entry.path" class="export-file-btn" style="width: 100%; text-align: left" @click="openSaved(entry.path)">
-            <span class="mono" style="font-size: 11.5px">{{ entry.title }}</span>
-            <span class="section-note" style="margin-left: 8px">{{ entry.updated_at }}</span>
+          <button
+            v-for="entry in saved"
+            :key="entry.path"
+            type="button"
+            class="export-file-btn query-history-row"
+            @click="openSaved(entry.path)"
+          >
+            <span class="mono query-saved-title">{{ entry.title }}</span>
+            <span class="section-note query-saved-time">{{ entry.updated_at }}</span>
           </button>
         </div>
       </div>

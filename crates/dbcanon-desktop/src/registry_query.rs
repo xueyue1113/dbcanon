@@ -930,11 +930,11 @@ fn group_status(
     suggestion: bool,
     conflict: bool,
 ) -> &'static str {
-    if conflict {
-        return "conflict";
-    }
     if !members.is_empty() && members.iter().all(|m| m.status == AssetStatus::Confirmed) {
         return "confirmed";
+    }
+    if conflict {
+        return "conflict";
     }
     if !members.is_empty() && facts == members.len() {
         return "prefill";
@@ -1048,6 +1048,9 @@ impl RegistryIndex {
         let concept_groups = count_concept_groups(&registry.field_mappings);
         let mut conflict_names: HashSet<String> = HashSet::new();
         for issue in &registry.issues {
+            if dbcanon_core::issue::is_resolved(issue) {
+                continue;
+            }
             if let Some(entry) = issue.evidence.first() {
                 if let Some(captured) = capture_field_name(&entry.summary) {
                     conflict_names.insert(captured);

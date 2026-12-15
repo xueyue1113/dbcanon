@@ -299,7 +299,7 @@ onMounted(() => {
       <aside class="drawer-sheet wide">
         <div class="modal-head">
           <div class="modal-title">{{ t("patrolPlan") }}</div>
-          <button class="btn btn-sm" @click="planOpen = false"><Icon name="close" :size="14" /></button>
+          <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="planOpen = false"><Icon name="close" :size="14" /></button>
         </div>
         <div class="modal-body">
           <div class="setting-row">
@@ -366,7 +366,7 @@ onMounted(() => {
             <div class="modal-title mono">{{ detail.entry.id }}</div>
             <div class="section-note">{{ detail.entry.created_at }}</div>
           </div>
-          <button class="btn btn-sm" @click="detail = null"><Icon name="close" :size="14" /></button>
+          <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="detail = null"><Icon name="close" :size="14" /></button>
         </div>
         <div class="modal-body">
           <div class="policy-strip" style="gap: 12px">
@@ -391,7 +391,7 @@ onMounted(() => {
             <div class="modal-title">{{ t("settingNotifyPreview") }}</div>
             <div class="section-note">{{ preview.send_decision }}</div>
           </div>
-          <button class="btn btn-sm" @click="preview = null"><Icon name="close" :size="14" /></button>
+          <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="preview = null"><Icon name="close" :size="14" /></button>
         </div>
         <div class="modal-body">
           <p class="mono" style="font-size: 13px; font-weight: 600">{{ preview.title }}</p>

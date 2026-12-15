@@ -344,9 +344,9 @@ fn column_view(
     let draft_comment = mapping
         .and_then(|item| item.draft.as_ref())
         .and_then(|draft| draft.comment.clone());
-    let note = annotation_note
-        .clone()
-        .or_else(|| mapping.and_then(|item| confirmed_note(item)));
+    let note = mapping
+        .and_then(|item| confirmed_note(item))
+        .or_else(|| annotation_note.clone());
     let mut status = mapping
         .map(|item| match item.status {
             dbcanon_types::AssetStatus::Confirmed => "confirmed",
@@ -914,7 +914,6 @@ pub struct AnnotationSaveResult {
     pub counts: CatalogCounts,
 }
 
-#[tauri::command]
 pub fn annotation_save(input: AnnotationSaveInput) -> Result<AnnotationSaveResult, String> {
     command_result(|| {
         let root_text = input.project_root.trim();
@@ -941,10 +940,79 @@ pub fn annotation_save(input: AnnotationSaveInput) -> Result<AnnotationSaveResul
             column,
             input.note.as_deref(),
         )?;
+        sync_registry_note(&paths, &table.name, column, note.as_deref())?;
         let refreshed = load_project(&root)?;
         let counts = refreshed.catalog().counts.clone();
         Ok(AnnotationSaveResult { note, counts })
     })
+}
+
+fn sync_registry_note(
+    paths: &ProjectPaths,
+    table: &str,
+    column: &str,
+    note: Option<&str>,
+) -> Result<(), DbCanonError> {
+    let Ok(mut registry) = paths.load_registry() else {
+        return Ok(());
+    };
+    let text = note.map(str::trim).unwrap_or_default();
+    let mut changed = false;
+    for mapping in registry.field_mappings.iter_mut() {
+        if mapping.field.table != table || mapping.field.column != column {
+            continue;
+        }
+        let previous_status = mapping.status;
+        let previous_summary = mapping
+            .evidence
+            .iter()
+            .rev()
+            .find(|entry| {
+                entry.kind == crate::confirm::CONFIRM_KIND
+                    && entry.source.as_deref() == Some("manual")
+            })
+            .map(|entry| entry.summary.clone());
+        let had_actor = mapping
+            .evidence
+            .iter()
+            .any(|entry| entry.kind == crate::confirm::ACTOR_KIND);
+        mapping.evidence.retain(|entry| {
+            entry.kind != crate::confirm::CONFIRM_KIND && entry.kind != crate::confirm::ACTOR_KIND
+        });
+        let mut next_summary: Option<String> = None;
+        if text.is_empty() {
+            if mapping.status == dbcanon_types::AssetStatus::Confirmed {
+                mapping.status = if mapping.concept_id.is_some() {
+                    dbcanon_types::AssetStatus::Inferred
+                } else {
+                    dbcanon_types::AssetStatus::Pending
+                };
+            }
+        } else {
+            mapping.evidence.push(dbcanon_types::Evidence {
+                kind: crate::confirm::CONFIRM_KIND.to_string(),
+                summary: text.to_string(),
+                source: Some("manual".to_string()),
+                score: None,
+                data_verified: false,
+            });
+            mapping.status = dbcanon_types::AssetStatus::Confirmed;
+            mapping.confidence = None;
+            next_summary = Some(text.to_string());
+        }
+        let actor_changed = had_actor && previous_summary.as_deref() == next_summary.as_deref();
+        if previous_status != mapping.status || previous_summary != next_summary || actor_changed {
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(());
+    }
+    crate::confirm::settle_conflict_issues(&mut registry, column, text);
+    registry.validate()?;
+    paths.save_registry_replace(&registry)?;
+    crate::registry_store::offer(paths, Arc::new(registry));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1314,6 +1382,98 @@ mod tests {
         })
         .unwrap_err();
         assert!(error.contains("nope"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn annotation_note_and_registry_confirmation_stay_in_sync_everywhere() {
+        let dir = fixture("notesync");
+        let root = dir.to_string_lossy().into_owned();
+        let saved = annotation_save(AnnotationSaveInput {
+            project_root: root.clone(),
+            table: "members".to_string(),
+            column: "member_code".to_string(),
+            note: Some("会员编号（人工）".to_string()),
+        })
+        .unwrap();
+        assert_eq!(saved.note.as_deref(), Some("会员编号（人工）"));
+
+        let registry = ProjectPaths::new(&dir).load_registry().unwrap();
+        let mapping = registry
+            .field_mappings
+            .iter()
+            .find(|item| item.field.table == "members" && item.field.column == "member_code")
+            .unwrap();
+        assert_eq!(mapping.status, AssetStatus::Confirmed);
+        let summary = mapping
+            .evidence
+            .iter()
+            .rev()
+            .find(|entry| entry.kind == "manual_confirmation")
+            .map(|entry| entry.summary.as_str());
+        assert_eq!(summary, Some("会员编号（人工）"));
+
+        let detail = table_detail(TableDetailInput {
+            project_root: root.clone(),
+            table: "members".to_string(),
+        })
+        .unwrap();
+        let column = detail
+            .columns
+            .iter()
+            .find(|item| item.name == "member_code")
+            .unwrap();
+        assert_eq!(column.meaning, "会员编号（人工）");
+        assert_eq!(column.confirmed_note.as_deref(), Some("会员编号（人工）"));
+        assert_eq!(column.status, "confirmed");
+
+        let dictionary = catalog_fields(CatalogFieldsInput {
+            project_root: root.clone(),
+            q: "member_code".to_string(),
+            table: Some("members".to_string()),
+            status: None,
+            offset: 0,
+            limit: 10,
+        })
+        .unwrap();
+        let row = dictionary
+            .rows
+            .iter()
+            .find(|item| item.name == "member_code")
+            .unwrap();
+        assert_eq!(row.meaning, column.meaning);
+        assert_eq!(row.status, column.status);
+
+        let cleared = annotation_save(AnnotationSaveInput {
+            project_root: root.clone(),
+            table: "members".to_string(),
+            column: "member_code".to_string(),
+            note: None,
+        })
+        .unwrap();
+        assert!(cleared.note.is_none());
+        let registry = ProjectPaths::new(&dir).load_registry().unwrap();
+        let mapping = registry
+            .field_mappings
+            .iter()
+            .find(|item| item.field.table == "members" && item.field.column == "member_code")
+            .unwrap();
+        assert!(mapping
+            .evidence
+            .iter()
+            .all(|entry| entry.kind != "manual_confirmation"));
+        let detail = table_detail(TableDetailInput {
+            project_root: root,
+            table: "members".to_string(),
+        })
+        .unwrap();
+        let column = detail
+            .columns
+            .iter()
+            .find(|item| item.name == "member_code")
+            .unwrap();
+        assert!(column.confirmed_note.is_none());
+        assert_eq!(column.meaning, "会员编码");
         let _ = fs::remove_dir_all(&dir);
     }
 }

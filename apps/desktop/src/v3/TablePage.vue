@@ -7,6 +7,7 @@ import {
   detailError,
   detailLoading,
   go,
+  loadOverview,
   loadTable,
   openTable,
   projectRoot,
@@ -79,9 +80,8 @@ function keysOf(row: CatalogColumn): string[] {
 }
 
 function meaningOf(row: CatalogColumn): string {
-  if (row.confirmed_note) return row.confirmed_note;
-  if (row.draft_comment) return row.draft_comment;
-  if (row.source_comment) return row.source_comment;
+  if (row.meaning) return row.meaning;
+  if (row.draft_state === "translation_pending" && row.source_comment) return row.source_comment;
   return t("statusMissing");
 }
 
@@ -111,6 +111,7 @@ async function saveNote(row: CatalogColumn): Promise<void> {
     });
     noteTarget.value = null;
     await loadTable(current.name);
+    void loadOverview();
     toast(note ? t("noteSaved", saved.counts.coverage_pct) : t("noteCleared"));
   } catch (reason) {
     toast(String(reason));
@@ -431,7 +432,7 @@ function verifySql(): void {
         <div class="section-head"><h2 class="section-title">{{ t("colSourceComment") }}</h2></div>
         <p style="font-size: 13px">{{ drawer.source_comment ?? "—" }}</p>
         <div class="section-head"><h2 class="section-title">{{ t("colNote") }}</h2></div>
-        <p style="font-size: 13px">{{ drawer.confirmed_note ?? drawer.draft_comment ?? "—" }}</p>
+        <p style="font-size: 13px">{{ meaningOf(drawer) }}</p>
         <div class="section-head"><h2 class="section-title">{{ t("colStatus") }}</h2></div>
         <span class="status-mark" :class="statusClass(drawer)">{{ statusLabel(drawer) }}</span>
         <p v-if="drawer.concept_name" class="section-note" style="margin-top: 8px">{{ drawer.concept_name }}</p>

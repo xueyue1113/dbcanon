@@ -13,7 +13,7 @@ import {
   type RegistryRow,
   type RegistrySummary,
 } from "../data/registry";
-import { ensureRegistry, projectRoot, state, t, toast } from "./state";
+import { ensureRegistry, loadOverview, projectRoot, state, t, toast } from "./state";
 import { copyText } from "./clipboard";
 import {
   aiExplainIssue,
@@ -42,6 +42,7 @@ type MeaningChoice = number | "custom" | null;
 
 const tab = ref<"open" | "remediation" | "resolved">("open");
 const facet = ref<Facet>("conflict");
+const facetGuideOpen = ref(true);
 const summary = ref<RegistrySummary | null>(null);
 const rows = ref<RegistryRow[]>([]);
 const matched = ref(0);
@@ -51,6 +52,8 @@ const selected = ref<RegistryRow | null>(null);
 const members = ref<Member[]>([]);
 const membersBusy = ref(false);
 const choice = ref<MeaningChoice>(null);
+const expandedTables = ref<Record<string, boolean>>({});
+const TABLE_CHIP_LIMIT = 6;
 const undoTarget = ref(false);
 const undoTimer = ref<number | null>(null);
 const customMeaning = ref("");
@@ -224,6 +227,7 @@ async function select(row: RegistryRow): Promise<void> {
   membersBusy.value = true;
   choice.value = null;
   customMeaning.value = "";
+  expandedTables.value = {};
   const root = projectRoot.value;
   if (!root) {
     membersBusy.value = false;
@@ -353,6 +357,18 @@ function optionTables(option: { members: Member[] }): string[] {
 
 const groupTables = computed(() => uniqueTables(members.value));
 
+function tablesExpanded(key: string): boolean {
+  return Boolean(expandedTables.value[key]);
+}
+
+function visibleTables(tables: string[], key: string): string[] {
+  return tablesExpanded(key) ? tables : tables.slice(0, TABLE_CHIP_LIMIT);
+}
+
+function toggleTables(key: string): void {
+  expandedTables.value = { ...expandedTables.value, [key]: !expandedTables.value[key] };
+}
+
 function rememberActor(): void {
   localStorage.setItem("dbcanon.v3.actor", actor.value.trim());
 }
@@ -377,6 +393,7 @@ async function applyDecision(): Promise<void> {
     selected.value = null;
     await loadSummary();
     await loadPage(true);
+    void loadOverview();
     toast(t("queueFresh"));
   } catch (reason) {
     error.value = String(reason);
@@ -404,6 +421,7 @@ async function runBatch(): Promise<void> {
     selected.value = null;
     await loadSummary();
     await loadPage(true);
+    void loadOverview();
     toast(t("batchDone", batchDone.value, fields));
   } catch (reason) {
     error.value = String(reason);
@@ -421,6 +439,7 @@ async function revertBatch(): Promise<void> {
     selected.value = null;
     await loadSummary();
     await loadPage(true);
+    void loadOverview();
     toast(t("undo"));
   } catch (reason) {
     error.value = String(reason);
@@ -437,6 +456,7 @@ async function undo(): Promise<void> {
     selected.value = null;
     await loadSummary();
     await loadPage(true);
+    void loadOverview();
     toast(t("undo"));
   } else {
     error.value = result.reason ?? "";
@@ -544,7 +564,39 @@ onMounted(() => {
           </span>
         </div>
       </div>
-      <p class="section-note" style="margin: -4px 0 10px">{{ t("facetCountHint") }}</p>
+      <div class="facet-guide">
+        <div class="facet-guide-head">
+          <div>
+            <strong>{{ t("facetGuideTitle") }}</strong>
+          </div>
+          <button type="button" class="btn btn-sm btn-quiet" :aria-expanded="facetGuideOpen" @click="facetGuideOpen = !facetGuideOpen">
+            {{ facetGuideOpen ? t("facetGuideCollapse") : t("facetGuideExpand") }}
+          </button>
+        </div>
+        <div v-if="facetGuideOpen" class="facet-guide-body">
+          <div class="facet-guide-item">
+            <span class="status-mark issue">{{ t("facetConflict") }}</span>
+            <span>{{ t("facetGuideConflict") }}</span>
+          </div>
+          <div class="facet-guide-item">
+            <span class="status-mark confirmed">{{ t("facetPrefill") }}</span>
+            <span>{{ t("facetGuidePrefill") }}</span>
+          </div>
+          <div class="facet-guide-item">
+            <span class="status-mark pending">{{ t("facetSuggest") }}</span>
+            <span>{{ t("facetGuideSuggest") }}</span>
+          </div>
+          <div class="facet-guide-item">
+            <span class="status-mark missing">{{ t("facetNone") }}</span>
+            <span>{{ t("facetGuideNone") }}</span>
+          </div>
+          <div class="facet-guide-item">
+            <span class="status-mark confirmed">{{ t("facetConfirmed") }}</span>
+            <span>{{ t("facetGuideConfirmed") }}</span>
+          </div>
+          <p class="facet-guide-note">{{ t("facetGuidePriority") }} {{ t("facetCountHint") }}</p>
+        </div>
+      </div>
 
       <div class="triage-split" style="grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr)">
         <div class="triage-list">
@@ -617,7 +669,24 @@ onMounted(() => {
                   <span v-if="option.forms.length > 1" class="section-note">{{ option.forms.join(" · ") }}</span>
                   <span v-if="optionTables(option).length" class="meaning-tables">
                     <span class="meaning-tables-label">{{ t("meaningFromTables") }}</span>
-                    <span v-for="table in optionTables(option)" :key="table" class="table-chip mono">{{ table }}</span>
+                    <span
+                      v-for="table in visibleTables(optionTables(option), `option:${index}`)"
+                      :key="table"
+                      class="table-chip mono"
+                    >{{ table }}</span>
+                    <button
+                      v-if="optionTables(option).length > TABLE_CHIP_LIMIT"
+                      type="button"
+                      class="meaning-tables-toggle"
+                      :aria-expanded="tablesExpanded(`option:${index}`)"
+                      @click.stop.prevent="toggleTables(`option:${index}`)"
+                    >
+                      {{
+                        tablesExpanded(`option:${index}`)
+                          ? t("meaningTablesCollapse")
+                          : t("meaningTablesExpand", optionTables(option).length - TABLE_CHIP_LIMIT)
+                      }}
+                    </button>
                   </span>
                 </span>
               </label>
@@ -656,7 +725,24 @@ onMounted(() => {
                   />
                   <span v-if="groupTables.length" class="meaning-tables">
                     <span class="meaning-tables-label">{{ t("meaningAppliesTables") }}</span>
-                    <span v-for="table in groupTables" :key="table" class="table-chip mono">{{ table }}</span>
+                    <span
+                      v-for="table in visibleTables(groupTables, 'custom')"
+                      :key="table"
+                      class="table-chip mono"
+                    >{{ table }}</span>
+                    <button
+                      v-if="groupTables.length > TABLE_CHIP_LIMIT"
+                      type="button"
+                      class="meaning-tables-toggle"
+                      :aria-expanded="tablesExpanded('custom')"
+                      @click.stop.prevent="toggleTables('custom')"
+                    >
+                      {{
+                        tablesExpanded("custom")
+                          ? t("meaningTablesCollapse")
+                          : t("meaningTablesExpand", groupTables.length - TABLE_CHIP_LIMIT)
+                      }}
+                    </button>
                   </span>
                 </span>
               </label>
@@ -773,20 +859,32 @@ onMounted(() => {
     </div>
 
     <div v-if="batchOpen" class="backdrop" @click.self="batchRunning || (batchOpen = false)">
-      <div class="modal-sheet" style="max-width: 520px">
+      <div class="modal-sheet batch-sheet" role="dialog" aria-modal="true" aria-labelledby="batch-confirm-title">
         <div class="modal-head">
-          <h2 class="section-title">{{ t("batchConfirmTitle") }}</h2>
-          <button class="btn btn-sm" :disabled="batchRunning" @click="batchOpen = false">×</button>
+          <div>
+            <h2 id="batch-confirm-title" class="modal-title">{{ t("batchConfirmTitle") }}</h2>
+          </div>
+          <button class="btn btn-sm modal-close" :disabled="batchRunning" :aria-label="t('cancel')" @click="batchOpen = false">
+            <Icon name="close" :size="15" />
+          </button>
         </div>
-        <p class="section-note" style="margin-top: 10px">
-          {{ t("batchConfirmBody", facetCount(facet, "groups"), facetCount(facet, "fields")) }}
-        </p>
-        <div v-if="batchRunning" class="section-note" style="margin-top: 10px">
-          {{ t("batchWorking", batchDone, batchTotal) }}
+        <div class="modal-body">
+          <p class="batch-lead">
+            {{ t("batchConfirmBody", facetCount(facet, "groups"), facetCount(facet, "fields")) }}
+          </p>
+          <div v-if="batchRunning" class="batch-progress">
+            <span>{{ t("batchWorking", batchDone, batchTotal) }}</span>
+            <div class="batch-progress-track">
+              <span
+                class="batch-progress-fill"
+                :style="{ width: `${batchTotal ? Math.min(100, Math.round((batchDone / batchTotal) * 100)) : 0}%` }"
+              ></span>
+            </div>
+          </div>
         </div>
-        <div style="display: flex; gap: 8px; margin-top: 14px">
-          <button class="btn btn-teal" :disabled="batchRunning" @click="runBatch()">{{ t("batchRun") }}</button>
+        <div class="modal-foot">
           <button class="btn" :disabled="batchRunning" @click="batchOpen = false">{{ t("cancel") }}</button>
+          <button class="btn btn-teal" :disabled="batchRunning" @click="runBatch()">{{ t("batchRun") }}</button>
         </div>
       </div>
     </div>

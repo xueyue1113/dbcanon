@@ -215,7 +215,7 @@ onMounted(async () => {
           <div class="modal-title">{{ editing ? t("connEditTitle") : step === 1 ? t("connStep1") : t("connStep2") }}</div>
           <div class="section-note">{{ chosen?.label ?? name ?? t("connNew") }}</div>
         </div>
-        <button class="btn btn-sm" @click="state.connOpen = false"><Icon name="close" :size="15" /></button>
+        <button class="btn btn-sm modal-close" :aria-label="t('connCancel')" @click="state.connOpen = false"><Icon name="close" :size="15" /></button>
       </div>
 
       <div v-if="step === 1" class="modal-body">

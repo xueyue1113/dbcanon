@@ -31,8 +31,8 @@ export function makeRegistryPageMock(registry, lang = "zh") {
         const tables = new Set(members.map((m) => m.field.table));
         const judgedTables = new Set(merged.flatMap((group) => group.indices).map((index) => members[index].field.table));
         let status = "none";
-        if (issueNames.has(entry.name)) status = "conflict";
-        else if (members.length && members.every((m) => m.status === "Confirmed")) status = "confirmed";
+        if (members.length && members.every((m) => m.status === "Confirmed")) status = "confirmed";
+        else if (issueNames.has(entry.name)) status = "conflict";
         else if (members.length && facts === members.length) status = "prefill";
         else if (facts > 0 || pending || suggestion) status = "suggest";
         const caliber = (members.find((m) => m.draft?.state === "prefill" && groupComment(m))?.draft?.comment ?? "").trim();

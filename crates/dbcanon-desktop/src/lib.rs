@@ -43,8 +43,8 @@ use crate::ai::{
     ai_draft_reject, ai_explain_issue, ai_probe,
 };
 use crate::catalog::{
-    annotation_save, catalog_fields, catalog_overview, export_inventory, gate_status,
-    project_status, table_detail,
+    annotation_save as save_annotation, catalog_fields, catalog_overview, export_inventory,
+    gate_status, project_status, table_detail,
 };
 use crate::connections::{
     app_data_dir, connection_test_draft, ConnectionSaveInput, ConnectionSaveResult,
@@ -665,6 +665,27 @@ fn confirm_concept(
         share_registry(active);
         Ok((*active.registry).clone())
     })
+}
+
+#[tauri::command]
+fn annotation_save(
+    input: crate::catalog::AnnotationSaveInput,
+    state: State<'_, DesktopState>,
+) -> Result<crate::catalog::AnnotationSaveResult, String> {
+    let result = save_annotation(input.clone())?;
+    if let Ok(mut guard) = state.active.lock() {
+        if let Some(active) = guard.as_mut() {
+            if active.root == Path::new(input.project_root.trim()) {
+                if let Ok(registry) = ProjectPaths::new(&active.root).load_registry() {
+                    let shared = Arc::new(registry);
+                    active.registry = Arc::clone(&shared);
+                    active.index = RegistryIndex::build(shared);
+                    share_registry(active);
+                }
+            }
+        }
+    }
+    Ok(result)
 }
 
 #[tauri::command]

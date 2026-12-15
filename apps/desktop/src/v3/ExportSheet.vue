@@ -102,7 +102,7 @@ onMounted(() => {
           <div class="modal-title">{{ t("exportTitle") }}</div>
           <div class="section-note">{{ t("exportDesc") }}</div>
         </div>
-        <button class="btn btn-sm" @click="state.exportOpen = false"><Icon name="close" :size="15" /></button>
+        <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="state.exportOpen = false"><Icon name="close" :size="15" /></button>
       </div>
       <div class="modal-body">
         <div class="seg-tabs" style="max-width: 460px; margin-bottom: 12px">

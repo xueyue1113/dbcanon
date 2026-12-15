@@ -188,7 +188,7 @@ function iconFor(kind: string): string {
         </div>
         <div class="conn-menu-divider"></div>
         <button
-          class="conn-menu-item"
+          class="conn-menu-item conn-menu-create"
           @click="
             connMenuOpen = false;
             state.connEditId = '';
@@ -324,16 +324,16 @@ function iconFor(kind: string): string {
     <div class="modal-sheet conn-delete-sheet">
       <div class="modal-head">
         <div class="modal-title">{{ t("connDeleteTitle") }}</div>
-        <button class="btn btn-sm" @click="pendingDelete = null"><Icon name="close" :size="15" /></button>
+        <button class="btn btn-sm modal-close" :aria-label="t('connCancel')" @click="pendingDelete = null"><Icon name="close" :size="15" /></button>
       </div>
       <div class="modal-body">
         <p class="conn-delete-lead">{{ t("connDeleteBody", pendingDelete.name) }}</p>
         <p class="section-note">{{ t("connDeleteHint") }}</p>
         <p v-if="deleteError" class="section-note conn-delete-error">{{ deleteError }}</p>
-        <div class="cw-footer">
-          <button class="btn" @click="pendingDelete = null">{{ t("connCancel") }}</button>
-          <button class="btn btn-danger" :disabled="deleting" @click="confirmDelete()">{{ deleting ? t("connDeleting") : t("connDeleteConfirm") }}</button>
-        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" @click="pendingDelete = null">{{ t("connCancel") }}</button>
+        <button class="btn btn-danger" :disabled="deleting" @click="confirmDelete()">{{ deleting ? t("connDeleting") : t("connDeleteConfirm") }}</button>
       </div>
     </div>
   </div>

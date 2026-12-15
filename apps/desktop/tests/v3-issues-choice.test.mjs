@@ -79,10 +79,10 @@ function makeRegistry() {
   };
 }
 
-function makeInvoke() {
+function makeInvoke(options = {}) {
   const calls = [];
   const confirmed = [];
-  const registry = makeRegistry();
+  const registry = options.registry ?? makeRegistry();
   const invoke = async (command, args) => {
     calls.push(command);
     if (command === "connection_list") {
@@ -192,9 +192,15 @@ test("issue meaning selection locks other options and keeps the confirmed choice
     await waitFor(() => invoke.confirmed.length === 1);
     assert.deepEqual(invoke.confirmed[0], { column: "id", meaning: "行号", actor: "" });
     await waitFor(() => ui.host.querySelector(".meaning-confirm-bar") === null);
-    await waitFor(() => ui.host.querySelectorAll("[data-noop]").length === 0);
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await waitFor(() => ui.host.querySelectorAll(".meaning-option").length === 0);
+    assert.equal(ui.host.querySelectorAll(".triage-item").length, 0);
 
+    const confirmedTab = [...ui.host.querySelectorAll(".query-toolbar .seg-tab")].find((node) =>
+      (node.textContent || "").includes("已确认"),
+    );
+    assert.ok(confirmedTab);
+    confirmedTab.click();
+    await waitFor(() => ui.host.querySelectorAll(".meaning-option").length >= 3);
     assert.ok(presets()[1].classList.contains("selected"));
     assert.ok(presets()[1].textContent.includes("人工已确认"));
     assert.ok(presets()[0].classList.contains("muted"));
@@ -202,6 +208,173 @@ test("issue meaning selection locks other options and keeps the confirmed choice
     assert.ok(custom().classList.contains("muted"));
     assert.equal(custom().querySelector(".meaning-radio").disabled, true);
     assert.equal(ui.host.querySelector(".meaning-confirm-bar"), null);
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("batch confirm dialog uses padded body and right-aligned footer actions", { timeout: 20000 }, async () => {
+  const base = makeInvoke();
+  const prefillSummary = {
+    ...summary,
+    group_facets: {
+      ...summary.group_facets,
+      prefill_groups: 1,
+      prefill_fields: 2,
+      conflict_groups: 0,
+      conflict_fields: 0,
+    },
+  };
+  const invoke = async (command, args) => {
+    if (command === "registry_summary") return prefillSummary;
+    if (command === "confirm_prefill_batch") return { groups_done: 1, fields_done: 2, remaining: 0 };
+    return base(command, args);
+  };
+  invoke.calls = base.calls;
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.text().includes("数据资产总览"));
+    await ui.clickLabel("问题清单");
+    await waitFor(() => ui.text().includes("按字段名成组裁决"));
+    const tabs = [...ui.host.querySelectorAll(".query-toolbar .seg-tab")];
+    const prefillTab = tabs.find((node) => (node.textContent || "").includes("有依据"));
+    assert.ok(prefillTab);
+    prefillTab.click();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const batchButton = [...ui.host.querySelectorAll("button")].find((node) =>
+      (node.textContent || "").includes("全部采纳"),
+    );
+    assert.ok(batchButton);
+    assert.equal(batchButton.disabled, false);
+    batchButton.click();
+    await waitFor(() => ui.host.querySelector(".modal-sheet.batch-sheet") !== null);
+    const sheet = ui.host.querySelector(".modal-sheet.batch-sheet");
+    const body = sheet.querySelector(".modal-body");
+    assert.ok(body);
+    assert.ok(body.querySelector(".batch-lead").textContent.includes("1 组、2 个字段"));
+    assert.ok(sheet.querySelector(".modal-head .modal-title").textContent.includes("确认批量采纳"));
+    const close = sheet.querySelector(".modal-head .modal-close");
+    assert.ok(close);
+    assert.ok(close.getAttribute("aria-label"));
+    const foot = sheet.querySelector(".modal-foot");
+    assert.ok(foot);
+    const footButtons = [...foot.querySelectorAll("button")].map((node) => node.textContent.trim());
+    assert.deepEqual(footButtons, ["取消", "开始采纳"]);
+    const start = [...foot.querySelectorAll("button")].find((node) => node.textContent.trim() === "开始采纳");
+    start.click();
+    await waitFor(() => ui.host.querySelector(".modal-sheet.batch-sheet") === null);
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("many source tables collapse behind an expand toggle per meaning option", { timeout: 20000 }, async () => {
+  const tables = Array.from({ length: 9 }, (_, index) => `metrics_${index + 1}`);
+  const registry = {
+    schema_version: "1",
+    concepts: [],
+    field_mappings: tables.map((table) => ({
+      field: { table, column: "id" },
+      concept_id: null,
+      status: "Inferred",
+      confidence: null,
+      evidence: [],
+      draft: { state: "prefill", rule: "source_comment", comment: "主键", prefill: true, needs_translation: false },
+    })),
+    metrics: [],
+    issues: [
+      {
+        id: "issue_conflict_id",
+        kind: "same_name_different_meaning",
+        severity: "medium",
+        status: "Pending",
+        source: null,
+        evidence: [{ kind: "summary", summary: "字段名 id：9 个字段、9 个表、2 种含义、1 个字段对", source: null, score: null, data_verified: false }],
+      },
+    ],
+    sources: [],
+    coverage: { covered_tables: [], uncovered: [], failures: [] },
+  };
+  const invoke = makeInvoke({ registry });
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.text().includes("数据资产总览"));
+    await ui.clickLabel("问题清单");
+    await waitFor(() => ui.text().includes("按字段名成组裁决"));
+    await waitFor(() => ui.host.querySelectorAll(".meaning-option").length >= 2);
+    const preset = ui.host.querySelector(".meaning-option:not(.meaning-custom)");
+    const custom = ui.host.querySelector(".meaning-custom");
+    assert.ok(preset);
+    assert.equal(preset.querySelectorAll(".table-chip").length, 6);
+    assert.equal(custom.querySelectorAll(".table-chip").length, 6);
+    const toggle = preset.querySelector(".meaning-tables-toggle");
+    assert.ok(toggle);
+    assert.ok(toggle.textContent.includes("展开其余 3 张"));
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    toggle.click();
+    await waitFor(() => preset.querySelectorAll(".table-chip").length === 9);
+    assert.ok(toggle.textContent.includes("收起"));
+    assert.equal(toggle.getAttribute("aria-expanded"), "true");
+    assert.equal(preset.querySelector(".meaning-radio").checked, false);
+    toggle.click();
+    await waitFor(() => preset.querySelectorAll(".table-chip").length === 6);
+    assert.ok(toggle.textContent.includes("展开其余 3 张"));
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("many source tables collapse behind an expand toggle per meaning option", { timeout: 20000 }, async () => {
+  const tables = Array.from({ length: 9 }, (_, index) => `metrics_${index + 1}`);
+  const registry = {
+    schema_version: "1",
+    concepts: [],
+    field_mappings: tables.map((table) => ({
+      field: { table, column: "id" },
+      concept_id: null,
+      status: "Inferred",
+      confidence: null,
+      evidence: [],
+      draft: { state: "prefill", rule: "source_comment", comment: "主键", prefill: true, needs_translation: false },
+    })),
+    metrics: [],
+    issues: [
+      {
+        id: "issue_conflict_id",
+        kind: "same_name_different_meaning",
+        severity: "medium",
+        status: "Pending",
+        source: null,
+        evidence: [{ kind: "summary", summary: "字段名 id：9 个字段、9 个表、2 种含义、1 个字段对", source: null, score: null, data_verified: false }],
+      },
+    ],
+    sources: [],
+    coverage: { covered_tables: [], uncovered: [], failures: [] },
+  };
+  const invoke = makeInvoke({ registry });
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.text().includes("数据资产总览"));
+    await ui.clickLabel("问题清单");
+    await waitFor(() => ui.text().includes("按字段名成组裁决"));
+    await waitFor(() => ui.host.querySelectorAll(".meaning-option").length >= 2);
+    const preset = ui.host.querySelector(".meaning-option:not(.meaning-custom)");
+    const custom = ui.host.querySelector(".meaning-custom");
+    assert.ok(preset);
+    assert.equal(preset.querySelectorAll(".table-chip").length, 6);
+    assert.equal(custom.querySelectorAll(".table-chip").length, 6);
+    const toggle = preset.querySelector(".meaning-tables-toggle");
+    assert.ok(toggle);
+    assert.ok(toggle.textContent.includes("展开其余 3 张"));
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    toggle.click();
+    await waitFor(() => preset.querySelectorAll(".table-chip").length === 9);
+    assert.ok(toggle.textContent.includes("收起"));
+    assert.equal(toggle.getAttribute("aria-expanded"), "true");
+    assert.equal(preset.querySelector(".meaning-radio").checked, false);
+    toggle.click();
+    await waitFor(() => preset.querySelectorAll(".table-chip").length === 6);
+    assert.ok(toggle.textContent.includes("展开其余 3 张"));
   } finally {
     await ui.cleanup();
   }
