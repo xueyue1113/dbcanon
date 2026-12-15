@@ -11,7 +11,7 @@
 
 - 版本单一来源：`Cargo.toml [workspace.package]`、`apps/desktop/package.json`、`crates/dbcanon-desktop/tauri.conf.json` 必须一致，用 `node scripts/check-versions.mjs` 校验、`node scripts/set-version.mjs <ver>` 修改。
 - 应用内更新：设置 → 更新管理，检查更新后显示版本说明与「下载并安装」，安装完成由 Rust 侧 `app.restart()` 重启。
-- 发布：`bash scripts/package-app.sh --release` 产出 `dist-release/`，再 `bash scripts/publish-release.sh` 上传清单与安装包（默认走 VPN 内网的 root@10.0.0.1，可用环境变量覆盖）。
+- 发布：`bash scripts/package-app.sh --release` 产出 `dist-release/`，再 `bash scripts/publish-release.sh` 上传清单与安装包（服务器地址与密钥通过环境变量配置）。
 
 ## 构建环境
 
@@ -20,6 +20,6 @@
 
 ## 发布策略（2026-12-15 用户指示）
 
-- **暂不发布远端更新**：不执行 `scripts/publish-release.sh`，不再尝试推送到 `xueyue.zckj.store`。
+- **暂不发布远端更新**：不执行 `scripts/publish-release.sh`，不再尝试推送到远端更新服务器。
 - 版本升级一律「本地构建 + 本地覆盖安装」：`bash scripts/package-app.sh --release` 后用 `dbcanon_<ver>_x64-setup.exe /S /D=D:/Program Files\dbcanon`。
 - 交付时说明本地已装版本号与提交号即可，不承诺线上可用。

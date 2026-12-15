@@ -1,18 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 把 dist-release/ 里已经构建好的安装包与更新清单发布到用户自己的站点服务器
-# （static host 静态分发，不经过任何第三方）。应用内更新源指向：
-#   https://xueyue.zckj.store/dl/dbcanon/latest.json
-# 服务器上对应目录：/srv/updates/app/ ，static host 把 /dl/dbcanon/* 映射到该目录。
+# 把 dist-release/ 里已经构建好的安装包与更新清单发布到更新服务器。
 # 每次发布都会上传安装包、它的 .sig，以及 latest.json（客户端读取的“最新版本”清单）。
 #
 # 用法：
 #   bash scripts/package-app.sh --release     # 先构建，产物在 dist-release/
-#   bash scripts/publish-release.sh           # 再发布（scp 到服务器，经 VPN 内网）
+#   bash scripts/publish-release.sh           # 再发布
 #
-# 可用环境变量覆盖：SERVER_HOST(默认 root@10.0.0.1)、SERVER_KEY(默认 ~/.ssh/deploy_key)、
-#   SERVER_UPDATES_DIR(默认 /srv/updates/app)、SITE_BASE(默认 https://xueyue.zckj.store)、
+# 可用环境变量覆盖：SERVER_HOST、SERVER_KEY、SERVER_UPDATES_DIR、SITE_BASE、
 #   RELEASE_DIR(默认 dist-release)、SKIP_VERIFY=1 跳过发布后的线上校验。
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
