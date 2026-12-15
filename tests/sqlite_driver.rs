@@ -465,6 +465,13 @@ fn row_and_byte_limits_report_distinct_truncation_reasons() {
     assert!(by_bytes.has_more);
 }
 
+fn slow_readonly_select() -> String {
+    let tables: Vec<String> = (0..25)
+        .map(|index| format!("customers AS c{index}"))
+        .collect();
+    format!("SELECT 1 FROM {}", tables.join(", "))
+}
+
 #[test]
 fn a_cancel_request_interrupts_the_running_statement() {
     let fixture = fixture_config();
@@ -473,8 +480,9 @@ fn a_cancel_request_interrupts_the_running_statement() {
     let running = {
         let context = context.clone();
         std::thread::spawn(move || {
+            let statement = slow_readonly_select();
             driver.read_only_query_with(
-                "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 20000000) SELECT n FROM seq",
+                &statement,
                 QueryLimits {
                     max_rows: 5_000_000,
                     timeout_seconds: 60,
@@ -503,7 +511,7 @@ fn a_timeout_returns_partial_rows_with_the_timeout_reason() {
     let driver = SqliteDriver::new(fixture.config).unwrap();
     let view = driver
         .read_only_query_with(
-            "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 3000000) SELECT n FROM seq",
+            &slow_readonly_select(),
             QueryLimits {
                 max_rows: 5_000_000,
                 timeout_seconds: 1,
