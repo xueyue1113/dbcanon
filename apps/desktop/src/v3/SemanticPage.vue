@@ -664,14 +664,36 @@ const estimateLabel = computed(() => {
   }
   return t("semanticQueriesEstimate", queriesEstimate.value);
 });
+const rowQuery = ref("");
+const rowSort = ref<"default" | "table" | "field">("default");
 const filteredRows = computed<SemanticCheckRow[]>(() => {
-  if (filter.value === "all") return rows.value;
+  let list = rows.value;
   if (filter.value === "other") {
-    return rows.value.filter(
-      (row) => !["mismatch", "ok", "info"].includes(row.status),
+    list = list.filter((row) => !["mismatch", "ok", "info"].includes(row.status));
+  } else if (filter.value !== "all") {
+    list = list.filter((row) => row.status === filter.value);
+  }
+  const query = rowQuery.value.trim().toLowerCase();
+  if (query) {
+    list = list.filter((row) =>
+      `${row.table}.${row.column} ${row.comment} ${observedText(row)} ${(row.rule_issues ?? []).join(" ")}`
+        .toLowerCase()
+        .includes(query),
     );
   }
-  return rows.value.filter((row) => row.status === filter.value);
+  if (rowSort.value === "table") {
+    return [...list].sort((left, right) => left.table.localeCompare(right.table) || left.column.localeCompare(right.column));
+  }
+  if (rowSort.value === "field") {
+    return [...list].sort((left, right) => left.column.localeCompare(right.column) || left.table.localeCompare(right.table));
+  }
+  return list;
+});
+watch(rowQuery, () => {
+  visibleCount.value = PAGE_SIZE;
+});
+watch(rowSort, () => {
+  visibleCount.value = PAGE_SIZE;
 });
 const pagedRows = computed(() => filteredRows.value.slice(0, visibleCount.value));
 const otherCount = computed(
@@ -1209,6 +1231,20 @@ onMounted(() => {
             <span v-if="key === 'all' || key === 'other'" class="mono">{{ countFor(key) }}</span>
           </button>
         </div>
+      </div>
+      <div class="semantic-result-tools">
+        <input
+          v-model="rowQuery"
+          class="tree-search-input"
+          type="text"
+          :placeholder="t('semanticRowSearch')"
+          :aria-label="t('semanticRowSearch')"
+        />
+        <select v-model="rowSort" class="input semantic-row-sort" :aria-label="t('semanticRowSort')">
+          <option value="default">{{ t("semanticSortDefault") }}</option>
+          <option value="table">{{ t("semanticSortTable") }}</option>
+          <option value="field">{{ t("semanticSortField") }}</option>
+        </select>
       </div>
 
       <div class="semantic-summary">

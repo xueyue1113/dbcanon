@@ -228,6 +228,7 @@ struct Claims {
     formats: Vec<FormatClaim>,
     length: Option<(usize, usize)>,
     percent: bool,
+    range: Option<(f64, f64)>,
     unique: bool,
     non_null: bool,
 }
@@ -555,12 +556,97 @@ fn parse_length_range(comment: &str) -> Option<(usize, usize)> {
             cursor += 1;
         }
         let rest: String = chars[cursor..].iter().take(4).collect();
-        if min <= max
-            && max > 0
-            && (rest.starts_with("个字") || rest.starts_with("字符") || rest.starts_with('位'))
-        {
+        let prefix: String = chars[start.saturating_sub(6)..start].iter().collect();
+        let has_unit =
+            rest.starts_with("个字") || rest.starts_with("字符") || rest.starts_with('位');
+        let has_keyword =
+            prefix.contains("长度") || prefix.contains("最长") || prefix.contains("最多");
+        if min <= max && max > 0 && (has_unit || has_keyword) {
             return Some((min, max));
         }
+    }
+    None
+}
+
+fn parse_number_at(chars: &[char], from: usize) -> Option<(f64, usize)> {
+    let mut index = from;
+    while index < chars.len()
+        && (chars[index].is_whitespace() || matches!(chars[index], ':' | '=' | '：' | '＝'))
+    {
+        index += 1;
+    }
+    let start = index;
+    let mut seen_dot = false;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch.is_ascii_digit() {
+            index += 1;
+        } else if ch == '.'
+            && !seen_dot
+            && index + 1 < chars.len()
+            && chars[index + 1].is_ascii_digit()
+        {
+            seen_dot = true;
+            index += 1;
+        } else {
+            break;
+        }
+    }
+    if index == start {
+        return None;
+    }
+    let text: String = chars[start..index].iter().collect();
+    let value = text.parse::<f64>().ok()?;
+    if value.is_finite() {
+        Some((value, index))
+    } else {
+        None
+    }
+}
+
+fn find_chars(haystack: &[char], needle: &str) -> Option<usize> {
+    let needle_chars: Vec<char> = needle.chars().collect();
+    haystack
+        .windows(needle_chars.len())
+        .position(|window| window == needle_chars.as_slice())
+}
+
+fn parse_numeric_range(comment: &str) -> Option<(f64, f64)> {
+    let chars: Vec<char> = normalize_text(comment).chars().collect();
+    for word in ["取值范围", "范围", "区间", "介于"] {
+        let Some(pos) = find_chars(&chars, word) else {
+            continue;
+        };
+        let prefix: String = chars[pos.saturating_sub(4)..pos].iter().collect();
+        if prefix.contains("长度") {
+            continue;
+        }
+        let cursor = pos + word.chars().count();
+        let Some((min, after)) = parse_number_at(&chars, cursor) else {
+            continue;
+        };
+        let mut sep = after;
+        while sep < chars.len() && chars[sep].is_whitespace() {
+            sep += 1;
+        }
+        if sep >= chars.len() || !matches!(chars[sep], '~' | '～' | '-' | '—' | '至' | '到') {
+            continue;
+        }
+        let Some((max, end)) = parse_number_at(&chars, sep + 1) else {
+            continue;
+        };
+        if min > max {
+            continue;
+        }
+        let mut tail = end;
+        while tail < chars.len() && chars[tail].is_whitespace() {
+            tail += 1;
+        }
+        let rest: String = chars[tail..].iter().take(2).collect();
+        if rest.starts_with("个字") || rest.starts_with("字符") || rest.starts_with('位') {
+            continue;
+        }
+        return Some((min, max));
     }
     None
 }
@@ -616,6 +702,10 @@ fn claims_for(
         claims.percent = true;
         claims.push_rule("percent");
     }
+    if let Some(range) = parse_numeric_range(comment) {
+        claims.range = Some(range);
+        claims.push_rule("range");
+    }
     if primary_key
         || unique_meta
         || comment.contains("唯一")
@@ -649,6 +739,7 @@ fn rule_label_zh(rule: &str) -> &str {
         "date_ymd" => "日期YYYY-MM-DD",
         "length" => "长度范围",
         "percent" => "百分比",
+        "range" => "取值范围",
         "unique" => "唯一/主键",
         "non_null" => "非空",
         other => other,
@@ -1309,6 +1400,14 @@ fn format_issue_message(claim: FormatClaim, values: &[String]) -> String {
     }
 }
 
+fn format_bound(value: f64) -> String {
+    if value.fract() == 0.0 {
+        format!("{}", value as i64)
+    } else {
+        format!("{value}")
+    }
+}
+
 fn classify_row(row: &mut SemanticCheckRow, claims: &Claims, all_keys: &[String]) {
     row.unexpected.clear();
     row.missing.clear();
@@ -1405,6 +1504,38 @@ fn classify_row(row: &mut SemanticCheckRow, claims: &Claims, all_keys: &[String]
                         .push(format!("百分比超出 0~100：{}", summarize_values(&invalid)));
                     mismatch = true;
                 }
+            }
+        }
+        if let Some((min, max)) = claims.range {
+            let mut out_of_range: Vec<String> = Vec::new();
+            let mut non_numeric: Vec<String> = Vec::new();
+            for value in all_keys.iter() {
+                match value.trim().parse::<f64>() {
+                    Ok(number) if number.is_finite() => {
+                        if number < min || number > max {
+                            out_of_range.push(value.clone());
+                        }
+                    }
+                    _ => non_numeric.push(value.clone()),
+                }
+            }
+            if !out_of_range.is_empty() {
+                row.rule_issues.push(format!(
+                    "取值超出范围 {}~{}：{}",
+                    format_bound(min),
+                    format_bound(max),
+                    summarize_values(&out_of_range)
+                ));
+                mismatch = true;
+            }
+            if !non_numeric.is_empty() {
+                row.rule_issues.push(format!(
+                    "非数值取值（应为 {}~{}）：{}",
+                    format_bound(min),
+                    format_bound(max),
+                    summarize_values(&non_numeric)
+                ));
+                mismatch = true;
             }
         }
     }
@@ -2588,6 +2719,25 @@ mod tests {
         assert!(error.to_string().contains("canceled"));
         assert_eq!(sink.phases.lock().unwrap().as_slice(), ["prepare"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_keyword_ranges_and_extended_length_claims() {
+        let range = claims_for("取值范围 0~100", 0, false, false);
+        assert_eq!(range.range, Some((0.0, 100.0)));
+        assert!(range.rules.iter().any(|rule| rule == "range"));
+        assert!(parse_numeric_range("长度范围1~20个字").is_none());
+        let length = claims_for("长度 2~10", 0, false, false);
+        assert_eq!(length.length, Some((2, 10)));
+        let mut row = audit_row("orders", "score", "no_sample", "");
+        let keys = vec!["50".to_string(), "150".to_string()];
+        let claims = Claims {
+            range: Some((0.0, 100.0)),
+            ..Claims::default()
+        };
+        classify_row(&mut row, &claims, &keys);
+        assert_eq!(row.status, "mismatch");
+        assert!(row.rule_issues[0].contains("超出范围"));
     }
 
     fn audit_row(table: &str, column: &str, status: &str, signature: &str) -> SemanticCheckRow {
