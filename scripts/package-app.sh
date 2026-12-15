@@ -113,6 +113,7 @@ fi
 BUILD_ARGS+=(--config "$RUNTIME_CONFIG")
 if [ "$SHOW_TAURI_LOG" -eq 0 ]; then
   BUILD_LOG="$ROOT/target/package-build.log"
+  mkdir -p "$(dirname "$BUILD_LOG")"
 else
   BUILD_LOG="/dev/stdout"
 fi
