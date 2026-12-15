@@ -746,7 +746,7 @@ test("semantic check tab lets users pick fields per table before querying", { ti
     assert.ok(statusChip.textContent.includes("枚举映射"));
     statusChip.click();
     await waitFor(() => ui.text().includes("已选 2 / 3 个字段"));
-    assert.ok(ui.text().includes("最多 2 条只读查询（2 张表 / 2 个字段）"));
+    assert.ok(ui.text().includes("最多 8 条只读查询（2 张表 / 2 个字段）"));
 
     await ui.clickLabel("开始核对");
     await waitFor(() => auditInputs.length === 1);

@@ -320,6 +320,7 @@ export interface SemanticCheckReport {
   checked_fields: number;
   skipped_fields?: number;
   mismatch_fields: number;
+  partial_fields?: number;
   resolved_fields?: number;
   ok_fields: number;
   info_fields?: number;
