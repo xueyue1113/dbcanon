@@ -276,6 +276,19 @@ export interface SemanticObservedValue {
   count: number;
 }
 
+export interface SemanticFieldStats {
+  sampled: number;
+  non_null: number;
+  nulls: number;
+  empty: number;
+  distinct: number;
+  duplicates: number;
+  min_value: string | null;
+  max_value: string | null;
+  min_length: number | null;
+  max_length: number | null;
+}
+
 export interface SemanticCheckRow {
   table: string;
   column: string;
@@ -289,6 +302,9 @@ export interface SemanticCheckRow {
   missing: string[];
   status: string;
   note: string | null;
+  rules?: string[];
+  rule_issues?: string[];
+  stats?: SemanticFieldStats;
 }
 
 export interface SemanticCheckReport {
@@ -303,6 +319,7 @@ export interface SemanticCheckReport {
   mismatch_fields: number;
   partial_fields: number;
   ok_fields: number;
+  info_fields?: number;
   unknown_fields: number;
   rows: SemanticCheckRow[];
 }

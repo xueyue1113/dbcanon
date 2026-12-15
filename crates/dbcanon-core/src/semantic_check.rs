@@ -11,7 +11,10 @@ use crate::project::ProjectPaths;
 pub const DEFAULT_SAMPLE_ROWS: usize = 200;
 pub const DEFAULT_MAX_TABLES: usize = 30;
 const MAX_SAMPLE_ROWS: usize = 5000;
-const MAX_OBSERVED_VALUES: usize = 30;
+const MAX_OBSERVED_VALUES: usize = 8;
+const MAX_VALUE_CHARS: usize = 80;
+const MAX_COLUMNS_PER_QUERY: usize = 60;
+const AI_PROMPT_MAX_ROWS: usize = 400;
 const MANUAL_CONFIRMATION_KIND: &str = "manual_confirmation";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -24,6 +27,20 @@ pub struct EnumDeclaration {
 pub struct ObservedValue {
     pub value: String,
     pub count: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct SemanticFieldStats {
+    pub sampled: u64,
+    pub non_null: u64,
+    pub nulls: u64,
+    pub empty: u64,
+    pub distinct: u64,
+    pub duplicates: u64,
+    pub min_value: Option<String>,
+    pub max_value: Option<String>,
+    pub min_length: Option<u64>,
+    pub max_length: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -40,6 +57,12 @@ pub struct SemanticCheckRow {
     pub missing: Vec<String>,
     pub status: String,
     pub note: Option<String>,
+    #[serde(default)]
+    pub rules: Vec<String>,
+    #[serde(default)]
+    pub rule_issues: Vec<String>,
+    #[serde(default)]
+    pub stats: SemanticFieldStats,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -55,6 +78,7 @@ pub struct SemanticCheckReport {
     pub mismatch_fields: usize,
     pub partial_fields: usize,
     pub ok_fields: usize,
+    pub info_fields: usize,
     pub unknown_fields: usize,
     pub rows: Vec<SemanticCheckRow>,
 }
@@ -67,6 +91,98 @@ impl SemanticCheckReport {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum FormatClaim {
+    Phone,
+    Email,
+    IdCard,
+    Date8,
+    Date14,
+    DateYmd,
+}
+
+impl FormatClaim {
+    fn rule_key(self) -> &'static str {
+        match self {
+            FormatClaim::Phone => "phone",
+            FormatClaim::Email => "email",
+            FormatClaim::IdCard => "id_card",
+            FormatClaim::Date8 => "date8",
+            FormatClaim::Date14 => "date14",
+            FormatClaim::DateYmd => "date_ymd",
+        }
+    }
+
+    fn expected_label(self) -> &'static str {
+        match self {
+            FormatClaim::Phone => "手机号",
+            FormatClaim::Email => "邮箱",
+            FormatClaim::IdCard => "身份证号",
+            FormatClaim::Date8 => "YYYYMMDD",
+            FormatClaim::Date14 => "YYYYMMDDhhmmss",
+            FormatClaim::DateYmd => "YYYY-MM-DD",
+        }
+    }
+
+    fn accepts(self, value: &str) -> bool {
+        match self {
+            FormatClaim::Phone => {
+                value.len() == 11
+                    && value.starts_with('1')
+                    && value.chars().all(|ch| ch.is_ascii_digit())
+            }
+            FormatClaim::Email => {
+                let Some((local, domain)) = value.split_once('@') else {
+                    return false;
+                };
+                !local.is_empty()
+                    && domain.contains('.')
+                    && !domain.starts_with('.')
+                    && !domain.ends_with('.')
+                    && !value.chars().any(char::is_whitespace)
+            }
+            FormatClaim::IdCard => {
+                value.len() == 18
+                    && value.chars().enumerate().all(|(index, ch)| {
+                        ch.is_ascii_digit() || (index == 17 && (ch == 'x' || ch == 'X'))
+                    })
+            }
+            FormatClaim::Date8 => value.len() == 8 && value.chars().all(|ch| ch.is_ascii_digit()),
+            FormatClaim::Date14 => value.len() == 14 && value.chars().all(|ch| ch.is_ascii_digit()),
+            FormatClaim::DateYmd => {
+                value.len() == 10
+                    && value.chars().enumerate().all(|(index, ch)| {
+                        if index == 4 || index == 7 {
+                            ch == '-' || ch == '/'
+                        } else {
+                            ch.is_ascii_digit()
+                        }
+                    })
+                    && (value.as_bytes()[4] == value.as_bytes()[7])
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct Claims {
+    rules: Vec<String>,
+    boolean: bool,
+    formats: Vec<FormatClaim>,
+    length: Option<(usize, usize)>,
+    percent: bool,
+    unique: bool,
+    non_null: bool,
+}
+
+impl Claims {
+    fn push_rule(&mut self, rule: &str) {
+        if !self.rules.iter().any(|item| item == rule) {
+            self.rules.push(rule.to_string());
+        }
+    }
+}
+
 struct Candidate {
     table: String,
     column: String,
@@ -74,6 +190,7 @@ struct Candidate {
     comment: String,
     source: String,
     declared: Vec<EnumDeclaration>,
+    claims: Claims,
 }
 
 struct FieldText {
@@ -90,6 +207,8 @@ fn normalize_text(text: &str) -> String {
             '；' => ';',
             '、' => ',',
             '\u{3000}' => ' ',
+            '‘' | '’' => '\'',
+            '“' | '”' => '"',
             other => other,
         })
         .collect()
@@ -136,9 +255,14 @@ fn looks_like_pair_start(chars: &[char], index: usize) -> bool {
     }
     let ch = chars[next];
     if matches!(ch, ':' | '=' | '-' | '—' | '–' | '是' | '为') {
-        return next + 1 < chars.len();
+        return next + 1 < chars.len() && !is_delimiter(chars[next + 1]);
     }
-    next > end && next + 1 < chars.len() && !is_delimiter(chars[next]) && ch != '('
+    if next > end {
+        return next + 1 < chars.len() && !is_delimiter(ch) && ch != '(';
+    }
+    !is_delimiter(ch)
+        && !ch.is_whitespace()
+        && !matches!(ch, '(' | ')' | '（' | '）' | ':' | '=' | '-' | '—' | '–')
 }
 
 fn fallback_whitespace_pairs(chars: &[char]) -> Vec<EnumDeclaration> {
@@ -181,12 +305,102 @@ fn dedup_declarations(pairs: Vec<EnumDeclaration>) -> Vec<EnumDeclaration> {
     out
 }
 
+fn read_quoted_value(chars: &[char], index: usize) -> Option<(String, usize)> {
+    let quote = *chars.get(index)?;
+    if quote != '\'' && quote != '"' {
+        return None;
+    }
+    let mut end = index + 1;
+    let mut value = String::new();
+    while end < chars.len() && chars[end] != quote {
+        value.push(chars[end]);
+        end += 1;
+    }
+    if end >= chars.len()
+        || value.is_empty()
+        || value.chars().count() > 12
+        || !value.chars().all(is_code_char)
+    {
+        return None;
+    }
+    Some((value, end + 1))
+}
+
+fn read_enum_label(chars: &[char], label_from: usize) -> (String, usize) {
+    let mut cursor = label_from;
+    let mut label_end = label_from;
+    while cursor < chars.len() {
+        let ch = chars[cursor];
+        if is_delimiter(ch) {
+            break;
+        }
+        if ch.is_whitespace() {
+            let mut next = cursor;
+            while next < chars.len() && chars[next].is_whitespace() {
+                next += 1;
+            }
+            if looks_like_pair_start(chars, next) || read_quoted_value(chars, next).is_some() {
+                break;
+            }
+        }
+        cursor += 1;
+        label_end = cursor;
+    }
+    let mut label: String = chars[label_from..label_end]
+        .iter()
+        .collect::<String>()
+        .trim()
+        .trim_end_matches(',')
+        .trim()
+        .to_string();
+    loop {
+        let opens = label.chars().filter(|ch| *ch == '(' || *ch == '（').count();
+        let closes = label.chars().filter(|ch| *ch == ')' || *ch == '）').count();
+        if closes > opens && matches!(label.chars().last(), Some(')' | '）')) {
+            label.pop();
+            label = label.trim().to_string();
+        } else {
+            break;
+        }
+    }
+    (label, label_end)
+}
+
 pub fn parse_enum_declaration(comment: &str) -> Vec<EnumDeclaration> {
     let normalized = normalize_text(comment);
     let chars: Vec<char> = normalized.chars().collect();
     let mut pairs: Vec<EnumDeclaration> = Vec::new();
     let mut index = 0;
     while index < chars.len() {
+        if let Some((value, after)) = read_quoted_value(&chars, index) {
+            let mut sep = after;
+            while sep < chars.len() && chars[sep].is_whitespace() {
+                sep += 1;
+            }
+            let explicit = sep < chars.len()
+                && matches!(chars[sep], ':' | '=' | '-' | '—' | '–' | '是' | '为');
+            if !explicit {
+                index += 1;
+                continue;
+            }
+            let mut label_from = sep + 1;
+            while label_from < chars.len() && chars[label_from].is_whitespace() {
+                label_from += 1;
+            }
+            if label_from >= chars.len() || is_delimiter(chars[label_from]) {
+                index = after;
+                continue;
+            }
+            let (label, label_end) = read_enum_label(&chars, label_from);
+            if !label.is_empty() {
+                pairs.push(EnumDeclaration { value, label });
+            }
+            index = label_end.max(after);
+            while index < chars.len() && is_delimiter(chars[index]) {
+                index += 1;
+            }
+            continue;
+        }
         if !looks_like_pair_start(&chars, index) {
             index += 1;
             continue;
@@ -210,7 +424,7 @@ pub fn parse_enum_declaration(comment: &str) -> Vec<EnumDeclaration> {
                 next += 1;
             }
             next
-        } else if sep > index {
+        } else if !is_delimiter(chars[sep]) && chars[sep] != '(' {
             sep
         } else {
             index = start + 1;
@@ -220,32 +434,7 @@ pub fn parse_enum_declaration(comment: &str) -> Vec<EnumDeclaration> {
             index = start + 1;
             continue;
         }
-        let mut cursor = label_from;
-        let mut label_end = label_from;
-        while cursor < chars.len() {
-            let ch = chars[cursor];
-            if is_delimiter(ch) {
-                break;
-            }
-            if ch.is_whitespace() {
-                let mut next = cursor;
-                while next < chars.len() && chars[next].is_whitespace() {
-                    next += 1;
-                }
-                if looks_like_pair_start(&chars, next) {
-                    break;
-                }
-            }
-            cursor += 1;
-            label_end = cursor;
-        }
-        let label: String = chars[label_from..label_end]
-            .iter()
-            .collect::<String>()
-            .trim()
-            .trim_end_matches(',')
-            .trim()
-            .to_string();
+        let (label, label_end) = read_enum_label(&chars, label_from);
         if !label.is_empty() {
             pairs.push(EnumDeclaration { value, label });
         }
@@ -259,6 +448,180 @@ pub fn parse_enum_declaration(comment: &str) -> Vec<EnumDeclaration> {
     } else {
         dedup_declarations(pairs)
     }
+}
+
+fn parse_length_range(comment: &str) -> Option<(usize, usize)> {
+    let chars: Vec<char> = normalize_text(comment).chars().collect();
+    let mut index = 0usize;
+    while index < chars.len() {
+        if !chars[index].is_ascii_digit() {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < chars.len() && chars[index].is_ascii_digit() {
+            index += 1;
+        }
+        let Ok(min) = chars[start..index]
+            .iter()
+            .collect::<String>()
+            .parse::<usize>()
+        else {
+            continue;
+        };
+        let mut sep = index;
+        while sep < chars.len() && chars[sep].is_whitespace() {
+            sep += 1;
+        }
+        if sep >= chars.len() || !matches!(chars[sep], '~' | '～' | '-' | '至' | '到') {
+            continue;
+        }
+        let mut cursor = sep + 1;
+        while cursor < chars.len() && chars[cursor].is_whitespace() {
+            cursor += 1;
+        }
+        let second_start = cursor;
+        while cursor < chars.len() && chars[cursor].is_ascii_digit() {
+            cursor += 1;
+        }
+        if cursor == second_start {
+            continue;
+        }
+        let Ok(max) = chars[second_start..cursor]
+            .iter()
+            .collect::<String>()
+            .parse::<usize>()
+        else {
+            continue;
+        };
+        while cursor < chars.len() && chars[cursor].is_whitespace() {
+            cursor += 1;
+        }
+        let rest: String = chars[cursor..].iter().take(4).collect();
+        if min <= max
+            && max > 0
+            && (rest.starts_with("个字") || rest.starts_with("字符") || rest.starts_with('位'))
+        {
+            return Some((min, max));
+        }
+    }
+    None
+}
+
+fn claims_for(
+    comment: &str,
+    declared_count: usize,
+    primary_key: bool,
+    unique_meta: bool,
+) -> Claims {
+    let mut claims = Claims::default();
+    if declared_count >= 2 {
+        claims.push_rule("enum");
+    }
+    if comment.contains("是否") && declared_count < 2 {
+        claims.boolean = true;
+        claims.push_rule("boolean");
+    }
+    let lower = comment.to_lowercase();
+    let encrypted = ["加密", "脱敏", "掩码", "mask", "encrypt"]
+        .iter()
+        .any(|word| lower.contains(word));
+    if comment.contains("手机") && !encrypted {
+        claims.formats.push(FormatClaim::Phone);
+        claims.push_rule(FormatClaim::Phone.rule_key());
+    }
+    if (comment.contains("邮箱") || lower.contains("email") || lower.contains("e-mail"))
+        && !encrypted
+    {
+        claims.formats.push(FormatClaim::Email);
+        claims.push_rule(FormatClaim::Email.rule_key());
+    }
+    if comment.contains("身份证号") {
+        claims.formats.push(FormatClaim::IdCard);
+        claims.push_rule(FormatClaim::IdCard.rule_key());
+    }
+    if lower.contains("yyyymmddhhmmss") {
+        claims.formats.push(FormatClaim::Date14);
+        claims.push_rule(FormatClaim::Date14.rule_key());
+    } else if lower.contains("yyyymmdd") {
+        claims.formats.push(FormatClaim::Date8);
+        claims.push_rule(FormatClaim::Date8.rule_key());
+    }
+    if lower.contains("yyyy-mm-dd") || lower.contains("yyyy/mm/dd") {
+        claims.formats.push(FormatClaim::DateYmd);
+        claims.push_rule(FormatClaim::DateYmd.rule_key());
+    }
+    if let Some(range) = parse_length_range(comment) {
+        claims.length = Some(range);
+        claims.push_rule("length");
+    }
+    if comment.contains('%') || comment.contains("百分比") {
+        claims.percent = true;
+        claims.push_rule("percent");
+    }
+    if primary_key
+        || unique_meta
+        || comment.contains("唯一")
+        || comment.contains("主键")
+        || lower.contains("unique")
+        || lower.contains("primary key")
+    {
+        claims.unique = true;
+        claims.push_rule("unique");
+    }
+    if comment.contains("非空")
+        || comment.contains("不能为空")
+        || comment.contains("不为空")
+        || lower.contains("not null")
+    {
+        claims.non_null = true;
+        claims.push_rule("non_null");
+    }
+    claims
+}
+
+fn rule_label_zh(rule: &str) -> &str {
+    match rule {
+        "enum" => "枚举映射",
+        "boolean" => "是否/布尔",
+        "phone" => "手机号",
+        "email" => "邮箱",
+        "id_card" => "身份证号",
+        "date8" => "日期YYYYMMDD",
+        "date14" => "日期YYYYMMDDhhmmss",
+        "date_ymd" => "日期YYYY-MM-DD",
+        "length" => "长度范围",
+        "percent" => "百分比",
+        "unique" => "唯一/主键",
+        "non_null" => "非空",
+        other => other,
+    }
+}
+
+fn rules_text(rules: &[String]) -> String {
+    rules
+        .iter()
+        .map(|rule| rule_label_zh(rule))
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
+fn stats_text(stats: &SemanticFieldStats) -> String {
+    let mut parts = vec![
+        format!("样本 {} 行", stats.sampled),
+        format!("空值 {}", stats.nulls),
+    ];
+    if stats.empty > 0 {
+        parts.push(format!("空串 {}", stats.empty));
+    }
+    parts.push(format!("去重 {}", stats.distinct));
+    if let (Some(min), Some(max)) = (stats.min_length, stats.max_length) {
+        parts.push(format!("长度 {}~{}", min, max));
+    }
+    if let (Some(min), Some(max)) = (&stats.min_value, &stats.max_value) {
+        parts.push(format!("最小 {} / 最大 {}", min, max));
+    }
+    parts.join("；")
 }
 
 fn normalize_value_key(value: &str) -> String {
@@ -283,6 +646,8 @@ fn status_label(status: &str, lang: &str) -> &'static str {
         ("no_sample", _) => "未取到样本",
         ("ok", "en") => "Matches declared values",
         ("ok", _) => "相符",
+        ("info", "en") => "Review: sampled, no explicit rule",
+        ("info", _) => "待判断：仅采样，无明确校验规则",
         ("error", "en") => "Sample query failed",
         ("error", _) => "采样失败",
         (_, "en") => "Unknown",
@@ -327,16 +692,25 @@ fn markdown_escape(text: &str) -> String {
     text.replace('|', "\\|").replace('\n', " ")
 }
 
+fn row_findings(row: &SemanticCheckRow) -> String {
+    let mut parts = row.rule_issues.clone();
+    if let Some(note) = row.note.as_ref().filter(|value| !value.trim().is_empty()) {
+        parts.push(note.clone());
+    }
+    parts.join("；")
+}
+
 pub fn render_checklist_markdown(report: &SemanticCheckReport) -> String {
     let mut out = String::new();
     out.push_str("# 字段取值语义核对清单\n\n");
     out.push_str(&format!(
-        "- 生成时间：{}\n- 核对范围：枚举字段 {} 个，其中发现疑点 {} 个、待确认 {} 个、相符 {} 个、无法判断 {} 个\n- 采样方式：只读轻量采样，每张表最多 1 条 `SELECT ... LIMIT {}`，最多检查 {} 张表（本次 {} 张表、{} 条查询）\n- 说明：只读取样本值，不修改数据库；样本有限，结论仅供人工/AI 核对参考\n\n",
+        "- 生成时间：{}\n- 核对范围：有注释字段 {} 个，其中发现疑点 {} 个、待确认 {} 个、相符 {} 个、待判断 {} 个、无法判断 {} 个\n- 采样方式：只读轻量采样，按列分批执行 `SELECT ... LIMIT {}`（不排序、不 COUNT、不写库），最多检查 {} 张表（本次 {} 张表、{} 条查询）\n- 说明：只读取样本值，不修改数据库；未命中自动规则的字段只提供样本概况，样本有限，结论仅供人工/AI 核对参考\n\n",
         report.generated_at,
         report.checked_fields,
         report.mismatch_fields,
         report.partial_fields,
         report.ok_fields,
+        report.info_fields,
         report.unknown_fields,
         report.sample_rows,
         report.max_tables,
@@ -345,7 +719,7 @@ pub fn render_checklist_markdown(report: &SemanticCheckReport) -> String {
     ));
     if report.skipped_fields > 0 {
         out.push_str(&format!(
-            "- 注意：超过 {} 张表上限，另有 {} 个候选枚举字段未采样；可分批调整范围后再核对\n",
+            "- 注意：超过 {} 张表上限，另有 {} 个有注释字段未采样；可分批调整范围后再核对\n",
             report.max_tables, report.skipped_fields
         ));
     }
@@ -356,23 +730,34 @@ pub fn render_checklist_markdown(report: &SemanticCheckReport) -> String {
         .filter(|row| row.status == "mismatch" || row.status == "partial")
         .collect();
     if suspicious.is_empty() {
-        out.push_str("本次样本中未发现与注释枚举声明明显冲突的字段。\n\n");
+        out.push_str("本次样本中未发现与注释声明明显冲突的字段。\n\n");
     } else {
         for row in &suspicious {
             out.push_str(&format!(
-                "- `{}.{}`（{}）：{}。注释声明：{}；样本实际值：{}",
+                "- `{}.{}`（{}）：{}。{}；样本实际值：{}",
                 row.table,
                 row.column,
                 status_label(&row.status, "zh"),
                 row.comment,
-                mapping_text(&row.declared),
+                if row.rules.is_empty() {
+                    "校验项：无".to_string()
+                } else {
+                    format!("校验项：{}", rules_text(&row.rules))
+                },
                 observed_text(&row.observed)
             ));
+            if !row.declared.is_empty() {
+                out.push_str(&format!("；注释声明：{}", mapping_text(&row.declared)));
+            }
             if !row.unexpected.is_empty() {
                 out.push_str(&format!("；未声明值：{}", row.unexpected.join("、")));
             }
             if !row.missing.is_empty() {
                 out.push_str(&format!("；样本未出现：{}", row.missing.join("、")));
+            }
+            let findings = row_findings(row);
+            if !findings.is_empty() {
+                out.push_str(&format!("；规则异常/备注：{}", findings));
             }
             out.push('\n');
         }
@@ -380,22 +765,22 @@ pub fn render_checklist_markdown(report: &SemanticCheckReport) -> String {
     }
 
     out.push_str("## 完整核对清单\n\n");
-    out.push_str("| 表 | 字段 | 类型 | 当前注释（来源） | 注释声明 | 样本实际值（次数） | 空值样本 | 核对结论 | 确认后的口径 / 备注 |\n");
-    out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
+    out.push_str("| 表 | 字段 | 类型 | 当前注释（来源） | 校验项 | 注释声明 | 样本实际值（次数） | 样本概况 | 核对结论 | 规则异常/备注 | 确认后的口径 / 备注 |\n");
+    out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
     for row in &report.rows {
-        let note = row.note.clone().unwrap_or_default();
         out.push_str(&format!(
-            "| {} | {} | {} | {}（{}） | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {}（{}） | {} | {} | {} | {} | {} | {} |  |\n",
             markdown_escape(&row.table),
             markdown_escape(&row.column),
             markdown_escape(&row.data_type),
             markdown_escape(&row.comment),
             source_label(&row.source, "zh"),
+            markdown_escape(&rules_text(&row.rules)),
             markdown_escape(&mapping_text(&row.declared)),
             markdown_escape(&observed_text(&row.observed)),
-            row.null_samples,
+            markdown_escape(&stats_text(&row.stats)),
             status_label(&row.status, "zh"),
-            markdown_escape(&note)
+            markdown_escape(&row_findings(row))
         ));
     }
     out
@@ -403,31 +788,49 @@ pub fn render_checklist_markdown(report: &SemanticCheckReport) -> String {
 
 pub fn render_ai_prompt(report: &SemanticCheckReport) -> String {
     let mut out = String::new();
-    out.push_str("请帮我核对下面这些数据库字段的「取值语义」。字段注释里写了枚举值对应关系，但实际采样值可能不一致。\n");
+    out.push_str("请帮我核对下面这些数据库字段的语义与取值情况。字段注释可能包含枚举映射、是否/布尔、手机号/邮箱/身份证、日期格式、长度范围、百分比、唯一/主键、非空等声明，但实际采样值可能不一致或无明确规则。\n");
     out.push_str("请逐条判断：1) 注释声明是否与样本实际值冲突；2) 哪些值缺少解释或可能被误用；3) 建议的修正注释/口径是什么。\n");
     out.push_str("约束：只能依据给出的注释和样本值判断，样本有限，不确定的地方请明确标注「需查库确认」，不要编造业务规则。\n\n");
     out.push_str(&format!(
-        "背景：每表最多采样 {} 行、最多 {} 张表（本次实际 {} 张表、{} 个枚举字段）。\n\n",
+        "背景：每表最多采样 {} 行、最多 {} 张表（本次实际 {} 张表、{} 个有注释字段）。\n\n",
         report.sample_rows, report.max_tables, report.sampled_tables, report.checked_fields
     ));
     if report.skipped_fields > 0 {
         out.push_str(&format!(
-            "注意：另有 {} 个候选枚举字段因表数量上限未采样，本清单只覆盖已采样字段。\n",
+            "注意：另有 {} 个有注释字段因表数量上限未采样，本清单只覆盖已采样字段。\n",
             report.skipped_fields
         ));
     }
+    let total_rows = report.rows.len();
+    let shown = total_rows.min(AI_PROMPT_MAX_ROWS);
+    if total_rows > shown {
+        out.push_str(&format!(
+            "注意：清单共 {} 条，以下按疑点/待确认优先仅列出前 {} 条；完整内容请查看 semantic-checklist.md / csv。\n",
+            total_rows, shown
+        ));
+    }
     out.push_str("清单：\n");
-    for row in &report.rows {
+    for row in report.rows.iter().take(shown) {
         let filtered = row.status == "mismatch" || row.status == "partial";
         out.push_str(&format!(
-            "- {}{}.{}（{}）：注释「{}」→ 声明 {}；样本值 {} [{}]",
+            "- {}{}.{}（{}）：注释「{}」→ 校验 {}；声明 {}；样本值 {}；{} [{}]",
             if filtered { "[重点] " } else { "" },
             row.table,
             row.column,
             row.data_type,
             row.comment,
-            mapping_text(&row.declared),
+            if row.rules.is_empty() {
+                "无".to_string()
+            } else {
+                rules_text(&row.rules)
+            },
+            if row.declared.is_empty() {
+                "无".to_string()
+            } else {
+                mapping_text(&row.declared)
+            },
             observed_text(&row.observed),
+            stats_text(&row.stats),
             status_label(&row.status, "zh")
         ));
         if !row.unexpected.is_empty() {
@@ -436,7 +839,17 @@ pub fn render_ai_prompt(report: &SemanticCheckReport) -> String {
         if !row.missing.is_empty() {
             out.push_str(&format!("；样本未出现：{}", row.missing.join("、")));
         }
+        let findings = row_findings(row);
+        if !findings.is_empty() {
+            out.push_str(&format!("；规则异常/备注：{}", findings));
+        }
         out.push('\n');
+    }
+    if total_rows > shown {
+        out.push_str(&format!(
+            "\n（以上省略 {} 条，完整清单见项目目录 semantic-check/semantic-checklist.md 与 .csv）\n",
+            total_rows - shown
+        ));
     }
     out
 }
@@ -448,11 +861,14 @@ pub fn render_checklist_csv(report: &SemanticCheckReport) -> String {
         "类型",
         "当前注释",
         "注释来源",
+        "校验项",
         "注释声明",
         "样本实际值(次数)",
+        "样本概况",
         "空值样本数",
         "未声明值",
         "未出现声明值",
+        "规则异常/备注",
         "核对结论",
         "确认后的口径/备注",
     ];
@@ -466,13 +882,16 @@ pub fn render_checklist_csv(report: &SemanticCheckReport) -> String {
                 row.data_type.clone(),
                 row.comment.clone(),
                 source_label(&row.source, "zh"),
+                rules_text(&row.rules),
                 mapping_text(&row.declared),
                 observed_text(&row.observed),
+                stats_text(&row.stats),
                 row.null_samples.to_string(),
                 row.unexpected.join("; "),
                 row.missing.join("; "),
+                row_findings(row),
                 status_label(&row.status, "zh").to_string(),
-                row.note.clone().unwrap_or_default(),
+                String::new(),
             ]
         })
         .collect();
@@ -579,7 +998,7 @@ fn collect_candidates(
         .map(|names| names.iter().map(String::as_str).collect())
         .filter(|set: &HashSet<&str>| !set.is_empty());
     let mut candidates = Vec::new();
-    let mut total_enum_fields = 0usize;
+    let mut total_commented_fields = 0usize;
     let mut used_tables: BTreeMap<String, usize> = BTreeMap::new();
     for table in &snapshot.catalog.tables {
         if table.kind != "table" {
@@ -593,15 +1012,18 @@ fn collect_candidates(
         for column in &table.columns {
             let text = texts.get(&(table.name.clone(), column.name.clone()));
             let Some(text) = text else { continue };
-            let declared = parse_enum_declaration(&text.text);
-            if declared.len() < 2 {
-                continue;
-            }
-            total_enum_fields += 1;
+            total_commented_fields += 1;
             if !used_tables.contains_key(&table.name) && used_tables.len() >= max_tables {
                 continue;
             }
             *used_tables.entry(table.name.clone()).or_insert(0) += 1;
+            let declared = parse_enum_declaration(&text.text);
+            let claims = claims_for(
+                &text.text,
+                declared.len(),
+                column.primary_key,
+                column.unique,
+            );
             candidates.push(Candidate {
                 table: table.name.clone(),
                 column: column.name.clone(),
@@ -609,10 +1031,11 @@ fn collect_candidates(
                 comment: text.text.clone(),
                 source: text.source.clone(),
                 declared,
+                claims,
             });
         }
     }
-    (candidates, total_enum_fields)
+    (candidates, total_commented_fields)
 }
 
 fn quote_identifier(kind: DriverKind, identifier: &str) -> String {
@@ -624,59 +1047,274 @@ fn quote_identifier(kind: DriverKind, identifier: &str) -> String {
     }
 }
 
-fn observe_cell(value: &CellValue, counts: &mut BTreeMap<String, u64>, nulls: &mut u64) {
+fn display_value(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.chars().count() <= MAX_VALUE_CHARS {
+        trimmed.to_string()
+    } else {
+        let mut out: String = trimmed.chars().take(MAX_VALUE_CHARS).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn observe_cell(
+    value: &CellValue,
+    counts: &mut BTreeMap<String, u64>,
+    nulls: &mut u64,
+    empties: &mut u64,
+) {
     match value {
         CellValue::Null => *nulls += 1,
         CellValue::Boolean { value } => {
             let text = if *value { "1" } else { "0" };
             *counts.entry(text.to_string()).or_insert(0) += 1;
         }
-        CellValue::Text { value } | CellValue::Number { value } => {
-            *counts.entry(value.trim().to_string()).or_insert(0) += 1;
-        }
-        CellValue::Binary { value } => {
-            *counts.entry(value.trim().to_string()).or_insert(0) += 1;
+        CellValue::Text { value } | CellValue::Number { value } | CellValue::Binary { value } => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                *empties += 1;
+                return;
+            }
+            *counts.entry(display_value(trimmed)).or_insert(0) += 1;
         }
     }
 }
 
-fn classify_row(row: &mut SemanticCheckRow) {
-    let declared_keys: Vec<String> = row
-        .declared
-        .iter()
-        .map(|item| normalize_value_key(&item.value))
-        .collect();
-    let observed_keys: Vec<String> = row
-        .observed
-        .iter()
-        .map(|item| normalize_value_key(&item.value))
-        .collect();
-    if row.observed.is_empty() {
-        row.status = if row.null_samples > 0 {
-            "empty".to_string()
-        } else {
-            "no_sample".to_string()
-        };
-        return;
+fn is_numeric_type(data_type: &str) -> bool {
+    let lower = data_type.to_lowercase();
+    [
+        "tinyint",
+        "smallint",
+        "mediumint",
+        "int",
+        "integer",
+        "bigint",
+        "decimal",
+        "numeric",
+        "double",
+        "float",
+        "real",
+        "number",
+    ]
+    .iter()
+    .any(|kind| lower.starts_with(kind))
+}
+
+fn build_stats(
+    data_type: &str,
+    sampled: u64,
+    nulls: u64,
+    empties: u64,
+    counts: &BTreeMap<String, u64>,
+) -> SemanticFieldStats {
+    let numeric_field = is_numeric_type(data_type);
+    let mut min_length: Option<u64> = None;
+    let mut max_length: Option<u64> = None;
+    let mut all_numeric = numeric_field && !counts.is_empty();
+    let mut numeric: Vec<(f64, String)> = Vec::new();
+    for value in counts.keys() {
+        if !numeric_field {
+            let length = value.chars().count() as u64;
+            min_length = Some(min_length.map_or(length, |current| current.min(length)));
+            max_length = Some(max_length.map_or(length, |current| current.max(length)));
+        }
+        if all_numeric {
+            match value.parse::<f64>() {
+                Ok(number) if number.is_finite() => numeric.push((number, value.clone())),
+                _ => all_numeric = false,
+            }
+        }
     }
-    row.unexpected = row
-        .observed
-        .iter()
-        .filter(|item| !declared_keys.contains(&normalize_value_key(&item.value)))
-        .map(|item| item.value.clone())
-        .collect();
-    row.missing = row
-        .declared
-        .iter()
-        .filter(|item| !observed_keys.contains(&normalize_value_key(&item.value)))
-        .map(|item| item.value.clone())
-        .collect();
-    row.status = if !row.unexpected.is_empty() {
-        "mismatch".to_string()
-    } else if !row.missing.is_empty() {
-        "partial".to_string()
+    let (min_value, max_value) = if all_numeric && !numeric.is_empty() {
+        let mut min_pair = &numeric[0];
+        let mut max_pair = &numeric[0];
+        for pair in &numeric[1..] {
+            if pair.0 < min_pair.0 {
+                min_pair = pair;
+            }
+            if pair.0 > max_pair.0 {
+                max_pair = pair;
+            }
+        }
+        (Some(min_pair.1.clone()), Some(max_pair.1.clone()))
     } else {
+        (None, None)
+    };
+    SemanticFieldStats {
+        sampled,
+        non_null: sampled.saturating_sub(nulls),
+        nulls,
+        empty: empties,
+        distinct: counts.len() as u64,
+        duplicates: counts.values().filter(|count| **count > 1).count() as u64,
+        min_value,
+        max_value,
+        min_length,
+        max_length,
+    }
+}
+
+fn summarize_values(values: &[String]) -> String {
+    let shown: Vec<String> = values.iter().take(3).cloned().collect();
+    let mut text = shown.join("、");
+    if values.len() > shown.len() {
+        text.push_str(&format!(" 等{}个", values.len()));
+    }
+    text
+}
+
+fn is_boolean_value(value: &str) -> bool {
+    matches!(
+        normalize_value_key(value).as_str(),
+        "0" | "1" | "true" | "false" | "y" | "n" | "t" | "f" | "是" | "否"
+    )
+}
+
+fn format_issue_message(claim: FormatClaim, values: &[String]) -> String {
+    match claim {
+        FormatClaim::Phone | FormatClaim::Email | FormatClaim::IdCard => {
+            format!(
+                "{}格式不符：{}",
+                claim.expected_label(),
+                summarize_values(values)
+            )
+        }
+        _ => format!(
+            "日期格式不符（应为 {}）：{}",
+            claim.expected_label(),
+            summarize_values(values)
+        ),
+    }
+}
+
+fn classify_row(row: &mut SemanticCheckRow, claims: &Claims, all_keys: &[String]) {
+    row.unexpected.clear();
+    row.missing.clear();
+    row.rule_issues.clear();
+    let has_values = !all_keys.is_empty();
+    let mut mismatch = false;
+    let mut partial = false;
+    if has_values && row.declared.len() >= 2 {
+        let declared_keys: Vec<String> = row
+            .declared
+            .iter()
+            .map(|item| normalize_value_key(&item.value))
+            .collect();
+        let observed_keys: Vec<String> = all_keys
+            .iter()
+            .map(|value| normalize_value_key(value))
+            .collect();
+        row.unexpected = all_keys
+            .iter()
+            .filter(|value| !declared_keys.contains(&normalize_value_key(value)))
+            .take(MAX_OBSERVED_VALUES)
+            .cloned()
+            .collect();
+        row.missing = row
+            .declared
+            .iter()
+            .filter(|item| !observed_keys.contains(&normalize_value_key(&item.value)))
+            .map(|item| item.value.clone())
+            .collect();
+        if !row.unexpected.is_empty() {
+            mismatch = true;
+        } else if !row.missing.is_empty() {
+            partial = true;
+        }
+    }
+    if has_values && claims.boolean {
+        let invalid: Vec<String> = all_keys
+            .iter()
+            .filter(|value| !is_boolean_value(value))
+            .cloned()
+            .collect();
+        if !invalid.is_empty() {
+            row.rule_issues
+                .push(format!("非布尔取值：{}", summarize_values(&invalid)));
+            mismatch = true;
+        }
+    }
+    if has_values {
+        for format in &claims.formats {
+            let invalid: Vec<String> = all_keys
+                .iter()
+                .filter(|value| !format.accepts(value.trim()))
+                .cloned()
+                .collect();
+            if !invalid.is_empty() {
+                row.rule_issues
+                    .push(format_issue_message(*format, &invalid));
+                mismatch = true;
+            }
+        }
+        if let Some((min, max)) = claims.length {
+            let invalid: Vec<String> = all_keys
+                .iter()
+                .filter(|value| {
+                    let length = value.chars().count();
+                    length < min || length > max
+                })
+                .map(|value| format!("{}（{}字）", display_value(value), value.chars().count()))
+                .collect();
+            if !invalid.is_empty() {
+                row.rule_issues.push(format!(
+                    "长度不符（应为 {}~{}）：{}",
+                    min,
+                    max,
+                    summarize_values(&invalid)
+                ));
+                mismatch = true;
+            }
+        }
+        if claims.percent {
+            let all_numeric = all_keys
+                .iter()
+                .all(|value| matches!(value.parse::<f64>(), Ok(number) if number.is_finite()));
+            if all_numeric {
+                let invalid: Vec<String> = all_keys
+                    .iter()
+                    .filter(|value| {
+                        value
+                            .parse::<f64>()
+                            .map(|number| number < 0.0 || number > 100.0)
+                            .unwrap_or(false)
+                    })
+                    .cloned()
+                    .collect();
+                if !invalid.is_empty() {
+                    row.rule_issues
+                        .push(format!("百分比超出 0~100：{}", summarize_values(&invalid)));
+                    mismatch = true;
+                }
+            }
+        }
+    }
+    if claims.unique && row.stats.duplicates > 0 {
+        row.rule_issues
+            .push(format!("样本中出现重复值（{} 组）", row.stats.duplicates));
+        mismatch = true;
+    }
+    if claims.non_null && row.stats.nulls > 0 {
+        row.rule_issues
+            .push(format!("存在空值样本 {} 行", row.stats.nulls));
+        mismatch = true;
+    }
+    let has_explicit_rules = !row.rules.is_empty();
+    row.status = if mismatch {
+        "mismatch".to_string()
+    } else if !has_values {
+        if row.stats.sampled == 0 {
+            "no_sample".to_string()
+        } else {
+            "empty".to_string()
+        }
+    } else if partial {
+        "partial".to_string()
+    } else if has_explicit_rules {
         "ok".to_string()
+    } else {
+        "info".to_string()
     };
 }
 
@@ -684,10 +1322,12 @@ fn status_rank(status: &str) -> u8 {
     match status {
         "mismatch" => 0,
         "partial" => 1,
-        "empty" => 2,
-        "error" => 3,
-        "no_sample" => 4,
-        _ => 5,
+        "ok" => 2,
+        "info" => 3,
+        "empty" => 4,
+        "error" => 5,
+        "no_sample" => 6,
+        _ => 7,
     }
 }
 
@@ -717,7 +1357,8 @@ pub async fn run_semantic_check_with_tables(
     let sample_rows = sample_rows.clamp(1, MAX_SAMPLE_ROWS);
     let max_tables = max_tables.clamp(1, 200);
     let texts = field_texts(&snapshot, &paths);
-    let (candidates, total_enum_fields) = collect_candidates(&snapshot, &texts, max_tables, tables);
+    let (candidates, total_commented_fields) =
+        collect_candidates(&snapshot, &texts, max_tables, tables);
     let mut by_table: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (index, candidate) in candidates.iter().enumerate() {
         by_table
@@ -740,6 +1381,9 @@ pub async fn run_semantic_check_with_tables(
             missing: Vec::new(),
             status: "no_sample".to_string(),
             note: None,
+            rules: candidate.claims.rules.clone(),
+            rule_issues: Vec::new(),
+            stats: SemanticFieldStats::default(),
         })
         .collect();
     let kind = driver.kind();
@@ -751,68 +1395,88 @@ pub async fn run_semantic_check_with_tables(
     let mut queries = 0usize;
     let mut sampled_tables = 0usize;
     for (table, indexes) in &by_table {
-        let columns: Vec<String> = indexes
-            .iter()
-            .map(|index| quote_identifier(kind, &candidates[*index].column))
-            .collect();
-        let sql = format!(
-            "SELECT {} FROM {} LIMIT {}",
-            columns.join(", "),
-            quote_identifier(kind, table),
-            sample_rows
-        );
-        queries += 1;
-        let outcome = driver
-            .execute_readonly_with(&sql, limits, &QueryExecutionContext::new())
-            .await;
-        let result = match outcome {
-            Ok(result) => result,
-            Err(error) => {
-                for index in indexes {
-                    rows[*index].status = "error".to_string();
-                    rows[*index].note = Some(format!("sample query failed: {error}"));
-                }
-                continue;
-            }
-        };
-        sampled_tables += 1;
-        let mut observed: Vec<BTreeMap<String, u64>> = vec![BTreeMap::new(); indexes.len()];
-        let mut nulls: Vec<u64> = vec![0; indexes.len()];
-        for row in &result.rows {
-            for (position, _index) in indexes.iter().enumerate() {
-                match row.get(position) {
-                    Some(value) => {
-                        observe_cell(value, &mut observed[position], &mut nulls[position])
+        let mut table_sampled = false;
+        for chunk in indexes.chunks(MAX_COLUMNS_PER_QUERY) {
+            let columns: Vec<String> = chunk
+                .iter()
+                .map(|index| quote_identifier(kind, &candidates[*index].column))
+                .collect();
+            let sql = format!(
+                "SELECT {} FROM {} LIMIT {}",
+                columns.join(", "),
+                quote_identifier(kind, table),
+                sample_rows
+            );
+            queries += 1;
+            let outcome = driver
+                .execute_readonly_with(&sql, limits, &QueryExecutionContext::new())
+                .await;
+            let result = match outcome {
+                Ok(result) => result,
+                Err(error) => {
+                    for index in chunk {
+                        rows[*index].status = "error".to_string();
+                        rows[*index].note = Some(format!("sample query failed: {error}"));
                     }
-                    None => nulls[position] += 1,
+                    continue;
                 }
+            };
+            table_sampled = true;
+            let mut observed: Vec<BTreeMap<String, u64>> = vec![BTreeMap::new(); chunk.len()];
+            let mut nulls: Vec<u64> = vec![0; chunk.len()];
+            let mut empties: Vec<u64> = vec![0; chunk.len()];
+            for row in &result.rows {
+                for (position, _index) in chunk.iter().enumerate() {
+                    match row.get(position) {
+                        Some(value) => observe_cell(
+                            value,
+                            &mut observed[position],
+                            &mut nulls[position],
+                            &mut empties[position],
+                        ),
+                        None => nulls[position] += 1,
+                    }
+                }
+            }
+            for (position, index) in chunk.iter().enumerate() {
+                let counts = &observed[position];
+                let stats = build_stats(
+                    &candidates[*index].data_type,
+                    result.rows.len() as u64,
+                    nulls[position],
+                    empties[position],
+                    counts,
+                );
+                let all_keys: Vec<String> = counts.keys().cloned().collect();
+                let mut entries: Vec<ObservedValue> = counts
+                    .iter()
+                    .map(|(value, count)| ObservedValue {
+                        value: value.clone(),
+                        count: *count,
+                    })
+                    .collect();
+                entries.sort_by(|left, right| {
+                    right
+                        .count
+                        .cmp(&left.count)
+                        .then_with(|| left.value.cmp(&right.value))
+                });
+                let overflow = entries.len().saturating_sub(MAX_OBSERVED_VALUES);
+                entries.truncate(MAX_OBSERVED_VALUES);
+                rows[*index].observed = entries;
+                rows[*index].null_samples = nulls[position];
+                rows[*index].stats = stats;
+                if overflow > 0 {
+                    rows[*index].note = Some(format!(
+                        "样本中另有 {} 个取值未在清单展开，请结合完整数据确认",
+                        overflow
+                    ));
+                }
+                classify_row(&mut rows[*index], &candidates[*index].claims, &all_keys);
             }
         }
-        for (position, index) in indexes.iter().enumerate() {
-            let mut entries: Vec<ObservedValue> = observed[position]
-                .iter()
-                .map(|(value, count)| ObservedValue {
-                    value: value.clone(),
-                    count: *count,
-                })
-                .collect();
-            entries.sort_by(|left, right| {
-                right
-                    .count
-                    .cmp(&left.count)
-                    .then_with(|| left.value.cmp(&right.value))
-            });
-            let overflow = entries.len().saturating_sub(MAX_OBSERVED_VALUES);
-            entries.truncate(MAX_OBSERVED_VALUES);
-            rows[*index].observed = entries;
-            rows[*index].null_samples = nulls[position];
-            if overflow > 0 {
-                rows[*index].note = Some(format!(
-                    "样本中另有 {} 个取值未在清单展开，请结合完整数据确认",
-                    overflow
-                ));
-            }
-            classify_row(&mut rows[*index]);
+        if table_sampled {
+            sampled_tables += 1;
         }
     }
     rows.sort_by(|left, right| {
@@ -825,8 +1489,9 @@ pub async fn run_semantic_check_with_tables(
     let mismatch_fields = rows.iter().filter(|row| row.status == "mismatch").count();
     let partial_fields = rows.iter().filter(|row| row.status == "partial").count();
     let ok_fields = rows.iter().filter(|row| row.status == "ok").count();
+    let info_fields = rows.iter().filter(|row| row.status == "info").count();
     let unknown_fields =
-        checked_fields.saturating_sub(mismatch_fields + partial_fields + ok_fields);
+        checked_fields.saturating_sub(mismatch_fields + partial_fields + ok_fields + info_fields);
     Ok(SemanticCheckReport {
         project_root: root.to_string_lossy().into_owned(),
         generated_at: dbcanon_types::time::now_iso8601(),
@@ -835,10 +1500,11 @@ pub async fn run_semantic_check_with_tables(
         queries,
         sampled_tables,
         checked_fields,
-        skipped_fields: total_enum_fields.saturating_sub(checked_fields),
+        skipped_fields: total_commented_fields.saturating_sub(checked_fields),
         mismatch_fields,
         partial_fields,
         ok_fields,
+        info_fields,
         unknown_fields,
         rows,
     })
@@ -888,6 +1554,49 @@ mod tests {
         let spaced = parse_enum_declaration("1=男; 2=女");
         assert_eq!(spaced.len(), 2);
         assert_eq!(spaced[0].label, "男");
+        let compact = parse_enum_declaration("通知状态 0 初始化 1通知成功 2 通知失败");
+        assert_eq!(
+            compact,
+            vec![
+                EnumDeclaration {
+                    value: "0".into(),
+                    label: "初始化".into()
+                },
+                EnumDeclaration {
+                    value: "1".into(),
+                    label: "通知成功".into()
+                },
+                EnumDeclaration {
+                    value: "2".into(),
+                    label: "通知失败".into()
+                },
+            ]
+        );
+        let category = parse_enum_declaration(
+            "门店性质（0 预包装 1 现烤 2 现制  3全品类 4 预包装预留现烤 5现烤加裱花）",
+        );
+        assert_eq!(
+            category
+                .iter()
+                .map(|item| item.value.as_str())
+                .collect::<Vec<_>>(),
+            vec!["0", "1", "2", "3", "4", "5"]
+        );
+        assert_eq!(category[3].label, "全品类");
+        let quoted = parse_enum_declaration("控制方式(‘01’：赠送积分；‘02’：兑换积分)");
+        assert_eq!(
+            quoted,
+            vec![
+                EnumDeclaration {
+                    value: "01".into(),
+                    label: "赠送积分".into()
+                },
+                EnumDeclaration {
+                    value: "02".into(),
+                    label: "兑换积分".into()
+                },
+            ]
+        );
         let plain = parse_enum_declaration("金额，单位元，保留两位小数");
         assert!(plain.is_empty());
     }
@@ -916,8 +1625,12 @@ mod tests {
             missing: vec![],
             status: "no_sample".into(),
             note: None,
+            rules: vec!["enum".into()],
+            rule_issues: vec![],
+            stats: SemanticFieldStats::default(),
         };
-        classify_row(&mut row);
+        let mut keys: Vec<String> = row.observed.iter().map(|item| item.value.clone()).collect();
+        classify_row(&mut row, &Claims::default(), &keys);
         assert_eq!(row.status, "mismatch");
         assert_eq!(row.unexpected, vec!["2"]);
         assert_eq!(row.missing, vec!["1"]);
@@ -926,13 +1639,15 @@ mod tests {
             value: "0".into(),
             count: 10,
         }];
-        classify_row(&mut row);
+        keys = vec!["0".into()];
+        classify_row(&mut row, &Claims::default(), &keys);
         assert_eq!(row.status, "partial");
         row.observed.push(ObservedValue {
             value: "1".into(),
             count: 3,
         });
-        classify_row(&mut row);
+        keys = vec!["0".into(), "1".into()];
+        classify_row(&mut row, &Claims::default(), &keys);
         assert_eq!(row.status, "ok");
     }
 
@@ -950,6 +1665,7 @@ mod tests {
             mismatch_fields: 1,
             partial_fields: 0,
             ok_fields: 0,
+            info_fields: 0,
             unknown_fields: 0,
             rows: vec![SemanticCheckRow {
                 table: "orders".into(),
@@ -967,6 +1683,9 @@ mod tests {
                 missing: vec!["0".into(), "1".into()],
                 status: "mismatch".into(),
                 note: None,
+                rules: vec!["enum".into()],
+                rule_issues: vec![],
+                stats: SemanticFieldStats::default(),
             }],
         };
         let markdown = render_checklist_markdown(&report);
@@ -1198,9 +1917,10 @@ mod tests {
         )
         .unwrap();
         let report = run_semantic_check(&driver, &dir, 100, 10).await.unwrap();
-        assert_eq!(report.checked_fields, 1);
+        assert_eq!(report.checked_fields, 2);
         assert_eq!(report.queries, 1);
         assert_eq!(report.mismatch_fields, 1);
+        assert_eq!(report.ok_fields, 1);
         let row = &report.rows[0];
         assert_eq!(row.table, "orders");
         assert_eq!(row.column, "status");
@@ -1208,6 +1928,113 @@ mod tests {
         assert_eq!(row.unexpected, vec!["2"]);
         assert_eq!(row.missing, vec!["1"]);
         assert_eq!(row.null_samples, 1);
+        assert_eq!(row.stats.sampled, 4);
+        assert_eq!(row.stats.non_null, 3);
+        assert_eq!(row.stats.nulls, 1);
+        let id_row = report.rows.iter().find(|item| item.column == "id").unwrap();
+        assert_eq!(id_row.status, "ok");
+        assert!(id_row.rules.contains(&"unique".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn checks_all_commented_fields_with_rule_claims_and_stats() {
+        let dir = std::env::temp_dir().join(format!("dbcanon-semantic-all-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let column = |name: &str, data_type: &str, comment: &str, primary_key: bool| ColumnMeta {
+            name: name.into(),
+            data_type: data_type.into(),
+            nullable: true,
+            comment: Some(comment.into()),
+            primary_key,
+            unique: false,
+            comment_source: None,
+        };
+        let snapshot = ScanSnapshot {
+            catalog: dbcanon_types::Catalog {
+                tables: vec![TableMeta {
+                    name: "orders".into(),
+                    kind: "table".into(),
+                    comment: None,
+                    columns: vec![
+                        column("id", "bigint", "主键", true),
+                        column("status", "int", "0:待支付 1:已支付", false),
+                        column("is_active", "int", "是否有效", false),
+                        column("mobile", "varchar", "手机号", false),
+                        column("name", "varchar", "店铺名称", false),
+                        column("code", "varchar", "渠道编码（2~6个字）", false),
+                        column("ratio", "decimal", "完成率（%）", false),
+                    ],
+                }],
+                foreign_keys: Default::default(),
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        let paths = ProjectPaths::new(&dir);
+        std::fs::write(
+            paths.snapshot_path(),
+            serde_json::to_string(&snapshot).unwrap(),
+        )
+        .unwrap();
+        let text = |value: &str| CellValue::Text {
+            value: value.into(),
+        };
+        let driver = FakeDriver {
+            rows: vec![
+                vec![
+                    CellValue::Number { value: "1".into() },
+                    CellValue::Number { value: "0".into() },
+                    CellValue::Number { value: "1".into() },
+                    text("13800138000"),
+                    text("店铺A"),
+                    text("AB"),
+                    text("50"),
+                ],
+                vec![
+                    CellValue::Number { value: "2".into() },
+                    CellValue::Number { value: "2".into() },
+                    CellValue::Number { value: "0".into() },
+                    text("123"),
+                    text("店铺B"),
+                    text("ABCDEFG"),
+                    text("120"),
+                ],
+            ],
+        };
+        let report = run_semantic_check(&driver, &dir, 200, 30).await.unwrap();
+        assert_eq!(report.checked_fields, 7);
+        assert_eq!(report.queries, 1);
+        assert_eq!(report.mismatch_fields, 4);
+        assert_eq!(report.ok_fields, 2);
+        assert_eq!(report.info_fields, 1);
+        let find = |name: &str| report.rows.iter().find(|row| row.column == name).unwrap();
+        let id = find("id");
+        assert_eq!(id.status, "ok");
+        assert_eq!(id.stats.sampled, 2);
+        assert_eq!(id.stats.distinct, 2);
+        let status = find("status");
+        assert_eq!(status.status, "mismatch");
+        assert_eq!(status.unexpected, vec!["2"]);
+        assert_eq!(status.missing, vec!["1"]);
+        let active = find("is_active");
+        assert_eq!(active.status, "ok");
+        assert!(active.rules.contains(&"boolean".to_string()));
+        let mobile = find("mobile");
+        assert_eq!(mobile.status, "mismatch");
+        assert!(mobile.rule_issues[0].contains("手机号格式不符"));
+        let name = find("name");
+        assert_eq!(name.status, "info");
+        assert!(name.rules.is_empty());
+        assert_eq!(name.stats.min_length, Some(3));
+        assert_eq!(name.stats.max_length, Some(3));
+        let code = find("code");
+        assert_eq!(code.status, "mismatch");
+        assert!(code.rule_issues[0].contains("长度不符"));
+        let ratio = find("ratio");
+        assert_eq!(ratio.status, "mismatch");
+        assert!(ratio.rule_issues[0].contains("百分比超出"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

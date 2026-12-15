@@ -8,6 +8,7 @@ import {
   type ConnectionForm,
   type SemanticAuditResult,
   type SemanticCheckRow,
+  type SemanticFieldStats,
 } from "../api";
 import type { CatalogTable } from "./api";
 import {
@@ -21,21 +22,24 @@ import {
 } from "./state";
 
 type ScopeMode = "all" | "pick";
-type ResultFilter = "all" | "mismatch" | "partial" | "ok" | "other";
+type ResultFilter = "all" | "mismatch" | "partial" | "ok" | "info" | "other";
 
 const SAMPLE_OPTIONS = [200, 500, 1000, 2000, 5000];
-const RESULT_FILTERS: ResultFilter[] = ["all", "mismatch", "partial", "ok", "other"];
+const RESULT_FILTERS: ResultFilter[] = ["all", "mismatch", "partial", "ok", "info", "other"];
 const ALL_TABLES_CAP = 30;
 const MAX_SELECTED_TABLES = 200;
+const PAGE_SIZE = 50;
 
 const sampleRows = ref(200);
 const scopeMode = ref<ScopeMode>("all");
 const selected = ref<Record<string, boolean>>({});
+const expandedPrefixes = ref<Record<string, boolean>>({});
 const tableQuery = ref("");
 const busy = ref(false);
 const error = ref("");
 const result = ref<SemanticAuditResult | null>(null);
 const filter = ref<ResultFilter>("all");
+const visibleCount = ref(PAGE_SIZE);
 
 const tables = computed<CatalogTable[]>(() =>
   (overview.value?.tables ?? []).filter((item) => item.kind === "table"),
@@ -115,6 +119,32 @@ function toggleGroup(items: CatalogTable[]): void {
   );
 }
 
+function selectedInGroup(items: CatalogTable[]): number {
+  return items.filter((item) => isSelected(item.name)).length;
+}
+
+const searchingTables = computed(() => tableQuery.value.trim().length > 0);
+const allGroupsOpen = computed(
+  () =>
+    groups.value.length > 0 &&
+    groups.value.every((group) => expandedPrefixes.value[group.key] === true),
+);
+
+function isGroupOpen(key: string): boolean {
+  return searchingTables.value || expandedPrefixes.value[key] === true;
+}
+
+function toggleGroupOpen(key: string): void {
+  expandedPrefixes.value[key] = !expandedPrefixes.value[key];
+}
+
+function toggleAllGroups(): void {
+  const next = !allGroupsOpen.value;
+  const map: Record<string, boolean> = {};
+  for (const group of groups.value) map[group.key] = next;
+  expandedPrefixes.value = map;
+}
+
 function selectShown(): void {
   setTables(
     groups.value.flatMap((group) => group.items.map((item) => item.name)),
@@ -176,6 +206,7 @@ async function run(): Promise<void> {
     const next = await semanticAudit(form, connection.id, options);
     result.value = next;
     filter.value = "all";
+    visibleCount.value = PAGE_SIZE;
   } catch (reason) {
     error.value = String(reason);
   } finally {
@@ -187,20 +218,38 @@ const rows = computed<SemanticCheckRow[]>(() => result.value?.report.rows ?? [])
 const filteredRows = computed<SemanticCheckRow[]>(() => {
   if (filter.value === "all") return rows.value;
   if (filter.value === "other") {
-    return rows.value.filter((row) => !["mismatch", "partial", "ok"].includes(row.status));
+    return rows.value.filter(
+      (row) => !["mismatch", "partial", "ok", "info"].includes(row.status),
+    );
   }
   return rows.value.filter((row) => row.status === filter.value);
 });
+const pagedRows = computed(() => filteredRows.value.slice(0, visibleCount.value));
 const otherCount = computed(
-  () => rows.value.filter((row) => !["mismatch", "partial", "ok"].includes(row.status)).length,
+  () => rows.value.filter((row) => !["mismatch", "partial", "ok", "info"].includes(row.status)).length,
 );
+const infoCount = computed(() => rows.value.filter((row) => row.status === "info").length);
 
 function countFor(key: ResultFilter): number {
   if (key === "all") return rows.value.length;
   if (key === "mismatch") return result.value?.report.mismatch_fields ?? 0;
   if (key === "partial") return result.value?.report.partial_fields ?? 0;
   if (key === "ok") return result.value?.report.ok_fields ?? 0;
+  if (key === "info") return result.value?.report.info_fields ?? infoCount.value;
   return otherCount.value;
+}
+
+function filterLabel(key: ResultFilter): string {
+  if (key === "all") return t("semanticFilterAll");
+  if (key === "other") return t("semanticFilterOther");
+  if (key === "mismatch") return t("semanticMismatch", countFor(key));
+  if (key === "partial") return t("semanticPartial", countFor(key));
+  if (key === "info") return t("semanticInfo", countFor(key));
+  return t("semanticOk", countFor(key));
+}
+
+function loadMore(): void {
+  visibleCount.value += PAGE_SIZE;
 }
 
 function mappingText(row: SemanticCheckRow): string {
@@ -212,6 +261,27 @@ function observedText(row: SemanticCheckRow): string {
   return row.observed.map((item) => `${item.value} (${item.count})`).join(" · ");
 }
 
+function ruleLabels(rules: string[]): string {
+  return rules.map((rule) => t(`semanticRule_${rule}`)).join(" · ");
+}
+
+function statsText(stats?: SemanticFieldStats): string {
+  if (!stats) return "";
+  const parts = [
+    t("semanticStatRows", stats.sampled),
+    t("semanticStatNulls", stats.nulls),
+  ];
+  if (stats.empty > 0) parts.push(t("semanticStatEmpty", stats.empty));
+  parts.push(t("semanticStatDistinct", stats.distinct));
+  if (stats.min_length !== null && stats.max_length !== null) {
+    parts.push(t("semanticStatLength", stats.min_length, stats.max_length));
+  }
+  if (stats.min_value !== null && stats.max_value !== null) {
+    parts.push(t("semanticStatRange", stats.min_value, stats.max_value));
+  }
+  return parts.join(" · ");
+}
+
 function statusLabel(status: string): string {
   return t(`semanticStatus_${status}`);
 }
@@ -220,6 +290,7 @@ function markClass(status: string): string {
   if (status === "mismatch" || status === "error") return "issue";
   if (status === "partial" || status === "empty") return "pending";
   if (status === "ok") return "confirmed";
+  if (status === "info") return "source";
   return "missing";
 }
 
@@ -244,12 +315,18 @@ async function openFolder(): Promise<void> {
   }
 }
 
+watch(filter, () => {
+  visibleCount.value = PAGE_SIZE;
+});
+
 watch(connectionKey, () => {
   result.value = null;
   error.value = "";
   selected.value = {};
+  expandedPrefixes.value = {};
   tableQuery.value = "";
   filter.value = "all";
+  visibleCount.value = PAGE_SIZE;
   if (state.surface === "semantic" && activeConnection.value) void loadOverview();
 });
 
@@ -332,25 +409,54 @@ onMounted(() => {
           <button class="btn btn-sm" :disabled="busy || !selectedCount" @click="clearAll()">
             {{ t("semanticClearAll") }}
           </button>
+          <button
+            class="btn btn-sm"
+            :disabled="busy || !groups.length || searchingTables"
+            @click="toggleAllGroups()"
+          >
+            {{ allGroupsOpen ? t("semanticCollapseAll") : t("semanticExpandAll") }}
+          </button>
         </div>
         <div class="semantic-prefix-groups">
           <div v-for="group in groups" :key="group.key" class="semantic-prefix-group">
-            <button
-              type="button"
+            <div
               class="semantic-prefix-head"
               :class="{
                 active: groupState(group.items) === 'all',
                 partial: groupState(group.items) === 'some',
               }"
-              :disabled="busy"
-              :aria-pressed="groupState(group.items) === 'all'"
-              @click="toggleGroup(group.items)"
             >
-              <span class="semantic-check" aria-hidden="true"></span>
-              <span class="mono">{{ group.label }}</span>
-              <span class="section-note">{{ group.items.length }}</span>
-            </button>
-            <div class="semantic-table-grid">
+              <button
+                type="button"
+                class="semantic-prefix-select"
+                :disabled="busy"
+                :aria-pressed="groupState(group.items) === 'all'"
+                :aria-label="t('semanticSelectPrefix', group.label)"
+                @click="toggleGroup(group.items)"
+              >
+                <span class="semantic-check" aria-hidden="true"></span>
+              </button>
+              <button
+                type="button"
+                class="semantic-prefix-toggle"
+                :disabled="busy"
+                :aria-expanded="isGroupOpen(group.key)"
+                @click="toggleGroupOpen(group.key)"
+              >
+                <Icon
+                  name="chevron"
+                  :size="12"
+                  class="semantic-prefix-caret"
+                  :class="{ open: isGroupOpen(group.key) }"
+                />
+                <span class="mono">{{ group.label }}</span>
+                <span class="section-note">{{ group.items.length }}</span>
+              </button>
+              <span v-if="selectedInGroup(group.items)" class="section-note semantic-prefix-selected">
+                {{ t("semanticPrefixSelected", selectedInGroup(group.items)) }}
+              </span>
+            </div>
+            <div v-if="isGroupOpen(group.key)" class="semantic-table-grid">
               <button
                 v-for="table in group.items"
                 :key="table.name"
@@ -403,17 +509,7 @@ onMounted(() => {
             :class="{ active: filter === key }"
             @click="filter = key"
           >
-            {{
-              key === "all"
-                ? t("semanticFilterAll")
-                : key === "other"
-                  ? t("semanticFilterOther")
-                  : key === "mismatch"
-                    ? t("semanticMismatch", countFor(key))
-                    : key === "partial"
-                      ? t("semanticPartial", countFor(key))
-                      : t("semanticOk", countFor(key))
-            }}
+            {{ filterLabel(key) }}
             <span v-if="key === 'all' || key === 'other'" class="mono">{{ countFor(key) }}</span>
           </button>
         </div>
@@ -428,6 +524,8 @@ onMounted(() => {
           {{ t("semanticPartial", result.report.partial_fields) }}
         </span>
         <span class="badge">{{ t("semanticOk", result.report.ok_fields) }}</span>
+        <span v-if="infoCount" class="badge">{{ t("semanticInfo", infoCount) }}</span>
+        <span v-if="otherCount" class="badge warn">{{ t("semanticFilterOther") }} {{ otherCount }}</span>
       </div>
       <p class="section-note semantic-meta">
         {{ t("semanticMeta", result.report.sample_rows, result.report.sampled_tables, result.report.queries) }}
@@ -444,7 +542,7 @@ onMounted(() => {
         </p>
         <div v-else class="semantic-rows">
           <div
-            v-for="row in filteredRows"
+            v-for="row in pagedRows"
             :key="`${row.table}.${row.column}`"
             class="well semantic-row"
             :class="`status-${row.status}`"
@@ -458,7 +556,11 @@ onMounted(() => {
               <span class="semantic-label">{{ t("semanticComment") }}</span>
               <span>{{ row.comment }}</span>
             </div>
-            <div class="semantic-row-line">
+            <div v-if="row.rules?.length" class="semantic-row-line">
+              <span class="semantic-label">{{ t("semanticRulesLabel") }}</span>
+              <span class="semantic-rules">{{ ruleLabels(row.rules) }}</span>
+            </div>
+            <div v-if="row.declared.length" class="semantic-row-line">
               <span class="semantic-label">{{ t("semanticDeclared") }}</span>
               <span class="mono">{{ mappingText(row) }}</span>
             </div>
@@ -466,7 +568,17 @@ onMounted(() => {
               <span class="semantic-label">{{ t("semanticObserved") }}</span>
               <span class="mono">{{ observedText(row) }}</span>
             </div>
-            <div v-if="row.unexpected.length || row.missing.length || row.note" class="semantic-row-foot">
+            <div v-if="row.stats" class="semantic-row-line">
+              <span class="semantic-label">{{ t("semanticStatsLabel") }}</span>
+              <span class="section-note">{{ statsText(row.stats) }}</span>
+            </div>
+            <div
+              v-if="row.unexpected.length || row.missing.length || row.rule_issues?.length || row.note"
+              class="semantic-row-foot"
+            >
+              <span v-for="issue in row.rule_issues ?? []" :key="issue" class="badge issue">
+                {{ issue }}
+              </span>
               <span v-if="row.unexpected.length" class="badge issue">
                 {{ t("semanticUnexpected", row.unexpected.join("、")) }}
               </span>
@@ -476,6 +588,10 @@ onMounted(() => {
               <span v-if="row.note" class="section-note">{{ row.note }}</span>
             </div>
           </div>
+        </div>
+        <div v-if="filteredRows.length > visibleCount" class="semantic-more">
+          <span class="section-note">{{ t("semanticShowing", visibleCount, filteredRows.length) }}</span>
+          <button class="btn btn-sm" @click="loadMore()">{{ t("semanticLoadMore") }}</button>
         </div>
       </template>
 

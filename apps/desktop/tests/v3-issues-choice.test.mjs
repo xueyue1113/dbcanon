@@ -398,10 +398,11 @@ test("semantic check tab configures sampling, shows checklist rows and copy acti
       max_tables: 30,
       queries: 1,
       sampled_tables: 1,
-      checked_fields: 2,
+      checked_fields: 3,
       mismatch_fields: 1,
       partial_fields: 0,
       ok_fields: 1,
+      info_fields: 1,
       unknown_fields: 0,
       rows: [
         {
@@ -423,6 +424,20 @@ test("semantic check tab configures sampling, shows checklist rows and copy acti
           missing: ["1"],
           status: "mismatch",
           note: null,
+          rules: ["enum"],
+          rule_issues: [],
+          stats: {
+            sampled: 12,
+            non_null: 12,
+            nulls: 0,
+            empty: 0,
+            distinct: 2,
+            duplicates: 0,
+            min_value: "0",
+            max_value: "2",
+            min_length: 1,
+            max_length: 1,
+          },
         },
         {
           table: "orders",
@@ -443,6 +458,51 @@ test("semantic check tab configures sampling, shows checklist rows and copy acti
           missing: [],
           status: "ok",
           note: null,
+          rules: ["enum"],
+          rule_issues: [],
+          stats: {
+            sampled: 12,
+            non_null: 12,
+            nulls: 0,
+            empty: 0,
+            distinct: 2,
+            duplicates: 0,
+            min_value: null,
+            max_value: null,
+            min_length: 1,
+            max_length: 1,
+          },
+        },
+        {
+          table: "orders",
+          column: "name",
+          data_type: "varchar",
+          comment: "店铺名称",
+          source: "schema",
+          declared: [],
+          observed: [
+            { value: "店铺A", count: 7 },
+            { value: "店铺B", count: 5 },
+          ],
+          null_samples: 0,
+          unexpected: [],
+          missing: [],
+          status: "info",
+          note: null,
+          rules: [],
+          rule_issues: [],
+          stats: {
+            sampled: 12,
+            non_null: 12,
+            nulls: 0,
+            empty: 0,
+            distinct: 2,
+            duplicates: 0,
+            min_value: null,
+            max_value: null,
+            min_length: 3,
+            max_length: 3,
+          },
         },
       ],
     },
@@ -468,7 +528,7 @@ test("semantic check tab configures sampling, shows checklist rows and copy acti
     assert.equal(auditInputs.length, 0);
     assert.ok(ui.text().includes("共 2 张表"));
     await ui.clickLabel("开始核对");
-    await waitFor(() => ui.text().includes("核对 2 个枚举字段"));
+    await waitFor(() => ui.text().includes("核对 3 个字段"));
     assert.equal(auditInputs.length, 1);
     assert.equal(auditInputs[0].project_root, "E:/work/demo");
     assert.equal(auditInputs[0].driver, "sqlite");
@@ -479,9 +539,10 @@ test("semantic check tab configures sampling, shows checklist rows and copy acti
 
     assert.ok(ui.text().includes("疑点 1"));
     assert.ok(ui.text().includes("相符 1"));
+    assert.ok(ui.text().includes("待判断 1"));
     assert.ok(ui.text().includes("每表最多采样 200 行"));
     const rows = [...ui.host.querySelectorAll(".semantic-row")];
-    assert.equal(rows.length, 2);
+    assert.equal(rows.length, 3);
     const mismatch = rows[0];
     assert.ok(mismatch.classList.contains("status-mismatch"));
     assert.ok(mismatch.textContent.includes("orders.status"));
@@ -489,14 +550,24 @@ test("semantic check tab configures sampling, shows checklist rows and copy acti
     assert.ok(mismatch.textContent.includes("0 (10) · 2 (2)"));
     assert.ok(mismatch.textContent.includes("未声明值：2"));
     assert.ok(mismatch.textContent.includes("样本未出现：1"));
-    assert.ok(mismatch.textContent.includes("疑点：出现未声明值"));
+    assert.ok(mismatch.textContent.includes("疑点：出现未声明值或规则冲突"));
+    assert.ok(mismatch.textContent.includes("校验项"));
+    assert.ok(mismatch.textContent.includes("枚举映射"));
+    assert.ok(mismatch.textContent.includes("样本概况"));
+    assert.ok(mismatch.textContent.includes("样本 12 行"));
     assert.ok(rows[1].textContent.includes("orders.channel"));
     assert.ok(rows[1].textContent.includes("相符"));
+    assert.ok(rows[2].textContent.includes("orders.name"));
+    assert.ok(rows[2].textContent.includes("待判断：仅采样，无明确校验规则"));
+    assert.ok(rows[2].textContent.includes("长度 3~3"));
 
     const filterButtons = [...ui.host.querySelectorAll(".semantic-filter-tabs button")];
     filterButtons.find((node) => node.textContent.includes("相符")).click();
     await waitFor(() => ui.host.querySelectorAll(".semantic-row").length === 1);
     assert.ok(ui.host.querySelector(".semantic-row").textContent.includes("orders.channel"));
+    filterButtons.find((node) => node.textContent.includes("待判断")).click();
+    await waitFor(() => ui.host.querySelectorAll(".semantic-row").length === 1);
+    assert.ok(ui.host.querySelector(".semantic-row").textContent.includes("orders.name"));
     filterButtons.find((node) => node.textContent.includes("疑点")).click();
     await waitFor(() => ui.host.querySelectorAll(".semantic-row").length === 1);
     assert.ok(ui.host.querySelector(".semantic-row").textContent.includes("orders.status"));
@@ -557,12 +628,23 @@ test("semantic check tab picks prefixes and sample rows before querying", { time
     await waitFor(() => ui.text().includes("共 4 张表"));
     await ui.clickLabel("选择表 / 前缀");
     await waitFor(() => ui.text().includes("已选 0 / 200 张表"));
-    const prefixButton = [...ui.host.querySelectorAll(".semantic-prefix-head")].find((node) =>
+    assert.equal(ui.host.querySelectorAll(".semantic-table-chip").length, 0);
+    const prefixHead = [...ui.host.querySelectorAll(".semantic-prefix-head")].find((node) =>
       node.textContent.includes("ods_"),
     );
-    assert.ok(prefixButton);
-    prefixButton.click();
+    assert.ok(prefixHead);
+    prefixHead.querySelector(".semantic-prefix-toggle").click();
+    await waitFor(() => ui.host.querySelectorAll(".semantic-table-chip").length === 2);
+    assert.equal(prefixHead.querySelector(".semantic-prefix-toggle").getAttribute("aria-expanded"), "true");
+    prefixHead.querySelector(".semantic-prefix-select").click();
     await waitFor(() => ui.text().includes("已选 2 / 200 张表"));
+    assert.ok(prefixHead.querySelector(".semantic-prefix-selected"));
+    prefixHead.querySelector(".semantic-prefix-toggle").click();
+    await waitFor(() => ui.host.querySelectorAll(".semantic-table-chip").length === 0);
+    await ui.clickLabel("展开全部");
+    await waitFor(() => ui.host.querySelectorAll(".semantic-table-chip").length === 4);
+    await ui.clickLabel("收起全部");
+    await waitFor(() => ui.host.querySelectorAll(".semantic-table-chip").length === 0);
     const sampleButton = [...ui.host.querySelectorAll(".semantic-config-card .seg-tab")].find(
       (node) => node.textContent.trim() === "1000",
     );
