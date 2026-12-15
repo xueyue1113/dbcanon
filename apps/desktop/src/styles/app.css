@@ -4009,3 +4009,9 @@ html[data-theme="dark"] .sql-editor-badge {
     grid-template-columns: 1fr;
   }
 }
+
+
+.seg-tab:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

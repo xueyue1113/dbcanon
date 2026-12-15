@@ -30,3 +30,18 @@ export const appVersion = (): Promise<AppVersionInfo> => invoke<AppVersionInfo>(
 export const checkUpdate = (): Promise<UpdateCheck> => invoke<UpdateCheck>("update_check");
 
 export const installUpdate = (): Promise<void> => invoke<void>("update_install");
+export type AutoUpdateInterval = "30m" | "1h" | "1d";
+
+export const AUTO_UPDATE_INTERVALS: {
+  value: AutoUpdateInterval;
+  labelKey: string;
+  ms: number;
+}[] = [
+  { value: "30m", labelKey: "updateInterval30m", ms: 30 * 60 * 1000 },
+  { value: "1h", labelKey: "updateInterval1h", ms: 60 * 60 * 1000 },
+  { value: "1d", labelKey: "updateInterval1d", ms: 24 * 60 * 60 * 1000 },
+];
+
+export function autoUpdateIntervalMs(value: AutoUpdateInterval): number {
+  return AUTO_UPDATE_INTERVALS.find((item) => item.value === value)?.ms ?? AUTO_UPDATE_INTERVALS[2].ms;
+}

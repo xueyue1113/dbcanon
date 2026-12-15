@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
-import { checkUpdate, installUpdate, type UpdateCheck } from "../lib/update";
-import { t } from "./state";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { autoUpdateIntervalMs, checkUpdate, installUpdate, type UpdateCheck } from "../lib/update";
+import { prefs, t } from "./state";
 
 const visible = ref(false);
 const installing = ref(false);
@@ -9,11 +9,29 @@ const info = ref<UpdateCheck | null>(null);
 const error = ref("");
 const dismissed = ref<string | null>(null);
 let disposed = false;
+let timer: number | null = null;
+
+function clearTimer(): void {
+  if (timer !== null) {
+    window.clearTimeout(timer);
+    timer = null;
+  }
+}
+
+function schedule(): void {
+  clearTimer();
+  if (disposed || !prefs.autoUpdateCheck) return;
+  timer = window.setTimeout(() => {
+    timer = null;
+    void autoCheck().finally(() => schedule());
+  }, autoUpdateIntervalMs(prefs.autoUpdateInterval));
+}
 
 async function autoCheck(): Promise<void> {
+  if (!prefs.autoUpdateCheck) return;
   try {
     const result = await checkUpdate();
-    if (disposed || !result?.available || !result.latest) return;
+    if (disposed || !prefs.autoUpdateCheck || !result?.available || !result.latest) return;
     if (dismissed.value === result.latest) return;
     info.value = result;
     error.value = "";
@@ -43,11 +61,31 @@ async function install(): Promise<void> {
 }
 
 onMounted(() => {
-  void autoCheck();
+  if (prefs.autoUpdateCheck) {
+    void autoCheck().finally(() => schedule());
+  }
 });
+
+watch(
+  () => prefs.autoUpdateCheck,
+  (enabled) => {
+    clearTimer();
+    if (enabled && !disposed) {
+      void autoCheck().finally(() => schedule());
+    }
+  },
+);
+
+watch(
+  () => prefs.autoUpdateInterval,
+  () => {
+    if (prefs.autoUpdateCheck) schedule();
+  },
+);
 
 onBeforeUnmount(() => {
   disposed = true;
+  clearTimer();
 });
 </script>
 

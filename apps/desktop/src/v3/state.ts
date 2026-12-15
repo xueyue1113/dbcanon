@@ -13,6 +13,7 @@ import {
 import { registrySummary } from "../data/registry";
 import type { ConnectionRecord } from "../ipc";
 import { invoke } from "../tauri";
+import type { AutoUpdateInterval } from "../lib/update";
 import { translate, type Lang } from "./i18n";
 
 export type Surface = "overview" | "table" | "query" | "issues" | "patrol";
@@ -58,6 +59,8 @@ export interface Prefs {
   showTemp: boolean;
   nullBars: boolean;
   confidence: boolean;
+  autoUpdateCheck: boolean;
+  autoUpdateInterval: AutoUpdateInterval;
   startSurface: Surface;
 }
 
@@ -70,9 +73,14 @@ export const prefs = reactive<Prefs>({
   showTemp: false,
   nullBars: true,
   confidence: true,
+  autoUpdateCheck: true,
+  autoUpdateInterval: "1d",
   startSurface: "overview",
   ...(saved as { prefs?: Partial<Prefs> }).prefs,
 });
+
+if (!["30m", "1h", "1d"].includes(prefs.autoUpdateInterval)) prefs.autoUpdateInterval = "1d";
+if (typeof prefs.autoUpdateCheck !== "boolean") prefs.autoUpdateCheck = true;
 
 export function savePrefs(patch: Partial<Prefs>): void {
   Object.assign(prefs, patch);

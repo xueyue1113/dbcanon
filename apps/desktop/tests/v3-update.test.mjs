@@ -254,3 +254,111 @@ test("update section reports the latest version without an install button", { ti
     await ui.cleanup();
   }
 });
+
+function readSavedPrefs() {
+  const raw = localStorage.getItem("dbcanon.v3.preferences");
+  return raw ? JSON.parse(raw).prefs : null;
+}
+
+function segmentByText(ui, text) {
+  return [...ui.host.querySelectorAll(".setting-row .seg-tab")].find(
+    (item) => item.textContent.trim() === text,
+  );
+}
+
+test("update settings persist auto-check toggle and interval choices", { timeout: 20000 }, async () => {
+  const invoke = makeInvoke({ autoPending: false, manualPending: false });
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => invoke.count("update_check") === 1);
+    await openUpdates(ui);
+    await waitFor(() => ui.text().includes("自动检查更新"));
+    const switchButton = ui.host.querySelector('.setting-row .gov-switch[aria-label="自动检查更新"]');
+    assert.ok(switchButton);
+    assert.equal(switchButton.getAttribute("aria-pressed"), "true");
+    assert.ok(ui.text().includes("启动时检查一次"));
+
+    const day = segmentByText(ui, "每 1 天");
+    const half = segmentByText(ui, "每 30 分钟");
+    const hour = segmentByText(ui, "每 1 小时");
+    assert.ok(day && half && hour);
+    assert.ok(day.classList.contains("active"));
+    assert.equal(half.disabled, false);
+
+    half.click();
+    await waitFor(() => half.classList.contains("active"));
+    assert.equal(day.classList.contains("active"), false);
+    assert.equal(readSavedPrefs().autoUpdateInterval, "30m");
+
+    switchButton.click();
+    await waitFor(() => switchButton.getAttribute("aria-pressed") === "false");
+    assert.equal(readSavedPrefs().autoUpdateCheck, false);
+    assert.ok(ui.text().includes("已关闭自动检查"));
+    assert.equal(half.disabled, true);
+    assert.equal(hour.disabled, true);
+    assert.equal(day.disabled, true);
+    assert.equal(invoke.count("update_check"), 1);
+
+    switchButton.click();
+    await waitFor(() => invoke.count("update_check") === 2);
+    assert.equal(readSavedPrefs().autoUpdateCheck, true);
+    assert.equal(half.disabled, false);
+  } finally {
+    localStorage.removeItem("dbcanon.v3.preferences");
+    await ui.cleanup();
+  }
+});
+
+test("disabled auto-check stays quiet on startup and periodic scheduling follows the selected interval", { timeout: 20000 }, async () => {
+  const win = globalThis.window;
+  const originalSetTimeout = win.setTimeout;
+  const scheduled = [];
+  let nextId = 900000;
+  win.setTimeout = (fn, delay, ...args) => {
+    if (typeof delay === "number" && delay >= 60_000) {
+      nextId += 1;
+      scheduled.push({ delay, id: nextId });
+      return nextId;
+    }
+    return originalSetTimeout.call(win, fn, delay, ...args);
+  };
+  localStorage.setItem(
+    "dbcanon.v3.preferences",
+    JSON.stringify({ prefs: { autoUpdateCheck: false, autoUpdateInterval: "1h" } }),
+  );
+  const invoke = makeInvoke({ autoPending: true, manualPending: true });
+  const ui = await mountApp(invoke);
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    assert.equal(invoke.count("update_check"), 0);
+    assert.equal(ui.host.querySelector(".update-notice"), null);
+    assert.equal(scheduled.length, 0);
+
+    await openUpdates(ui);
+    const switchButton = ui.host.querySelector('.setting-row .gov-switch[aria-label="自动检查更新"]');
+    assert.equal(switchButton.getAttribute("aria-pressed"), "false");
+    assert.ok(segmentByText(ui, "每 1 小时").classList.contains("active"));
+    const half = segmentByText(ui, "每 30 分钟");
+    assert.equal(half.disabled, true);
+
+    switchButton.click();
+    await waitFor(() => invoke.count("update_check") === 1);
+    await waitFor(() => ui.host.querySelector(".update-notice") !== null);
+    await waitFor(() => scheduled.some((item) => item.delay === 3_600_000));
+
+    half.click();
+    await waitFor(() => scheduled.some((item) => item.delay === 1_800_000));
+    segmentByText(ui, "每 1 天").click();
+    await waitFor(() => scheduled.some((item) => item.delay === 86_400_000));
+
+    const beforeDisable = scheduled.length;
+    switchButton.click();
+    await waitFor(() => switchButton.getAttribute("aria-pressed") === "false");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(scheduled.length, beforeDisable);
+  } finally {
+    win.setTimeout = originalSetTimeout;
+    localStorage.removeItem("dbcanon.v3.preferences");
+    await ui.cleanup();
+  }
+});

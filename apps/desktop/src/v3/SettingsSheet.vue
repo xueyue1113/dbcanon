@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from "vue";
 import Icon from "./Icon.vue";
 import VimViewer from "./VimViewer.vue";
 import {
+  AUTO_UPDATE_INTERVALS,
   appVersion,
   checkUpdate as runUpdateCheck,
   installUpdate,
@@ -633,6 +634,39 @@ onMounted(async () => {
               <div class="setting-row">
                 <span class="setting-label">{{ t("settingVersion") }}</span>
                 <span class="mono">{{ version }}</span>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-label">{{ t("settingAutoUpdate") }}</div>
+                  <div class="setting-help">
+                    {{ prefs.autoUpdateCheck ? t("settingAutoUpdateHint") : t("settingAutoUpdateOffHint") }}
+                  </div>
+                </div>
+                <button
+                  class="gov-switch"
+                  :class="{ active: prefs.autoUpdateCheck }"
+                  :aria-pressed="prefs.autoUpdateCheck"
+                  :aria-label="t('settingAutoUpdate')"
+                  @click="savePrefs({ autoUpdateCheck: !prefs.autoUpdateCheck })"
+                >
+                  <span class="switch-track" :class="{ on: prefs.autoUpdateCheck }"><span class="switch-thumb"></span></span>
+                </button>
+              </div>
+              <div class="setting-row">
+                <span class="setting-label">{{ t("settingAutoUpdateInterval") }}</span>
+                <div class="seg-tabs" style="padding: 2px">
+                  <button
+                    v-for="item in AUTO_UPDATE_INTERVALS"
+                    :key="item.value"
+                    class="seg-tab"
+                    :class="{ active: prefs.autoUpdateInterval === item.value }"
+                    :disabled="!prefs.autoUpdateCheck"
+                    style="padding: 4px 9px; font-size: 11.5px"
+                    @click="savePrefs({ autoUpdateInterval: item.value })"
+                  >
+                    {{ t(item.labelKey) }}
+                  </button>
+                </div>
               </div>
               <div class="setting-row">
                 <span class="setting-label">{{ t("settingCheckUpdate") }}</span>
