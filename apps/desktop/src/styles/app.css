@@ -4471,3 +4471,40 @@ html[data-theme="dark"] .sql-editor-badge {
     justify-content: center;
   }
 }
+
+.semantic-field-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-hair);
+}
+
+.semantic-field-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.semantic-field-groups {
+  max-height: clamp(200px, 34vh, 520px);
+}
+
+.semantic-field-chip {
+  max-width: 100%;
+}
+
+.semantic-field-chip .semantic-field-rule {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--teal-wash);
+  color: var(--teal);
+  font-size: 10px;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.semantic-field-chip.has-rules {
+  border-color: var(--teal-line, var(--line));
+}

@@ -3,7 +3,9 @@ use std::path::Path;
 
 use dbcanon_driver::{Driver, QueryExecutionContext};
 use dbcanon_export::csv::render_csv;
-use dbcanon_types::{CellValue, DbCanonError, DriverKind, QueryLimits, ScanSnapshot};
+use dbcanon_types::{
+    CellValue, ColumnMeta, DbCanonError, DriverKind, QueryLimits, ScanSnapshot, TableMeta,
+};
 use serde::Serialize;
 
 use crate::project::ProjectPaths;
@@ -41,6 +43,16 @@ pub struct SemanticFieldStats {
     pub max_value: Option<String>,
     pub min_length: Option<u64>,
     pub max_length: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SemanticFieldPreview {
+    pub table: String,
+    pub column: String,
+    pub data_type: String,
+    pub comment: String,
+    pub source: String,
+    pub rules: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -988,15 +1000,91 @@ fn field_texts(
     texts
 }
 
+fn candidate_for(table: &TableMeta, column: &ColumnMeta, text: &FieldText) -> Candidate {
+    let declared = parse_enum_declaration(&text.text);
+    let claims = claims_for(
+        &text.text,
+        declared.len(),
+        column.primary_key,
+        column.unique,
+    );
+    Candidate {
+        table: table.name.clone(),
+        column: column.name.clone(),
+        data_type: column.data_type.clone(),
+        comment: text.text.clone(),
+        source: text.source.clone(),
+        declared,
+        claims,
+    }
+}
+
+pub fn list_semantic_fields(
+    root: &Path,
+    tables: Option<&[String]>,
+) -> Result<Vec<SemanticFieldPreview>, DbCanonError> {
+    let paths = ProjectPaths::new(root);
+    if !paths.has_snapshot() {
+        return Err(DbCanonError::Io(
+            "no scan snapshot in project; run a scan first".to_string(),
+        ));
+    }
+    let snapshot = paths.load_snapshot()?;
+    let texts = field_texts(&snapshot, &paths);
+    let table_filter: Option<HashSet<&str>> = tables
+        .map(|names| names.iter().map(String::as_str).collect())
+        .filter(|set: &HashSet<&str>| !set.is_empty());
+    let mut previews = Vec::new();
+    for table in &snapshot.catalog.tables {
+        if table.kind != "table" {
+            continue;
+        }
+        if let Some(filter) = &table_filter {
+            if !filter.contains(table.name.as_str()) {
+                continue;
+            }
+        }
+        for column in &table.columns {
+            let Some(text) = texts.get(&(table.name.clone(), column.name.clone())) else {
+                continue;
+            };
+            let candidate = candidate_for(table, column, text);
+            previews.push(SemanticFieldPreview {
+                table: candidate.table,
+                column: candidate.column,
+                data_type: candidate.data_type,
+                comment: candidate.comment,
+                source: candidate.source,
+                rules: candidate.claims.rules,
+            });
+        }
+    }
+    previews.sort_by(|left, right| {
+        left.table
+            .cmp(&right.table)
+            .then_with(|| left.column.cmp(&right.column))
+    });
+    Ok(previews)
+}
+
 fn collect_candidates(
     snapshot: &ScanSnapshot,
     texts: &HashMap<(String, String), FieldText>,
     max_tables: usize,
     tables: Option<&[String]>,
+    fields: Option<&[(String, String)]>,
 ) -> (Vec<Candidate>, usize) {
-    let filter: Option<HashSet<&str>> = tables
+    let table_filter: Option<HashSet<&str>> = tables
         .map(|names| names.iter().map(String::as_str).collect())
         .filter(|set: &HashSet<&str>| !set.is_empty());
+    let field_filter: Option<HashSet<(&str, &str)>> = fields
+        .map(|items| {
+            items
+                .iter()
+                .map(|(table, column)| (table.as_str(), column.as_str()))
+                .collect()
+        })
+        .filter(|set: &HashSet<(&str, &str)>| !set.is_empty());
     let mut candidates = Vec::new();
     let mut total_commented_fields = 0usize;
     let mut used_tables: BTreeMap<String, usize> = BTreeMap::new();
@@ -1004,7 +1092,7 @@ fn collect_candidates(
         if table.kind != "table" {
             continue;
         }
-        if let Some(filter) = &filter {
+        if let Some(filter) = &table_filter {
             if !filter.contains(table.name.as_str()) {
                 continue;
             }
@@ -1012,27 +1100,17 @@ fn collect_candidates(
         for column in &table.columns {
             let text = texts.get(&(table.name.clone(), column.name.clone()));
             let Some(text) = text else { continue };
+            if let Some(filter) = &field_filter {
+                if !filter.contains(&(table.name.as_str(), column.name.as_str())) {
+                    continue;
+                }
+            }
             total_commented_fields += 1;
             if !used_tables.contains_key(&table.name) && used_tables.len() >= max_tables {
                 continue;
             }
             *used_tables.entry(table.name.clone()).or_insert(0) += 1;
-            let declared = parse_enum_declaration(&text.text);
-            let claims = claims_for(
-                &text.text,
-                declared.len(),
-                column.primary_key,
-                column.unique,
-            );
-            candidates.push(Candidate {
-                table: table.name.clone(),
-                column: column.name.clone(),
-                data_type: column.data_type.clone(),
-                comment: text.text.clone(),
-                source: text.source.clone(),
-                declared,
-                claims,
-            });
+            candidates.push(candidate_for(table, column, text));
         }
     }
     (candidates, total_commented_fields)
@@ -1347,6 +1425,17 @@ pub async fn run_semantic_check_with_tables(
     max_tables: usize,
     tables: Option<&[String]>,
 ) -> Result<SemanticCheckReport, DbCanonError> {
+    run_semantic_check_scoped(driver, root, sample_rows, max_tables, tables, None).await
+}
+
+pub async fn run_semantic_check_scoped(
+    driver: &dyn Driver,
+    root: &Path,
+    sample_rows: usize,
+    max_tables: usize,
+    tables: Option<&[String]>,
+    fields: Option<&[(String, String)]>,
+) -> Result<SemanticCheckReport, DbCanonError> {
     let paths = ProjectPaths::new(root);
     if !paths.has_snapshot() {
         return Err(DbCanonError::Io(
@@ -1358,7 +1447,7 @@ pub async fn run_semantic_check_with_tables(
     let max_tables = max_tables.clamp(1, 200);
     let texts = field_texts(&snapshot, &paths);
     let (candidates, total_commented_fields) =
-        collect_candidates(&snapshot, &texts, max_tables, tables);
+        collect_candidates(&snapshot, &texts, max_tables, tables, fields);
     let mut by_table: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (index, candidate) in candidates.iter().enumerate() {
         by_table
@@ -2035,6 +2124,89 @@ mod tests {
         let ratio = find("ratio");
         assert_eq!(ratio.status, "mismatch");
         assert!(ratio.rule_issues[0].contains("百分比超出"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn field_filter_and_preview_list_narrow_the_check_scope() {
+        let dir =
+            std::env::temp_dir().join(format!("dbcanon-semantic-fields-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let column = |name: &str, data_type: &str, comment: Option<&str>| ColumnMeta {
+            name: name.into(),
+            data_type: data_type.into(),
+            nullable: true,
+            comment: comment.map(str::to_string),
+            primary_key: false,
+            unique: false,
+            comment_source: None,
+        };
+        let snapshot = ScanSnapshot {
+            catalog: dbcanon_types::Catalog {
+                tables: vec![
+                    TableMeta {
+                        name: "orders".into(),
+                        kind: "table".into(),
+                        comment: None,
+                        columns: vec![
+                            column("status", "int", Some("0:待支付 1:已支付")),
+                            column("channel", "varchar", Some("线上/线下")),
+                            column("note", "varchar", None),
+                        ],
+                    },
+                    TableMeta {
+                        name: "users".into(),
+                        kind: "table".into(),
+                        comment: None,
+                        columns: vec![column("mobile", "varchar", Some("手机号"))],
+                    },
+                ],
+                foreign_keys: Default::default(),
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        let paths = ProjectPaths::new(&dir);
+        std::fs::write(
+            paths.snapshot_path(),
+            serde_json::to_string(&snapshot).unwrap(),
+        )
+        .unwrap();
+        let previews = list_semantic_fields(&dir, None).unwrap();
+        assert_eq!(previews.len(), 3);
+        let status = previews
+            .iter()
+            .find(|item| item.column == "status")
+            .unwrap();
+        assert_eq!(status.rules, vec!["enum".to_string()]);
+        let orders_only = list_semantic_fields(&dir, Some(&["orders".to_string()])).unwrap();
+        assert_eq!(orders_only.len(), 2);
+        assert!(orders_only.iter().all(|item| item.table == "orders"));
+
+        let texts = field_texts(&snapshot, &paths);
+        let (all, total) = collect_candidates(&snapshot, &texts, 30, None, None);
+        assert_eq!(all.len(), 3);
+        assert_eq!(total, 3);
+        let (scoped, scoped_total) = collect_candidates(
+            &snapshot,
+            &texts,
+            30,
+            Some(&["orders".to_string()]),
+            Some(&[("orders".to_string(), "status".to_string())]),
+        );
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped_total, 1);
+        assert_eq!(scoped[0].column, "status");
+        assert_eq!(scoped[0].declared.len(), 2);
+        let (unfiltered_fields, _) = collect_candidates(
+            &snapshot,
+            &texts,
+            30,
+            Some(&["orders".to_string()]),
+            Some(&[]),
+        );
+        assert_eq!(unfiltered_fields.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

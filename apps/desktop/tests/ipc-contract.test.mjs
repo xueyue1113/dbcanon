@@ -63,6 +63,7 @@ test("command names match the rust handlers", () => {
     scan: "scan",
     scanProgress: "scan_progress",
     semanticAudit: "semantic_audit",
+    semanticFields: "semantic_fields",
     loadRegistry: "load_registry",
     confirmConcept: "confirm_concept",
     confirmMappingsBatch: "confirm_mappings_batch",

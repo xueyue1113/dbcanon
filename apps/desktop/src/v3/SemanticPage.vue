@@ -5,9 +5,12 @@ import { copyText } from "./clipboard";
 import {
   openPath,
   semanticAudit,
+  semanticFields,
   type ConnectionForm,
   type SemanticAuditResult,
   type SemanticCheckRow,
+  type SemanticFieldPreview,
+  type SemanticFieldRef,
   type SemanticFieldStats,
 } from "../api";
 import type { CatalogTable } from "./api";
@@ -29,12 +32,19 @@ const RESULT_FILTERS: ResultFilter[] = ["all", "mismatch", "partial", "ok", "inf
 const ALL_TABLES_CAP = 30;
 const MAX_SELECTED_TABLES = 200;
 const PAGE_SIZE = 50;
+const MAX_COLUMNS_PER_QUERY = 60;
 
 const sampleRows = ref(200);
 const scopeMode = ref<ScopeMode>("all");
 const selected = ref<Record<string, boolean>>({});
 const expandedPrefixes = ref<Record<string, boolean>>({});
 const tableQuery = ref("");
+const allFields = ref<SemanticFieldPreview[]>([]);
+const fieldsLoading = ref(false);
+const fieldsError = ref("");
+const excludedFields = ref<Record<string, boolean>>({});
+const expandedFieldTables = ref<Record<string, boolean>>({});
+const fieldQuery = ref("");
 const busy = ref(false);
 const error = ref("");
 const result = ref<SemanticAuditResult | null>(null);
@@ -71,9 +81,65 @@ const selectedNames = computed(() => {
     .sort();
 });
 const selectedCount = computed(() => selectedNames.value.length);
-const queriesEstimate = computed(() =>
-  scopeMode.value === "all" ? Math.min(ALL_TABLES_CAP, tables.value.length) : selectedCount.value,
+
+const fieldsByTable = computed(() => {
+  const map = new Map<string, SemanticFieldPreview[]>();
+  for (const field of allFields.value) {
+    const list = map.get(field.table) ?? [];
+    list.push(field);
+    map.set(field.table, list);
+  }
+  return map;
+});
+
+function fieldKey(table: string, column: string): string {
+  return `${table}.${column}`;
+}
+
+function isFieldExcluded(table: string, column: string): boolean {
+  return excludedFields.value[fieldKey(table, column)] === true;
+}
+
+const selectedFieldTotal = computed(() =>
+  selectedNames.value.reduce(
+    (sum, name) => sum + (fieldsByTable.value.get(name)?.length ?? 0),
+    0,
+  ),
 );
+
+const activeFieldKeys = computed<SemanticFieldRef[]>(() => {
+  const list: SemanticFieldRef[] = [];
+  for (const name of selectedNames.value) {
+    for (const field of fieldsByTable.value.get(name) ?? []) {
+      if (excludedFields.value[fieldKey(field.table, field.column)]) continue;
+      list.push({ table: field.table, column: field.column });
+    }
+  }
+  return list;
+});
+const activeFieldCount = computed(() => activeFieldKeys.value.length);
+const selectedFieldsKnown = computed(() => selectedFieldTotal.value > 0);
+
+const activeTableCount = computed(() => {
+  let count = 0;
+  for (const name of selectedNames.value) {
+    const fields = fieldsByTable.value.get(name) ?? [];
+    if (fields.some((field) => !isFieldExcluded(field.table, field.column))) count += 1;
+  }
+  return count;
+});
+
+const queriesEstimate = computed(() => {
+  if (scopeMode.value === "all") return Math.min(ALL_TABLES_CAP, tables.value.length);
+  if (!selectedFieldsKnown.value) return selectedCount.value;
+  let queries = 0;
+  for (const name of selectedNames.value) {
+    const fields = fieldsByTable.value.get(name) ?? [];
+    const active = fields.filter((field) => !isFieldExcluded(field.table, field.column)).length;
+    if (active > 0) queries += Math.ceil(active / MAX_COLUMNS_PER_QUERY);
+  }
+  return queries;
+});
 
 const connectionKey = computed(
   () => `${activeConnection.value?.id ?? ""}|${activeConnection.value?.project_root ?? ""}`,
@@ -88,6 +154,9 @@ function setTables(names: string[], value: boolean): void {
   for (const name of names) {
     if (!value) {
       delete selected.value[name];
+      for (const field of fieldsByTable.value.get(name) ?? []) {
+        delete excludedFields.value[fieldKey(field.table, field.column)];
+      }
       continue;
     }
     if (selected.value[name]) continue;
@@ -101,7 +170,7 @@ function setTables(names: string[], value: boolean): void {
 }
 
 function toggleTable(name: string): void {
-  if (isSelected(name)) delete selected.value[name];
+  if (isSelected(name)) setTables([name], false);
   else setTables([name], true);
 }
 
@@ -154,6 +223,126 @@ function selectShown(): void {
 
 function clearAll(): void {
   selected.value = {};
+  excludedFields.value = {};
+}
+
+const searchingFields = computed(() => fieldQuery.value.trim().length > 0);
+
+function visibleFields(fields: SemanticFieldPreview[]): SemanticFieldPreview[] {
+  const query = fieldQuery.value.trim().toLowerCase();
+  if (!query) return fields;
+  return fields.filter((field) =>
+    `${field.column} ${field.comment} ${field.table}`.toLowerCase().includes(query),
+  );
+}
+
+const fieldGroups = computed(() =>
+  selectedNames.value
+    .map((name) => {
+      const all = fieldsByTable.value.get(name) ?? [];
+      return { name, all, fields: visibleFields(all) };
+    })
+    .filter((group) => group.all.length > 0 && group.fields.length > 0),
+);
+
+const allFieldTablesOpen = computed(
+  () =>
+    fieldGroups.value.length > 0 &&
+    fieldGroups.value.every((group) => expandedFieldTables.value[group.name] === true),
+);
+
+function isFieldTableOpen(name: string): boolean {
+  return searchingFields.value || expandedFieldTables.value[name] === true;
+}
+
+function toggleFieldTableOpen(name: string): void {
+  expandedFieldTables.value[name] = !expandedFieldTables.value[name];
+}
+
+function toggleAllFieldTables(): void {
+  const next = !allFieldTablesOpen.value;
+  const map: Record<string, boolean> = {};
+  for (const group of fieldGroups.value) map[group.name] = next;
+  expandedFieldTables.value = map;
+}
+
+function fieldGroupState(fields: SemanticFieldPreview[]): "all" | "some" | "none" {
+  if (!fields.length) return "none";
+  const active = fields.filter((field) => !isFieldExcluded(field.table, field.column)).length;
+  if (active === 0) return "none";
+  return active === fields.length ? "all" : "some";
+}
+
+function activeInGroup(fields: SemanticFieldPreview[]): number {
+  return fields.filter((field) => !isFieldExcluded(field.table, field.column)).length;
+}
+
+function setFieldSelection(fields: SemanticFieldPreview[], active: boolean): void {
+  for (const field of fields) {
+    const key = fieldKey(field.table, field.column);
+    if (active) delete excludedFields.value[key];
+    else excludedFields.value[key] = true;
+  }
+}
+
+function toggleField(field: SemanticFieldPreview): void {
+  if (busy.value) return;
+  const key = fieldKey(field.table, field.column);
+  if (excludedFields.value[key]) delete excludedFields.value[key];
+  else excludedFields.value[key] = true;
+}
+
+function toggleFieldGroup(fields: SemanticFieldPreview[]): void {
+  if (busy.value) return;
+  setFieldSelection(fields, fieldGroupState(fields) !== "all");
+}
+
+function selectAllFields(): void {
+  excludedFields.value = {};
+}
+
+function clearFields(): void {
+  for (const name of selectedNames.value) {
+    setFieldSelection(fieldsByTable.value.get(name) ?? [], false);
+  }
+}
+
+function selectRuleFields(): void {
+  for (const name of selectedNames.value) {
+    for (const field of fieldsByTable.value.get(name) ?? []) {
+      const key = fieldKey(field.table, field.column);
+      if (field.rules.length > 0) delete excludedFields.value[key];
+      else excludedFields.value[key] = true;
+    }
+  }
+}
+
+let fieldRequest = 0;
+
+async function loadFields(): Promise<void> {
+  const connection = activeConnection.value;
+  if (!connection) {
+    allFields.value = [];
+    return;
+  }
+  const ticket = ++fieldRequest;
+  fieldsLoading.value = true;
+  fieldsError.value = "";
+  try {
+    const list = await semanticFields(connection.project_root);
+    if (ticket !== fieldRequest) return;
+    allFields.value = Array.isArray(list) ? list : [];
+  } catch (reason) {
+    if (ticket !== fieldRequest) return;
+    fieldsError.value = String(reason);
+  } finally {
+    if (ticket === fieldRequest) fieldsLoading.value = false;
+  }
+}
+
+function ensureFields(): void {
+  if (allFields.value.length || fieldsLoading.value || fieldsError.value) return;
+  void loadFields();
 }
 
 function scanForm(): ConnectionForm | null {
@@ -188,6 +377,10 @@ async function run(): Promise<void> {
     error.value = t("semanticNoSelection");
     return;
   }
+  if (scopeMode.value === "pick" && selectedFieldsKnown.value && activeFieldCount.value === 0) {
+    error.value = t("semanticNoFields");
+    return;
+  }
   busy.value = true;
   error.value = "";
   try {
@@ -197,6 +390,10 @@ async function run(): Promise<void> {
             sampleRows: sampleRows.value,
             maxTables: selectedCount.value,
             tables: selectedNames.value,
+            fields:
+              selectedFieldsKnown.value && activeFieldCount.value < selectedFieldTotal.value
+                ? activeFieldKeys.value
+                : null,
           }
         : {
             sampleRows: sampleRows.value,
@@ -215,6 +412,18 @@ async function run(): Promise<void> {
 }
 
 const rows = computed<SemanticCheckRow[]>(() => result.value?.report.rows ?? []);
+const estimateLabel = computed(() => {
+  if (!queriesEstimate.value) return "";
+  if (scopeMode.value === "pick" && selectedFieldsKnown.value) {
+    return t(
+      "semanticQueriesEstimateFields",
+      queriesEstimate.value,
+      activeTableCount.value,
+      activeFieldCount.value,
+    );
+  }
+  return t("semanticQueriesEstimate", queriesEstimate.value);
+});
 const filteredRows = computed<SemanticCheckRow[]>(() => {
   if (filter.value === "all") return rows.value;
   if (filter.value === "other") {
@@ -319,15 +528,27 @@ watch(filter, () => {
   visibleCount.value = PAGE_SIZE;
 });
 
+watch(scopeMode, (mode) => {
+  if (mode === "pick") ensureFields();
+});
+
 watch(connectionKey, () => {
   result.value = null;
   error.value = "";
   selected.value = {};
   expandedPrefixes.value = {};
   tableQuery.value = "";
+  allFields.value = [];
+  excludedFields.value = {};
+  expandedFieldTables.value = {};
+  fieldQuery.value = "";
+  fieldsError.value = "";
+  fieldsLoading.value = false;
+  fieldRequest += 1;
   filter.value = "all";
   visibleCount.value = PAGE_SIZE;
   if (state.surface === "semantic" && activeConnection.value) void loadOverview();
+  if (scopeMode.value === "pick" && activeConnection.value) ensureFields();
 });
 
 onMounted(() => {
@@ -476,13 +697,128 @@ onMounted(() => {
         </div>
       </template>
 
+      <div v-if="scopeMode === 'pick' && tables.length && selectedCount > 0" class="semantic-field-section">
+        <div class="semantic-field-bar">
+          <span class="semantic-config-label">{{ t("semanticFieldsLabel") }}</span>
+          <span class="section-note">{{ t("semanticFieldsCount", activeFieldCount, selectedFieldTotal) }}</span>
+          <span v-if="fieldsLoading" class="section-note">{{ t("semanticFieldsLoading") }}</span>
+        </div>
+        <p v-if="fieldsError" class="section-note semantic-error">{{ fieldsError }}</p>
+        <template v-else-if="!fieldsLoading && selectedFieldTotal > 0">
+          <div class="semantic-pick-toolbar">
+            <input
+              v-model="fieldQuery"
+              class="tree-search-input semantic-table-search"
+              type="text"
+              :placeholder="t('semanticFieldSearch')"
+              :aria-label="t('semanticFieldSearch')"
+            />
+            <button
+              class="btn btn-sm"
+              :disabled="busy || activeFieldCount === selectedFieldTotal"
+              @click="selectAllFields()"
+            >
+              {{ t("semanticFieldsSelectAll") }}
+            </button>
+            <button class="btn btn-sm" :disabled="busy || !activeFieldCount" @click="clearFields()">
+              {{ t("semanticFieldsClearAll") }}
+            </button>
+            <button
+              class="btn btn-sm"
+              :disabled="busy || !activeFieldCount"
+              @click="selectRuleFields()"
+            >
+              {{ t("semanticFieldsRulesOnly") }}
+            </button>
+            <button
+              class="btn btn-sm"
+              :disabled="busy || !fieldGroups.length || searchingFields"
+              @click="toggleAllFieldTables()"
+            >
+              {{ allFieldTablesOpen ? t("semanticCollapseAll") : t("semanticExpandAll") }}
+            </button>
+          </div>
+          <p class="section-note semantic-config-note">{{ t("semanticFieldsNote") }}</p>
+          <div class="semantic-prefix-groups semantic-field-groups">
+            <div v-for="group in fieldGroups" :key="group.name" class="semantic-prefix-group">
+              <div
+                class="semantic-prefix-head"
+                :class="{
+                  active: fieldGroupState(group.all) === 'all',
+                  partial: fieldGroupState(group.all) === 'some',
+                }"
+              >
+                <button
+                  type="button"
+                  class="semantic-prefix-select"
+                  :disabled="busy"
+                  :aria-pressed="fieldGroupState(group.all) === 'all'"
+                  :aria-label="t('semanticSelectFieldsOfTable', group.name)"
+                  @click="toggleFieldGroup(group.all)"
+                >
+                  <span class="semantic-check" aria-hidden="true"></span>
+                </button>
+                <button
+                  type="button"
+                  class="semantic-prefix-toggle"
+                  :disabled="busy"
+                  :aria-expanded="isFieldTableOpen(group.name)"
+                  @click="toggleFieldTableOpen(group.name)"
+                >
+                  <Icon
+                    name="chevron"
+                    :size="12"
+                    class="semantic-prefix-caret"
+                    :class="{ open: isFieldTableOpen(group.name) }"
+                  />
+                  <span class="mono">{{ group.name }}</span>
+                  <span class="section-note">
+                    {{ t("semanticFieldCount", activeInGroup(group.all), group.all.length) }}
+                  </span>
+                </button>
+              </div>
+              <div v-if="isFieldTableOpen(group.name)" class="semantic-table-grid">
+                <button
+                  v-for="field in group.fields"
+                  :key="field.column"
+                  type="button"
+                  class="semantic-table-chip semantic-field-chip"
+                  :class="{
+                    active: !isFieldExcluded(field.table, field.column),
+                    'has-rules': field.rules.length > 0,
+                  }"
+                  :disabled="busy"
+                  :aria-pressed="!isFieldExcluded(field.table, field.column)"
+                  :title="field.comment"
+                  @click="toggleField(field)"
+                >
+                  <span class="semantic-check" aria-hidden="true"></span>
+                  <span class="mono">{{ field.column }}</span>
+                  <span v-if="field.rules.length" class="semantic-field-rule">
+                    {{ ruleLabels(field.rules) }}
+                  </span>
+                </button>
+              </div>
+            </div>
+            <p v-if="!fieldGroups.length" class="section-note">
+              {{ selectedFieldTotal === 0 ? t("semanticFieldsEmpty") : t("semanticFieldNoMatch") }}
+            </p>
+          </div>
+        </template>
+        <p v-else-if="!fieldsLoading" class="section-note">{{ t("semanticFieldsEmpty") }}</p>
+      </div>
+
       <div class="semantic-run-bar">
-        <span class="section-note">
-          {{ queriesEstimate > 0 ? t("semanticQueriesEstimate", queriesEstimate) : "" }}
-        </span>
+        <span class="section-note">{{ estimateLabel }}</span>
         <button
           class="btn btn-teal"
-          :disabled="busy || !activeConnection || !tables.length || (scopeMode === 'pick' && selectedCount === 0)"
+          :disabled="
+            busy ||
+            !activeConnection ||
+            !tables.length ||
+            (scopeMode === 'pick' &&
+              (selectedCount === 0 || (selectedFieldsKnown && activeFieldCount === 0)))
+          "
           @click="run()"
         >
           <Icon :name="busy ? 'scan' : 'play'" :size="13" />

@@ -98,6 +98,14 @@ pub struct ConnectionInput {
     pub max_tables: Option<u32>,
     #[serde(default)]
     pub tables: Option<Vec<String>>,
+    #[serde(default)]
+    pub fields: Option<Vec<SemanticFieldRef>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SemanticFieldRef {
+    pub table: String,
+    pub column: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -525,13 +533,20 @@ async fn semantic_audit(input: ConnectionInput) -> Result<SemanticAuditResult, S
                 .max_tables
                 .map(|value| value as usize)
                 .unwrap_or(dbcanon_core::semantic_check::DEFAULT_MAX_TABLES);
+            let fields: Option<Vec<(String, String)>> = input.fields.as_ref().map(|items| {
+                items
+                    .iter()
+                    .map(|item| (item.table.clone(), item.column.clone()))
+                    .collect()
+            });
             let report = tauri::async_runtime::block_on(
-                dbcanon_core::semantic_check::run_semantic_check_with_tables(
+                dbcanon_core::semantic_check::run_semantic_check_scoped(
                     driver.as_ref(),
                     &root,
                     sample_rows,
                     max_tables,
                     input.tables.as_deref(),
+                    fields.as_deref(),
                 ),
             )?;
             let markdown = dbcanon_core::semantic_check::render_checklist_markdown(&report);
@@ -555,6 +570,16 @@ async fn semantic_audit(input: ConnectionInput) -> Result<SemanticAuditResult, S
     })
     .await
     .map_err(|error| format!("semantic audit task failed: {error}"))?
+}
+
+#[tauri::command]
+fn semantic_fields(
+    input: crate::catalog::ProjectRootInput,
+) -> Result<Vec<dbcanon_core::semantic_check::SemanticFieldPreview>, String> {
+    command_result(|| {
+        let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
+        dbcanon_core::semantic_check::list_semantic_fields(&root, None)
+    })
 }
 
 fn scan_impl(input: ConnectionInput, state: &DesktopState) -> Result<ScanResult, String> {
@@ -1393,6 +1418,7 @@ fn assets_generate(input: AssetsGenerateInput) -> Result<AssetsGenerateResult, S
                         sample_rows: None,
                         max_tables: None,
                         tables: None,
+                        fields: None,
                     };
                     let target = target_from(&connection)?;
                     let password = resolve_password(&connection)?;
@@ -2342,6 +2368,7 @@ fn bootstrap_demo(
             sample_rows: None,
             max_tables: None,
             tables: None,
+            fields: None,
         },
         state.inner(),
     )?;
@@ -2398,6 +2425,7 @@ pub fn run() {
             scan,
             scan_progress,
             semantic_audit,
+            semantic_fields,
             load_registry,
             confirm_concept,
             confirm_mappings_batch,
@@ -2512,6 +2540,7 @@ mod tests {
             sample_rows: None,
             max_tables: None,
             tables: None,
+            fields: None,
         }
     }
 

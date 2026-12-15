@@ -108,6 +108,7 @@ function makeInvoke(options = {}) {
       ];
     }
     if (command === "catalog_overview") return catalog;
+    if (command === "semantic_fields") return [];
     if (command === "catalog_fields") return { total: 0, matched: 0, offset: 0, limit: 60, rows: [] };
     if (command === "registry_summary") return summary;
     if (command === "registry_page") return makeRegistryPageMock(registry)(command, args);
@@ -656,6 +657,112 @@ test("semantic check tab picks prefixes and sample rows before querying", { time
     assert.equal(auditInputs[0].sample_rows, 1000);
     assert.equal(auditInputs[0].max_tables, 2);
     assert.deepEqual(auditInputs[0].tables, ["ods_orders", "ods_users"]);
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("semantic check tab lets users pick fields per table before querying", { timeout: 20000 }, async () => {
+  const base = makeInvoke();
+  const auditInputs = [];
+  const catalogWithTables = {
+    ...catalog,
+    tables: [
+      { name: "ods_orders", schema: "main", kind: "table", comment: null, prefix: "ods_", column_count: 2, confirmed_count: 0, missing_count: 0, issue_count: 0 },
+      { name: "ods_users", schema: "main", kind: "table", comment: null, prefix: "ods_", column_count: 1, confirmed_count: 0, missing_count: 0, issue_count: 0 },
+    ],
+  };
+  const fieldPreviews = [
+    { table: "ods_orders", column: "name", data_type: "varchar", comment: "店铺名称", source: "schema", rules: [] },
+    { table: "ods_orders", column: "status", data_type: "int", comment: "0:待支付 1:已支付", source: "schema", rules: ["enum"] },
+    { table: "ods_users", column: "mobile", data_type: "varchar", comment: "手机号", source: "schema", rules: ["phone"] },
+  ];
+  const audit = {
+    report: {
+      project_root: "E:/work/demo",
+      generated_at: "2026-12-15T10:00:00Z",
+      sample_rows: 200,
+      max_tables: 2,
+      queries: 2,
+      sampled_tables: 2,
+      checked_fields: 0,
+      mismatch_fields: 0,
+      partial_fields: 0,
+      ok_fields: 0,
+      info_fields: 0,
+      unknown_fields: 0,
+      rows: [],
+    },
+    markdown: "# 字段取值语义核对清单",
+    ai_prompt: "prompt",
+    directory: "E:/work/demo/semantic-check",
+    markdown_path: "E:/work/demo/semantic-check/semantic-checklist.md",
+    csv_path: "E:/work/demo/semantic-check/semantic-checklist.csv",
+  };
+  const invoke = async (command, args) => {
+    if (command === "catalog_overview") return catalogWithTables;
+    if (command === "semantic_fields") return fieldPreviews;
+    if (command === "semantic_audit") {
+      auditInputs.push(args.input);
+      return audit;
+    }
+    return base(command, args);
+  };
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.text().includes("数据资产总览"));
+    await ui.clickLabel("语义核对");
+    await waitFor(() => ui.text().includes("共 2 张表"));
+    await ui.clickLabel("选择表 / 前缀");
+    await waitFor(() => ui.text().includes("已选 0 / 200 张表"));
+    const tableGroups = ui.host.querySelector(".semantic-prefix-groups");
+    tableGroups.querySelector(".semantic-prefix-select").click();
+    await waitFor(() => ui.text().includes("已选 2 / 200 张表"));
+    await waitFor(() => ui.text().includes("已选 3 / 3 个字段"));
+    assert.ok(ui.host.querySelector(".semantic-field-section"));
+
+    await ui.clickLabel("展开全部");
+    const fieldExpand = [...ui.host.querySelectorAll(".semantic-field-section button")].find((node) =>
+      node.textContent.includes("展开全部"),
+    );
+    assert.ok(fieldExpand);
+    fieldExpand.click();
+    await waitFor(() => ui.host.querySelectorAll(".semantic-field-groups .semantic-table-chip").length === 3);
+    const fieldChips = [...ui.host.querySelectorAll(".semantic-field-groups .semantic-table-chip")];
+    const statusChip = fieldChips.find((node) => node.textContent.includes("status"));
+    assert.ok(statusChip);
+    assert.ok(statusChip.textContent.includes("枚举映射"));
+    statusChip.click();
+    await waitFor(() => ui.text().includes("已选 2 / 3 个字段"));
+    assert.ok(ui.text().includes("最多 2 条只读查询（2 张表 / 2 个字段）"));
+
+    await ui.clickLabel("开始核对");
+    await waitFor(() => auditInputs.length === 1);
+    assert.deepEqual(auditInputs[0].tables, ["ods_orders", "ods_users"]);
+    assert.equal(auditInputs[0].max_tables, 2);
+    assert.deepEqual(auditInputs[0].fields, [
+      { table: "ods_orders", column: "name" },
+      { table: "ods_users", column: "mobile" },
+    ]);
+
+    await ui.clickLabel("仅选有校验规则的字段");
+    await ui.clickLabel("重新核对");
+    await waitFor(() => auditInputs.length === 2);
+    assert.deepEqual(auditInputs[1].fields, [
+      { table: "ods_orders", column: "status" },
+      { table: "ods_users", column: "mobile" },
+    ]);
+
+    await ui.clickLabel("清空字段");
+    await waitFor(() => ui.text().includes("已选 0 / 3 个字段"));
+    const runButton = [...ui.host.querySelectorAll("button")].find((node) =>
+      node.textContent.includes("重新核对"),
+    );
+    assert.ok(runButton);
+    assert.equal(runButton.disabled, true);
+    await ui.clickLabel("全选字段");
+    await waitFor(() => ui.text().includes("已选 3 / 3 个字段"));
+    assert.equal(runButton.disabled, false);
   } finally {
     await ui.cleanup();
   }

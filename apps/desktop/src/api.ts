@@ -337,6 +337,27 @@ export interface SemanticAuditOptions {
   sampleRows?: number;
   maxTables?: number;
   tables?: string[] | null;
+  fields?: SemanticFieldRef[] | null;
+}
+
+export interface SemanticFieldRef {
+  table: string;
+  column: string;
+}
+
+export interface SemanticFieldPreview {
+  table: string;
+  column: string;
+  data_type: string;
+  comment: string;
+  source: string;
+  rules: string[];
+}
+
+export async function semanticFields(projectRoot: string): Promise<SemanticFieldPreview[]> {
+  return invoke<SemanticFieldPreview[]>(commands.semanticFields, {
+    input: { project_root: projectRoot },
+  });
 }
 
 export async function semanticAudit(
@@ -347,12 +368,15 @@ export async function semanticAudit(
   const args = scanArgs(form, connectionId);
   const tables =
     options.tables && options.tables.length > 0 ? options.tables : undefined;
+  const fields =
+    options.fields && options.fields.length > 0 ? options.fields : undefined;
   return invoke<SemanticAuditResult>(commands.semanticAudit, {
     input: {
       ...args.input,
       sample_rows: options.sampleRows ?? 200,
       max_tables: options.maxTables ?? 30,
       ...(tables ? { tables } : {}),
+      ...(fields ? { fields } : {}),
     },
   });
 }
