@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
+import Icon from "./Icon.vue";
+import VimViewer from "./VimViewer.vue";
 import {
   confirmGroup,
   confirmPrefillBatch,
@@ -31,9 +33,12 @@ interface Member {
   conceptId: string | null;
   comment: string;
   state: string;
+  status: string;
   prefill: boolean;
   evidence: { kind: string; summary: string }[];
 }
+
+type MeaningChoice = number | "custom" | null;
 
 const tab = ref<"open" | "remediation" | "resolved">("open");
 const facet = ref<Facet>("conflict");
@@ -45,6 +50,7 @@ const error = ref("");
 const selected = ref<RegistryRow | null>(null);
 const members = ref<Member[]>([]);
 const membersBusy = ref(false);
+const choice = ref<MeaningChoice>(null);
 const undoTarget = ref(false);
 const undoTimer = ref<number | null>(null);
 const customMeaning = ref("");
@@ -216,7 +222,8 @@ async function select(row: RegistryRow): Promise<void> {
   explainError.value = "";
   members.value = [];
   membersBusy.value = true;
-  customMeaning.value = row.caliber ?? "";
+  choice.value = null;
+  customMeaning.value = "";
   const root = projectRoot.value;
   if (!root) {
     membersBusy.value = false;
@@ -230,6 +237,7 @@ async function select(row: RegistryRow): Promise<void> {
       conceptId: item.concept_id ?? null,
       comment: item.draft?.comment ?? "",
       state: item.draft?.state ?? "none",
+      status: item.status ?? "",
       prefill: Boolean(item.draft?.prefill),
       evidence: (item.evidence ?? []).map((entry) => ({ kind: entry.kind, summary: entry.summary })),
     }));
@@ -278,15 +286,82 @@ const meaningOptions = computed(() => {
   }));
 });
 
+const isConfirmedGroup = computed(
+  () => members.value.length > 0 && members.value.every((member) => member.status.toLowerCase() === "confirmed"),
+);
+
+const confirmedChoice = computed<MeaningChoice>(() => {
+  if (!isConfirmedGroup.value) return null;
+  const wording = manualNote.value.trim();
+  if (!wording) return null;
+  const index = meaningOptions.value.findIndex((option) =>
+    option.forms.some((form) => form.trim() === wording),
+  );
+  return index >= 0 ? index : "custom";
+});
+
+const activeChoice = computed<MeaningChoice>(() =>
+  isConfirmedGroup.value ? confirmedChoice.value : choice.value,
+);
+
+const customFieldValue = computed(() => {
+  if (isConfirmedGroup.value) {
+    return confirmedChoice.value === "custom" ? manualNote.value.trim() : "";
+  }
+  return customMeaning.value;
+});
+
+const chosenMeaning = computed(() => {
+  const current = activeChoice.value;
+  if (current === "custom") return customFieldValue.value.trim();
+  if (typeof current === "number") return (meaningOptions.value[current]?.forms[0] ?? "").trim();
+  return "";
+});
+
+function isPresetDisabled(index: number): boolean {
+  if (isConfirmedGroup.value) return true;
+  return choice.value !== null && choice.value !== index;
+}
+
+function isCustomDisabled(): boolean {
+  if (isConfirmedGroup.value) return true;
+  return choice.value !== null && choice.value !== "custom";
+}
+
+function pickPreset(index: number): void {
+  if (isPresetDisabled(index)) return;
+  choice.value = index;
+}
+
+function pickCustom(): void {
+  if (isCustomDisabled()) return;
+  choice.value = "custom";
+}
+
+function onCustomInput(event: Event): void {
+  if (isConfirmedGroup.value) return;
+  customMeaning.value = (event.target as HTMLInputElement).value;
+}
+
+function uniqueTables(list: Member[]): string[] {
+  return [...new Set(list.map((member) => member.table).filter(Boolean))].sort();
+}
+
+function optionTables(option: { members: Member[] }): string[] {
+  return uniqueTables(option.members);
+}
+
+const groupTables = computed(() => uniqueTables(members.value));
+
 function rememberActor(): void {
   localStorage.setItem("dbcanon.v3.actor", actor.value.trim());
 }
 
-async function applyDecision(meaning: string): Promise<void> {
+async function applyDecision(): Promise<void> {
   const root = projectRoot.value;
   const row = selected.value;
-  const text = meaning.trim();
-  if (!root || !row) return;
+  const text = chosenMeaning.value;
+  if (!root || !row || isConfirmedGroup.value) return;
   if (!text) {
     toast(t("evidenceEmpty"));
     return;
@@ -393,9 +468,8 @@ function onKey(event: KeyboardEvent): void {
   } else if (event.key === "k") {
     const previous = list[Math.max(0, index - 1)];
     if (previous) void select(previous);
-  } else if (event.key === "Enter" && selected.value) {
-    const option = meaningOptions.value[0];
-    if (option) void applyDecision(option.forms[0]);
+  } else if (event.key === "Enter" && selected.value && !isConfirmedGroup.value && chosenMeaning.value) {
+    void applyDecision();
   }
 }
 
@@ -511,33 +585,90 @@ onMounted(() => {
               </div>
               <div style="font-size: 12.5px; margin-top: 4px">{{ manualNote }}</div>
             </div>
+            <p class="section-note" style="margin: 0 0 8px">{{ t("meaningChoiceHint") }}</p>
             <div v-if="membersBusy" class="section-note">{{ t("loading") }}</div>
-            <div v-for="(option, index) in meaningOptions" :key="index" class="well" style="padding: 10px; margin-bottom: 8px">
-              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-                <div>
-                  <div style="font-size: 12.5px; font-weight: 600">{{ option.forms[0] }}</div>
-                  <div class="section-note">{{ t("meaningFields", option.fields) }}</div>
-                </div>
-                <div style="display: flex; gap: 6px">
-                  <button class="btn btn-sm" @click="customMeaning = option.forms[0]">{{ t("useWording") }}</button>
-                  <button class="btn btn-sm btn-teal" @click="applyDecision(option.forms[0])">{{ t("confirmChoice") }}</button>
-                </div>
-              </div>
-              <div v-if="option.forms.length > 1" class="section-note" style="margin-top: 6px">
-                {{ option.forms.join(" · ") }}
-              </div>
+            <div class="meaning-choice-list" role="radiogroup" :aria-label="t('meaningChoices')">
+              <label
+                v-for="(option, index) in meaningOptions"
+                :key="index"
+                class="well meaning-option"
+                :class="{
+                  selected: activeChoice === index,
+                  muted: activeChoice !== null && activeChoice !== index,
+                  locked: isConfirmedGroup,
+                }"
+              >
+                <input
+                  class="meaning-radio"
+                  type="radio"
+                  name="dbcanon-meaning-choice"
+                  :value="index"
+                  :checked="activeChoice === index"
+                  :disabled="isPresetDisabled(index)"
+                  @change="pickPreset(index)"
+                  @click="pickPreset(index)"
+                />
+                <span class="meaning-option-main">
+                  <span class="meaning-option-head">
+                    <span style="font-size: 12.5px; font-weight: 600">{{ option.forms[0] }}</span>
+                    <span v-if="isConfirmedGroup && activeChoice === index" class="badge teal">{{ t("statusConfirmed") }}</span>
+                  </span>
+                  <span class="section-note">{{ t("meaningFields", option.fields) }}</span>
+                  <span v-if="option.forms.length > 1" class="section-note">{{ option.forms.join(" · ") }}</span>
+                  <span v-if="optionTables(option).length" class="meaning-tables">
+                    <span class="meaning-tables-label">{{ t("meaningFromTables") }}</span>
+                    <span v-for="table in optionTables(option)" :key="table" class="table-chip mono">{{ table }}</span>
+                  </span>
+                </span>
+              </label>
+
+              <label
+                class="well meaning-option meaning-custom"
+                :class="{
+                  selected: activeChoice === 'custom',
+                  muted: activeChoice !== null && activeChoice !== 'custom',
+                  locked: isConfirmedGroup,
+                }"
+              >
+                <input
+                  class="meaning-radio"
+                  type="radio"
+                  name="dbcanon-meaning-choice"
+                  value="custom"
+                  :checked="activeChoice === 'custom'"
+                  :disabled="isCustomDisabled()"
+                  @change="pickCustom()"
+                  @click="pickCustom()"
+                />
+                <span class="meaning-option-main">
+                  <span class="meaning-option-head">
+                    <span style="font-size: 12.5px; font-weight: 600">{{ t("customMeaning") }}</span>
+                    <span v-if="isConfirmedGroup && activeChoice === 'custom'" class="badge teal">{{ t("statusConfirmed") }}</span>
+                  </span>
+                  <input
+                    class="input"
+                    style="width: 100%; margin-top: 8px"
+                    type="text"
+                    :placeholder="t('customMeaningHint')"
+                    :value="customFieldValue"
+                    :disabled="isConfirmedGroup || activeChoice !== 'custom'"
+                    @input="onCustomInput"
+                  />
+                  <span v-if="groupTables.length" class="meaning-tables">
+                    <span class="meaning-tables-label">{{ t("meaningAppliesTables") }}</span>
+                    <span v-for="table in groupTables" :key="table" class="table-chip mono">{{ table }}</span>
+                  </span>
+                </span>
+              </label>
             </div>
 
-            <div class="well" style="padding: 10px; margin-bottom: 8px">
-              <div style="font-size: 12.5px; font-weight: 600">{{ t("customMeaning") }}</div>
-              <input v-model="customMeaning" class="input" style="width: 100%; margin-top: 8px" type="text" :placeholder="t('customMeaningHint')" />
-              <div style="display: flex; align-items: center; gap: 8px; margin-top: 8px">
-                <input v-model="actor" class="input" style="width: 140px" type="text" :placeholder="t('actorLabel')" />
-                <button class="btn btn-sm btn-teal" :disabled="!customMeaning.trim()" @click="applyDecision(customMeaning)">
-                  {{ t("customSave") }}
-                </button>
-              </div>
+            <div v-if="!isConfirmedGroup" class="well meaning-confirm-bar">
+              <input v-model="actor" class="input" style="width: 140px" type="text" :placeholder="t('actorLabel')" />
+              <button class="btn btn-sm btn-teal" :disabled="!chosenMeaning" @click="applyDecision()">
+                {{ t("confirmChoice") }}
+              </button>
             </div>
+
           </template>
           <p v-else class="section-note">{{ t("evidenceEmpty") }}</p>
           <div class="well" style="margin-top: 12px; padding: 12px">
@@ -598,14 +729,14 @@ onMounted(() => {
           <span class="mono" style="font-weight: 600">{{ t("remedMarkdown") }}</span>
           <span class="mono tabular" style="font-size: 11.5px; color: var(--ink-3)">{{ remediation.generated_at }}</span>
         </div>
-        <pre class="code-pre" style="max-height: 260px">{{ remediation.markdown }}</pre>
+        <VimViewer :text="remediation.markdown" filename="remediation.md" max-height="260px" />
       </div>
       <div v-if="remediation" class="code-well" style="margin-top: 10px">
         <div class="code-well-head">
           <span class="mono" style="font-weight: 600">{{ t("remedDraftSql") }}</span>
           <span class="mono section-note">{{ t("remedTarget") }}: {{ projectRoot || "—" }}</span>
         </div>
-        <pre class="code-pre" style="max-height: 220px">{{ remediation.sql_draft }}</pre>
+        <VimViewer :text="remediation.sql_draft" filename="draft.sql" max-height="220px" />
       </div>
     </div>
 
@@ -637,7 +768,7 @@ onMounted(() => {
         <div class="code-well-head">
           <span class="mono" style="font-weight: 600">{{ t("remedMarkdown") }}</span>
         </div>
-        <pre class="code-pre" style="max-height: 260px">{{ resolved.markdown }}</pre>
+        <VimViewer :text="resolved.markdown" filename="resolved.md" max-height="260px" />
       </div>
     </div>
 

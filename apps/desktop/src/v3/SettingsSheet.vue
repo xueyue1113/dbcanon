@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
 import Icon from "./Icon.vue";
+import VimViewer from "./VimViewer.vue";
 import {
   appVersion,
   checkUpdate as runUpdateCheck,
@@ -615,7 +616,12 @@ onMounted(async () => {
                 <span class="mono section-note">{{ agentConfigView?.command ?? "—" }}</span>
               </div>
               <p v-if="agentConfigView" class="section-note" style="margin: 6px 0">{{ agentConfigView.note }}</p>
-              <pre v-if="agentConfigView" class="code-pre" style="max-height: 220px">{{ agentConfigView.content }}</pre>
+              <VimViewer
+                v-if="agentConfigView"
+                :text="agentConfigView.content"
+                :filename="agentConfigView.suggested_path"
+                max-height="220px"
+              />
               <div style="display: flex; gap: 8px; margin-top: 10px">
                 <button class="btn btn-sm btn-teal" :disabled="agentBusy || !agentConfigView" @click="writeAgent()">{{ t("settingAgentWrite") }}</button>
                 <button class="btn btn-sm" :disabled="!agentConfigView" @click="copyAgent()">{{ t("settingAgentCopyJson") }}</button>

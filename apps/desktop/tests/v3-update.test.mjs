@@ -58,8 +58,10 @@ const summary = {
   },
 };
 
-function makeInvoke(pending) {
+function makeInvoke(options = {}) {
+  const config = typeof options === "boolean" ? { autoPending: options, manualPending: options } : options;
   const calls = [];
+  let checks = 0;
   const invoke = async (command) => {
     calls.push(command);
     if (command === "connection_list") {
@@ -122,6 +124,8 @@ function makeInvoke(pending) {
       };
     }
     if (command === "update_check") {
+      checks += 1;
+      const pending = checks === 1 ? Boolean(config.autoPending) : Boolean(config.manualPending);
       return pending
         ? {
             current: "0.0.4",
@@ -166,17 +170,67 @@ async function openUpdates(ui) {
   await waitFor(() => buttonByText(ui, "检查更新") !== undefined);
 }
 
-test("update section installs the new version from inside the app", { timeout: 20000 }, async () => {
-  const invoke = makeInvoke(true);
+test("startup shows an in-app update prompt and can be postponed", { timeout: 20000 }, async () => {
+  const invoke = makeInvoke({ autoPending: true, manualPending: true });
   const ui = await mountApp(invoke);
   try {
+    await waitFor(() => ui.host.querySelector(".update-notice") !== null);
+    await waitFor(() => ui.text().includes("发现新版本 v0.0.5"));
+    assert.ok(ui.text().includes("当前版本 v0.0.4 → 新版本 v0.0.5"));
+    assert.ok(ui.text().includes("离线字典缺注释计数与筛选"));
+    assert.ok(ui.text().includes("2026-12-14T09:00:00Z"));
+    assert.equal(invoke.count("update_check"), 1);
+
+    buttonByText(ui, "稍后提醒").click();
+    await waitFor(() => ui.host.querySelector(".update-notice") === null);
+    assert.equal(invoke.count("update_install"), 0);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(ui.host.querySelector(".update-notice"), null);
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("startup update prompt installs the update from the dialog", { timeout: 20000 }, async () => {
+  const invoke = makeInvoke({ autoPending: true, manualPending: true });
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.host.querySelector(".update-notice") !== null);
+    const install = buttonByText(ui, "下载并安装");
+    assert.ok(install);
+    install.click();
+    await waitFor(() => invoke.count("update_install") === 1);
+    await waitFor(() => ui.text().includes("正在下载并安装…"));
+    assert.equal(buttonByText(ui, "稍后提醒").disabled, true);
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("startup stays quiet when the app is already up to date", { timeout: 20000 }, async () => {
+  const invoke = makeInvoke({ autoPending: false, manualPending: false });
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => invoke.count("update_check") === 1);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(ui.host.querySelector(".update-notice"), null);
+    assert.equal(invoke.count("update_install"), 0);
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("settings manual check still installs the new version", { timeout: 20000 }, async () => {
+  const invoke = makeInvoke({ autoPending: false, manualPending: true });
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => invoke.count("update_check") === 1);
     await openUpdates(ui);
     buttonByText(ui, "检查更新").click();
-    await waitFor(() => invoke.count("update_check") === 1);
+    await waitFor(() => invoke.count("update_check") === 2);
+    assert.equal(ui.host.querySelector(".update-notice"), null);
     await waitFor(() => buttonByText(ui, "下载并安装") !== undefined);
-    await waitFor(() => ui.text().includes("发现新版本 0.0.5"));
-    assert.ok(ui.text().includes("离线字典缺注释计数与筛选"));
-
+    assert.ok(ui.text().includes("发现新版本 0.0.5"));
     buttonByText(ui, "下载并安装").click();
     await waitFor(() => invoke.count("update_install") === 1);
     await waitFor(() => ui.text().includes("安装完成后应用会自动重启"));
@@ -186,12 +240,13 @@ test("update section installs the new version from inside the app", { timeout: 2
 });
 
 test("update section reports the latest version without an install button", { timeout: 20000 }, async () => {
-  const invoke = makeInvoke(false);
+  const invoke = makeInvoke({ autoPending: false, manualPending: false });
   const ui = await mountApp(invoke);
   try {
+    await waitFor(() => invoke.count("update_check") === 1);
     await openUpdates(ui);
     buttonByText(ui, "检查更新").click();
-    await waitFor(() => invoke.count("update_check") === 1);
+    await waitFor(() => invoke.count("update_check") === 2);
     await waitFor(() => ui.text().includes("已是最新"));
     assert.equal(buttonByText(ui, "下载并安装"), undefined);
     assert.equal(invoke.count("update_install"), 0);

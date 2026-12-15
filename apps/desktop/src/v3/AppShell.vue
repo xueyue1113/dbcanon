@@ -7,6 +7,7 @@ import CommandPalette from "./CommandPalette.vue";
 import SettingsSheet from "./SettingsSheet.vue";
 import ExportSheet from "./ExportSheet.vue";
 import ConnWizard from "./ConnWizard.vue";
+import UpdateNotice from "./UpdateNotice.vue";
 import OverviewPage from "./OverviewPage.vue";
 import TablePage from "./TablePage.vue";
 import QueryPage from "./QueryPage.vue";
@@ -81,6 +82,7 @@ watch(resolvedTheme, () => applyDocumentAttrs());
   <SettingsSheet v-if="state.settingsOpen" />
   <ExportSheet v-if="state.exportOpen" />
   <ConnWizard v-if="state.connOpen" />
+  <UpdateNotice />
   <div v-if="state.toast" class="toast" role="status">
     <span>{{ state.toast }}</span>
   </div>

@@ -265,16 +265,17 @@
       width: 22px;
       height: 22px;
       border-radius: 6px;
-      background: var(--teal);
-      color: #FFFFFF;
+      overflow: hidden;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
     }
 
-    html[data-theme="dark"] .brand-emblem {
-      color: #111110;
+    .brand-emblem img {
+      width: 100%;
+      height: 100%;
+      display: block;
     }
 
     .version-chip {
@@ -3145,4 +3146,357 @@
   height: 30px;
   margin-top: 6px;
   color: #1f6feb;
+}
+
+.meaning-choice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.meaning-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px;
+  margin: 0;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, opacity 0.15s ease;
+}
+
+.meaning-option.selected {
+  border-color: var(--teal);
+  background: var(--teal-wash);
+  box-shadow: 0 0 0 1px var(--teal-line);
+}
+
+.meaning-option.muted {
+  opacity: 0.42;
+  filter: grayscale(1);
+  cursor: not-allowed;
+}
+
+.meaning-option.locked {
+  cursor: default;
+}
+
+.meaning-radio {
+  margin: 2px 0 0;
+  accent-color: var(--teal);
+  flex-shrink: 0;
+}
+
+.meaning-option-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.meaning-option-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.meaning-confirm-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px;
+}
+
+.update-backdrop {
+  z-index: 60;
+}
+
+.modal-sheet.update-notice {
+  width: min(480px, calc(100vw - 32px));
+  max-width: 480px;
+}
+
+.update-head {
+  justify-content: flex-start;
+}
+
+.update-logo {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  flex-shrink: 0;
+}
+
+.update-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.update-notes {
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--r-md);
+  background: var(--bg-well);
+  font-size: 12.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+
+.update-hint {
+  margin: 0;
+}
+
+.update-error {
+  margin: 0;
+  color: var(--issue);
+}
+
+.update-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.vim-viewer {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: #0d1219;
+  color: #d7e0ea;
+  outline: none;
+  overflow: hidden;
+}
+
+.vim-viewer:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--teal);
+}
+
+.vim-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: #0d1219;
+  scrollbar-color: #2a3647 #0d1219;
+}
+
+.vim-inner {
+  display: flex;
+  align-items: flex-start;
+  min-width: max-content;
+  min-height: 100%;
+  padding: 10px 0;
+}
+
+.vim-gutter {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  flex-shrink: 0;
+  min-width: 48px;
+  padding: 0 10px 0 12px;
+  background: #0b1017;
+  border-right: 1px solid #1e2a3a;
+  user-select: none;
+}
+
+.vim-ln {
+  height: 20px;
+  line-height: 20px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: #506176;
+}
+
+.vim-ln.active {
+  color: #e6b450;
+}
+
+.vim-code {
+  flex: 1;
+  min-width: 0;
+  padding: 0 16px 0 14px;
+}
+
+.vim-line {
+  height: 20px;
+  line-height: 20px;
+  min-width: 100%;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: #d7e0ea;
+  white-space: pre;
+  cursor: text;
+}
+
+.vim-line.active,
+.vim-ln.active {
+  background: #172233;
+}
+
+.vim-token.tok-keyword {
+  color: #c792ea;
+}
+
+.vim-token.tok-string {
+  color: #a5d6a7;
+}
+
+.vim-token.tok-number {
+  color: #f2a86b;
+}
+
+.vim-token.tok-comment {
+  color: #69798d;
+  font-style: italic;
+}
+
+.vim-token.tok-heading {
+  color: #7cc7ff;
+  font-weight: 700;
+}
+
+.vim-token.tok-key {
+  color: #7cc7ff;
+}
+
+.vim-token.tok-punct {
+  color: #8fa1b3;
+}
+
+.vim-token.tok-bullet {
+  color: #e6b450;
+}
+
+.vim-token.tok-meta {
+  color: #c792ea;
+  font-style: italic;
+}
+
+.vim-token.tok-link {
+  color: #7cc7ff;
+  text-decoration: underline;
+}
+
+.vim-token.tok-bold {
+  color: #f2f4f7;
+  font-weight: 700;
+}
+
+.vim-token.tok-added {
+  color: #8fce8f;
+  background: rgba(63, 185, 80, 0.14);
+}
+
+.vim-token.tok-removed {
+  color: #e78a8a;
+  background: rgba(248, 81, 73, 0.14);
+}
+
+.vim-empty {
+  padding: 16px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: #6f8094;
+}
+
+.vim-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 10px;
+  background: #1a2535;
+  border-top: 1px solid #263447;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: #9fb0c4;
+  flex-shrink: 0;
+}
+
+.vim-mode {
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: #7cc36b;
+  color: #0c131c;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.vim-file {
+  color: #d7e0ea;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vim-lang {
+  color: #e6b450;
+  text-transform: uppercase;
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+}
+
+.vim-pos {
+  margin-left: auto;
+  white-space: nowrap;
+  color: #8296ac;
+}
+
+.meaning-tables {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.meaning-tables-label {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.table-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line-hair);
+  background: var(--bg-sheet);
+  font-size: 10.5px;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+
+.meaning-tables {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.meaning-tables-label {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.table-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line-hair);
+  background: var(--bg-sheet);
+  font-size: 10.5px;
+  color: var(--ink-2);
+  line-height: 1.5;
 }

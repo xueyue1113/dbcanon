@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import Icon from "./Icon.vue";
+import VimViewer from "./VimViewer.vue";
 import { copyText } from "./clipboard";
 import { openPath } from "../api";
 import { exportArtifact, exportBundle, exportStatus, type ArtifactInfo, type ExportBundleResult } from "./api";
@@ -143,7 +144,13 @@ onMounted(() => {
                 <button class="btn btn-sm" :disabled="!current?.preview" @click="copyCurrent()">{{ t("exportCopy") }}</button>
               </div>
             </div>
-            <pre class="code-pre" style="flex: 1; max-height: 430px">{{ current?.preview || t("exportEmpty") }}</pre>
+            <VimViewer
+              :text="current?.preview"
+              :filename="current?.relative"
+              :placeholder="t('exportEmpty')"
+              max-height="430px"
+              style="flex: 1"
+            />
           </div>
         </div>
 

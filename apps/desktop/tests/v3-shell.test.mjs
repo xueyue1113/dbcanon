@@ -197,6 +197,15 @@ async function waitFor(ui, needle, timeoutMs = 3000) {
   throw new Error(`text not found in time: ${needle}`);
 }
 
+async function waitUntil(check, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  throw new Error("condition not met in time");
+}
+
 test("v3 shell renders the four surfaces and the ledger", async () => {
   const ui = await mountApp(makeInvoke());
   try {
@@ -283,7 +292,7 @@ test("v3 shell facets come from the backend filter and keep the page small", asy
   }
 });
 
-test("v3 shell writes a custom meaning and accepts a facet in bulk", async () => {
+test("v3 shell writes a custom meaning through the single-select confirm bar", async () => {
   const invoke = makeInvoke();
   const ui = await mountApp(invoke);
   try {
@@ -297,18 +306,71 @@ test("v3 shell writes a custom meaning and accepts a facet in bulk", async () =>
     const first = ui.host.querySelector(".triage-item");
     assert.ok(first);
     first.click();
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    const input = ui.host.querySelector(".triage-detail input.input");
-    assert.ok(input);
+    await waitFor(ui, "单选；选中一项后其余选项置灰");
+    await waitUntil(() => ui.host.querySelectorAll(".meaning-option:not(.meaning-custom)").length >= 1);
+    const custom = ui.host.querySelector(".meaning-custom");
+    const input = custom.querySelector("input.input");
+    const radio = custom.querySelector(".meaning-radio");
+    assert.equal(input.disabled, true);
+    radio.click();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(input.disabled, false);
+    assert.ok(custom.classList.contains("selected"));
     input.value = "客户号，一客一号";
     input.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
-    const save = Array.from(ui.host.querySelectorAll(".triage-detail .btn")).find((node) => (node.textContent || "").includes("保存并确认"));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const otherRadios = [...ui.host.querySelectorAll(".meaning-option:not(.meaning-custom) .meaning-radio")];
+    assert.ok(otherRadios.every((item) => item.disabled));
+    assert.ok([...ui.host.querySelectorAll(".meaning-option:not(.meaning-custom)")].every((item) => item.classList.contains("muted")));
+    const save = Array.from(ui.host.querySelectorAll(".meaning-confirm-bar .btn")).find((node) =>
+      (node.textContent || "").includes("确认口径"),
+    );
+    assert.ok(save);
     save.click();
     await new Promise((resolve) => setTimeout(resolve, 80));
     assert.deepEqual(
       invoke.confirmed.map((item) => item.meaning),
       ["客户号，一客一号"],
     );
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("v3 shell issue meanings are single-select and lock the other options", async () => {
+  const invoke = makeInvoke();
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(ui, "数据资产总览");
+    await ui.clickLabel("问题清单");
+    await waitFor(ui, "按字段名成组裁决");
+    const tabs = Array.from(ui.host.querySelectorAll(".query-toolbar .seg-tab"));
+    const prefill = tabs.find((node) => (node.textContent || "").includes("有依据"));
+    prefill.click();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const first = ui.host.querySelector(".triage-item");
+    assert.ok(first);
+    first.click();
+    await waitFor(ui, "单选；选中一项后其余选项置灰");
+    await waitUntil(() => ui.host.querySelectorAll(".meaning-option:not(.meaning-custom)").length >= 1);
+    const options = [...ui.host.querySelectorAll(".meaning-option")];
+    const presets = options.filter((node) => !node.classList.contains("meaning-custom"));
+    assert.ok(presets.length >= 1);
+    const radio = presets[0].querySelector(".meaning-radio");
+    radio.click();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.ok(presets[0].classList.contains("selected"));
+    const others = options.filter((node) => node !== presets[0]);
+    assert.ok(others.every((node) => node.classList.contains("muted")));
+    assert.ok(others.every((node) => node.querySelector(".meaning-radio").disabled));
+    const confirm = ui.host.querySelector(".meaning-confirm-bar .btn");
+    assert.ok(confirm);
+    assert.equal(confirm.disabled, false);
+    confirm.click();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(invoke.confirmed.length, 1);
+    assert.equal(invoke.confirmed[0].column, "create_time");
+    assert.equal(invoke.confirmed[0].meaning, presets[0].querySelector(".meaning-option-head span").textContent.trim());
   } finally {
     await ui.cleanup();
   }

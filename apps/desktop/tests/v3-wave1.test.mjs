@@ -230,9 +230,9 @@ test("settings update check runs the ipc once instead of recursing", { timeout: 
     await waitFor(() => ui.text().includes("检查更新"));
     const button = [...ui.host.querySelectorAll("button")].find((item) => item.textContent.trim() === "检查更新");
     button.click();
-    await waitFor(() => invoke.count("update_check") > 0);
+    await waitFor(() => invoke.count("update_check") === 2);
     await new Promise((resolve) => setTimeout(resolve, 200));
-    assert.equal(invoke.count("update_check"), 1);
+    assert.equal(invoke.count("update_check"), 2);
     await waitFor(() => ui.text().includes("已是最新"));
   } finally {
     await ui.cleanup();

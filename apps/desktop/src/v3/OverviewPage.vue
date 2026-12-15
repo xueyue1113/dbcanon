@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import Icon from "./Icon.vue";
+import VimViewer from "./VimViewer.vue";
 import {
   activeConnection,
   fieldPage,
@@ -640,7 +641,13 @@ function meaningLabel(row: CatalogColumn): string {
                 <button class="btn btn-sm btn-teal" :disabled="artifactBusy" @click="exportAll()">{{ t("exportAll") }}</button>
               </div>
             </div>
-            <pre class="code-pre" style="flex: 1; max-height: 460px">{{ selectedArtifact?.preview || t("exportEmpty") }}</pre>
+            <VimViewer
+              :text="selectedArtifact?.preview"
+              :filename="selectedArtifact?.relative"
+              :placeholder="t('exportEmpty')"
+              max-height="460px"
+              style="flex: 1"
+            />
           </div>
         </div>
         <p class="mono section-note" style="margin-top: 10px">{{ artifactDir }}</p>

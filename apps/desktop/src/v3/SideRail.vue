@@ -147,7 +147,7 @@ function iconFor(kind: string): string {
   <aside class="rail" :class="{ 'mobile-open': state.railOpen }" aria-label="Sidebar">
     <div class="rail-brand-row">
       <div class="brand-lockup">
-        <span class="brand-emblem"><Icon name="brand" :size="13" /></span>
+        <span class="brand-emblem"><img src="/logo.png" alt="" /></span>
         <span>{{ t("brand") }}</span>
       </div>
     </div>

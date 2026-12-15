@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import Icon from "./Icon.vue";
+import VimViewer from "./VimViewer.vue";
 import { copyText } from "./clipboard";
 import {
   notifyPreviewDigest,
@@ -285,7 +286,13 @@ onMounted(() => {
         </select>
         <button class="btn btn-sm" @click="compare()">{{ t("patrolCompare") }}</button>
       </div>
-      <pre v-if="diffText" class="code-pre" style="max-height: 320px; margin-top: 10px">{{ diffText }}</pre>
+      <VimViewer
+        v-if="diffText"
+        :text="diffText"
+        filename="diff.patch"
+        max-height="320px"
+        style="margin-top: 10px"
+      />
     </div>
 
     <div v-if="planOpen" class="backdrop drawer-backdrop" @click.self="planOpen = false">
@@ -367,7 +374,12 @@ onMounted(() => {
             <span class="section-note">{{ t("patrolStructural") }} {{ detail.entry.change_total }}</span>
             <span class="section-note mono">{{ detail.entry.table_count }} / {{ detail.entry.column_count }}</span>
           </div>
-          <pre class="code-pre" style="max-height: 460px; margin-top: 10px">{{ detail.issues_markdown }}</pre>
+          <VimViewer
+            :text="detail.issues_markdown"
+            filename="issues.md"
+            max-height="460px"
+            style="margin-top: 10px"
+          />
         </div>
       </aside>
     </div>
@@ -383,7 +395,12 @@ onMounted(() => {
         </div>
         <div class="modal-body">
           <p class="mono" style="font-size: 13px; font-weight: 600">{{ preview.title }}</p>
-          <pre class="code-pre" style="max-height: 320px; margin-top: 8px">{{ preview.text }}</pre>
+          <VimViewer
+            :text="preview.text"
+            :filename="preview.title"
+            max-height="320px"
+            style="margin-top: 8px"
+          />
           <p class="section-note" style="margin-top: 8px">
             {{ t("patrolNewIssues") }} {{ preview.new_issues }} · {{ t("patrolIssues") }} {{ preview.total_issues }}
           </p>

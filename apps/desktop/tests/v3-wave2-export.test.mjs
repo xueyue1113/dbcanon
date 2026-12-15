@@ -209,12 +209,16 @@ test("export sheet lists real artifacts and exports the whole matrix", { timeout
     aiTab.click();
     await waitFor(() => ui.text().includes("llms.txt"));
     assert.ok(ui.text().includes("MCP 示例配置"));
-
     buttonByText(ui, "导出全部").click();
     await waitFor(() => invoke.count("export_bundle") === 1);
     await waitFor(() => ui.text().includes("已导出 12 个文件"));
     assert.ok(ui.text().includes("KB"));
     assert.equal(invoke.count("export_artifact"), 0);
+    await waitFor(() => ui.host.querySelector(".vim-mode") !== null);
+    const vimViewer = ui.host.querySelector(".vim-viewer");
+    assert.ok(vimViewer.querySelector(".vim-mode").textContent.includes("NORMAL"));
+    assert.ok(vimViewer.querySelector(".vim-status").textContent.includes("llms.txt"));
+    assert.ok(vimViewer.querySelectorAll(".vim-line").length >= 1);
   } finally {
     await ui.cleanup();
   }

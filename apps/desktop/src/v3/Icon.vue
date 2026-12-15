@@ -2,7 +2,6 @@
 const props = withDefaults(defineProps<{ name: string; size?: number }>(), { size: 14 });
 
 const PATHS: Record<string, string> = {
-  brand: "M3.5 4h17v16h-17zM9 4v16M3.5 10h17",
   dossier: "M4 3.5h16v17H4zM8 8.5h8M8 12.5h8M8 16.5h5",
   terminal: "M3 4.5h18v15H3zM7.5 9.5l3.5 2.5-3.5 2.5M12.5 14.5h4",
   issue: "M12 3.8 2.8 19.5h18.4L12 3.8ZM12 9.5v4.5M12 16.8v.4",

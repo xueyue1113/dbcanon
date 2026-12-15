@@ -1,0 +1,300 @@
+<script setup lang="ts">
+import { computed, nextTick, ref, watch } from "vue";
+
+interface Token {
+  text: string;
+  kind: string;
+}
+
+const props = withDefaults(
+  defineProps<{
+    text?: string | null;
+    filename?: string | null;
+    maxHeight?: string;
+    placeholder?: string;
+  }>(),
+  { text: "", filename: "", maxHeight: "", placeholder: "" },
+);
+
+const MAX_LINES = 2000;
+
+const SQL_KEYWORDS = new Set([
+  "SELECT", "FROM", "WHERE", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "ON",
+  "AS", "AND", "OR", "NOT", "NULL", "IS", "IN", "EXISTS", "LIKE", "BETWEEN", "CASE", "WHEN",
+  "THEN", "ELSE", "END", "GROUP", "BY", "ORDER", "HAVING", "LIMIT", "OFFSET", "UNION", "ALL",
+  "DISTINCT", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE", "CREATE", "ALTER", "DROP",
+  "TABLE", "VIEW", "INDEX", "COMMENT", "PRIMARY", "KEY", "FOREIGN", "REFERENCES", "DEFAULT",
+  "CONSTRAINT", "UNIQUE", "CHECK", "ADD", "COLUMN", "RENAME", "TO", "WITH", "RECURSIVE", "CAST",
+  "COUNT", "SUM", "AVG", "MIN", "MAX", "COALESCE", "OVER", "PARTITION", "WINDOW", "ASC", "DESC",
+  "INT", "INTEGER", "BIGINT", "VARCHAR", "TEXT", "DECIMAL", "DATE", "DATETIME", "TIMESTAMP",
+  "BOOLEAN", "STRING", "DOUBLE", "FLOAT", "TRUE", "FALSE",
+]);
+
+function detectLanguage(filename: string | null | undefined): string {
+  const name = String(filename ?? "").toLowerCase();
+  if (name.endsWith(".sql")) return "sql";
+  if (name.endsWith(".md") || name.endsWith(".markdown")) return "markdown";
+  if (name.endsWith(".yaml") || name.endsWith(".yml")) return "yaml";
+  if (name.endsWith(".json") || name.endsWith(".jsonc")) return "json";
+  if (name.endsWith(".patch") || name.endsWith(".diff") || name.includes("diff")) return "diff";
+  if (name.endsWith(".csv")) return "csv";
+  return "text";
+}
+
+function pushToken(tokens: Token[], text: string, kind = "plain"): void {
+  if (!text) return;
+  const last = tokens[tokens.length - 1];
+  if (last && last.kind === kind) {
+    last.text += text;
+    return;
+  }
+  tokens.push({ text, kind });
+}
+
+function sqlTokens(line: string): Token[] {
+  const tokens: Token[] = [];
+  let index = 0;
+  while (index < line.length) {
+    const rest = line.slice(index);
+    if (rest.startsWith("--")) {
+      pushToken(tokens, rest, "comment");
+      break;
+    }
+    const str = rest.match(/^'(?:''|[^'])*'?|^"(?:[^"]|"")*"?/);
+    if (str) {
+      pushToken(tokens, str[0], "string");
+      index += str[0].length;
+      continue;
+    }
+    const number = rest.match(/^\d+(?:\.\d+)?/);
+    if (number) {
+      pushToken(tokens, number[0], "number");
+      index += number[0].length;
+      continue;
+    }
+    const word = rest.match(/^[A-Za-z_][A-Za-z0-9_]*/);
+    if (word) {
+      pushToken(tokens, word[0], SQL_KEYWORDS.has(word[0].toUpperCase()) ? "keyword" : "plain");
+      index += word[0].length;
+      continue;
+    }
+    const punct = rest.match(/^[(),;.]+/);
+    if (punct) {
+      pushToken(tokens, punct[0], "punct");
+      index += punct[0].length;
+      continue;
+    }
+    pushToken(tokens, rest[0], "plain");
+    index += 1;
+  }
+  return tokens;
+}
+
+function markdownInline(line: string): Token[] {
+  const tokens: Token[] = [];
+  const pattern = /`[^`]*`|\*\*[^*]+\*\*|\[[^\]]*\]\([^)]*\)/g;
+  let cursor = 0;
+  for (const match of line.matchAll(pattern)) {
+    const at = match.index ?? 0;
+    if (at > cursor) pushToken(tokens, line.slice(cursor, at), "plain");
+    const value = match[0];
+    if (value.startsWith("`")) pushToken(tokens, value, "string");
+    else if (value.startsWith("**")) pushToken(tokens, value, "bold");
+    else pushToken(tokens, value, "link");
+    cursor = at + value.length;
+  }
+  if (cursor < line.length) pushToken(tokens, line.slice(cursor), "plain");
+  return tokens;
+}
+
+function markdownTokens(line: string): Token[] {
+  if (/^\s*(```|~~~)/.test(line)) return [{ text: line, kind: "meta" }];
+  if (/^#{1,6}\s/.test(line)) return [{ text: line, kind: "heading" }];
+  if (/^\s*>/.test(line)) return [{ text: line, kind: "comment" }];
+  if (/^\s*([-*+]|\d+\.)\s/.test(line)) {
+    const marker = line.match(/^(\s*(?:[-*+]|\d+\.)\s)/);
+    const tokens: Token[] = [];
+    if (marker) {
+      pushToken(tokens, marker[1], "bullet");
+      tokens.push(...markdownInline(line.slice(marker[1].length)));
+      return tokens;
+    }
+  }
+  if (/^\s*([-*_]\s*){3,}$/.test(line)) return [{ text: line, kind: "meta" }];
+  return markdownInline(line);
+}
+
+function yamlTokens(line: string): Token[] {
+  const tokens: Token[] = [];
+  const commentAt = line.search(/(^|\s)#/);
+  const body = commentAt >= 0 ? line.slice(0, commentAt) : line;
+  const comment = commentAt >= 0 ? line.slice(commentAt) : "";
+  const pair = body.match(/^(\s*)(-\s+)?([^:#\s][^:#]*?)(:)(.*)$/);
+  if (pair) {
+    if (pair[1]) pushToken(tokens, pair[1], "plain");
+    if (pair[2]) pushToken(tokens, pair[2], "bullet");
+    pushToken(tokens, pair[3], "key");
+    pushToken(tokens, pair[4], "punct");
+    if (pair[5]) {
+      const value = pair[5].trim();
+      if (/^(true|false|null|~)$/i.test(value)) pushToken(tokens, pair[5], "keyword");
+      else if (/^['"].*['"]$/.test(value)) pushToken(tokens, pair[5], "string");
+      else pushToken(tokens, pair[5], "plain");
+    }
+  } else {
+    pushToken(tokens, body, "plain");
+  }
+  if (comment) pushToken(tokens, comment, "comment");
+  return tokens;
+}
+
+function jsonTokens(line: string): Token[] {
+  const tokens: Token[] = [];
+  const pattern = /"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\b(?:true|false|null)\b/g;
+  let cursor = 0;
+  for (const match of line.matchAll(pattern)) {
+    const at = match.index ?? 0;
+    if (at > cursor) pushToken(tokens, line.slice(cursor, at), "punct");
+    const value = match[0];
+    const next = line.slice(at + value.length);
+    if (value.startsWith('"') && /^\s*:/.test(next)) pushToken(tokens, value, "key");
+    else if (value.startsWith('"')) pushToken(tokens, value, "string");
+    else if (/^(true|false|null)$/.test(value)) pushToken(tokens, value, "keyword");
+    else pushToken(tokens, value, "number");
+    cursor = at + value.length;
+  }
+  if (cursor < line.length) pushToken(tokens, line.slice(cursor), "punct");
+  return tokens;
+}
+
+function diffTokens(line: string): Token[] {
+  if (/^(diff --git|index |@@|\+\+\+|---)/.test(line)) return [{ text: line, kind: "meta" }];
+  if (line.startsWith("+")) return [{ text: line, kind: "added" }];
+  if (line.startsWith("-")) return [{ text: line, kind: "removed" }];
+  if (line.startsWith("@")) return [{ text: line, kind: "meta" }];
+  return [{ text: line, kind: "plain" }];
+}
+
+function lineTokens(line: string, language: string): Token[] {
+  if (language === "sql") return sqlTokens(line);
+  if (language === "markdown") return markdownTokens(line);
+  if (language === "yaml") return yamlTokens(line);
+  if (language === "json") return jsonTokens(line);
+  if (language === "diff") return diffTokens(line);
+  if (language === "csv") return [{ text: line, kind: "plain" }];
+  return [{ text: line, kind: "plain" }];
+}
+
+const language = computed(() => detectLanguage(props.filename));
+const languageLabel = computed(() => (language.value === "text" ? "" : language.value));
+const rawLines = computed(() => {
+  const text = String(props.text ?? "").replace(/\r\n?/g, "\n");
+  if (!text) return [] as string[];
+  const parts = text.split("\n");
+  if (parts.length > 1 && parts[parts.length - 1] === "") parts.pop();
+  return parts;
+});
+const totalLines = computed(() => rawLines.value.length);
+const truncated = computed(() => totalLines.value > MAX_LINES);
+const renderedLines = computed(() => rawLines.value.slice(0, MAX_LINES).map((line) => lineTokens(line, language.value)));
+const activeLine = ref(1);
+const scrollEl = ref<HTMLElement | null>(null);
+
+function clampLine(value: number): number {
+  const total = Math.max(1, Math.min(totalLines.value, MAX_LINES));
+  return Math.min(total, Math.max(1, value));
+}
+
+function moveLine(delta: number): void {
+  activeLine.value = clampLine(activeLine.value + delta);
+  void scrollActiveIntoView();
+}
+
+async function scrollActiveIntoView(): Promise<void> {
+  await nextTick();
+  const target = scrollEl.value?.querySelector(".vim-line.active");
+  if (target && typeof target.scrollIntoView === "function") {
+    target.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key === "j" || event.key === "ArrowDown") {
+    event.preventDefault();
+    moveLine(1);
+  } else if (event.key === "k" || event.key === "ArrowUp") {
+    event.preventDefault();
+    moveLine(-1);
+  } else if (event.key === "g" || event.key === "Home") {
+    event.preventDefault();
+    activeLine.value = 1;
+    void scrollActiveIntoView();
+  } else if (event.key === "G" || event.key === "End") {
+    event.preventDefault();
+    activeLine.value = clampLine(totalLines.value);
+    void scrollActiveIntoView();
+  }
+}
+
+watch(
+  () => [props.text, props.filename],
+  () => {
+    activeLine.value = 1;
+  },
+);
+</script>
+
+<template>
+  <div
+    class="vim-viewer"
+    :style="maxHeight ? { maxHeight } : undefined"
+    tabindex="0"
+    role="region"
+    :aria-label="filename || 'file preview'"
+    @keydown="onKeydown"
+  >
+    <div v-if="!rawLines.length" class="vim-empty">{{ placeholder || "—" }}</div>
+    <template v-else>
+      <div ref="scrollEl" class="vim-scroll">
+        <div class="vim-inner">
+          <div class="vim-gutter" aria-hidden="true">
+            <div
+              v-for="(_, index) in renderedLines"
+              :key="index"
+              class="vim-ln"
+              :class="{ active: index + 1 === activeLine }"
+            >
+              {{ index + 1 }}
+            </div>
+          </div>
+          <div class="vim-code">
+            <div
+              v-for="(line, index) in renderedLines"
+              :key="index"
+              class="vim-line"
+              :class="{ active: index + 1 === activeLine }"
+              @click="activeLine = index + 1"
+            >
+              <template v-if="line.length">
+                <span v-for="(token, tokenIndex) in line" :key="tokenIndex" class="vim-token" :class="`tok-${token.kind}`">{{
+                  token.text
+                }}</span>
+              </template>
+              <span v-else>&nbsp;</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="vim-status">
+        <span class="vim-mode">NORMAL</span>
+        <span class="vim-file">{{ filename || "buffer" }}</span>
+        <span v-if="languageLabel" class="vim-lang">{{ languageLabel }}</span>
+        <span class="vim-pos">
+          Ln {{ activeLine }} / {{ truncated ? `${MAX_LINES}+` : totalLines }}
+          <template v-if="truncated">· {{ totalLines }} lines total</template>
+        </span>
+      </div>
+    </template>
+  </div>
+</template>
