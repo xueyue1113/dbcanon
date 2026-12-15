@@ -1,19 +1,6 @@
 name: Deploy Live Demo to GitHub Pages
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - "fixtures/messy-demo/**"
-      - "crates/dbcanon-export/**"
-      - "crates/dbcanon-cli/**"
-      - "crates/dbcanon-core/**"
-      - "crates/dbcanon-sql/**"
-      - "crates/dbcanon-types/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions:
