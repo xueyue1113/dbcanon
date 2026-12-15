@@ -28,6 +28,8 @@ How to rewrite a query that needs a nested cap:
 - Move `LIMIT` / `FETCH` to the outermost query.
 - When a per-subquery cap is genuinely needed, rank inside the subquery with a window function and filter outside it, e.g. `SELECT * FROM (SELECT t.*, ROW_NUMBER() OVER (PARTITION BY k ORDER BY ts DESC) AS rn FROM t) x WHERE rn <= 5`. Window functions are validated and allowed. Keep a top-level `LIMIT` as well if you want a hard cap on the returned rows.
 
+Rejections keep their human-readable `message` and can carry structured `code` + `suggestion` fields (`UnsafeQueryReason`, forwarded by `QueryError` over the desktop IPC and omitted from JSON when empty so existing payloads stay compatible). A nested `LIMIT` / `FETCH` returns `code = "limit_in_subquery"` together with the rewrite suggestion above; the desktop query page maps that code to a localized explanation and shows the suggested SQL separately instead of only printing the raw English error.
+
 ## 2. Zero-Credential MCP Default
 
 - `dbcanon mcp <dir>` defaults to reading local context files with zero database sockets or credentials.
