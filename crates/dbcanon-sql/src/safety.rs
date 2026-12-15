@@ -120,8 +120,16 @@ fn validate_query(query: &Query, top_level: bool) -> Result<(), UnsafeQueryReaso
         return Err(reject("LIMIT/FETCH inside a subquery is not allowed"));
     }
     if let Some(with) = &query.with {
+        if with.recursive {
+            return Err(reject("WITH RECURSIVE is not allowed"));
+        }
         for cte in &with.cte_tables {
             validate_query(&cte.query, false)?;
+        }
+    }
+    if let Some(settings) = &query.settings {
+        for setting in settings {
+            validate_expr(&setting.value)?;
         }
     }
     validate_set_expr(&query.body)?;
@@ -235,6 +243,20 @@ fn validate_select(select: &Select) -> Result<(), UnsafeQueryReason> {
     if select.into.is_some() {
         return Err(reject("SELECT INTO writes data and is not allowed"));
     }
+    if let Some(sqlparser::ast::TopQuantity::Expr(expr)) =
+        select.top.as_ref().and_then(|top| top.quantity.as_ref())
+    {
+        validate_expr(expr)?;
+    }
+    for view in &select.lateral_views {
+        validate_expr(&view.lateral_view)?;
+    }
+    if let Some(connect_by) = &select.connect_by {
+        validate_expr(&connect_by.condition)?;
+        for relationship in &connect_by.relationships {
+            validate_expr(relationship)?;
+        }
+    }
     for item in &select.projection {
         match item {
             sqlparser::ast::SelectItem::UnnamedExpr(expr)
@@ -343,7 +365,12 @@ fn validate_table_factor(factor: &sqlparser::ast::TableFactor) -> Result<(), Uns
         } => Err(reject(format!(
             "table-valued function {name} is not allowed"
         ))),
-        TableFactor::Table { .. } => Ok(()),
+        TableFactor::Table { with_hints, .. } => {
+            for hint in with_hints {
+                validate_expr(hint)?;
+            }
+            Ok(())
+        }
         TableFactor::Derived { subquery, .. } => validate_query(subquery, false),
         TableFactor::TableFunction { expr, .. } => {
             validate_expr(expr)?;
@@ -431,6 +458,19 @@ fn validate_function_arguments(
     }
 }
 
+fn reject_regex_operator(op: &BinaryOperator) -> Result<(), UnsafeQueryReason> {
+    if matches!(
+        op,
+        BinaryOperator::PGRegexMatch
+            | BinaryOperator::PGRegexIMatch
+            | BinaryOperator::PGRegexNotMatch
+            | BinaryOperator::PGRegexNotIMatch
+    ) {
+        return Err(reject("regex operator is not allowed"));
+    }
+    Ok(())
+}
+
 fn validate_expr(expr: &Expr) -> Result<(), UnsafeQueryReason> {
     match expr {
         Expr::Function(function) => {
@@ -447,15 +487,7 @@ fn validate_expr(expr: &Expr) -> Result<(), UnsafeQueryReason> {
             Ok(())
         }
         Expr::BinaryOp { left, op, right } => {
-            if matches!(
-                op,
-                BinaryOperator::PGRegexMatch
-                    | BinaryOperator::PGRegexIMatch
-                    | BinaryOperator::PGRegexNotMatch
-                    | BinaryOperator::PGRegexNotIMatch
-            ) {
-                return Err(reject("regex operator is not allowed"));
-            }
+            reject_regex_operator(op)?;
             validate_expr(left)?;
             validate_expr(right)
         }
@@ -463,8 +495,25 @@ fn validate_expr(expr: &Expr) -> Result<(), UnsafeQueryReason> {
         | Expr::Exists {
             subquery: query, ..
         } => validate_query(query, false),
-        Expr::InSubquery { subquery, .. } => validate_query(subquery, false),
-        Expr::AnyOp { right, .. } => validate_expr(right),
+        Expr::InSubquery { expr, subquery, .. } => {
+            validate_expr(expr)?;
+            validate_query(subquery, false)
+        }
+        Expr::AnyOp {
+            left,
+            compare_op,
+            right,
+            ..
+        }
+        | Expr::AllOp {
+            left,
+            compare_op,
+            right,
+        } => {
+            reject_regex_operator(compare_op)?;
+            validate_expr(left)?;
+            validate_expr(right)
+        }
         Expr::IsDistinctFrom(left, right) | Expr::IsNotDistinctFrom(left, right) => {
             validate_expr(left)?;
             validate_expr(right)
@@ -479,13 +528,17 @@ fn validate_expr(expr: &Expr) -> Result<(), UnsafeQueryReason> {
         | Expr::IsNotUnknown(expr)
         | Expr::UnaryOp { expr, .. }
         | Expr::Cast { expr, .. }
-        | Expr::AtTimeZone {
-            timestamp: expr, ..
-        }
         | Expr::Collate { expr, .. }
         | Expr::Nested(expr)
         | Expr::OuterJoin(expr)
         | Expr::Prior(expr) => validate_expr(expr),
+        Expr::AtTimeZone {
+            timestamp,
+            time_zone,
+        } => {
+            validate_expr(timestamp)?;
+            validate_expr(time_zone)
+        }
         Expr::InList { expr, list, .. } => {
             validate_expr(expr)?;
             list.iter().try_for_each(validate_expr)
@@ -628,6 +681,50 @@ mod tests {
         assert!(!accepted(
             "WITH x AS (DELETE FROM customers RETURNING cust_id) SELECT * FROM x"
         ));
+    }
+
+    #[test]
+    fn rejects_dangerous_left_operands_of_in_and_any_all_subqueries() {
+        for sql in [
+            "SELECT 1 WHERE pg_sleep(1) IN (SELECT 1)",
+            "SELECT 1 WHERE readfile('/etc/passwd') IN (SELECT 'a')",
+            "SELECT 1 WHERE pg_sleep(1) = ANY (SELECT 1)",
+            "SELECT 1 WHERE pg_sleep(1) = ALL (SELECT 1)",
+            "SELECT 1 WHERE 1 IN (SELECT pg_sleep(1))",
+            "SELECT 1 WHERE 1 = ANY (SELECT readfile('/etc/passwd'))",
+            "SELECT COUNT(*) FROM orders WHERE readfile('/etc/passwd') NOT IN (SELECT 'a')",
+        ] {
+            assert!(!accepted(sql), "expected rejection: {sql}");
+        }
+        assert!(accepted("SELECT 1 WHERE 1 = ANY (SELECT 1)"));
+        assert!(accepted("SELECT 1 WHERE 1 IN (SELECT 1)"));
+    }
+
+    #[test]
+    fn rejects_recursive_ctes() {
+        for sql in [
+            "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t) SELECT * FROM t",
+            "WITH RECURSIVE t(n) AS (SELECT 1) SELECT * FROM t",
+            "SELECT * FROM (WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n FROM t) SELECT * FROM t) x",
+        ] {
+            assert!(!accepted(sql), "expected rejection: {sql}");
+        }
+    }
+
+    #[test]
+    fn rejects_dangerous_expressions_in_remaining_supported_clauses() {
+        let pg = SqlDialect::PostgreSql;
+        for sql in [
+            "SELECT pg_sleep(1) AT TIME ZONE pg_sleep(2)",
+            "SELECT created_at AT TIME ZONE pg_sleep(1) FROM orders",
+            "SELECT 1 WHERE 1 ~ ANY (SELECT 1)",
+            "SELECT 1 WHERE 1 = ALL (SELECT 1) AND pg_sleep(1)",
+        ] {
+            assert!(
+                !is_readonly_sql(sql, pg),
+                "expected rejection on postgres for: {sql}"
+            );
+        }
     }
 
     #[test]
