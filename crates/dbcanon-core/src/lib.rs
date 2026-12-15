@@ -7,6 +7,7 @@ pub mod changeset;
 pub mod concept;
 pub mod confirmed;
 pub mod drafts;
+pub mod gate;
 pub mod issue;
 pub mod kb_ingest;
 pub mod project;

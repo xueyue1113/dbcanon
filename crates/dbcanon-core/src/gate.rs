@@ -1,0 +1,428 @@
+use std::path::Path;
+use std::time::SystemTime;
+
+use dbcanon_types::{AssetStatus, DbCanonError, ScanSnapshot};
+use serde::{Deserialize, Serialize};
+
+use crate::project::ProjectPaths;
+
+pub const GATE_FILE: &str = "gate.json";
+const ISSUE_RESOLUTION: &str = "issue_resolution";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GateThresholds {
+    pub min_column_coverage_pct: f64,
+    pub max_missing_columns: Option<usize>,
+    pub max_missing_tables: Option<usize>,
+    pub max_conflicts: Option<usize>,
+    pub max_issues: Option<usize>,
+    pub max_stale_days: Option<u64>,
+}
+
+impl Default for GateThresholds {
+    fn default() -> Self {
+        Self {
+            min_column_coverage_pct: 60.0,
+            max_missing_columns: None,
+            max_missing_tables: None,
+            max_conflicts: Some(0),
+            max_issues: None,
+            max_stale_days: Some(7),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GateMetrics {
+    pub total_tables: usize,
+    pub total_views: usize,
+    pub total_columns: usize,
+    pub documented_columns: usize,
+    pub comment_coverage_pct: f64,
+    pub missing_columns: usize,
+    pub missing_tables: usize,
+    pub missing_views: usize,
+    pub conflicts: usize,
+    pub open_issues: usize,
+    pub stale_days: Option<u64>,
+    pub scanned_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GateCheck {
+    pub id: String,
+    pub passed: bool,
+    pub actual: String,
+    pub required: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GateReport {
+    pub passed: bool,
+    pub metrics: GateMetrics,
+    pub checks: Vec<GateCheck>,
+    pub thresholds: GateThresholds,
+}
+
+pub fn load_thresholds(
+    paths: &ProjectPaths,
+    config: Option<&Path>,
+) -> Result<GateThresholds, DbCanonError> {
+    let path = match config {
+        Some(path) => path.to_path_buf(),
+        None => paths.root.join(GATE_FILE),
+    };
+    if !path.is_file() {
+        return Ok(GateThresholds::default());
+    }
+    let text =
+        std::fs::read_to_string(&path).map_err(|error| DbCanonError::Io(error.to_string()))?;
+    serde_json::from_str(&text).map_err(|error| {
+        DbCanonError::InvalidInput(format!("gate config {}: {error}", path.display()))
+    })
+}
+
+pub fn metrics_for_project(paths: &ProjectPaths) -> Result<GateMetrics, DbCanonError> {
+    let snapshot = paths.annotated_snapshot()?;
+    let registry = paths.load_registry().ok();
+    let scanned_at = scan_time(paths);
+    Ok(metrics_of(
+        &snapshot,
+        registry.as_ref(),
+        scanned_at,
+        SystemTime::now(),
+    ))
+}
+
+fn scan_time(paths: &ProjectPaths) -> Option<SystemTime> {
+    if let Some(stamp) = paths.load_meta().ok().and_then(|meta| {
+        meta.scanned_at
+            .as_deref()
+            .and_then(dbcanon_types::time::parse_iso8601_utc)
+    }) {
+        return Some(stamp);
+    }
+    paths
+        .snapshot_path()
+        .metadata()
+        .and_then(|meta| meta.modified())
+        .ok()
+}
+
+pub fn metrics_of(
+    snapshot: &ScanSnapshot,
+    registry: Option<&dbcanon_export::registry::RegistryDocument>,
+    scanned_at: Option<SystemTime>,
+    now: SystemTime,
+) -> GateMetrics {
+    let mut total_tables = 0usize;
+    let mut total_views = 0usize;
+    let mut total_columns = 0usize;
+    let mut documented_columns = 0usize;
+    let mut missing_tables = 0usize;
+    let mut missing_views = 0usize;
+    for table in &snapshot.catalog.tables {
+        let is_view = table.kind.eq_ignore_ascii_case("view");
+        if is_view {
+            total_views += 1;
+        } else {
+            total_tables += 1;
+        }
+        let has_table_comment = table
+            .comment
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty());
+        if !has_table_comment {
+            if is_view {
+                missing_views += 1;
+            } else {
+                missing_tables += 1;
+            }
+        }
+        for column in &table.columns {
+            total_columns += 1;
+            if column
+                .comment
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty())
+            {
+                documented_columns += 1;
+            }
+        }
+    }
+    let missing_columns = total_columns - documented_columns;
+    let comment_coverage_pct = if total_columns == 0 {
+        100.0
+    } else {
+        ((documented_columns as f64) * 1000.0 / (total_columns as f64)).round() / 10.0
+    };
+    let conflicts = registry
+        .map(|registry| {
+            registry
+                .issues
+                .iter()
+                .filter(|issue| issue.status == AssetStatus::Conflict)
+                .count()
+        })
+        .unwrap_or(0);
+    let open_issues = registry
+        .map(|registry| {
+            registry
+                .issues
+                .iter()
+                .filter(|issue| {
+                    !issue
+                        .evidence
+                        .iter()
+                        .any(|entry| entry.kind == ISSUE_RESOLUTION)
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    let stale_days = scanned_at.map(|stamp| {
+        now.duration_since(stamp)
+            .map(|age| age.as_secs() / 86_400)
+            .unwrap_or(0)
+    });
+    GateMetrics {
+        total_tables,
+        total_views,
+        total_columns,
+        documented_columns,
+        comment_coverage_pct,
+        missing_columns,
+        missing_tables,
+        missing_views,
+        conflicts,
+        open_issues,
+        stale_days,
+        scanned_at: scanned_at.map(dbcanon_types::time::iso8601_utc),
+    }
+}
+
+pub fn evaluate_gate(metrics: &GateMetrics, thresholds: &GateThresholds) -> GateReport {
+    let mut checks = Vec::new();
+    checks.push(GateCheck {
+        id: "column_comment_coverage".to_string(),
+        passed: metrics.comment_coverage_pct >= thresholds.min_column_coverage_pct,
+        actual: format!("{:.1}%", metrics.comment_coverage_pct),
+        required: format!(">= {:.1}%", thresholds.min_column_coverage_pct),
+    });
+    if let Some(max) = thresholds.max_missing_columns {
+        checks.push(GateCheck {
+            id: "missing_columns".to_string(),
+            passed: metrics.missing_columns <= max,
+            actual: metrics.missing_columns.to_string(),
+            required: format!("<= {max}"),
+        });
+    }
+    if let Some(max) = thresholds.max_missing_tables {
+        checks.push(GateCheck {
+            id: "missing_tables".to_string(),
+            passed: metrics.missing_tables + metrics.missing_views <= max,
+            actual: (metrics.missing_tables + metrics.missing_views).to_string(),
+            required: format!("<= {max}"),
+        });
+    }
+    if let Some(max) = thresholds.max_conflicts {
+        checks.push(GateCheck {
+            id: "conflicts".to_string(),
+            passed: metrics.conflicts <= max,
+            actual: metrics.conflicts.to_string(),
+            required: format!("<= {max}"),
+        });
+    }
+    if let Some(max) = thresholds.max_issues {
+        checks.push(GateCheck {
+            id: "open_issues".to_string(),
+            passed: metrics.open_issues <= max,
+            actual: metrics.open_issues.to_string(),
+            required: format!("<= {max}"),
+        });
+    }
+    if let Some(max) = thresholds.max_stale_days {
+        let actual = metrics.stale_days;
+        checks.push(GateCheck {
+            id: "snapshot_freshness".to_string(),
+            passed: actual.is_some_and(|days| days <= max),
+            actual: actual.map_or_else(|| "unknown".to_string(), |days| format!("{days}d")),
+            required: format!("<= {max}d"),
+        });
+    }
+    GateReport {
+        passed: checks.iter().all(|check| check.passed),
+        metrics: metrics.clone(),
+        checks,
+        thresholds: thresholds.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dbcanon_types::{Catalog, ColumnMeta, TableMeta};
+
+    fn table(
+        name: &str,
+        kind: &str,
+        comment: Option<&str>,
+        columns: &[(&str, Option<&str>)],
+    ) -> TableMeta {
+        TableMeta {
+            name: name.to_string(),
+            kind: kind.to_string(),
+            comment: comment.map(str::to_string),
+            columns: columns
+                .iter()
+                .map(|(name, comment)| ColumnMeta {
+                    name: name.to_string(),
+                    data_type: "text".to_string(),
+                    nullable: true,
+                    comment: comment.map(str::to_string),
+                    primary_key: false,
+                    unique: false,
+                    comment_source: None,
+                })
+                .collect(),
+        }
+    }
+
+    fn snapshot() -> ScanSnapshot {
+        ScanSnapshot {
+            catalog: Catalog {
+                tables: vec![
+                    table(
+                        "orders",
+                        "table",
+                        Some("订单"),
+                        &[("id", Some("主键")), ("note", None)],
+                    ),
+                    table("refunds", "table", None, &[("id", Some("主键"))]),
+                    table("v_sales", "view", None, &[("amount", None)]),
+                ],
+                foreign_keys: Default::default(),
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn metrics_count_comments_by_object_kind() {
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        let metrics = metrics_of(&snapshot(), None, None, now);
+        assert_eq!(metrics.total_tables, 2);
+        assert_eq!(metrics.total_views, 1);
+        assert_eq!(metrics.total_columns, 4);
+        assert_eq!(metrics.documented_columns, 2);
+        assert_eq!(metrics.missing_columns, 2);
+        assert_eq!(metrics.missing_tables, 1);
+        assert_eq!(metrics.missing_views, 1);
+        assert_eq!(metrics.comment_coverage_pct, 50.0);
+        assert_eq!(metrics.stale_days, None);
+    }
+
+    #[test]
+    fn stale_days_measures_the_age_of_the_scan() {
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(10 * 86_400 + 3600);
+        let scanned = std::time::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
+        let metrics = metrics_of(&snapshot(), None, Some(scanned), now);
+        assert_eq!(metrics.stale_days, Some(9));
+        assert_eq!(metrics.scanned_at.as_deref(), Some("1970-01-02T00:00:00Z"));
+    }
+
+    #[test]
+    fn gate_fails_when_coverage_is_below_the_threshold() {
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        let metrics = metrics_of(&snapshot(), None, Some(now), now);
+        let report = evaluate_gate(
+            &metrics,
+            &GateThresholds {
+                min_column_coverage_pct: 80.0,
+                max_conflicts: None,
+                max_stale_days: None,
+                ..GateThresholds::default()
+            },
+        );
+        assert!(!report.passed);
+        let coverage = report
+            .checks
+            .iter()
+            .find(|check| check.id == "column_comment_coverage")
+            .unwrap();
+        assert!(!coverage.passed);
+        assert_eq!(coverage.actual, "50.0%");
+        assert_eq!(coverage.required, ">= 80.0%");
+    }
+
+    #[test]
+    fn gate_passes_when_every_enabled_rule_is_met() {
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        let metrics = metrics_of(&snapshot(), None, Some(now), now);
+        let report = evaluate_gate(
+            &metrics,
+            &GateThresholds {
+                min_column_coverage_pct: 40.0,
+                max_missing_columns: Some(2),
+                max_missing_tables: Some(2),
+                max_conflicts: Some(0),
+                max_issues: Some(3),
+                max_stale_days: Some(1),
+            },
+        );
+        assert!(report.passed, "{:?}", report.checks);
+        assert_eq!(report.checks.len(), 6);
+    }
+
+    #[test]
+    fn freshness_fails_when_the_scan_time_is_unknown() {
+        let metrics = metrics_of(
+            &snapshot(),
+            None,
+            None,
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(10),
+        );
+        let report = evaluate_gate(
+            &metrics,
+            &GateThresholds {
+                min_column_coverage_pct: 0.0,
+                max_conflicts: None,
+                max_stale_days: Some(7),
+                ..GateThresholds::default()
+            },
+        );
+        assert!(!report.passed);
+        let freshness = report
+            .checks
+            .iter()
+            .find(|check| check.id == "snapshot_freshness")
+            .unwrap();
+        assert!(!freshness.passed);
+        assert_eq!(freshness.actual, "unknown");
+    }
+
+    #[test]
+    fn partial_gate_config_keeps_defaults_and_allows_disabling_rules() {
+        let dir = std::env::temp_dir().join(format!("dbcanon-gate-config-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = ProjectPaths::new(&dir);
+        std::fs::write(dir.join(GATE_FILE), r#"{"min_column_coverage_pct": 85.5}"#).unwrap();
+        let thresholds = load_thresholds(&paths, None).unwrap();
+        assert_eq!(thresholds.min_column_coverage_pct, 85.5);
+        assert_eq!(thresholds.max_conflicts, Some(0));
+        assert_eq!(thresholds.max_stale_days, Some(7));
+        std::fs::write(
+            dir.join(GATE_FILE),
+            r#"{"max_conflicts": null, "max_stale_days": null, "max_issues": 4}"#,
+        )
+        .unwrap();
+        let thresholds = load_thresholds(&paths, None).unwrap();
+        assert_eq!(thresholds.min_column_coverage_pct, 60.0);
+        assert_eq!(thresholds.max_conflicts, None);
+        assert_eq!(thresholds.max_stale_days, None);
+        assert_eq!(thresholds.max_issues, Some(4));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

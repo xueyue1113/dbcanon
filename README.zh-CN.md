@@ -27,6 +27,7 @@ AI 编程助手在知道表和字段真实含义时能高效地写出准确 SQL�
 - **桌面端四个工作区**：数据资产总览、只读查询、问题清单、巡查与留档；字段备注按（表，字段）写入 `annotations.yaml`，重扫不覆盖。所有核心能力（导出、AI、通知、外部 Agent）归口在设置页。
 - **导出矩阵**：一键生成单文件离线 `dictionary.html`、`remediation.md`（含可复制的 `COMMENT ON` / `ALTER TABLE ... COMMENT` 草稿）、`field-inventory.csv`，以及给 AI 的 `llms.txt`、`traps.md`、`schema.json`、`AGENTS.md`、`CLAUDE.md` 与 Cursor 规则。字典页顶部直接给出**缺表注释与缺字段注释的数量**，可点击筛选、按表名深链接（`#表名`）、关键词高亮（`Ctrl+K` / `Esc`）、关联图与下游引用，并可一键导出「字段缺口清单 CSV」交给源库维护方；全部离线可用，支持直接打印。
 - **内置 AI 协作（可选 `ai` feature）**：为缺失注释批量起草，草稿一律标记「AI 草稿待确认」，可逐条或按表／整个项目一键采纳后才落为备注（批量采纳只写一次注册表）；模型调用只发送表结构元数据（经 `assert_metadata_payload` 守卫），API Key 仅存系统钥匙串。
+- **治理门禁**：`dbcanon gate <项目>` 校验字段注释覆盖率、冲突、未处置问题与快照时效，阈值读 `gate.json` 或命令行参数，未通过返回非零退出码供 CI 拦截交付；总览页展示门禁结论，并以巡查留档绘制覆盖率治理进度趋势。
 - **巡查与留档**：对比上次留档、按保留份数清理（可 Pin 保护）、可选自动 `git commit`、按策略发送邮件或 Webhook（密码与地址只进钥匙串）；应用开启时按计划自动执行并提供托盘入口，关闭后可导出 Windows / macOS / Linux 三平台系统定时任务兜底。
 - **外部 Agent 一键配置**：检测本机 `dbcanon` CLI，为 Claude Code、Cursor、Codex、Windsurf 与 Antigravity 生成 `mcpServers` 配置并写入项目；`--allow-readonly-query` 默认关闭。
 
@@ -140,6 +141,7 @@ npm --prefix apps/desktop run build
 - [架构与 Crate 单向依赖](docs/architecture.md)
 - [MCP 服务与 AI 工具集成](docs/mcp.md)
 - [巡查、留档与通知](docs/patrol.md)
+- [治理门禁](docs/gate.md)
 - [安全模型与只读边界](docs/security.md)
 - [新增数据库驱动指南](docs/adding-a-driver.md)
 - [贡献指南](CONTRIBUTING.md)

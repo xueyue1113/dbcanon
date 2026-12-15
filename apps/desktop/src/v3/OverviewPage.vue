@@ -4,7 +4,9 @@ import Icon from "./Icon.vue";
 import {
   activeConnection,
   fieldPage,
+  gateReport,
   go,
+  ledger,
   loadOverview,
   openTable,
   overview,
@@ -25,6 +27,50 @@ import {
   type CatalogColumn,
 } from "./api";
 import { openPath } from "../api";
+
+const GATE_LABELS: Record<string, string> = {
+  column_comment_coverage: "gateCheckCoverage",
+  missing_columns: "gateCheckMissingColumns",
+  missing_tables: "gateCheckMissingTables",
+  conflicts: "gateCheckConflicts",
+  open_issues: "gateCheckOpenIssues",
+  snapshot_freshness: "gateCheckFreshness",
+};
+
+const ledgerPoints = computed(() => ledger.value.slice(-12));
+const ledgerLatest = computed(() =>
+  ledger.value.length ? ledger.value[ledger.value.length - 1] : null,
+);
+const ledgerDelta = computed(() => {
+  const points = ledger.value;
+  if (points.length < 2) return null;
+  const delta =
+    points[points.length - 1].comment_coverage_pct - points[points.length - 2].comment_coverage_pct;
+  return Math.round(delta * 10) / 10;
+});
+const ledgerSpark = computed(() => {
+  const points = ledgerPoints.value;
+  if (points.length < 2) return "";
+  const width = 132;
+  const height = 30;
+  const pad = 3;
+  return points
+    .map((point, index) => {
+      const x = pad + (index * (width - pad * 2)) / (points.length - 1);
+      const y = pad + ((100 - Math.max(0, Math.min(100, point.comment_coverage_pct))) / 100) * (height - pad * 2);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+});
+
+const failedChecks = computed(() =>
+  (gateReport.value?.checks ?? []).filter((check) => !check.passed),
+);
+
+function gateCheckLabel(check: { id: string; actual: string; required: string }): string {
+  const key = GATE_LABELS[check.id] ?? check.id;
+  return t("gateCheckLine", t(key), check.actual, check.required);
+}
 
 const tab = ref<"overview" | "dictionary" | "exports">("overview");
 const acceptingDrafts = ref(false);
@@ -272,6 +318,59 @@ function meaningLabel(row: CatalogColumn): string {
     </div>
 
     <template v-if="overview && overview.ready">
+      <div
+        v-if="gateReport"
+        class="gate-strip"
+        :class="gateReport.passed ? 'passed' : 'failed'"
+      >
+        <span class="gate-dot"></span>
+        <strong>{{ gateReport.passed ? t("gatePassed") : t("gateFailed") }}</strong>
+        <span class="gate-metric">
+          {{ t("gateCoverage", gateReport.metrics.comment_coverage_pct) }}
+        </span>
+        <span v-for="check in gateReport.passed ? [] : failedChecks" :key="check.id" class="gate-check">
+          {{ gateCheckLabel(check) }}
+        </span>
+      </div>
+      <div class="ledger-card">
+        <div class="ledger-card-head">
+          <strong>{{ t("ledgerTitle") }}</strong>
+          <span v-if="ledgerLatest" class="section-note">
+            {{ t("ledgerPoints", ledger.length) }}
+          </span>
+          <button class="btn btn-sm btn-quiet" style="margin-left: auto" @click="go('patrol')">
+            {{ t("ledgerGoPatrol") }}
+          </button>
+        </div>
+        <p v-if="!ledgerLatest" class="section-note" style="margin: 4px 0 0">{{ t("ledgerEmpty") }}</p>
+        <template v-else>
+          <div class="ledger-stats">
+            <span class="ledger-main">
+              <strong>{{ ledgerLatest.comment_coverage_pct.toFixed(1) }}%</strong>
+              {{ t("ledgerCoverageLabel") }}
+            </span>
+            <span
+              v-if="ledgerDelta !== null"
+              :class="ledgerDelta >= 0 ? 'ledger-up' : 'ledger-down'"
+            >
+              {{ t("ledgerDelta", ledgerDelta >= 0 ? `+${ledgerDelta}` : `${ledgerDelta}`) }}
+            </span>
+            <span class="section-note">{{ t("ledgerMissing", ledgerLatest.missing_columns) }}</span>
+            <span v-if="ledgerLatest.open_issues !== null" class="section-note">
+              {{ t("ledgerOpenIssues", ledgerLatest.open_issues) }}
+            </span>
+          </div>
+          <svg
+            v-if="ledgerSpark"
+            class="ledger-spark"
+            viewBox="0 0 132 30"
+            role="img"
+            :aria-label="t('ledgerTitle')"
+          >
+            <polyline :points="ledgerSpark" fill="none" stroke="currentColor" stroke-width="1.8" />
+          </svg>
+        </template>
+      </div>
       <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px">
         <button
           class="btn btn-teal-soft"

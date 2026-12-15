@@ -213,11 +213,41 @@ export const activeConnection = computed(
 export const projectRoot = computed(() => activeConnection.value?.project_root ?? "");
 
 export const projectStatus = ref<api.ProjectStatusView | null>(null);
+export const gateReport = ref<api.GateReportView | null>(null);
+export const ledger = ref<api.LedgerPointView[]>([]);
+
+export async function loadLedger(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) {
+    ledger.value = [];
+    return;
+  }
+  try {
+    const rows = await api.patrolLedger(root);
+    ledger.value = Array.isArray(rows) ? rows : [];
+  } catch {
+    ledger.value = [];
+  }
+}
+
+export async function loadGateStatus(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) {
+    gateReport.value = null;
+    return;
+  }
+  try {
+    gateReport.value = await api.gateStatus(root);
+  } catch {
+    gateReport.value = null;
+  }
+}
 
 export async function loadProjectStatus(): Promise<void> {
   const root = projectRoot.value;
   if (!root) {
     projectStatus.value = null;
+    gateReport.value = null;
     return;
   }
   try {
@@ -225,6 +255,7 @@ export async function loadProjectStatus(): Promise<void> {
   } catch {
     projectStatus.value = null;
   }
+  void loadGateStatus();
 }
 
 export const overview = ref<CatalogOverview | null>(null);
@@ -309,6 +340,7 @@ export async function loadOverview(): Promise<void> {
     overview.value = null;
     return;
   }
+  void loadLedger();
   overviewLoading.value = true;
   overviewError.value = "";
   try {

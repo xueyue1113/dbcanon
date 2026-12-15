@@ -43,8 +43,8 @@ use crate::ai::{
     ai_draft_reject, ai_explain_issue, ai_probe,
 };
 use crate::catalog::{
-    annotation_save, catalog_fields, catalog_overview, export_inventory, project_status,
-    table_detail,
+    annotation_save, catalog_fields, catalog_overview, export_inventory, gate_status,
+    project_status, table_detail,
 };
 use crate::connections::{
     app_data_dir, connection_test_draft, ConnectionSaveInput, ConnectionSaveResult,
@@ -56,7 +56,7 @@ use crate::notify::{
 };
 use crate::patrol::{
     patrol_config_get, patrol_config_save, patrol_diff_entries, patrol_entry_detail,
-    patrol_history_list, patrol_pin_entry, patrol_run_now, patrol_schedule_script,
+    patrol_history_list, patrol_ledger, patrol_pin_entry, patrol_run_now, patrol_schedule_script,
 };
 use crate::query::{
     query_cancel, query_execute, query_history_list, saved_sql_list, saved_sql_open, saved_sql_save,
@@ -2268,6 +2268,7 @@ pub fn run() {
             saved_sql_open,
             catalog_overview,
             project_status,
+            gate_status,
             catalog_fields,
             table_detail,
             annotation_save,
@@ -2287,6 +2288,7 @@ pub fn run() {
             patrol_config_save,
             patrol_run_now,
             patrol_history_list,
+            patrol_ledger,
             patrol_entry_detail,
             patrol_diff_entries,
             patrol_pin_entry,

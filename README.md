@@ -27,6 +27,7 @@ AI coding assistants are good at writing SQL once they know what your tables act
 - **Four desktop workspaces**: asset overview, read-only query, issue list, and patrol with archives. Manual field notes are keyed by (table, column) in `annotations.yaml` and survive rescans; exports, AI, notifications and external-agent setup live in Settings.
 - **Export matrix**: one click produces a single-file offline `dictionary.html`, `remediation.md` (with copy-ready `COMMENT ON` / `ALTER TABLE ... COMMENT` drafts), `field-inventory.csv`, plus `llms.txt`, `traps.md`, `schema.json`, `AGENTS.md`, `CLAUDE.md` and Cursor rules for AI tools. The dictionary opens with the counts of tables and columns that have no comment, each clickable as a filter, plus per-table deep links (`#table`), keyword highlighting (`Ctrl+K` / `Esc`), relation graphs, downstream references, a one-click gap-list CSV for source owners, and print styles, all offline.
 - **Optional built-in AI (`ai` feature)**: draft missing comments in batches; every draft stays `AI draft, pending` until a human accepts it, one by one or by table / whole project in a single registry write. Model calls carry table-structure metadata only (enforced by `assert_metadata_payload`), and API keys live in the OS keyring.
+- **Governance gate**: `dbcanon gate <project>` enforces column comment coverage, conflicts, open issues and snapshot freshness, reading thresholds from `gate.json` or flags; non-zero exit lets CI block a delivery. The overview page shows the verdict and plots coverage across patrol archives as a governance progress trend.
 - **Patrol and archives**: diff against the previous archive, prune by retention with pin protection, optionally `git commit`, notify by email or webhook under a trigger policy (credentials in the keyring). Runs automatically on schedule while the app is open, with a tray entry point, and exports OS schedules for Windows, macOS and Linux to cover the closed-app case.
 - **External agent setup**: detects the local `dbcanon` CLI and writes `mcpServers` config for Claude Code, Cursor, Codex, Windsurf and Antigravity; `--allow-readonly-query` stays off by default.
 
@@ -166,6 +167,7 @@ node tests/architecture/dependency-check.mjs
 - [Architecture & Crate DAG](docs/architecture.md)
 - [MCP Server & AI Tool Integration](docs/mcp.md)
 - [Patrol, Archives and Notifications](docs/patrol.md)
+- [Governance Gate](docs/gate.md)
 - [Security Model & Read-Only Guarantees](docs/security.md)
 - [Adding a New Database Driver](docs/adding-a-driver.md)
 - [Contributing Guide](CONTRIBUTING.md)

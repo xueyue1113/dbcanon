@@ -19,7 +19,7 @@ import {
   type PatrolHistoryView,
   type PatrolView,
 } from "./api";
-import { projectRoot, state, t, toast } from "./state";
+import { loadLedger, projectRoot, state, t, toast } from "./state";
 
 const plan = ref<PatrolView | null>(null);
 const history = ref<PatrolHistoryView | null>(null);
@@ -131,6 +131,7 @@ async function runNow(): Promise<void> {
     lastRun.value = `${result.entry.id} · ${result.git} · ${result.notify_decision}`;
     toast(t("patrolRunDone", result.new_issues, result.structural_changes));
     await load();
+    void loadLedger();
   } catch (reason) {
     error.value = String(reason);
   } finally {

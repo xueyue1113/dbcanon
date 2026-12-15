@@ -3,6 +3,7 @@ mod connection_args;
 mod diff_cmd;
 #[cfg(feature = "ai")]
 mod eval;
+mod gate_cmd;
 mod kb_cmd;
 mod mcp_cmd;
 mod patrol_cmd;
@@ -13,6 +14,7 @@ use clap::{Parser, Subcommand};
 use assets_cmd::AssetsCommand;
 use connection_args::{print_drivers, AskConnectionArgs, ScanConnectionArgs};
 use diff_cmd::DiffArgs;
+use gate_cmd::GateArgs;
 use kb_cmd::KbCommand;
 use mcp_cmd::McpArgs;
 use patrol_cmd::PatrolCommand;
@@ -120,6 +122,10 @@ enum Command {
         )]
         diff: bool,
     },
+    #[command(
+        about = "Evaluate governance gate thresholds: column comment coverage, conflicts, open issues and snapshot freshness. Exits non-zero when a rule fails."
+    )]
+    Gate(GateArgs),
     #[command(
         about = "Rebuild the delivery bundle of a saved project: registry, issues, dict.html, \
                  fixes and coverage."
@@ -347,6 +353,7 @@ fn run() -> CliResult {
             lang,
             for_targets,
         }) => scan_cmd::report_command(&project, lang, for_targets)?,
+        Some(Command::Gate(args)) => gate_cmd::gate_command(&args)?,
         Some(Command::Concepts { project }) => scan_cmd::concepts_command(&project)?,
         Some(Command::Issues { project }) => scan_cmd::issues_command(&project)?,
         Some(Command::Ask {

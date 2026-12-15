@@ -82,6 +82,30 @@ if ! grep -q "git commit:" "$WORK/patrol2.log"; then
   exit 1
 fi
 
+echo "==> gate"
+"$BIN" gate "$PROJECT" --min-column-coverage 0 --max-conflicts 99 >"$WORK/gate-pass.log" 2>&1
+if ! grep -q "gate: PASSED" "$WORK/gate-pass.log"; then
+  echo "gate should pass with relaxed thresholds" >&2
+  cat "$WORK/gate-pass.log" >&2
+  exit 1
+fi
+if "$BIN" gate "$PROJECT" --min-column-coverage 101 >"$WORK/gate-fail.log" 2>&1; then
+  echo "gate should fail when coverage cannot reach the threshold" >&2
+  exit 1
+fi
+if ! grep -q "gate failed: column_comment_coverage" "$WORK/gate-fail.log"; then
+  echo "gate failure did not name the failed rule" >&2
+  cat "$WORK/gate-fail.log" >&2
+  exit 1
+fi
+node -e '
+const index = require(process.argv[1]);
+const entries = index.entries || index;
+if (!entries.every((entry) => entry.metrics && typeof entry.metrics.comment_coverage_pct === "number")) {
+  throw new Error("archive entries are missing coverage metrics");
+}
+' "$PROJECT/archives/index.json"
+
 echo "==> report (zh, AI context pack)"
 "$BIN" report "$PROJECT" --lang zh --for claude,cursor,agents >"$WORK/report.log" 2>&1
 for file in report/dict.html report/issues.html report/fixes.md report/coverage.json; do

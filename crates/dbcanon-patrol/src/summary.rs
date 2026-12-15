@@ -44,6 +44,7 @@ mod tests {
             issue_count,
             issue_ids: issue_ids.iter().map(|value| (*value).to_string()).collect(),
             change_total: 0,
+            metrics: None,
         }
     }
 

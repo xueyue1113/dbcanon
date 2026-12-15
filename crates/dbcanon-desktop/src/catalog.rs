@@ -577,6 +577,27 @@ pub struct ProjectStatus {
 }
 
 #[tauri::command]
+pub fn gate_status(input: ProjectRootInput) -> Result<dbcanon_core::gate::GateReport, String> {
+    command_result(|| {
+        let root_text = input.project_root.trim();
+        if root_text.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "project root is required".to_string(),
+            ));
+        }
+        let paths = ProjectPaths::new(PathBuf::from(root_text));
+        if !paths.has_snapshot() {
+            return Err(DbCanonError::InvalidInput(
+                "no scan snapshot in project; run a scan first".to_string(),
+            ));
+        }
+        let thresholds = dbcanon_core::gate::load_thresholds(&paths, None)?;
+        let metrics = dbcanon_core::gate::metrics_for_project(&paths)?;
+        Ok(dbcanon_core::gate::evaluate_gate(&metrics, &thresholds))
+    })
+}
+
+#[tauri::command]
 pub fn project_status(input: ProjectRootInput) -> Result<ProjectStatus, String> {
     command_result(|| {
         let root_text = input.project_root.trim();

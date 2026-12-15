@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use dbcanon_types::changeset::ChangeSet;
-use dbcanon_types::{ExportLang, Issue, ScanSnapshot};
+use dbcanon_types::{AssetStatus, ExportLang, Issue, ScanSnapshot};
 use serde::{Deserialize, Serialize};
 
 use crate::error::PatrolError;
@@ -18,7 +18,74 @@ pub const ARCHIVE_INDEX_VERSION: u32 = 1;
 pub const DEFAULT_ARCHIVE_DIR: &str = "archives";
 pub const DEFAULT_RETAIN: usize = 30;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ArchiveMetrics {
+    pub tables: usize,
+    pub views: usize,
+    pub columns: usize,
+    pub documented_columns: usize,
+    pub comment_coverage_pct: f64,
+    pub missing_columns: usize,
+    pub missing_tables: usize,
+    pub missing_views: usize,
+    pub conflicts: usize,
+    pub open_issues: usize,
+}
+
+pub fn compute_metrics(snapshot: &ScanSnapshot, issues: &[Issue]) -> ArchiveMetrics {
+    let mut metrics = ArchiveMetrics::default();
+    for table in &snapshot.catalog.tables {
+        let is_view = table.kind.eq_ignore_ascii_case("view");
+        if is_view {
+            metrics.views += 1;
+        } else {
+            metrics.tables += 1;
+        }
+        let has_comment = table
+            .comment
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty());
+        if !has_comment {
+            if is_view {
+                metrics.missing_views += 1;
+            } else {
+                metrics.missing_tables += 1;
+            }
+        }
+        for column in &table.columns {
+            metrics.columns += 1;
+            if column
+                .comment
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty())
+            {
+                metrics.documented_columns += 1;
+            }
+        }
+    }
+    metrics.missing_columns = metrics.columns - metrics.documented_columns;
+    metrics.comment_coverage_pct = if metrics.columns == 0 {
+        100.0
+    } else {
+        ((metrics.documented_columns as f64) * 1000.0 / (metrics.columns as f64)).round() / 10.0
+    };
+    metrics.conflicts = issues
+        .iter()
+        .filter(|issue| issue.status == AssetStatus::Conflict)
+        .count();
+    metrics.open_issues = issues
+        .iter()
+        .filter(|issue| {
+            !issue
+                .evidence
+                .iter()
+                .any(|entry| entry.kind == "issue_resolution")
+        })
+        .count();
+    metrics
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArchiveEntry {
     pub id: String,
     pub created_at: String,
@@ -30,6 +97,8 @@ pub struct ArchiveEntry {
     #[serde(default)]
     pub issue_ids: Vec<String>,
     pub change_total: usize,
+    #[serde(default)]
+    pub metrics: Option<ArchiveMetrics>,
 }
 
 impl ArchiveEntry {
@@ -50,6 +119,7 @@ pub struct RecordRequest<'a> {
     pub issues: &'a [Issue],
     pub lang: ExportLang,
     pub now: SystemTime,
+    pub metrics: Option<&'a ArchiveMetrics>,
 }
 
 pub struct ArchiveStore {
@@ -198,6 +268,12 @@ impl ArchiveStore {
                 .changes
                 .map(|changes| changes.summary.total)
                 .unwrap_or(0),
+            metrics: Some(
+                request
+                    .metrics
+                    .cloned()
+                    .unwrap_or_else(|| compute_metrics(request.snapshot, request.issues)),
+            ),
         };
         let snapshot_body = serde_json::to_string_pretty(request.snapshot)
             .map_err(|error| PatrolError::write(&self.root, error.to_string()))?;
@@ -361,6 +437,7 @@ impl ArchiveStore {
                 issue_count: 0,
                 issue_ids: Vec::new(),
                 change_total: 0,
+                metrics: Some(compute_metrics(&snapshot, &[])),
             });
             changed = true;
         }
@@ -467,8 +544,28 @@ mod tests {
                 issues,
                 lang: ExportLang::Zh,
                 now,
+                metrics: None,
             })
             .unwrap();
+    }
+
+    #[test]
+    fn archive_entries_record_coverage_and_issue_metrics() {
+        let root = temp_root("metrics");
+        let mut store = ArchiveStore::open(&root).unwrap();
+        record_one(&mut store, 1_796_998_500, &[issue("x")], false);
+        let entry = store.latest().unwrap();
+        let metrics = entry.metrics.clone().expect("metrics are recorded");
+        assert_eq!(metrics.tables, 1);
+        assert_eq!(metrics.columns, 1);
+        assert_eq!(metrics.documented_columns, 0);
+        assert_eq!(metrics.missing_columns, 1);
+        assert_eq!(metrics.comment_coverage_pct, 0.0);
+        assert_eq!(metrics.open_issues, 1);
+        assert_eq!(metrics.conflicts, 0);
+        let reopened = ArchiveStore::open(&root).unwrap();
+        assert!(reopened.latest().unwrap().metrics.is_some());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -588,6 +685,7 @@ mod tests {
                 issues: &[],
                 lang: ExportLang::En,
                 now,
+                metrics: None,
             })
             .unwrap();
         let second = store.latest().unwrap().id.clone();

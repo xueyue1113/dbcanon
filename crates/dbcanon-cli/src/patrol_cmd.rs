@@ -470,6 +470,7 @@ fn run_archive(
         issues: &registry.issues,
         lang,
         now: std::time::SystemTime::now(),
+        metrics: None,
     })?;
     println!("entry: {}", entry.id);
     println!("entry files: {}", store.entry_dir(&entry.id).display());

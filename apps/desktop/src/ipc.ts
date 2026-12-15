@@ -16,6 +16,8 @@ export const commands = {
   contextPreview: "context_preview",
   bootstrapDemo: "bootstrap_demo",
   projectStatus: "project_status",
+  gateStatus: "gate_status",
+  patrolLedger: "patrol_ledger",
   openPath: "open_path",
   connectionCatalog: "connection_catalog",
   connectionList: "connection_list",

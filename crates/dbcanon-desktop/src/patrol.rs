@@ -405,6 +405,19 @@ pub fn patrol_run_now(input: PatrolRootInput) -> Result<PatrolRunResult, String>
             .map(dbcanon_patrol::structural_changes)
             .unwrap_or(0);
         let new_issues = new_issue_count(previous_entry.as_ref(), &registry.issues);
+        let gate_metrics = dbcanon_core::gate::metrics_for_project(&ProjectPaths::new(&root)).ok();
+        let archive_metrics = gate_metrics.map(|metrics| dbcanon_patrol::ArchiveMetrics {
+            tables: metrics.total_tables,
+            views: metrics.total_views,
+            columns: metrics.total_columns,
+            documented_columns: metrics.documented_columns,
+            comment_coverage_pct: metrics.comment_coverage_pct,
+            missing_columns: metrics.missing_columns,
+            missing_tables: metrics.missing_tables,
+            missing_views: metrics.missing_views,
+            conflicts: metrics.conflicts,
+            open_issues: metrics.open_issues,
+        });
         let entry = store
             .record(RecordRequest {
                 snapshot: &snapshot,
@@ -412,6 +425,7 @@ pub fn patrol_run_now(input: PatrolRootInput) -> Result<PatrolRunResult, String>
                 issues: &registry.issues,
                 lang,
                 now: SystemTime::now(),
+                metrics: archive_metrics.as_ref(),
             })
             .map_err(|error| DbCanonError::Io(error.to_string()))?;
         let pruned = store
@@ -476,6 +490,80 @@ pub fn patrol_run_now(input: PatrolRootInput) -> Result<PatrolRunResult, String>
             notify_channels,
             first_run,
         })
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LedgerPoint {
+    pub id: String,
+    pub created_at: String,
+    pub starred: bool,
+    pub change_total: usize,
+    pub issue_count: usize,
+    pub tables: usize,
+    pub views: usize,
+    pub columns: usize,
+    pub documented_columns: usize,
+    pub comment_coverage_pct: f64,
+    pub missing_columns: usize,
+    pub missing_tables: usize,
+    pub missing_views: usize,
+    pub conflicts: Option<usize>,
+    pub open_issues: Option<usize>,
+    pub estimated: bool,
+}
+
+#[tauri::command]
+pub fn patrol_ledger(input: PatrolRootInput) -> Result<Vec<LedgerPoint>, String> {
+    command_result(|| {
+        let root = require_root(&input.project_root)?;
+        let stored = read_stored(&root);
+        let archive = archive_root(&root, &stored);
+        let Ok(store) = ArchiveStore::open(&archive) else {
+            return Ok(Vec::new());
+        };
+        let mut points = Vec::new();
+        for entry in store.entries() {
+            let (metrics, conflicts, open_issues, estimated) = match &entry.metrics {
+                Some(metrics) => (
+                    metrics.clone(),
+                    Some(metrics.conflicts),
+                    Some(metrics.open_issues),
+                    false,
+                ),
+                None => {
+                    let snapshot = store
+                        .load_snapshot(&entry.id)
+                        .map_err(|error| DbCanonError::Io(error.to_string()))?;
+                    (
+                        dbcanon_patrol::compute_metrics(&snapshot, &[]),
+                        None,
+                        None,
+                        true,
+                    )
+                }
+            };
+            points.push(LedgerPoint {
+                id: entry.id.clone(),
+                created_at: entry.created_at.clone(),
+                starred: entry.starred,
+                change_total: entry.change_total,
+                issue_count: entry.issue_count,
+                tables: metrics.tables,
+                views: metrics.views,
+                columns: metrics.columns,
+                documented_columns: metrics.documented_columns,
+                comment_coverage_pct: metrics.comment_coverage_pct,
+                missing_columns: metrics.missing_columns,
+                missing_tables: metrics.missing_tables,
+                missing_views: metrics.missing_views,
+                conflicts,
+                open_issues,
+                estimated,
+            });
+        }
+        points.sort_by(|left, right| left.created_at.cmp(&right.created_at));
+        Ok(points)
     })
 }
 
@@ -939,6 +1027,45 @@ mod tests {
             systemd_quote("C:\\tools\\dbcanon.exe"),
             "C:\\\\tools\\\\dbcanon.exe"
         );
+    }
+
+    #[test]
+    fn ledger_reports_metrics_for_each_archive_entry() {
+        let dir = fixture("ledger");
+        let root = dir.to_string_lossy().into_owned();
+        for _ in 0..2 {
+            patrol_run_now(PatrolRootInput {
+                project_root: root.clone(),
+                lang: None,
+            })
+            .unwrap();
+        }
+        let points = patrol_ledger(PatrolRootInput {
+            project_root: root,
+            lang: None,
+        })
+        .unwrap();
+        assert_eq!(points.len(), 2);
+        assert!(points[0].created_at <= points[1].created_at);
+        assert_eq!(points[0].tables, 1);
+        assert_eq!(points[0].columns, 1);
+        assert_eq!(points[0].documented_columns, 1);
+        assert_eq!(points[0].comment_coverage_pct, 100.0);
+        assert!(!points[0].estimated);
+        assert_eq!(points[0].conflicts, Some(0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ledger_is_empty_without_archives() {
+        let dir = fixture("ledger-empty");
+        let points = patrol_ledger(PatrolRootInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            lang: None,
+        })
+        .unwrap();
+        assert!(points.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -104,6 +104,69 @@ function makeInvoke(scannedAt = "2026-12-14T02:00:00Z") {
     }
     if (command === "registry_undo") return summary;
     if (command === "app_version") return { version: "0.0.4", identifier: "app.dbcanon.desktop", target: "windows" };
+    if (command === "patrol_ledger") {
+      return [
+        {
+          id: "20261214T020000Z",
+          created_at: "2026-12-14T02:00:00Z",
+          starred: false,
+          change_total: 0,
+          issue_count: 2,
+          tables: 1,
+          views: 0,
+          columns: 8,
+          documented_columns: 5,
+          comment_coverage_pct: 62.5,
+          missing_columns: 6,
+          missing_tables: 0,
+          missing_views: 0,
+          conflicts: 0,
+          open_issues: 2,
+          estimated: false,
+        },
+        {
+          id: "20261214T030000Z",
+          created_at: "2026-12-14T03:00:00Z",
+          starred: false,
+          change_total: 1,
+          issue_count: 1,
+          tables: 1,
+          views: 0,
+          columns: 8,
+          documented_columns: 6,
+          comment_coverage_pct: 75,
+          missing_columns: 4,
+          missing_tables: 0,
+          missing_views: 0,
+          conflicts: 0,
+          open_issues: 1,
+          estimated: false,
+        },
+      ];
+    }
+    if (command === "gate_status") {
+      return {
+        passed: false,
+        metrics: {
+          total_tables: 1,
+          total_views: 0,
+          total_columns: 2,
+          documented_columns: 1,
+          comment_coverage_pct: 50,
+          missing_columns: 1,
+          missing_tables: 0,
+          missing_views: 0,
+          conflicts: 0,
+          open_issues: 0,
+          stale_days: 0,
+          scanned_at: "2026-12-14T02:00:00Z",
+        },
+        checks: [
+          { id: "column_comment_coverage", passed: false, actual: "50.0%", required: ">= 80.0%" },
+          { id: "conflicts", passed: true, actual: "0", required: "<= 0" },
+        ],
+      };
+    }
     if (command === "project_status") {
       return {
         project_root: "E:/work/demo",
@@ -271,6 +334,33 @@ test("a stale snapshot is flagged in the top bar", async () => {
     const meta = ui.host.querySelector(".scan-meta.stale");
     assert.ok(meta, "stale class is missing");
     assert.ok((meta.getAttribute("title") || "").includes("7 天"));
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("overview shows the governance gate verdict with failed checks", async () => {
+  const ui = await mountApp(makeInvoke());
+  try {
+    await waitFor(ui, "治理门禁：未通过");
+    await waitFor(ui, "字段注释覆盖率 50.0%（要求 >= 80.0%）");
+    await waitFor(ui, "字段注释覆盖率 50%");
+    assert.ok(ui.host.querySelector(".gate-strip.failed"));
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("overview shows the governance ledger trend from patrol archives", async () => {
+  const ui = await mountApp(makeInvoke());
+  try {
+    await waitFor(ui, "治理进度");
+    await waitFor(ui, "75.0%");
+    await waitFor(ui, "较上次 +12.5 个百分点");
+    await waitFor(ui, "缺注释字段 4");
+    await waitFor(ui, "未处置问题 1");
+    await waitFor(ui, "2 次留档");
+    assert.ok(ui.host.querySelector(".ledger-spark polyline"));
   } finally {
     await ui.cleanup();
   }

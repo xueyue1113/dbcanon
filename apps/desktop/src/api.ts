@@ -46,6 +46,65 @@ export interface ProjectStatusView {
   annotations_bytes: number;
 }
 
+export interface LedgerPointView {
+  id: string;
+  created_at: string;
+  starred: boolean;
+  change_total: number;
+  issue_count: number;
+  tables: number;
+  views: number;
+  columns: number;
+  documented_columns: number;
+  comment_coverage_pct: number;
+  missing_columns: number;
+  missing_tables: number;
+  missing_views: number;
+  conflicts: number | null;
+  open_issues: number | null;
+  estimated: boolean;
+}
+
+export async function patrolLedger(projectRoot: string): Promise<LedgerPointView[]> {
+  return invoke<LedgerPointView[]>(commands.patrolLedger, {
+    input: { project_root: projectRoot, lang: null },
+  });
+}
+
+export interface GateCheckView {
+  id: string;
+  passed: boolean;
+  actual: string;
+  required: string;
+}
+
+export interface GateMetricsView {
+  total_tables: number;
+  total_views: number;
+  total_columns: number;
+  documented_columns: number;
+  comment_coverage_pct: number;
+  missing_columns: number;
+  missing_tables: number;
+  missing_views: number;
+  conflicts: number;
+  open_issues: number;
+  stale_days: number | null;
+  scanned_at: string | null;
+}
+
+export interface GateReportView {
+  passed: boolean;
+  metrics: GateMetricsView;
+  checks: GateCheckView[];
+}
+
+export async function gateStatus(projectRoot: string): Promise<GateReportView> {
+  return invoke<GateReportView>(commands.gateStatus, {
+    input: { project_root: projectRoot },
+  });
+}
+
 export async function projectStatus(projectRoot: string): Promise<ProjectStatusView> {
   return invoke<ProjectStatusView>(commands.projectStatus, {
     input: { project_root: projectRoot },

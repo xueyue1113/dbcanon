@@ -6,8 +6,9 @@ pub mod summary;
 pub mod time;
 
 pub use archive::{
-    ArchiveEntry, ArchiveStore, RecordRequest, ARCHIVE_DIFF_FILE, ARCHIVE_INDEX_FILE,
-    ARCHIVE_ISSUES_FILE, ARCHIVE_SNAPSHOT_FILE, DEFAULT_ARCHIVE_DIR, DEFAULT_RETAIN,
+    compute_metrics, ArchiveEntry, ArchiveMetrics, ArchiveStore, RecordRequest, ARCHIVE_DIFF_FILE,
+    ARCHIVE_INDEX_FILE, ARCHIVE_ISSUES_FILE, ARCHIVE_SNAPSHOT_FILE, DEFAULT_ARCHIVE_DIR,
+    DEFAULT_RETAIN,
 };
 pub use error::PatrolError;
 pub use git::{
