@@ -5086,6 +5086,34 @@ textarea:focus-visible,
   padding: 3px 7px;
 }
 
+.semantic-row-resolve {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.semantic-row.is-resolved {
+  opacity: 0.72;
+}
+
+.semantic-result-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 4px;
+}
+
+.semantic-result-tools input {
+  flex: 1;
+}
+
+.semantic-row-sort {
+  width: auto;
+  min-width: 120px;
+  padding: 5px 8px;
+}
+
 .workbench-card {
   display: flex;
   align-items: center;

@@ -305,6 +305,9 @@ export interface SemanticCheckRow {
   rules?: string[];
   rule_issues?: string[];
   stats?: SemanticFieldStats;
+  issue_key?: string;
+  signature?: string;
+  resolved?: string | null;
 }
 
 export interface SemanticCheckReport {
@@ -317,7 +320,7 @@ export interface SemanticCheckReport {
   checked_fields: number;
   skipped_fields?: number;
   mismatch_fields: number;
-  partial_fields: number;
+  resolved_fields?: number;
   ok_fields: number;
   info_fields?: number;
   unknown_fields: number;
@@ -331,6 +334,17 @@ export interface SemanticAuditResult {
   directory: string;
   markdown_path: string;
   csv_path: string;
+  changes?: SemanticChanges;
+}
+
+export interface SemanticChanges {
+  new_keys: string[];
+  gone_keys: string[];
+}
+
+export interface SemanticAuditView {
+  report: SemanticCheckReport;
+  changes: SemanticChanges;
 }
 
 export interface SemanticAuditOptions {
@@ -402,4 +416,29 @@ export async function semanticAudit(
       ...(fields ? { fields } : {}),
     },
   });
+}
+
+export async function semanticReport(projectRoot: string): Promise<SemanticAuditView | null> {
+  return invoke<SemanticAuditView | null>(commands.semanticReport, {
+    input: { project_root: projectRoot },
+  });
+}
+
+export async function semanticResolve(input: {
+  project_root: string;
+  table: string;
+  column: string;
+  action: "confirmed" | "ignored";
+  note?: string | null;
+  actor?: string | null;
+}): Promise<SemanticAuditView> {
+  return invoke<SemanticAuditView>(commands.semanticResolve, { input });
+}
+
+export async function semanticReopen(input: {
+  project_root: string;
+  table: string;
+  column: string;
+}): Promise<SemanticAuditView> {
+  return invoke<SemanticAuditView>(commands.semanticReopen, { input });
 }
