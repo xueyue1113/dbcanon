@@ -18,6 +18,11 @@ dbcanon-drivers ─> dbcanon-driver-sqlite   ─┐
                ├──> dbcanon-driver-mysql    ├──> dbcanon-driver + dbcanon-sql + dbcanon-types
                ├──> dbcanon-driver-postgres │
                └──> dbcanon-driver-doris   ─┘
+
+dbcanon-patrol ──> dbcanon-core + dbcanon-export ──> dbcanon-types
+dbcanon-notify ──> dbcanon-types
+dbcanon-desktop ──> dbcanon-patrol + dbcanon-notify
+dbcanon-cli ──────> dbcanon-patrol + dbcanon-notify
 ```
 
 ## Crate Responsibilities
@@ -36,8 +41,10 @@ dbcanon-drivers ─> dbcanon-driver-sqlite   ─┐
 | `dbcanon-ai` | Optional OpenAI-compatible adapter (`reqwest` + `rustls`) | `dbcanon-types`, `reqwest` |
 | `dbcanon-export` | Context & report serialization (`llms.txt`, `traps.md`, `schema.json`, `registry.yaml`, Markdown, CSV, HTML) | `dbcanon-types`, `serde*` |
 | `dbcanon-core` | Scan orchestration, concept/metric/issue pipelines, snapshot diffing, canon preservation | `dbcanon-driver`, `dbcanon-sql`, `dbcanon-types`, `dbcanon-export`, optional `dbcanon-ai` |
-| `dbcanon-cli` | `dbcanon` binary (`scan`, `report`, `diff`, `assets`, `mcp`, `confirm`, etc.) | `dbcanon-core`, `dbcanon-drivers`, `dbcanon-export`, `dbcanon-sql`, `dbcanon-types` |
-| `dbcanon-desktop` | Tauri 2 desktop shell, `ConnectionStore` (`rusqlite`), envelope-encrypted secret store | `dbcanon-core`, `dbcanon-drivers`, `dbcanon-export`, `tauri`, `rusqlite` |
+| `dbcanon-cli` | `dbcanon` binary (`scan`, `report`, `diff`, `assets`, `mcp`, `confirm`, `patrol`, `gate`, etc.) | `dbcanon-core`, `dbcanon-drivers`, `dbcanon-export`, `dbcanon-sql`, `dbcanon-patrol`, `dbcanon-notify`, `dbcanon-types` |
+| `dbcanon-desktop` | Tauri 2 desktop shell, `ConnectionStore` (`rusqlite`), envelope-encrypted secret store | `dbcanon-core`, `dbcanon-drivers`, `dbcanon-export`, `dbcanon-patrol`, `dbcanon-notify`, `tauri`, `rusqlite` |
+| `dbcanon-patrol` | Patrol archives (`snapshot.json`/`diff.md`/`issues.md`), diff, retention & pin protection, optional git commits | `dbcanon-core`, `dbcanon-export`, `dbcanon-types` |
+| `dbcanon-notify` | Local SMTP and webhook notification channels for patrol results | `dbcanon-types` |
 
 ## Feature Isolation & Pure-Rust TLS
 

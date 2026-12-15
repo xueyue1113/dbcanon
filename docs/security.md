@@ -7,7 +7,14 @@
 All ad-hoc queries and MCP `query_readonly` executions pass `dbcanon_sql::safety::check_readonly_sql` before any driver sees the SQL:
 
 - **Single statement only**: Multi-statement batches are rejected.
-- **Read-only statement whitelist**: Only `SELECT`, `WITH` (non-recursive / safe read-only queries), and read-only `EXPLAIN` / `SHOW` forms are permitted. `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `MERGE`, `GRANT`, `REVOKE`, `PRAGMA`, `CALL`, `EXEC`, `ATTACH`, `COPY`, and `SELECT ... INTO` are rejected.
+- **Read-only statement whitelist**: Only top-level `Statement::Query` is accepted, i.e. read-only `SELECT` (including set operations) and non-recursive `WITH` / CTE queries. The whitelist is intentionally narrower than "read-only statements in general"; the following are rejected at the AST layer:
+  - `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `MERGE`, `GRANT`, `REVOKE`, `PRAGMA`, `CALL`, `EXEC`, `ATTACH`, `COPY`: write or administrative statements.
+  - `EXPLAIN` and `SHOW`: not part of the whitelist (unit tests assert `EXPLAIN SELECT ...` is rejected), because plan/metadata output is a different surface from data queries and dialect-specific `EXPLAIN` variants can execute or leak internals.
+  - `WITH RECURSIVE`: rejected to prevent unbounded recursion from exhausting CPU/memory (DoS) on a read-only connection.
+  - `SELECT ... INTO`: would persist query output.
+  - Row-locking clauses (`FOR UPDATE` / `FOR SHARE` and any `locks`), `LIMIT` / `FETCH` inside subqueries, `VALUES` at top level, regex operators (`~`, `~*`, `!~`, `!~*`, including their `ANY` / `ALL` forms), and unknown expression/table constructs.
+- **Recursive expression validation**: every sub-expression of supported nodes is validated, including the left operand of `expr IN (subquery)`, both sides of `= ANY (...)` / `= ALL (...)`, both sides of `AT TIME ZONE`, query `SETTINGS` values, table `WITH (...)` hints, `TOP` expressions, `LATERAL VIEW` and `CONNECT BY` expressions, window frames, `ORDER BY` / `LIMIT` / `FETCH` expressions and function arguments.
+- **No query without the whitelist**: `check_readonly_sql` runs before any driver executes ad-hoc SQL or MCP `query_readonly`; single statement only.
 - **Dangerous function denylist**: `check_function_name` blocks side-effect, sleep, file-system, large-object, and backend-control functions including `readfile`, `writefile`, `load_extension`, `edit`, `shell`, `system`, `sys_exec`, `pg_read_file`, `pg_read_binary_file`, `pg_write_file`, `pg_ls_dir`, `pg_stat_file`, `lo_import`, `lo_export`, `lo_create`, `lo_unlink`, `copyfrom`, `copyto`, `dblink`, `dblink_exec`, `load_file`, `pg_sleep`, `sleep`, `benchmark`, `pg_terminate_backend`, and `pg_cancel_backend`.
 - **Session-level read-only & cancellation**: Drivers open read-only transactions (`BEGIN READ ONLY` in PostgreSQL, `SET SESSION TRANSACTION READ ONLY` in MySQL, SQLite read-only mode) and register backend PID / connection ID cancel hooks.
 - **Plain-text advice**: `fixes.md` emits non-executable governance recommendations only.
