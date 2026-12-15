@@ -15,8 +15,10 @@ mod shell;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use dbcanon_core::concept::{AnnotationMap, ManualConfirmation};
 use dbcanon_core::project::{ProjectConnection, ProjectMeta, ProjectPaths, StoredSqlDocuments};
@@ -35,7 +37,7 @@ use dbcanon_types::{
 };
 use serde::Deserialize;
 use serde::Serialize;
-use tauri::State;
+use tauri::{Manager, State};
 use tauri_plugin_updater::UpdaterExt;
 
 use crate::agent::{agent_config, agent_env};
@@ -508,6 +510,92 @@ fn scan_progress(state: State<'_, DesktopState>) -> Option<ScanProgress> {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct SemanticProgress {
+    pub phase: String,
+    pub current: usize,
+    pub total: usize,
+    pub percent: u8,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct SemanticControl {
+    progress: Mutex<Option<SemanticProgress>>,
+    canceled: AtomicBool,
+}
+
+impl dbcanon_core::semantic_check::SemanticCheckSink for SemanticControl {
+    fn progress(&self, phase: &str, current: usize, total: usize, detail: Option<&str>) {
+        let percent = match phase {
+            "prepare" => 4,
+            "sample" if total == 0 => 70,
+            "sample" => 8 + ((current.min(total) * 62) / total) as u8,
+            "render" => 85,
+            _ => 0,
+        };
+        if let Ok(mut guard) = self.progress.lock() {
+            *guard = Some(SemanticProgress {
+                phase: phase.to_string(),
+                current,
+                total,
+                percent,
+                detail: detail.map(str::to_string),
+            });
+        }
+    }
+
+    fn canceled(&self) -> bool {
+        self.canceled.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct SemanticRuntime {
+    active: Mutex<Option<Arc<SemanticControl>>>,
+}
+
+#[tauri::command]
+fn semantic_audit_progress(runtime: State<'_, SemanticRuntime>) -> Option<SemanticProgress> {
+    let active = runtime.active.lock().ok()?;
+    let control = active.as_ref()?;
+    let progress = control.progress.lock().ok()?;
+    progress.clone()
+}
+
+#[tauri::command]
+fn semantic_audit_cancel(runtime: State<'_, SemanticRuntime>) -> bool {
+    match runtime.active.lock() {
+        Ok(guard) => match guard.as_ref() {
+            Some(control) => {
+                control.canceled.store(true, Ordering::Relaxed);
+                true
+            }
+            None => false,
+        },
+        Err(_) => false,
+    }
+}
+
+fn ensure_snapshot_belongs_to_connection(
+    root: &Path,
+    connection_id: Option<&str>,
+) -> Result<(), DbCanonError> {
+    let Some(connection_id) = connection_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(());
+    };
+    let meta = ProjectPaths::new(root).load_meta()?;
+    match meta.connection_id {
+        Some(snapshot_id) if snapshot_id != connection_id => Err(DbCanonError::Io(
+            "当前快照来自其他数据连接，请先对该连接重新扫描".to_string(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct SemanticAuditResult {
     pub report: dbcanon_core::semantic_check::SemanticCheckReport,
     pub markdown: String,
@@ -518,10 +606,28 @@ pub struct SemanticAuditResult {
 }
 
 #[tauri::command]
-async fn semantic_audit(input: ConnectionInput) -> Result<SemanticAuditResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+async fn semantic_audit(
+    input: ConnectionInput,
+    runtime: State<'_, SemanticRuntime>,
+) -> Result<SemanticAuditResult, String> {
+    let control = Arc::new(SemanticControl::default());
+    if let Ok(mut guard) = control.progress.lock() {
+        *guard = Some(SemanticProgress {
+            phase: "prepare".to_string(),
+            current: 0,
+            total: 0,
+            percent: 1,
+            detail: None,
+        });
+    }
+    if let Ok(mut guard) = runtime.active.lock() {
+        *guard = Some(Arc::clone(&control));
+    }
+    let cleanup = Arc::clone(&control);
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
         command_result(|| {
             let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
+            ensure_snapshot_belongs_to_connection(&root, input.connection_id.as_deref())?;
             let target = target_from(&input)?;
             let password = resolve_password(&input)?;
             let driver = connections::build_driver(&target.config, password.as_deref())?;
@@ -540,13 +646,14 @@ async fn semantic_audit(input: ConnectionInput) -> Result<SemanticAuditResult, S
                     .collect()
             });
             let report = tauri::async_runtime::block_on(
-                dbcanon_core::semantic_check::run_semantic_check_scoped(
+                dbcanon_core::semantic_check::run_semantic_check_observed(
                     driver.as_ref(),
                     &root,
                     sample_rows,
                     max_tables,
                     input.tables.as_deref(),
                     fields.as_deref(),
+                    Some(&*control),
                 ),
             )?;
             let markdown = dbcanon_core::semantic_check::render_checklist_markdown(&report);
@@ -558,6 +665,20 @@ async fn semantic_audit(input: ConnectionInput) -> Result<SemanticAuditResult, S
             let csv_path = directory.join("semantic-checklist.csv");
             dbcanon_export::write_text_atomic(&markdown_path, &markdown)?;
             dbcanon_export::write_text_atomic(&csv_path, &csv)?;
+            let history = directory.join("history");
+            fs::create_dir_all(&history).map_err(|error| DbCanonError::Io(error.to_string()))?;
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis();
+            dbcanon_export::write_text_atomic(
+                &history.join(format!("semantic-checklist-{stamp}.md")),
+                &markdown,
+            )?;
+            dbcanon_export::write_text_atomic(
+                &history.join(format!("semantic-checklist-{stamp}.csv")),
+                &csv,
+            )?;
             Ok(SemanticAuditResult {
                 report,
                 markdown,
@@ -568,16 +689,32 @@ async fn semantic_audit(input: ConnectionInput) -> Result<SemanticAuditResult, S
             })
         })
     })
-    .await
-    .map_err(|error| format!("semantic audit task failed: {error}"))?
+    .await;
+    if let Ok(mut guard) = runtime.active.lock() {
+        if guard
+            .as_ref()
+            .is_some_and(|item| Arc::ptr_eq(item, &cleanup))
+        {
+            *guard = None;
+        }
+    }
+    outcome.map_err(|error| format!("semantic audit task failed: {error}"))?
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SemanticFieldsInput {
+    pub project_root: String,
+    #[serde(default)]
+    pub connection_id: Option<String>,
 }
 
 #[tauri::command]
 fn semantic_fields(
-    input: crate::catalog::ProjectRootInput,
+    input: SemanticFieldsInput,
 ) -> Result<Vec<dbcanon_core::semantic_check::SemanticFieldPreview>, String> {
     command_result(|| {
         let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
+        ensure_snapshot_belongs_to_connection(&root, input.connection_id.as_deref())?;
         dbcanon_core::semantic_check::list_semantic_fields(&root, None)
     })
 }
@@ -636,7 +773,11 @@ fn scan_impl(input: ConnectionInput, state: &DesktopState) -> Result<ScanResult,
                 }],
             );
         }
-        let meta = ProjectMeta::new(db_type);
+        let mut meta = ProjectMeta::new(db_type);
+        meta.connection_id = input
+            .connection_id
+            .clone()
+            .filter(|value| !value.trim().is_empty());
         let stored = StoredSqlDocuments {
             documents: documents.clone(),
             failures: Vec::new(),
@@ -2265,7 +2406,20 @@ async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
         .download_and_install(|_, _| {}, || {})
         .await
         .map_err(describe_update_error)?;
-    app.restart()
+    Ok(())
+}
+
+#[tauri::command]
+fn app_restart(app: tauri::AppHandle) {
+    app.restart();
+}
+
+fn focus_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
 }
 
 const DEMO_SCHEMA_SQL: &str = include_str!("../../../fixtures/messy-demo/schema.sql");
@@ -2410,22 +2564,36 @@ fn bootstrap_demo(
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = tauri::Manager::get_webview_window(app, "main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            focus_main_window(app);
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(DesktopState::default())
+        .manage(SemanticRuntime::default())
         .manage(query::QueryRuntime::new())
         .manage(scheduler::SchedulerRuntime::default())
         .setup(|app| {
             let _ = connections::migrate_legacy_connections(&app_data_dir());
-            if let Some(window) = tauri::Manager::get_webview_window(app, "main") {
+            if let Some(window) = app.get_webview_window("main") {
                 shell::configure(&window);
             }
             scheduler::install(app.handle());
+            use tauri::menu::{Menu, MenuItem};
+            use tauri::tray::TrayIconBuilder;
+            if let Some(icon) = app.default_window_icon().cloned() {
+                let show = MenuItem::with_id(app, "show_window", "显示窗口", true, None::<&str>)?;
+                let quit = MenuItem::with_id(app, "quit_app", "退出 dbcanon", true, None::<&str>)?;
+                let menu = Menu::with_items(app, &[&show, &quit])?;
+                let tray = TrayIconBuilder::new()
+                    .icon(icon)
+                    .menu(&menu)
+                    .on_menu_event(|app, event| match event.id().as_ref() {
+                        "show_window" => focus_main_window(app),
+                        "quit_app" => app.exit(0),
+                        _ => {}
+                    })
+                    .build(app)?;
+                app.manage(tray);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -2433,6 +2601,9 @@ pub fn run() {
             scan_progress,
             semantic_audit,
             semantic_fields,
+            semantic_audit_progress,
+            semantic_audit_cancel,
+            app_restart,
             load_registry,
             confirm_concept,
             confirm_mappings_batch,
@@ -3479,5 +3650,21 @@ mod tests {
             .expect("confirmed concept after regen");
         assert_eq!(concept.name, "订单金额");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn semantic_scope_rejects_a_snapshot_from_another_connection() {
+        let dir = temp_dir("semantic-scope");
+        fs::create_dir_all(&dir).unwrap();
+        let paths = ProjectPaths::new(&dir);
+        fs::write(
+            paths.meta_path(),
+            r#"{"db_type":"sqlite","connection_id":"conn-a"}"#,
+        )
+        .unwrap();
+        assert!(ensure_snapshot_belongs_to_connection(&dir, Some("conn-b")).is_err());
+        assert!(ensure_snapshot_belongs_to_connection(&dir, Some("conn-a")).is_ok());
+        assert!(ensure_snapshot_belongs_to_connection(&dir, None).is_ok());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

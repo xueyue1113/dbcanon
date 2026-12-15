@@ -60,6 +60,18 @@ const summary = {
 
 function makeInvoke(options = {}) {
   const config = typeof options === "boolean" ? { autoPending: options, manualPending: options } : options;
+  const rawPrefs = window.localStorage.getItem("dbcanon.v3.preferences");
+  if (rawPrefs) {
+    try {
+      const parsed = JSON.parse(rawPrefs);
+      if (parsed.prefs) {
+        delete parsed.prefs.dismissedUpdate;
+        window.localStorage.setItem("dbcanon.v3.preferences", JSON.stringify(parsed));
+      }
+    } catch {
+      undefined;
+    }
+  }
   const calls = [];
   let checks = 0;
   const invoke = async (command) => {
@@ -184,6 +196,8 @@ test("startup shows an in-app update prompt and can be postponed", { timeout: 20
     buttonByText(ui, "稍后提醒").click();
     await waitFor(() => ui.host.querySelector(".update-notice") === null);
     assert.equal(invoke.count("update_install"), 0);
+    const saved = JSON.parse(ui.window.localStorage.getItem("dbcanon.v3.preferences"));
+    assert.equal(saved.prefs.dismissedUpdate, "0.0.5");
     await new Promise((resolve) => setTimeout(resolve, 150));
     assert.equal(ui.host.querySelector(".update-notice"), null);
   } finally {
@@ -200,8 +214,9 @@ test("startup update prompt installs the update from the dialog", { timeout: 200
     assert.ok(install);
     install.click();
     await waitFor(() => invoke.count("update_install") === 1);
-    await waitFor(() => ui.text().includes("正在下载并安装…"));
-    assert.equal(buttonByText(ui, "稍后提醒").disabled, true);
+    await waitFor(() => ui.text().includes("新版本已安装"));
+    assert.ok(buttonByText(ui, "立即重启"));
+    assert.equal(buttonByText(ui, "下载并安装"), undefined);
   } finally {
     await ui.cleanup();
   }
@@ -233,7 +248,7 @@ test("settings manual check still installs the new version", { timeout: 20000 },
     assert.ok(ui.text().includes("发现新版本 0.0.5"));
     buttonByText(ui, "下载并安装").click();
     await waitFor(() => invoke.count("update_install") === 1);
-    await waitFor(() => ui.text().includes("安装完成后应用会自动重启"));
+    await waitFor(() => ui.text().includes("安装完成后请点击「立即重启」使新版本生效"));
   } finally {
     await ui.cleanup();
   }
@@ -359,6 +374,21 @@ test("disabled auto-check stays quiet on startup and periodic scheduling follows
   } finally {
     win.setTimeout = originalSetTimeout;
     localStorage.removeItem("dbcanon.v3.preferences");
+    await ui.cleanup();
+  }
+});
+
+test("startup skips a version already postponed in a previous session", { timeout: 20000 }, async () => {
+  const invoke = makeInvoke({ autoPending: true, manualPending: true });
+  const saved = JSON.parse(window.localStorage.getItem("dbcanon.v3.preferences") || "{}");
+  saved.prefs = { ...(saved.prefs || {}), dismissedUpdate: "0.0.5" };
+  window.localStorage.setItem("dbcanon.v3.preferences", JSON.stringify(saved));
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => invoke.count("update_check") === 1);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(ui.host.querySelector(".update-notice"), null);
+  } finally {
     await ui.cleanup();
   }
 });

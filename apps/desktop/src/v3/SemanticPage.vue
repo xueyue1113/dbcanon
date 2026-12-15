@@ -5,8 +5,11 @@ import { copyText } from "./clipboard";
 import {
   openPath,
   semanticAudit,
+  semanticAuditCancel,
+  semanticAuditProgress,
   semanticFields,
   type ConnectionForm,
+  type SemanticAuditProgress,
   type SemanticAuditResult,
   type SemanticCheckRow,
   type SemanticFieldPreview,
@@ -47,7 +50,10 @@ const expandedFieldTables = ref<Record<string, boolean>>({});
 const fieldQuery = ref("");
 const fieldTypeFilter = ref("all");
 const fieldRuleFilter = ref("all");
-const busy = ref(false);
+const busy = computed(() => state.busy !== "");
+const auditing = computed(() => state.busy === "semantic");
+const auditProgress = ref<SemanticAuditProgress | null>(null);
+const canceling = ref(false);
 const error = ref("");
 const result = ref<SemanticAuditResult | null>(null);
 const filter = ref<ResultFilter>("all");
@@ -146,6 +152,73 @@ const queriesEstimate = computed(() => {
 const connectionKey = computed(
   () => `${activeConnection.value?.id ?? ""}|${activeConnection.value?.project_root ?? ""}`,
 );
+
+interface SemanticScopeState {
+  scopeMode: ScopeMode;
+  sampleRows: number;
+  selectedTables: string[];
+  excludedFields: Record<string, boolean>;
+  fieldTypeFilter: string;
+  fieldRuleFilter: string;
+  fieldQuery: string;
+}
+
+const SCOPE_KEY = "dbcanon.v3.semanticScope";
+let restoringScope = false;
+let pendingScopeRestore = false;
+
+function scopeStorageKey(): string {
+  return `${SCOPE_KEY}.${activeConnection.value?.id ?? ""}`;
+}
+
+function saveScope(): void {
+  if (restoringScope || !activeConnection.value) return;
+  const snapshot: SemanticScopeState = {
+    scopeMode: scopeMode.value,
+    sampleRows: sampleRows.value,
+    selectedTables: selectedNames.value,
+    excludedFields: { ...excludedFields.value },
+    fieldTypeFilter: fieldTypeFilter.value,
+    fieldRuleFilter: fieldRuleFilter.value,
+    fieldQuery: fieldQuery.value,
+  };
+  try {
+    localStorage.setItem(scopeStorageKey(), JSON.stringify(snapshot));
+  } catch {
+    undefined;
+  }
+}
+
+function restoreScope(): void {
+  const connection = activeConnection.value;
+  if (!connection) return;
+  restoringScope = true;
+  try {
+    const raw = localStorage.getItem(scopeStorageKey());
+    if (raw) {
+      const saved = JSON.parse(raw) as Partial<SemanticScopeState>;
+      if (saved.scopeMode === "all" || saved.scopeMode === "pick") {
+        scopeMode.value = saved.scopeMode;
+      }
+      if (typeof saved.sampleRows === "number" && SAMPLE_OPTIONS.includes(saved.sampleRows)) {
+        sampleRows.value = saved.sampleRows;
+      }
+      const known = new Set(tables.value.map((table) => table.name));
+      selected.value = {};
+      for (const name of saved.selectedTables ?? []) {
+        if (known.has(name)) selected.value[name] = true;
+      }
+      excludedFields.value = saved.excludedFields ?? {};
+      fieldTypeFilter.value = saved.fieldTypeFilter ?? "all";
+      fieldRuleFilter.value = saved.fieldRuleFilter ?? "all";
+      fieldQuery.value = saved.fieldQuery ?? "";
+    }
+  } catch {
+    undefined;
+  } finally {
+    restoringScope = false;
+  }
+}
 
 function isSelected(name: string): boolean {
   return selected.value[name] === true;
@@ -402,7 +475,7 @@ async function loadFields(): Promise<void> {
   fieldsLoading.value = true;
   fieldsError.value = "";
   try {
-    const list = await semanticFields(connection.project_root);
+    const list = await semanticFields(connection.project_root, connection.id);
     if (ticket !== fieldRequest) return;
     allFields.value = Array.isArray(list) ? list : [];
   } catch (reason) {
@@ -454,8 +527,20 @@ async function run(): Promise<void> {
     error.value = t("semanticNoFields");
     return;
   }
-  busy.value = true;
+  state.busy = "semantic";
+  canceling.value = false;
   error.value = "";
+  auditProgress.value = { phase: "prepare", current: 0, total: 0, percent: 1, detail: null };
+  let polling = true;
+  const poll = async (): Promise<void> => {
+    try {
+      const next = await semanticAuditProgress();
+      if (polling && next) auditProgress.value = next;
+    } catch {
+      undefined;
+    }
+  };
+  const timer = window.setInterval(() => void poll(), 120);
   try {
     const options =
       scopeMode.value === "pick"
@@ -477,10 +562,26 @@ async function run(): Promise<void> {
     result.value = next;
     filter.value = "all";
     visibleCount.value = PAGE_SIZE;
+    saveScope();
   } catch (reason) {
-    error.value = String(reason);
+    const text = String(reason);
+    error.value = text.includes("canceled") ? t("semanticCanceled") : text;
   } finally {
-    busy.value = false;
+    polling = false;
+    window.clearInterval(timer);
+    auditProgress.value = null;
+    canceling.value = false;
+    if (state.busy === "semantic") state.busy = "";
+  }
+}
+
+async function cancelAudit(): Promise<void> {
+  if (!auditing.value || canceling.value) return;
+  canceling.value = true;
+  try {
+    await semanticAuditCancel();
+  } catch {
+    canceling.value = false;
   }
 }
 
@@ -623,6 +724,23 @@ watch([fieldTypeOptions, fieldRuleOptions], () => {
   }
 });
 
+watch(overview, () => {
+  if (pendingScopeRestore && tables.value.length) {
+    restoreScope();
+    pendingScopeRestore = false;
+  }
+});
+
+watch(
+  [scopeMode, sampleRows, selected, excludedFields, fieldTypeFilter, fieldRuleFilter, fieldQuery],
+  () => {
+    if (restoringScope) return;
+    error.value = "";
+    saveScope();
+  },
+  { deep: true },
+);
+
 watch(connectionKey, () => {
   result.value = null;
   error.value = "";
@@ -640,11 +758,14 @@ watch(connectionKey, () => {
   fieldRequest += 1;
   filter.value = "all";
   visibleCount.value = PAGE_SIZE;
+  pendingScopeRestore = Boolean(activeConnection.value);
   if (state.surface === "semantic" && activeConnection.value) void loadOverview();
   if (scopeMode.value === "pick" && activeConnection.value) ensureFields();
 });
 
 onMounted(() => {
+  if (overview.value && tables.value.length) restoreScope();
+  else if (activeConnection.value) pendingScopeRestore = true;
   if (!overview.value && !overviewLoading.value && activeConnection.value) void loadOverview();
 });
 </script>
@@ -950,17 +1071,46 @@ onMounted(() => {
           "
           @click="run()"
         >
-          <Icon :name="busy ? 'scan' : 'play'" :size="13" />
-          <span>{{ busy ? t("semanticLoading") : result ? t("semanticRerun") : t("semanticRun") }}</span>
+          <Icon :name="auditing ? 'scan' : 'play'" :size="13" />
+          <span>
+            {{
+              auditing
+                ? t("semanticLoading")
+                : busy
+                  ? t("semanticBusyOther")
+                  : result
+                    ? t("semanticRerun")
+                    : t("semanticRun")
+            }}
+          </span>
         </button>
       </div>
       <p v-if="error" class="section-note semantic-error">{{ error }}</p>
     </section>
 
-    <section v-if="busy" class="well semantic-loading">
+    <section v-if="auditing" class="well semantic-loading">
       <span class="semantic-spinner"></span>
-      <span>{{ t("semanticLoading") }}</span>
+      <span>{{ auditProgress ? t(`semanticPhase_${auditProgress.phase}`) : t("semanticLoading") }}</span>
+      <span v-if="auditProgress?.detail" class="mono">{{ auditProgress.detail }}</span>
+      <span class="mono">{{ auditProgress?.percent ?? 0 }}%</span>
+      <button class="btn btn-sm" :disabled="canceling" @click="cancelAudit()">
+        {{ canceling ? t("semanticStopping") : t("semanticStop") }}
+      </button>
     </section>
+    <section v-else-if="busy" class="well semantic-loading">
+      <span>{{ t("semanticBusyOther") }}</span>
+    </section>
+    <div
+      v-if="auditing && auditProgress"
+      class="semantic-audit-progress"
+      role="progressbar"
+      :aria-valuenow="auditProgress.percent"
+      aria-valuemin="0"
+      aria-valuemax="100"
+      :aria-label="t('semanticAuditProgressLabel')"
+    >
+      <span :style="{ width: `${auditProgress.percent}%` }"></span>
+    </div>
 
     <template v-else-if="result">
       <div class="semantic-result-head">

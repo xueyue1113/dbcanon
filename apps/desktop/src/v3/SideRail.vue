@@ -121,6 +121,7 @@ async function confirmDelete(): Promise<void> {
       if (next) selectConnection(next.id);
       else {
         activeConnectionId.value = "";
+        localStorage.removeItem("dbcanon.v3.connection");
         void loadOverview();
       }
     }

@@ -111,7 +111,7 @@ async function scan(): Promise<void> {
       </span>
     </div>
     <div class="header-actions">
-      <button class="btn" :disabled="state.busy === 'scan'" @click="scan()">
+      <button class="btn" :disabled="state.busy !== ''" @click="scan()">
         <Icon name="scan" :size="14" />
         <span>{{ state.busy === "scan" ? `${t("scan")} ${scanProgress?.percent ?? 0}%` : t("scan") }}</span>
       </button>

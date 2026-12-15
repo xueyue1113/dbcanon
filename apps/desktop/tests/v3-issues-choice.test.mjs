@@ -79,7 +79,15 @@ function makeRegistry() {
   };
 }
 
+function clearSemanticScope() {
+  for (let index = window.localStorage.length - 1; index >= 0; index -= 1) {
+    const key = window.localStorage.key(index);
+    if (key && key.startsWith("dbcanon.v3.semanticScope")) window.localStorage.removeItem(key);
+  }
+}
+
 function makeInvoke(options = {}) {
+  clearSemanticScope();
   const calls = [];
   const confirmed = [];
   const registry = options.registry ?? makeRegistry();
@@ -861,6 +869,124 @@ test("semantic check field filters narrow fields by type and rule", { timeout: 2
     assert.ok(visibleText.includes("name"));
     assert.ok(visibleText.includes("mobile"));
     assert.ok(!visibleText.includes("status"));
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("semantic check reports sampling progress and can be stopped", { timeout: 20000 }, async () => {
+  const base = makeInvoke();
+  let canceled = false;
+  const audit = {
+    report: {
+      project_root: "E:/work/demo",
+      generated_at: "2026-12-15T10:00:00Z",
+      sample_rows: 200,
+      max_tables: 30,
+      queries: 0,
+      sampled_tables: 0,
+      checked_fields: 0,
+      mismatch_fields: 0,
+      partial_fields: 0,
+      ok_fields: 0,
+      info_fields: 0,
+      unknown_fields: 0,
+      rows: [],
+    },
+    markdown: "# 清单",
+    ai_prompt: "prompt",
+    directory: "E:/work/demo/semantic-check",
+    markdown_path: "E:/work/demo/semantic-check/semantic-checklist.md",
+    csv_path: "E:/work/demo/semantic-check/semantic-checklist.csv",
+  };
+  const invoke = async (command, args) => {
+    if (command === "catalog_overview") {
+      return {
+        ...catalog,
+        tables: [
+          { name: "ods_orders", schema: "main", kind: "table", comment: null, prefix: "ods_", column_count: 1, confirmed_count: 0, missing_count: 0, issue_count: 0 },
+        ],
+      };
+    }
+    if (command === "semantic_audit") {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      if (canceled) throw new Error("semantic check canceled");
+      return audit;
+    }
+    if (command === "semantic_audit_progress") {
+      return { phase: "sample", current: 1, total: 2, percent: 50, detail: "ods_orders" };
+    }
+    if (command === "semantic_audit_cancel") {
+      canceled = true;
+      return true;
+    }
+    return base(command, args);
+  };
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.text().includes("数据资产总览"));
+    await ui.clickLabel("语义核对");
+    await waitFor(() => ui.text().includes("共 1 张表"));
+    await ui.clickLabel("开始核对");
+    await waitFor(() => ui.host.querySelector(".semantic-audit-progress") !== null);
+    await ui.clickLabel("停止核对");
+    await waitFor(() => ui.text().includes("已停止核对"));
+    assert.equal(ui.host.querySelector(".semantic-audit-progress"), null);
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("semantic check remembers the selected scope when reopened", { timeout: 20000 }, async () => {
+  const base = makeInvoke();
+  const catalogWithTables = {
+    ...catalog,
+    tables: [
+      { name: "ods_orders", schema: "main", kind: "table", comment: null, prefix: "ods_", column_count: 2, confirmed_count: 0, missing_count: 0, issue_count: 0 },
+    ],
+  };
+  const fieldPreviews = [
+    { table: "ods_orders", column: "name", data_type: "varchar", comment: "店铺名称", source: "schema", rules: [] },
+    { table: "ods_orders", column: "status", data_type: "int", comment: "0:待支付 1:已支付", source: "schema", rules: ["enum"] },
+  ];
+  const invoke = async (command, args) => {
+    if (command === "catalog_overview") return catalogWithTables;
+    if (command === "semantic_fields") return fieldPreviews;
+    return base(command, args);
+  };
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.text().includes("数据资产总览"));
+    await ui.clickLabel("语义核对");
+    await waitFor(() => ui.text().includes("共 1 张表"));
+    await ui.clickLabel("选择表 / 前缀");
+    await waitFor(() => ui.text().includes("已选 0 / 200 张表"));
+    ui.host.querySelector(".semantic-prefix-groups .semantic-prefix-select").click();
+    await waitFor(() => ui.text().includes("已选 2 / 2 个字段"));
+    const fieldExpand = [...ui.host.querySelectorAll(".semantic-field-section button")].find((node) =>
+      node.textContent.includes("展开全部"),
+    );
+    fieldExpand.click();
+    await waitFor(() => ui.host.querySelectorAll(".semantic-field-groups .semantic-table-chip").length === 2);
+    const statusChip = [...ui.host.querySelectorAll(".semantic-field-groups .semantic-table-chip")].find(
+      (node) => node.textContent.includes("status"),
+    );
+    statusChip.click();
+    await waitFor(() => ui.text().includes("已选 1 / 2 个字段"));
+
+    await ui.clickLabel("数据资产总览");
+    await ui.clickLabel("语义核对");
+    await waitFor(() => ui.text().includes("已选 1 / 2 个字段"));
+    assert.ok(ui.text().includes("选择表 / 前缀"));
+    const fieldExpandAgain = [...ui.host.querySelectorAll(".semantic-field-section button")].find((node) =>
+      node.textContent.includes("展开全部"),
+    );
+    fieldExpandAgain.click();
+    await waitFor(() => ui.host.querySelectorAll(".semantic-field-groups .semantic-table-chip").length === 2);
+    const restored = [...ui.host.querySelectorAll(".semantic-field-groups .semantic-table-chip")].find(
+      (node) => node.textContent.includes("status"),
+    );
+    assert.equal(restored.getAttribute("aria-pressed"), "false");
   } finally {
     await ui.cleanup();
   }

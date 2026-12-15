@@ -30,6 +30,7 @@ export const appVersion = (): Promise<AppVersionInfo> => invoke<AppVersionInfo>(
 export const checkUpdate = (): Promise<UpdateCheck> => invoke<UpdateCheck>("update_check");
 
 export const installUpdate = (): Promise<void> => invoke<void>("update_install");
+export const restartApp = (): Promise<void> => invoke<void>("app_restart");
 export type AutoUpdateInterval = "30m" | "1h" | "1d";
 
 export const AUTO_UPDATE_INTERVALS: {

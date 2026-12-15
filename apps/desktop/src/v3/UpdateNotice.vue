@@ -1,10 +1,17 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { autoUpdateIntervalMs, checkUpdate, installUpdate, type UpdateCheck } from "../lib/update";
-import { prefs, t } from "./state";
+import {
+  autoUpdateIntervalMs,
+  checkUpdate,
+  installUpdate,
+  restartApp,
+  type UpdateCheck,
+} from "../lib/update";
+import { prefs, savePrefs, t } from "./state";
 
 const visible = ref(false);
 const installing = ref(false);
+const installed = ref(false);
 const info = ref<UpdateCheck | null>(null);
 const error = ref("");
 const dismissed = ref<string | null>(null);
@@ -32,7 +39,7 @@ async function autoCheck(): Promise<void> {
   try {
     const result = await checkUpdate();
     if (disposed || !prefs.autoUpdateCheck || !result?.available || !result.latest) return;
-    if (dismissed.value === result.latest) return;
+    if (dismissed.value === result.latest || prefs.dismissedUpdate === result.latest) return;
     info.value = result;
     error.value = "";
     visible.value = true;
@@ -43,7 +50,9 @@ async function autoCheck(): Promise<void> {
 
 function later(): void {
   if (installing.value) return;
-  dismissed.value = info.value?.latest ?? null;
+  const version = info.value?.latest;
+  if (version) savePrefs({ dismissedUpdate: version });
+  dismissed.value = version ?? null;
   visible.value = false;
   error.value = "";
 }
@@ -54,6 +63,7 @@ async function install(): Promise<void> {
   error.value = "";
   try {
     await installUpdate();
+    installed.value = true;
   } catch (reason) {
     installing.value = false;
     error.value = `${t("updatePromptFailPrefix")}: ${String(reason)}`;
@@ -108,9 +118,14 @@ onBeforeUnmount(() => {
           {{ t("settingUpdatePublished", info.published) }}
         </p>
         <div v-if="info.notes" class="update-notes">{{ info.notes }}</div>
-        <p class="section-note update-hint">{{ t("updatePromptHint") }}</p>
+        <p v-if="installed" class="section-note update-hint">{{ t("updateInstalledHint") }}</p>
+        <p v-else class="section-note update-hint">{{ t("updatePromptHint") }}</p>
         <p v-if="error" class="section-note update-error">{{ error }}</p>
-        <div class="update-actions">
+        <div v-if="installed" class="update-actions">
+          <button class="btn" @click="later()">{{ t("updateRestartLater") }}</button>
+          <button class="btn btn-teal" @click="restartApp()">{{ t("updateRestartNow") }}</button>
+        </div>
+        <div v-else class="update-actions">
           <button class="btn" :disabled="installing" @click="later()">{{ t("updatePromptLater") }}</button>
           <button class="btn btn-teal" :disabled="installing" @click="install()">
             {{ installing ? t("updatePromptInstallingNow") : t("settingUpdateInstall") }}

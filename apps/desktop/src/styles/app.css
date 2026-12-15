@@ -4519,3 +4519,24 @@ html[data-theme="dark"] .sql-editor-badge {
   font-size: 11.5px;
   max-width: 180px;
 }
+
+.semantic-loading {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.semantic-audit-progress {
+  height: 6px;
+  margin: -6px 0 14px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--line-hair);
+}
+
+.semantic-audit-progress span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--teal);
+  transition: width 120ms linear;
+}

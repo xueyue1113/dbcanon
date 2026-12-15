@@ -7,6 +7,7 @@ import {
   appVersion,
   checkUpdate as runUpdateCheck,
   installUpdate,
+  restartApp,
   type UpdateCheck as UpdateCheckView,
 } from "../lib/update";
 import { copyText } from "./clipboard";
@@ -67,7 +68,7 @@ const SECTIONS: { key: Section; label: string }[] = [
 const active = ref<Section>("language");
 const search = ref("");
 const version = ref("");
-const updateState = ref<"idle" | "latest" | "checking" | "found" | "installing">("idle");
+const updateState = ref<"idle" | "latest" | "checking" | "found" | "installing" | "installed">("idle");
 const updateInfo = ref<UpdateCheckView | null>(null);
 const updateError = ref("");
 
@@ -328,6 +329,7 @@ async function onInstallUpdate(): Promise<void> {
   updateError.value = "";
   try {
     await installUpdate();
+    updateState.value = "installed";
   } catch (reason) {
     updateState.value = "found";
     updateError.value = String(reason);
@@ -692,6 +694,13 @@ onMounted(async () => {
                   >
                     {{ updateState === "installing" ? t("settingUpdateInstalling") : t("settingUpdateInstall") }}
                   </button>
+                  <button
+                    v-if="updateState === 'installed'"
+                    class="btn btn-sm btn-teal"
+                    @click="restartApp()"
+                  >
+                    {{ t("updateRestartNow") }}
+                  </button>
                 </div>
               </div>
               <div v-if="updateInfo?.available" class="well" style="padding: 12px; margin-top: 4px">
@@ -705,7 +714,10 @@ onMounted(async () => {
                   {{ updateInfo.notes }}
                 </p>
               </div>
-              <p v-if="updateState === 'installing'" class="section-note">
+              <p v-if="updateState === 'installed'" class="section-note">
+                {{ t("updateInstalledHint") }}
+              </p>
+              <p v-else-if="updateState === 'installing'" class="section-note">
                 {{ t("settingUpdateInstallingHint") }}
               </p>
               <p v-if="updateError" class="section-note" style="color: var(--issue)">{{ updateError }}</p>

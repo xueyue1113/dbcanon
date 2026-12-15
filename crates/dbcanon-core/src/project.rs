@@ -32,6 +32,8 @@ pub struct ProjectMeta {
     pub db_type: DriverKind,
     #[serde(default)]
     pub scanned_at: Option<String>,
+    #[serde(default)]
+    pub connection_id: Option<String>,
 }
 
 impl ProjectMeta {
@@ -39,6 +41,7 @@ impl ProjectMeta {
         Self {
             db_type,
             scanned_at: None,
+            connection_id: None,
         }
     }
 

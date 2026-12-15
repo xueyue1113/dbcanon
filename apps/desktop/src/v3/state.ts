@@ -62,6 +62,7 @@ export interface Prefs {
   confidence: boolean;
   autoUpdateCheck: boolean;
   autoUpdateInterval: AutoUpdateInterval;
+  dismissedUpdate: string;
   startSurface: Surface;
 }
 
@@ -78,6 +79,7 @@ export const prefs = reactive<Prefs>({
   confidence: true,
   autoUpdateCheck: true,
   autoUpdateInterval: "1d",
+  dismissedUpdate: "",
   startSurface: "overview",
   ...(saved as { prefs?: Partial<Prefs> }).prefs,
 });
@@ -410,7 +412,7 @@ export async function loadInventory(): Promise<void> {
 
 export async function runScan(): Promise<void> {
   const connection = activeConnection.value;
-  if (!connection || state.busy === "scan") return;
+  if (!connection || state.busy) return;
   state.busy = "scan";
   scanProgress.value = { phase: "connect", current: 0, total: 1, percent: 1, detail: null };
   let polling = true;
@@ -455,6 +457,7 @@ export async function runScan(): Promise<void> {
 }
 
 export async function runDemo(): Promise<void> {
+  if (state.busy) return;
   state.busy = "demo";
   try {
     const result = await api.bootstrapDemo(state.lang);

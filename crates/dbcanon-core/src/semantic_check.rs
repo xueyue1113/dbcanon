@@ -1409,6 +1409,31 @@ fn status_rank(status: &str) -> u8 {
     }
 }
 
+pub trait SemanticCheckSink: Send + Sync {
+    fn progress(&self, phase: &str, current: usize, total: usize, detail: Option<&str>);
+    fn canceled(&self) -> bool;
+}
+
+fn report_semantic_progress(
+    sink: Option<&dyn SemanticCheckSink>,
+    phase: &str,
+    current: usize,
+    total: usize,
+    detail: Option<&str>,
+) {
+    if let Some(sink) = sink {
+        sink.progress(phase, current, total, detail);
+    }
+}
+
+fn semantic_check_canceled(sink: Option<&dyn SemanticCheckSink>) -> bool {
+    sink.map(|item| item.canceled()).unwrap_or(false)
+}
+
+fn canceled_error() -> DbCanonError {
+    DbCanonError::Io("semantic check canceled".to_string())
+}
+
 pub async fn run_semantic_check(
     driver: &dyn Driver,
     root: &Path,
@@ -1435,6 +1460,19 @@ pub async fn run_semantic_check_scoped(
     max_tables: usize,
     tables: Option<&[String]>,
     fields: Option<&[(String, String)]>,
+) -> Result<SemanticCheckReport, DbCanonError> {
+    run_semantic_check_observed(driver, root, sample_rows, max_tables, tables, fields, None).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_semantic_check_observed(
+    driver: &dyn Driver,
+    root: &Path,
+    sample_rows: usize,
+    max_tables: usize,
+    tables: Option<&[String]>,
+    fields: Option<&[(String, String)]>,
+    sink: Option<&dyn SemanticCheckSink>,
 ) -> Result<SemanticCheckReport, DbCanonError> {
     let paths = ProjectPaths::new(root);
     if !paths.has_snapshot() {
@@ -1483,9 +1521,26 @@ pub async fn run_semantic_check_scoped(
     };
     let mut queries = 0usize;
     let mut sampled_tables = 0usize;
-    for (table, indexes) in &by_table {
+    report_semantic_progress(sink, "prepare", 0, by_table.len(), None);
+    if semantic_check_canceled(sink) {
+        return Err(canceled_error());
+    }
+    for (table_position, (table, indexes)) in by_table.iter().enumerate() {
+        report_semantic_progress(
+            sink,
+            "sample",
+            table_position + 1,
+            by_table.len(),
+            Some(table),
+        );
+        if semantic_check_canceled(sink) {
+            return Err(canceled_error());
+        }
         let mut table_sampled = false;
         for chunk in indexes.chunks(MAX_COLUMNS_PER_QUERY) {
+            if semantic_check_canceled(sink) {
+                return Err(canceled_error());
+            }
             let columns: Vec<String> = chunk
                 .iter()
                 .map(|index| quote_identifier(kind, &candidates[*index].column))
@@ -1567,6 +1622,10 @@ pub async fn run_semantic_check_scoped(
         if table_sampled {
             sampled_tables += 1;
         }
+    }
+    report_semantic_progress(sink, "render", by_table.len(), by_table.len(), None);
+    if semantic_check_canceled(sink) {
+        return Err(canceled_error());
     }
     rows.sort_by(|left, right| {
         status_rank(&left.status)
@@ -2207,6 +2266,69 @@ mod tests {
             Some(&[]),
         );
         assert_eq!(unfiltered_fields.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct RecordingSink {
+        canceled: std::sync::atomic::AtomicBool,
+        phases: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl SemanticCheckSink for RecordingSink {
+        fn progress(&self, phase: &str, _current: usize, _total: usize, _detail: Option<&str>) {
+            if let Ok(mut phases) = self.phases.lock() {
+                phases.push(phase.to_string());
+            }
+        }
+
+        fn canceled(&self) -> bool {
+            self.canceled.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+
+    #[tokio::test]
+    async fn semantic_check_reports_progress_and_stops_when_canceled() {
+        let dir =
+            std::env::temp_dir().join(format!("dbcanon-semantic-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let snapshot = ScanSnapshot {
+            catalog: dbcanon_types::Catalog {
+                tables: vec![TableMeta {
+                    name: "orders".into(),
+                    kind: "table".into(),
+                    comment: None,
+                    columns: vec![ColumnMeta {
+                        name: "status".into(),
+                        data_type: "int".into(),
+                        nullable: true,
+                        comment: Some("0:待支付 1:已支付".into()),
+                        primary_key: false,
+                        unique: false,
+                        comment_source: None,
+                    }],
+                }],
+                foreign_keys: Default::default(),
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        let paths = ProjectPaths::new(&dir);
+        std::fs::write(
+            paths.snapshot_path(),
+            serde_json::to_string(&snapshot).unwrap(),
+        )
+        .unwrap();
+        let sink = RecordingSink {
+            canceled: std::sync::atomic::AtomicBool::new(true),
+            phases: std::sync::Mutex::new(Vec::new()),
+        };
+        let driver = FakeDriver { rows: Vec::new() };
+        let error = run_semantic_check_observed(&driver, &dir, 100, 10, None, None, Some(&sink))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("canceled"));
+        assert_eq!(sink.phases.lock().unwrap().as_slice(), ["prepare"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

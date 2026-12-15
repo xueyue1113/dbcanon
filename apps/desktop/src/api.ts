@@ -354,9 +354,32 @@ export interface SemanticFieldPreview {
   rules: string[];
 }
 
-export async function semanticFields(projectRoot: string): Promise<SemanticFieldPreview[]> {
+export interface SemanticAuditProgress {
+  phase: string;
+  current: number;
+  total: number;
+  percent: number;
+  detail: string | null;
+}
+
+export async function semanticAuditProgress(): Promise<SemanticAuditProgress | null> {
+  return invoke<SemanticAuditProgress | null>(commands.semanticAuditProgress);
+}
+
+export async function semanticAuditCancel(): Promise<boolean> {
+  return invoke<boolean>(commands.semanticAuditCancel);
+}
+
+export async function restartApp(): Promise<void> {
+  return invoke<void>(commands.appRestart);
+}
+
+export async function semanticFields(
+  projectRoot: string,
+  connectionId?: string | null,
+): Promise<SemanticFieldPreview[]> {
   return invoke<SemanticFieldPreview[]>(commands.semanticFields, {
-    input: { project_root: projectRoot },
+    input: { project_root: projectRoot, connection_id: connectionId ?? null },
   });
 }
 
