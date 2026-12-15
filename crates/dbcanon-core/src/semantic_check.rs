@@ -3,9 +3,10 @@ use std::path::Path;
 
 use dbcanon_driver::{Driver, QueryExecutionContext};
 use dbcanon_export::csv::render_csv;
+use dbcanon_export::registry::RegistryDocument;
 use dbcanon_types::{
-    CellValue, ColumnMeta, DbCanonError, DriverKind, QueryLimits, QueryResultView, ScanSnapshot,
-    TableMeta,
+    CellValue, ColumnMeta, DbCanonError, DriverKind, Evidence, Issue, QueryLimits, QueryResultView,
+    ScanSnapshot, TableMeta,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -147,6 +148,7 @@ pub struct SemanticAuditState {
     pub version: u32,
     pub generated_at: String,
     pub report: SemanticCheckReport,
+    #[serde(default, skip_serializing)]
     pub resolutions: Vec<SemanticResolution>,
     pub changes: SemanticChanges,
 }
@@ -2285,6 +2287,7 @@ pub async fn run_semantic_check_observed(
     })
 }
 
+pub const AUDIT_STATE_VERSION: u32 = 2;
 pub const AUDIT_STATE_DIR: &str = "semantic-check";
 pub const AUDIT_STATE_FILE: &str = "semantic-audit.json";
 pub const RESOLUTION_CONFIRMED: &str = "confirmed";
@@ -2309,15 +2312,176 @@ fn read_state_file(root: &Path) -> Option<SemanticAuditState> {
     serde_json::from_str(&text).ok()
 }
 
+fn semantic_row_key(row: &SemanticCheckRow) -> String {
+    if row.issue_key.is_empty() {
+        format!("{}.{}", row.table, row.column)
+    } else {
+        row.issue_key.clone()
+    }
+}
+
+fn semantic_issue_id(key: &str) -> String {
+    let cleaned: String = key
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("issue_semantic_mismatch_{cleaned}")
+}
+
+fn semantic_issue_summary(row: &SemanticCheckRow) -> String {
+    let mut parts = vec![format!(
+        "{}.{} 注释「{}」",
+        row.table,
+        row.column,
+        row.comment.trim()
+    )];
+    if !row.declared.is_empty() {
+        parts.push(format!("声明 {}", mapping_text(&row.declared)));
+    }
+    if !row.observed.is_empty() {
+        parts.push(format!("样本 {}", observed_text(&row.observed)));
+    }
+    if !row.unexpected.is_empty() {
+        parts.push(format!("未声明值 {}", row.unexpected.join("、")));
+    }
+    if !row.missing.is_empty() {
+        parts.push(format!("样本未出现 {}", row.missing.join("、")));
+    }
+    let findings = row_findings(row);
+    if !findings.is_empty() {
+        parts.push(findings);
+    }
+    parts.join("；")
+}
+
+fn build_semantic_issue(
+    row: &SemanticCheckRow,
+    key: &str,
+    signature: &str,
+    resolution: Option<(String, Option<String>)>,
+) -> Issue {
+    let mut evidence = vec![
+        Evidence {
+            kind: dbcanon_types::semantic::EVIDENCE_KIND_SEMANTIC_MISMATCH.to_string(),
+            summary: semantic_issue_summary(row),
+            source: Some(key.to_string()),
+            score: None,
+            data_verified: false,
+        },
+        Evidence {
+            kind: dbcanon_types::semantic::EVIDENCE_KIND_SEMANTIC_SIGNATURE.to_string(),
+            summary: signature.to_string(),
+            source: None,
+            score: None,
+            data_verified: false,
+        },
+    ];
+    let mut status = dbcanon_types::AssetStatus::Pending;
+    if let Some((action, note)) = resolution {
+        if let Some(summary) = dbcanon_types::semantic::resolution_summary(&action, note.as_deref())
+        {
+            evidence.push(Evidence {
+                kind: dbcanon_types::semantic::EVIDENCE_KIND_ISSUE_RESOLUTION.to_string(),
+                summary,
+                source: Some("manual".to_string()),
+                score: None,
+                data_verified: false,
+            });
+            status = dbcanon_types::AssetStatus::Confirmed;
+        }
+    }
+    Issue {
+        id: semantic_issue_id(key),
+        kind: dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH.to_string(),
+        severity: "medium".to_string(),
+        evidence,
+        status,
+        source: Some("semantic_check".to_string()),
+    }
+}
+
+fn semantic_issue_index(registry: &RegistryDocument, key: &str) -> Option<usize> {
+    registry.issues.iter().position(|issue| {
+        issue.kind == dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH
+            && dbcanon_types::semantic::issue_field_key(issue).as_deref() == Some(key)
+    })
+}
+
+fn existing_resolution(issue: &Issue, signature: &str) -> Option<(String, Option<String>)> {
+    if dbcanon_types::semantic::issue_signature(issue).as_deref() != Some(signature) {
+        return None;
+    }
+    dbcanon_types::semantic::issue_resolution_pair(issue)
+}
+
+fn legacy_resolution_for(
+    legacy: &[SemanticResolution],
+    key: &str,
+    signature: &str,
+) -> Option<(String, Option<String>)> {
+    legacy
+        .iter()
+        .find(|item| item.key == key && item.signature == signature)
+        .map(|item| (item.action.clone(), item.note.clone()))
+}
+
+fn resolutions_from_registry(registry: &RegistryDocument) -> Vec<SemanticResolution> {
+    let mut resolutions = Vec::new();
+    for issue in &registry.issues {
+        if issue.kind != dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH {
+            continue;
+        }
+        let Some(key) = dbcanon_types::semantic::issue_field_key(issue) else {
+            continue;
+        };
+        let Some(signature) = dbcanon_types::semantic::issue_signature(issue) else {
+            continue;
+        };
+        let Some((action, note)) = dbcanon_types::semantic::issue_resolution_pair(issue) else {
+            continue;
+        };
+        let (table, column) = key
+            .split_once('.')
+            .map(|(table, column)| (table.to_string(), column.to_string()))
+            .unwrap_or_else(|| (key.clone(), String::new()));
+        resolutions.push(SemanticResolution {
+            key,
+            table,
+            column,
+            action,
+            note,
+            actor: String::new(),
+            at: String::new(),
+            signature,
+        });
+    }
+    resolutions
+}
+
+fn load_registry_or_new(paths: &ProjectPaths) -> Result<RegistryDocument, DbCanonError> {
+    if paths.has_registry() {
+        paths.load_registry()
+    } else {
+        Ok(RegistryDocument::new())
+    }
+}
+
 fn apply_resolutions(report: &mut SemanticCheckReport, resolutions: &[SemanticResolution]) {
     for row in report.rows.iter_mut() {
         row.resolved = None;
         if row.status != "mismatch" || row.signature.is_empty() {
             continue;
         }
+        let key = semantic_row_key(row);
         if let Some(hit) = resolutions
             .iter()
-            .find(|item| item.key == row.issue_key && item.signature == row.signature)
+            .find(|item| item.key == key && item.signature == row.signature)
         {
             row.resolved = Some(hit.action.clone());
         }
@@ -2335,11 +2499,78 @@ fn apply_resolutions(report: &mut SemanticCheckReport, resolutions: &[SemanticRe
 }
 
 pub fn load_audit_view(root: &Path) -> Option<SemanticAuditView> {
-    let state = read_state_file(root)?;
-    let mut report = state.report;
-    apply_resolutions(&mut report, &state.resolutions);
+    let mut state = read_state_file(root)?;
+    let paths = ProjectPaths::new(root);
+    let resolutions = match load_registry_or_new(&paths).ok() {
+        Some(mut registry) => {
+            let legacy = state.resolutions.clone();
+            let mut changed = false;
+            for item in &legacy {
+                let Some(row) = state.report.rows.iter().find(|row| {
+                    row.status == "mismatch"
+                        && semantic_row_key(row) == item.key
+                        && row.signature == item.signature
+                }) else {
+                    continue;
+                };
+                let resolution = Some((item.action.clone(), item.note.clone()));
+                match semantic_issue_index(&registry, &item.key) {
+                    Some(index) => {
+                        if dbcanon_types::semantic::issue_resolution_pair(&registry.issues[index])
+                            .is_none()
+                        {
+                            registry.issues[index] =
+                                build_semantic_issue(row, &item.key, &row.signature, resolution);
+                            changed = true;
+                        }
+                    }
+                    None => {
+                        registry.issues.push(build_semantic_issue(
+                            row,
+                            &item.key,
+                            &row.signature,
+                            resolution,
+                        ));
+                        changed = true;
+                    }
+                }
+            }
+            let mut save_ok = true;
+            if changed && paths.save_registry_replace(&registry).is_err() {
+                save_ok = false;
+            }
+            let stored = legacy.iter().all(|item| {
+                semantic_issue_index(&registry, &item.key).is_some_and(|index| {
+                    let issue = &registry.issues[index];
+                    dbcanon_types::semantic::issue_signature(issue).as_deref()
+                        == Some(item.signature.as_str())
+                        && dbcanon_types::semantic::issue_resolution_pair(issue)
+                            .is_some_and(|(action, _)| action == item.action)
+                })
+            });
+            if save_ok && stored && !legacy.is_empty() {
+                state.version = AUDIT_STATE_VERSION;
+                state.resolutions.clear();
+                let _ = save_state_file(root, &state);
+            }
+            let mut resolutions = resolutions_from_registry(&registry);
+            if !(save_ok && stored) {
+                for item in &legacy {
+                    if !resolutions
+                        .iter()
+                        .any(|hit| hit.key == item.key && hit.signature == item.signature)
+                    {
+                        resolutions.push(item.clone());
+                    }
+                }
+            }
+            resolutions
+        }
+        None => state.resolutions.clone(),
+    };
+    apply_resolutions(&mut state.report, &resolutions);
     Some(SemanticAuditView {
-        report,
+        report: state.report,
         changes: state.changes,
     })
 }
@@ -2357,7 +2588,7 @@ pub fn record_audit(
                 .rows
                 .iter()
                 .filter(|row| row.status == "mismatch")
-                .map(|row| row.issue_key.clone())
+                .map(semantic_row_key)
                 .collect()
         })
         .unwrap_or_default();
@@ -2365,7 +2596,7 @@ pub fn record_audit(
         .rows
         .iter()
         .filter(|row| row.status == "mismatch")
-        .map(|row| row.issue_key.clone())
+        .map(semantic_row_key)
         .collect();
     let changes = SemanticChanges {
         new_keys: current_keys
@@ -2379,29 +2610,48 @@ pub fn record_audit(
             .cloned()
             .collect(),
     };
-    let resolutions: Vec<SemanticResolution> = previous
+    let paths = ProjectPaths::new(root);
+    let mut registry = load_registry_or_new(&paths)?;
+    let legacy = previous
         .as_ref()
-        .map(|state| {
-            state
-                .resolutions
-                .iter()
-                .filter(|item| {
-                    report.rows.iter().any(|row| {
-                        row.status == "mismatch"
-                            && row.issue_key == item.key
-                            && row.signature == item.signature
-                    })
-                })
-                .cloned()
-                .collect()
-        })
+        .map(|state| state.resolutions.clone())
         .unwrap_or_default();
+    let mut changed = false;
+    for row in report.rows.iter() {
+        let key = semantic_row_key(row);
+        if row.status == "mismatch" {
+            let existing_index = semantic_issue_index(&registry, &key);
+            let resolution = existing_index
+                .and_then(|index| existing_resolution(&registry.issues[index], &row.signature))
+                .or_else(|| legacy_resolution_for(&legacy, &key, &row.signature));
+            let desired = build_semantic_issue(row, &key, &row.signature, resolution);
+            match existing_index {
+                Some(index) => {
+                    if registry.issues[index] != desired {
+                        registry.issues[index] = desired;
+                        changed = true;
+                    }
+                }
+                None => {
+                    registry.issues.push(desired);
+                    changed = true;
+                }
+            }
+        } else if let Some(index) = semantic_issue_index(&registry, &key) {
+            registry.issues.remove(index);
+            changed = true;
+        }
+    }
+    if changed {
+        paths.save_registry_replace(&registry)?;
+    }
+    let resolutions = resolutions_from_registry(&registry);
     apply_resolutions(report, &resolutions);
     let state = SemanticAuditState {
-        version: 1,
+        version: AUDIT_STATE_VERSION,
         generated_at: report.generated_at.clone(),
         report: report.clone(),
-        resolutions,
+        resolutions: Vec::new(),
         changes: changes.clone(),
     };
     save_state_file(root, &state)?;
@@ -2431,30 +2681,31 @@ pub fn resolve_finding(
             )))
         }
     };
+    let _ = actor;
     let mut state = require_state(root)?;
     let key = format!("{}.{}", table.trim(), column.trim());
-    let signature = state
+    let row = state
         .report
         .rows
         .iter()
-        .find(|row| row.issue_key == key && row.status == "mismatch")
-        .map(|row| row.signature.clone())
+        .find(|row| row.status == "mismatch" && semantic_row_key(row) == key)
+        .cloned()
         .ok_or_else(|| DbCanonError::InvalidInput(format!("no open semantic finding for {key}")))?;
-    state.resolutions.retain(|item| item.key != key);
-    state.resolutions.push(SemanticResolution {
-        key,
-        table: table.trim().to_string(),
-        column: column.trim().to_string(),
-        action: normalized.to_string(),
-        note: note
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string),
-        actor: actor.trim().to_string(),
-        at: dbcanon_types::time::now_iso8601(),
-        signature,
-    });
-    apply_resolutions(&mut state.report, &state.resolutions);
+    let note = note
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let resolution = Some((normalized.to_string(), note));
+    let paths = ProjectPaths::new(root);
+    let mut registry = load_registry_or_new(&paths)?;
+    let issue = build_semantic_issue(&row, &key, &row.signature, resolution);
+    match semantic_issue_index(&registry, &key) {
+        Some(index) => registry.issues[index] = issue,
+        None => registry.issues.push(issue),
+    }
+    paths.save_registry_replace(&registry)?;
+    let resolutions = resolutions_from_registry(&registry);
+    apply_resolutions(&mut state.report, &resolutions);
     let view = SemanticAuditView {
         report: state.report.clone(),
         changes: state.changes.clone(),
@@ -2470,8 +2721,43 @@ pub fn reopen_finding(
 ) -> Result<SemanticAuditView, DbCanonError> {
     let mut state = require_state(root)?;
     let key = format!("{}.{}", table.trim(), column.trim());
-    state.resolutions.retain(|item| item.key != key);
-    apply_resolutions(&mut state.report, &state.resolutions);
+    let row = state
+        .report
+        .rows
+        .iter()
+        .find(|row| row.status == "mismatch" && semantic_row_key(row) == key)
+        .cloned();
+    let paths = ProjectPaths::new(root);
+    let mut registry = load_registry_or_new(&paths)?;
+    let mut changed = false;
+    if let Some(row) = &row {
+        let issue = build_semantic_issue(row, &key, &row.signature, None);
+        match semantic_issue_index(&registry, &key) {
+            Some(index) => {
+                if registry.issues[index] != issue {
+                    registry.issues[index] = issue;
+                    changed = true;
+                }
+            }
+            None => {
+                registry.issues.push(issue);
+                changed = true;
+            }
+        }
+    } else if let Some(index) = semantic_issue_index(&registry, &key) {
+        let issue = &mut registry.issues[index];
+        let before = issue.evidence.len();
+        issue
+            .evidence
+            .retain(|entry| entry.kind != dbcanon_types::semantic::EVIDENCE_KIND_ISSUE_RESOLUTION);
+        issue.status = dbcanon_types::AssetStatus::Pending;
+        changed = issue.evidence.len() != before;
+    }
+    if changed {
+        paths.save_registry_replace(&registry)?;
+    }
+    let resolutions = resolutions_from_registry(&registry);
+    apply_resolutions(&mut state.report, &resolutions);
     let view = SemanticAuditView {
         report: state.report.clone(),
         changes: state.changes.clone(),
@@ -3567,6 +3853,150 @@ mod tests {
         assert_eq!(third.rows[0].resolved, None);
         let reopened = reopen_finding(&root, "orders", "status");
         assert!(reopened.is_ok());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn semantic_resolution_is_stored_in_registry_and_survives_reload_and_reopen() {
+        let root =
+            std::env::temp_dir().join(format!("dbcanon-semantic-registry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = ProjectPaths::new(&root);
+        paths
+            .save_registry_replace(&RegistryDocument::new())
+            .unwrap();
+        let mut report = audit_report(vec![audit_row("orders", "status", "mismatch", "sig-a")]);
+        record_audit(&root, &mut report).unwrap();
+        let registry = paths.load_registry().unwrap();
+        let issue = registry
+            .issues
+            .iter()
+            .find(|issue| issue.kind == dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH)
+            .unwrap();
+        assert_eq!(issue.status, dbcanon_types::AssetStatus::Pending);
+        assert_eq!(
+            dbcanon_types::semantic::issue_field_key(issue).as_deref(),
+            Some("orders.status")
+        );
+        assert!(dbcanon_types::semantic::issue_resolution_pair(issue).is_none());
+
+        let view = resolve_finding(
+            &root,
+            "orders",
+            "status",
+            "confirmed",
+            Some("核对过"),
+            "tester",
+        )
+        .unwrap();
+        assert_eq!(view.report.rows[0].resolved.as_deref(), Some("confirmed"));
+        let registry = paths.load_registry().unwrap();
+        let issue = registry
+            .issues
+            .iter()
+            .find(|issue| issue.kind == dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH)
+            .unwrap();
+        assert_eq!(issue.status, dbcanon_types::AssetStatus::Confirmed);
+        let (action, note) = dbcanon_types::semantic::issue_resolution_pair(issue).unwrap();
+        assert_eq!(action, "confirmed");
+        assert_eq!(note.as_deref(), Some("核对过"));
+        let state_text = std::fs::read_to_string(state_path(&root)).unwrap();
+        assert!(!state_text.contains("\"resolutions\""));
+
+        let reloaded = load_audit_view(&root).unwrap();
+        assert_eq!(
+            reloaded.report.rows[0].resolved.as_deref(),
+            Some("confirmed")
+        );
+        let reopened = reopen_finding(&root, "orders", "status").unwrap();
+        assert_eq!(reopened.report.rows[0].resolved, None);
+        let registry = paths.load_registry().unwrap();
+        let issue = registry
+            .issues
+            .iter()
+            .find(|issue| issue.kind == dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH)
+            .unwrap();
+        assert_eq!(issue.status, dbcanon_types::AssetStatus::Pending);
+        assert!(dbcanon_types::semantic::issue_resolution_pair(issue).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn semantic_resolution_invalidates_when_signature_changes() {
+        let root =
+            std::env::temp_dir().join(format!("dbcanon-semantic-sig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = ProjectPaths::new(&root);
+        paths
+            .save_registry_replace(&RegistryDocument::new())
+            .unwrap();
+        let mut first = audit_report(vec![audit_row("orders", "status", "mismatch", "sig-a")]);
+        record_audit(&root, &mut first).unwrap();
+        resolve_finding(&root, "orders", "status", "ignored", None, "tester").unwrap();
+        let mut second = audit_report(vec![audit_row("orders", "status", "mismatch", "sig-b")]);
+        record_audit(&root, &mut second).unwrap();
+        assert_eq!(second.rows[0].resolved, None);
+        let registry = paths.load_registry().unwrap();
+        let issue = registry
+            .issues
+            .iter()
+            .find(|issue| issue.kind == dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH)
+            .unwrap();
+        assert_eq!(issue.status, dbcanon_types::AssetStatus::Pending);
+        assert_eq!(
+            dbcanon_types::semantic::issue_signature(issue).as_deref(),
+            Some("sig-b")
+        );
+        assert!(dbcanon_types::semantic::issue_resolution_pair(issue).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_audit_resolutions_migrate_into_registry_once() {
+        let root =
+            std::env::temp_dir().join(format!("dbcanon-semantic-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = ProjectPaths::new(&root);
+        paths
+            .save_registry_replace(&RegistryDocument::new())
+            .unwrap();
+        let report = audit_report(vec![audit_row("orders", "status", "mismatch", "sig-a")]);
+        let legacy = serde_json::json!({
+            "version": 1,
+            "generated_at": "2026-12-15T00:00:00Z",
+            "report": report,
+            "resolutions": [{
+                "key": "orders.status",
+                "table": "orders",
+                "column": "status",
+                "action": "confirmed",
+                "note": "旧备注",
+                "actor": "legacy",
+                "at": "2026-12-15T00:00:00Z",
+                "signature": "sig-a"
+            }],
+            "changes": {"new_keys": ["orders.status"], "gone_keys": []}
+        });
+        let path = state_path(&root);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_string_pretty(&legacy).unwrap()).unwrap();
+        let view = load_audit_view(&root).unwrap();
+        assert_eq!(view.report.rows[0].resolved.as_deref(), Some("confirmed"));
+        let registry = paths.load_registry().unwrap();
+        let issue = registry
+            .issues
+            .iter()
+            .find(|issue| issue.kind == dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH)
+            .unwrap();
+        assert_eq!(issue.status, dbcanon_types::AssetStatus::Confirmed);
+        let (action, note) = dbcanon_types::semantic::issue_resolution_pair(issue).unwrap();
+        assert_eq!(action, "confirmed");
+        assert_eq!(note.as_deref(), Some("旧备注"));
+        let state_text = std::fs::read_to_string(state_path(&root)).unwrap();
+        assert!(!state_text.contains("\"resolutions\""));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

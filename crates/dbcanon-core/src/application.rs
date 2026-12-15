@@ -17,7 +17,9 @@ use crate::concept::{
     analyze_concepts, apply_manual_confirmations, merge_preserving_confirmed, AnnotationMap,
     ConceptAnalysisReport, ManualConfirmation,
 };
-use crate::issue::{metric_conflict_issue, parse_failure_issue, preserve_resolved_issues};
+use crate::issue::{
+    metric_conflict_issue, parse_failure_issue, preserve_resolved_issues, preserve_semantic_issues,
+};
 use crate::snapshot::table_coverage;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -208,6 +210,7 @@ impl ApplicationService {
         if let Some(previous) = previous {
             merge_notes.extend(preserve_confirmed_metrics(&mut metrics, &previous.metrics));
             merge_notes.extend(preserve_resolved_issues(&mut issues, &previous.issues));
+            merge_notes.extend(preserve_semantic_issues(&mut issues, &previous.issues));
         }
 
         let snapshot_coverage = table_coverage(snapshot);

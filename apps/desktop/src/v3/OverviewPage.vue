@@ -35,6 +35,7 @@ const GATE_LABELS: Record<string, string> = {
   missing_tables: "gateCheckMissingTables",
   conflicts: "gateCheckConflicts",
   open_issues: "gateCheckOpenIssues",
+  semantic_mismatch: "gateCheckSemanticMismatch",
   snapshot_freshness: "gateCheckFreshness",
 };
 

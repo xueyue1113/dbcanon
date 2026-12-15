@@ -302,6 +302,7 @@ fn kind_text(kind: &str, zh: bool) -> String {
         "same_name_different_meaning" => Some("同名不同含义"),
         "sql_parse_failure" => Some("解析未覆盖"),
         "missing_mapping" => Some("字段缺少映射"),
+        "semantic_mismatch" => Some("取值语义不符"),
         _ => None,
     };
     let en_label = match kind {
@@ -310,6 +311,7 @@ fn kind_text(kind: &str, zh: bool) -> String {
         "same_name_different_meaning" => Some("Same column name, different meaning"),
         "missing_mapping" => Some("Missing field mapping"),
         "sql_parse_failure" => Some("SQL parse uncovered"),
+        "semantic_mismatch" => Some("Semantic value mismatch"),
         _ => None,
     };
     if zh {

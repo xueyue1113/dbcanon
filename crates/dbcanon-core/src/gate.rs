@@ -17,6 +17,7 @@ pub struct GateThresholds {
     pub max_missing_tables: Option<usize>,
     pub max_conflicts: Option<usize>,
     pub max_issues: Option<usize>,
+    pub max_semantic_mismatches: Option<usize>,
     pub max_stale_days: Option<u64>,
 }
 
@@ -28,6 +29,7 @@ impl Default for GateThresholds {
             max_missing_tables: None,
             max_conflicts: Some(0),
             max_issues: None,
+            max_semantic_mismatches: Some(0),
             max_stale_days: Some(7),
         }
     }
@@ -45,6 +47,7 @@ pub struct GateMetrics {
     pub missing_views: usize,
     pub conflicts: usize,
     pub open_issues: usize,
+    pub open_semantic_mismatches: usize,
     pub stale_days: Option<u64>,
     pub scanned_at: Option<String>,
 }
@@ -180,6 +183,21 @@ pub fn metrics_of(
                 .count()
         })
         .unwrap_or(0);
+    let open_semantic_mismatches = registry
+        .map(|registry| {
+            registry
+                .issues
+                .iter()
+                .filter(|issue| {
+                    issue.kind == dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH
+                        && !issue
+                            .evidence
+                            .iter()
+                            .any(|entry| entry.kind == ISSUE_RESOLUTION)
+                })
+                .count()
+        })
+        .unwrap_or(0);
     let stale_days = scanned_at.map(|stamp| {
         now.duration_since(stamp)
             .map(|age| age.as_secs() / 86_400)
@@ -196,6 +214,7 @@ pub fn metrics_of(
         missing_views,
         conflicts,
         open_issues,
+        open_semantic_mismatches,
         stale_days,
         scanned_at: scanned_at.map(dbcanon_types::time::iso8601_utc),
     }
@@ -238,6 +257,14 @@ pub fn evaluate_gate(metrics: &GateMetrics, thresholds: &GateThresholds) -> Gate
             id: "open_issues".to_string(),
             passed: metrics.open_issues <= max,
             actual: metrics.open_issues.to_string(),
+            required: format!("<= {max}"),
+        });
+    }
+    if let Some(max) = thresholds.max_semantic_mismatches {
+        checks.push(GateCheck {
+            id: "semantic_mismatch".to_string(),
+            passed: metrics.open_semantic_mismatches <= max,
+            actual: metrics.open_semantic_mismatches.to_string(),
             required: format!("<= {max}"),
         });
     }
@@ -368,11 +395,12 @@ mod tests {
                 max_missing_tables: Some(2),
                 max_conflicts: Some(0),
                 max_issues: Some(3),
+                max_semantic_mismatches: Some(0),
                 max_stale_days: Some(1),
             },
         );
         assert!(report.passed, "{:?}", report.checks);
-        assert_eq!(report.checks.len(), 6);
+        assert_eq!(report.checks.len(), 7);
     }
 
     #[test]
@@ -424,5 +452,76 @@ mod tests {
         assert_eq!(thresholds.max_stale_days, None);
         assert_eq!(thresholds.max_issues, Some(4));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn semantic_issue(resolved: bool) -> dbcanon_types::Issue {
+        let mut evidence = vec![
+            dbcanon_types::Evidence {
+                kind: dbcanon_types::semantic::EVIDENCE_KIND_SEMANTIC_MISMATCH.to_string(),
+                summary: "orders.status 注释「0:待支付」；未声明值 9".to_string(),
+                source: Some("orders.status".to_string()),
+                score: None,
+                data_verified: false,
+            },
+            dbcanon_types::Evidence {
+                kind: dbcanon_types::semantic::EVIDENCE_KIND_SEMANTIC_SIGNATURE.to_string(),
+                summary: "sig-a".to_string(),
+                source: None,
+                score: None,
+                data_verified: false,
+            },
+        ];
+        if resolved {
+            evidence.push(dbcanon_types::Evidence {
+                kind: dbcanon_types::semantic::EVIDENCE_KIND_ISSUE_RESOLUTION.to_string(),
+                summary: dbcanon_types::semantic::LABEL_CONFIRMED.to_string(),
+                source: Some("manual".to_string()),
+                score: None,
+                data_verified: false,
+            });
+        }
+        dbcanon_types::Issue {
+            id: "issue_semantic_mismatch_orders_status".to_string(),
+            kind: dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH.to_string(),
+            severity: "medium".to_string(),
+            evidence,
+            status: if resolved {
+                AssetStatus::Confirmed
+            } else {
+                AssetStatus::Pending
+            },
+            source: Some("semantic_check".to_string()),
+        }
+    }
+
+    #[test]
+    fn semantic_mismatch_rule_flags_only_unhandled_findings() {
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        let mut registry = dbcanon_export::registry::RegistryDocument::new();
+        registry.issues.push(semantic_issue(false));
+        let metrics = metrics_of(&snapshot(), Some(&registry), Some(now), now);
+        assert_eq!(metrics.open_semantic_mismatches, 1);
+        let thresholds = GateThresholds {
+            min_column_coverage_pct: 0.0,
+            max_missing_columns: None,
+            max_missing_tables: None,
+            max_conflicts: None,
+            max_issues: None,
+            max_semantic_mismatches: Some(0),
+            max_stale_days: None,
+        };
+        let report = evaluate_gate(&metrics, &thresholds);
+        let check = report
+            .checks
+            .iter()
+            .find(|check| check.id == "semantic_mismatch")
+            .unwrap();
+        assert!(!check.passed);
+        assert_eq!(check.actual, "1");
+        assert_eq!(check.required, "<= 0");
+        registry.issues[0] = semantic_issue(true);
+        let metrics = metrics_of(&snapshot(), Some(&registry), Some(now), now);
+        assert_eq!(metrics.open_semantic_mismatches, 0);
+        assert!(evaluate_gate(&metrics, &thresholds).passed);
     }
 }

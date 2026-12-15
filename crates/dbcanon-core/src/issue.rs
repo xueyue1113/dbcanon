@@ -121,7 +121,11 @@ fn candidates(issue: &Issue) -> Vec<&Evidence> {
     issue
         .evidence
         .iter()
-        .filter(|entry| entry.kind != KIND_ISSUE_RESOLUTION && entry.kind != KIND_METRIC_NAME)
+        .filter(|entry| {
+            entry.kind != KIND_ISSUE_RESOLUTION
+                && entry.kind != KIND_METRIC_NAME
+                && entry.kind != dbcanon_types::semantic::EVIDENCE_KIND_SEMANTIC_SIGNATURE
+        })
         .collect()
 }
 
@@ -162,9 +166,28 @@ fn issue_signature(issue: &Issue) -> Vec<(String, String)> {
     issue
         .evidence
         .iter()
-        .filter(|entry| entry.kind != KIND_ISSUE_RESOLUTION && entry.kind != KIND_METRIC_NAME)
+        .filter(|entry| {
+            entry.kind != KIND_ISSUE_RESOLUTION
+                && entry.kind != KIND_METRIC_NAME
+                && entry.kind != dbcanon_types::semantic::EVIDENCE_KIND_SEMANTIC_SIGNATURE
+        })
         .map(|entry| (entry.kind.clone(), entry.summary.clone()))
         .collect()
+}
+
+pub fn preserve_semantic_issues(issues: &mut Vec<Issue>, previous: &[Issue]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for prev in previous {
+        if prev.kind != dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH {
+            continue;
+        }
+        if issues.iter().any(|issue| issue.id == prev.id) {
+            continue;
+        }
+        issues.push(prev.clone());
+        notes.push(format!("preserved_issue:{}", prev.id));
+    }
+    notes
 }
 
 pub fn preserve_resolved_issues(issues: &mut [Issue], previous: &[Issue]) -> Vec<String> {
@@ -498,5 +521,27 @@ mod tests {
         assert!(resolution_note(&current[0])
             .unwrap()
             .contains("Use yearly report"));
+    }
+
+    #[test]
+    fn preserve_semantic_issues_keeps_previous_semantic_findings() {
+        let semantic = Issue {
+            id: "issue_semantic_mismatch_orders_status".to_string(),
+            kind: dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH.to_string(),
+            severity: "medium".to_string(),
+            evidence: Vec::new(),
+            status: AssetStatus::Confirmed,
+            source: Some("semantic_check".to_string()),
+        };
+        let mut issues = Vec::new();
+        let notes = preserve_semantic_issues(&mut issues, std::slice::from_ref(&semantic));
+        assert_eq!(
+            notes,
+            vec!["preserved_issue:issue_semantic_mismatch_orders_status".to_string()]
+        );
+        assert_eq!(issues, vec![semantic.clone()]);
+        let notes = preserve_semantic_issues(&mut issues, &[semantic]);
+        assert!(notes.is_empty());
+        assert_eq!(issues.len(), 1);
     }
 }
