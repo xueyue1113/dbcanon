@@ -7,6 +7,9 @@ on:
   pull_request:
     branches:
       - main
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 1"
 
 env:
   CARGO_TERM_COLOR: always
@@ -50,6 +53,9 @@ jobs:
 
       - name: Run CLI tests (all features)
         run: cargo test -p dbcanon-cli --all-features
+
+      - name: Run Doris driver contract tests (all features)
+        run: cargo test -p dbcanon-driver-doris --all-features
 
       - name: Run Clippy (workspace excluding desktop)
         run: cargo clippy --workspace --exclude dbcanon-desktop --all-targets -- -D warnings
@@ -223,3 +229,58 @@ jobs:
 
       - name: Live MySQL read-only tests
         run: cargo test -p dbcanon-driver-mysql --test live_mysql -- --ignored --test-threads=1
+
+  live-doris-integration:
+    name: Live Doris Integration (manual / weekly)
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      doris:
+        image: apache/doris:all-in-one-4.1.3
+        ports:
+          - 9030:9030
+          - 8030:8030
+          - 8040:8040
+    env:
+      DBCANON_DORIS_HOST: 127.0.0.1
+      DBCANON_DORIS_PORT: "9030"
+      DBCANON_DORIS_DATABASE: dbcanon_live
+      DBCANON_DORIS_USERNAME: dbcanon
+      DBCANON_DORIS_PASSWORD: dbcanon
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Seed live database, read-only user and sample table
+        shell: bash
+        run: |
+          for attempt in $(seq 1 30); do
+            if (echo > /dev/tcp/127.0.0.1/9030) 2>/dev/null; then break; fi
+            sleep 2
+          done
+          CID="$(docker ps --filter ancestor=apache/doris:all-in-one-4.1.3 -q | head -n 1)"
+          test -n "$CID"
+          docker exec "$CID" mysql -uroot -h127.0.0.1 -P9030 -e "
+            CREATE DATABASE IF NOT EXISTS dbcanon_live;
+            CREATE USER IF NOT EXISTS 'dbcanon'@'%' IDENTIFIED BY 'dbcanon';
+            GRANT SELECT_PRIV ON dbcanon_live.* TO 'dbcanon'@'%';
+            GRANT ADMIN_PRIV ON *.* TO 'dbcanon'@'%';
+            CREATE TABLE dbcanon_live.orders (
+              id BIGINT NOT NULL COMMENT '订单主键',
+              member_code VARCHAR(32) COMMENT '会员编码',
+              amount DECIMAL(12,2) COMMENT '金额',
+              status VARCHAR(16) COMMENT '',
+              created_at DATETIME COMMENT '创建时间'
+            ) ENGINE=OLAP DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1;
+            CREATE VIEW dbcanon_live.v_orders AS SELECT id, amount FROM dbcanon_live.orders;
+          "
+
+      - name: Live Doris read-only tests
+        run: cargo test -p dbcanon-driver-doris --test live_doris -- --ignored --test-threads=1

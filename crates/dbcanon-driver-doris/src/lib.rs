@@ -1,6 +1,6 @@
 mod config;
-mod ident;
-mod sql;
+pub mod ident;
+pub mod sql;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
