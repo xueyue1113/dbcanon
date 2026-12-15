@@ -101,6 +101,7 @@ export interface GateMetricsView {
   missing_views: number;
   conflicts: number;
   open_issues: number;
+  open_semantic_mismatches: number;
   stale_days: number | null;
   scanned_at: string | null;
 }
