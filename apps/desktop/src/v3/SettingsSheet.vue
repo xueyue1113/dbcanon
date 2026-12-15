@@ -360,7 +360,7 @@ onMounted(async () => {
 
 <template>
   <div class="backdrop" @click.self="state.settingsOpen = false">
-    <div class="modal-sheet settings-sheet">
+    <div class="modal-sheet settings-sheet" role="dialog" aria-modal="true" :aria-label="t('settings')">
       <div class="modal-head">
         <div class="modal-title">{{ t("settingsTitle") }}</div>
         <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="state.settingsOpen = false"><Icon name="close" :size="15" /></button>

@@ -80,6 +80,7 @@ async function scan(): Promise<void> {
           class="history-btn"
           :disabled="!canGoBack"
           :title="state.lang === 'zh' ? '后退' : 'Back'"
+          :aria-label="state.lang === 'zh' ? '后退' : 'Back'"
           @click="goBack()"
         >
           <Icon name="arrowLeft" :size="14" />
@@ -88,6 +89,7 @@ async function scan(): Promise<void> {
           class="history-btn"
           :disabled="!canGoForward"
           :title="state.lang === 'zh' ? '前进' : 'Forward'"
+          :aria-label="state.lang === 'zh' ? '前进' : 'Forward'"
           @click="goForward()"
         >
           <Icon name="arrowRight" :size="14" />
@@ -111,11 +113,17 @@ async function scan(): Promise<void> {
       </span>
     </div>
     <div class="header-actions">
-      <button class="btn" :disabled="state.busy !== ''" @click="scan()">
+      <button
+        class="btn"
+        :disabled="state.busy !== ''"
+        :title="t('scan')"
+        :aria-label="t('scan')"
+        @click="scan()"
+      >
         <Icon name="scan" :size="14" />
         <span>{{ state.busy === "scan" ? `${t("scan")} ${scanProgress?.percent ?? 0}%` : t("scan") }}</span>
       </button>
-      <button class="btn btn-primary" @click="state.exportOpen = true">
+      <button class="btn btn-primary" :title="t('export')" :aria-label="t('export')" @click="state.exportOpen = true">
         <Icon name="export" :size="14" />
         <span>{{ t("export") }}</span>
       </button>

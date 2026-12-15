@@ -254,17 +254,25 @@ onMounted(() => {
             @click="activeId = tab.id"
           >
             <span class="mono">{{ tab.title }}</span>
-            <span v-if="tabs.length > 1" class="query-tab-close" @click.stop="closeTab(tab.id)">×</span>
+            <button
+              v-if="tabs.length > 1"
+              type="button"
+              class="query-tab-close"
+              :aria-label="t('closeTab')"
+              @click.stop="closeTab(tab.id)"
+            >
+              ×
+            </button>
           </button>
         </div>
         <div class="query-limits">
           <label class="query-limit-field">
             <span>{{ t("rowLimit") }}</span>
-            <input v-model.number="limit" class="input" type="number" />
+            <input v-model.number="limit" class="input" type="number" min="1" max="5000" :aria-label="t('rowLimit')" />
           </label>
           <label class="query-limit-field">
             <span>{{ t("timeoutSeconds") }}</span>
-            <input v-model.number="timeout" class="input" type="number" />
+            <input v-model.number="timeout" class="input" type="number" min="1" max="300" :aria-label="t('timeoutSeconds')" />
           </label>
         </div>
       </div>
@@ -276,6 +284,7 @@ onMounted(() => {
           :key="preset.key"
           type="button"
           class="btn btn-sm query-preset-chip"
+          :title="t(preset.key)"
           @click="active.sql = preset.sql"
         >
           {{ t(preset.key) }}
@@ -320,6 +329,7 @@ onMounted(() => {
             spellcheck="false"
             wrap="off"
             :placeholder="t('queryEditorPlaceholder')"
+            :aria-label="t('queryTitle')"
             @scroll="syncEditorScroll"
             @keydown="onEditorKeydown"
           ></textarea>

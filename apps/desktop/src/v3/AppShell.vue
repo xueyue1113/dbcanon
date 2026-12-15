@@ -29,6 +29,13 @@ import {
 
 function onKey(event: KeyboardEvent): void {
   const meta = event.ctrlKey || event.metaKey;
+  if (event.key === "Escape") {
+    if (state.cmdkOpen) state.cmdkOpen = false;
+    else if (state.connOpen) state.connOpen = false;
+    else if (state.exportOpen) state.exportOpen = false;
+    else if (state.settingsOpen) state.settingsOpen = false;
+    return;
+  }
   if (meta && event.key.toLowerCase() === "k") {
     event.preventDefault();
     state.cmdkOpen = !state.cmdkOpen;

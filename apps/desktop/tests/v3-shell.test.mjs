@@ -427,3 +427,25 @@ test("overview shows the governance ledger trend from patrol archives", async ()
     await ui.cleanup();
   }
 });
+
+test("escape closes the command palette", { timeout: 20000 }, async () => {
+  const ui = await mountApp(makeInvoke());
+  try {
+    await waitFor(ui, "数据资产总览");
+    ui.window.dispatchEvent(
+      new ui.window.KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }),
+    );
+    const deadline = Date.now() + 3000;
+    while (!ui.host.querySelector(".cmdk-sheet") && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(ui.host.querySelector(".cmdk-sheet"));
+    ui.window.dispatchEvent(new ui.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    while (ui.host.querySelector(".cmdk-sheet") && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(ui.host.querySelector(".cmdk-sheet"), null);
+  } finally {
+    await ui.cleanup();
+  }
+});

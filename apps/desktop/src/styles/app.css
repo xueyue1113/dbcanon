@@ -4540,3 +4540,537 @@ html[data-theme="dark"] .sql-editor-badge {
   background: var(--teal);
   transition: width 120ms linear;
 }
+
+.main-scroll {
+  scroll-behavior: smooth;
+  scrollbar-color: var(--line-strong) transparent;
+  scrollbar-width: thin;
+}
+
+.main-scroll::-webkit-scrollbar,
+.semantic-prefix-groups::-webkit-scrollbar,
+.update-notes::-webkit-scrollbar,
+.vim-scroll::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.main-scroll::-webkit-scrollbar-thumb,
+.semantic-prefix-groups::-webkit-scrollbar-thumb,
+.update-notes::-webkit-scrollbar-thumb,
+.vim-scroll::-webkit-scrollbar-thumb {
+  background: var(--line-ctrl);
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: content-box;
+}
+
+.main-scroll::-webkit-scrollbar-thumb:hover,
+.semantic-prefix-groups::-webkit-scrollbar-thumb:hover,
+.update-notes::-webkit-scrollbar-thumb:hover,
+.vim-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--line-strong);
+  background-clip: content-box;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[role="button"]:focus-visible,
+.nav-item:focus-visible,
+.seg-tab:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 2px;
+}
+
+.btn {
+  transition: background 130ms var(--ease-out), border-color 130ms var(--ease-out), color 130ms var(--ease-out), transform 130ms var(--ease-out), box-shadow 130ms var(--ease-out);
+}
+
+.btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(20, 20, 19, 0.08);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(0);
+  box-shadow: none;
+}
+
+.btn:disabled,
+.seg-tab:disabled,
+.nav-item:disabled {
+  cursor: not-allowed;
+  filter: saturate(0.45);
+}
+
+.input:hover:not(:disabled),
+.tree-search-input:hover:not(:disabled),
+.semantic-field-select:hover:not(:disabled) {
+  border-color: var(--line-strong);
+}
+
+.page-title-row {
+  align-items: flex-end;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line-hair);
+}
+
+.page-subtitle {
+  max-width: 760px;
+  color: var(--ink-2);
+}
+
+.section-head {
+  align-items: center;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.section-title {
+  letter-spacing: -0.01em;
+}
+
+.well {
+  transition: border-color 130ms var(--ease-out), box-shadow 130ms var(--ease-out);
+}
+
+.well:hover {
+  border-color: var(--line-ctrl);
+}
+
+.badge,
+.status-mark {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.status-mark {
+  min-width: 46px;
+  justify-content: center;
+  letter-spacing: 0.01em;
+}
+
+.mono,
+.tabular {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.precision-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-sheet);
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  font-size: 10.5px;
+}
+
+.precision-table tbody tr {
+  transition: background 100ms var(--ease-out);
+}
+
+.precision-table tbody tr:hover:not(.clickable-row) {
+  background: var(--bg-hover);
+}
+
+.backdrop {
+  backdrop-filter: blur(3px);
+  animation: backdrop-in 150ms var(--ease-out);
+}
+
+.modal-sheet {
+  animation: modal-in 190ms var(--ease-out);
+}
+
+.modal-close:hover:not(:disabled) {
+  background: var(--bg-active);
+}
+
+.toast {
+  animation: toast-in 180ms var(--ease-out);
+  box-shadow: var(--shadow-pop);
+}
+
+.cmdk-sheet .cmdk-item:hover,
+.command-palette-item:hover {
+  background: var(--teal-wash);
+  color: var(--teal);
+}
+
+.nav-item {
+  transition: background 120ms var(--ease-out), color 120ms var(--ease-out), box-shadow 120ms var(--ease-out);
+}
+
+.nav-item.active {
+  box-shadow: inset 3px 0 0 var(--teal);
+}
+
+.conn-menu {
+  max-height: min(420px, 60vh);
+  overflow-y: auto;
+}
+
+.breadcrumb {
+  min-width: 0;
+}
+
+.breadcrumb-current {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scan-progress-track,
+.semantic-audit-progress,
+.batch-progress-track {
+  position: relative;
+  overflow: hidden;
+}
+
+.scan-progress-fill::after,
+.semantic-audit-progress span::after,
+.batch-progress-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent);
+  animation: progress-sheen 1.6s linear infinite;
+}
+
+.ledger-cell {
+  transition: transform 130ms var(--ease-out), border-color 130ms var(--ease-out);
+}
+
+.ledger-cell:hover {
+  transform: translateY(-2px);
+  border-color: var(--teal-line);
+}
+
+.ledger-val {
+  font-size: 26px;
+  line-height: 1.2;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+}
+
+.gate-strip {
+  transition: opacity 130ms var(--ease-out);
+}
+
+.gate-strip.failed .gate-dot {
+  animation: gate-pulse 2s ease-in-out infinite;
+}
+
+.issue-list-row {
+  transition: background 120ms var(--ease-out), padding-left 120ms var(--ease-out);
+}
+
+.issue-list-row:hover {
+  background: var(--bg-well);
+  padding-left: 10px;
+}
+
+.graph-node {
+  cursor: pointer;
+  transition: opacity 120ms var(--ease-out);
+}
+
+.graph-node:hover rect {
+  stroke: var(--teal);
+}
+
+.meaning-option {
+  transition: border-color 130ms var(--ease-out), background 130ms var(--ease-out), transform 130ms var(--ease-out);
+}
+
+.meaning-option:hover:not(.muted):not(.locked) {
+  transform: translateY(-1px);
+  border-color: var(--teal-line);
+}
+
+.meaning-option.selected {
+  box-shadow: inset 3px 0 0 var(--teal);
+}
+
+.meaning-confirm-bar,
+.semantic-run-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  background: var(--bg-sheet);
+}
+
+.query-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  line-height: 1;
+}
+
+.query-tab-close:hover {
+  background: var(--issue-wash);
+  color: var(--issue);
+}
+
+.sql-editor-card {
+  transition: border-color 130ms var(--ease-out), box-shadow 130ms var(--ease-out);
+}
+
+.sql-editor-input {
+  line-height: 1.65;
+  tab-size: 2;
+}
+
+.query-result-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-sheet);
+}
+
+.query-history-row,
+.export-file-btn {
+  transition: background 120ms var(--ease-out), border-color 120ms var(--ease-out);
+}
+
+.query-history-row:hover {
+  background: var(--bg-hover);
+}
+
+.setting-row {
+  border-bottom: 1px solid var(--line-hair);
+}
+
+.setting-row:last-child {
+  border-bottom: 0;
+}
+
+.export-file-btn:hover {
+  transform: translateX(2px);
+}
+
+.vim-ln {
+  user-select: none;
+}
+
+.vim-line.active {
+  background: var(--teal-wash);
+}
+
+.update-notes {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-ctrl) transparent;
+}
+
+.status-link {
+  transition: color 120ms var(--ease-out);
+}
+
+.status-link:hover {
+  color: var(--teal);
+}
+
+.desktop-statusbar {
+  box-shadow: 0 -1px 0 var(--line-hair);
+}
+
+@keyframes backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes modal-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes toast-in {
+  from { opacity: 0; transform: translate(-50%, 8px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+
+@keyframes progress-sheen {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+
+@keyframes gate-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.cw-driver-card {
+  transition: border-color 130ms var(--ease-out), background 130ms var(--ease-out), transform 130ms var(--ease-out);
+}
+
+.cw-driver-card:hover:not(.planned) {
+  transform: translateY(-2px);
+  border-color: var(--teal-line);
+}
+
+.cw-driver-card.selected {
+  box-shadow: inset 0 0 0 1px var(--teal), 0 6px 16px rgba(20, 20, 19, 0.06);
+}
+
+.cw-search-input {
+  transition: border-color 130ms var(--ease-out), box-shadow 130ms var(--ease-out);
+}
+
+.cw-footer {
+  position: sticky;
+  bottom: 0;
+  background: var(--bg-sheet);
+  padding-top: 10px;
+  border-top: 1px solid var(--line-hair);
+}
+
+.export-sidebar {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-ctrl) transparent;
+}
+
+.code-well-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-well);
+}
+
+.code-well pre {
+  line-height: 1.65;
+}
+
+.setting-help {
+  line-height: 1.5;
+}
+
+.gov-switch .switch-track {
+  transition: background 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+
+.gov-switch .switch-thumb {
+  transition: transform 140ms var(--ease-out);
+}
+
+.vim-viewer {
+  font-size: 12.5px;
+}
+
+.vim-status {
+  letter-spacing: 0.02em;
+}
+
+.update-actions {
+  justify-content: flex-end;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-hair);
+}
+
+.update-notice .modal-title {
+  font-size: 15px;
+  letter-spacing: -0.01em;
+}
+
+.semantic-field-rule {
+  font-variant-numeric: tabular-nums;
+}
+
+.semantic-row.status-info,
+.semantic-row.status-ok {
+  border-left: 3px solid var(--teal-line);
+}
+
+.semantic-row.status-empty,
+.semantic-row.status-no_sample {
+  border-left: 3px solid var(--line-ctrl);
+}
+
+.batch-sheet .modal-body,
+.settings-sheet .modal-body {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-ctrl) transparent;
+}
+
+.conn-menu-row {
+  transition: background 110ms var(--ease-out), color 110ms var(--ease-out);
+}
+
+.issue-callout {
+  border-left: 3px solid var(--issue);
+}
+
+.downstream-row:hover {
+  background: var(--bg-hover);
+}
+
+.workload-line {
+  border-radius: var(--r-sm);
+  background: var(--bg-well);
+  padding: 7px 10px;
+}
+
+.readonly-pill {
+  border: 1px solid var(--teal-line);
+  background: var(--teal-wash);
+}
+
+.scan-meta.stale {
+  color: var(--warn);
+  border-bottom: 1px dashed var(--warn-line);
+}
+
+.btn-teal,
+.btn-primary {
+  box-shadow: 0 1px 2px rgba(20, 20, 19, 0.12);
+}
+
+.btn-teal:hover:not(:disabled),
+.btn-primary:hover:not(:disabled) {
+  box-shadow: 0 6px 18px rgba(20, 20, 19, 0.14);
+}
+
+.nav-item-left {
+  transition: transform 120ms var(--ease-out);
+}
+
+.nav-item:hover .nav-item-left {
+  transform: translateX(2px);
+}
+
+.modal-head {
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.modal-body {
+  overscroll-behavior: contain;
+}
+
+.page-h1 {
+  letter-spacing: -0.025em;
+}
+
+.ledger-sub {
+  font-variant-numeric: tabular-nums;
+}

@@ -311,7 +311,15 @@ function verifySql(): void {
               >
                 {{ node.shared.slice(0, 2).join(", ") }}
               </text>
-              <g class="graph-node" role="button" @click="openTable(node.name)">
+              <g
+                class="graph-node"
+                role="button"
+                tabindex="0"
+                :aria-label="node.name"
+                @click="openTable(node.name)"
+                @keydown.enter="openTable(node.name)"
+                @keydown.space.prevent="openTable(node.name)"
+              >
                 <rect x="300" :y="16 + index * ((graphHeight - 60) / Math.max(1, graphNodes.length))" width="190" height="34" rx="7" fill="var(--bg-sheet)" stroke="var(--line-ctrl)" stroke-width="1.2" />
                 <text x="312" :y="38 + index * ((graphHeight - 60) / Math.max(1, graphNodes.length))" font-size="11.5" font-weight="600" fill="var(--ink-1)" font-family="var(--font-mono)">
                   {{ node.name }}

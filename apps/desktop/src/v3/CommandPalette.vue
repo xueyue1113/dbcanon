@@ -52,10 +52,18 @@ onMounted(() => input.value?.focus());
 
 <template>
   <div class="backdrop" @click.self="close">
-    <div class="modal-sheet cmdk-sheet">
+    <div class="modal-sheet cmdk-sheet" role="dialog" aria-modal="true" :aria-label="t('cmdkTitle')">
       <div class="cmdk-input-wrap">
         <Icon name="search" :size="14" />
-        <input ref="input" v-model="query" class="cmdk-input" type="text" :placeholder="t('cmdkTitle')" />
+        <input
+          ref="input"
+          v-model="query"
+          class="cmdk-input"
+          type="text"
+          :placeholder="t('cmdkTitle')"
+          :aria-label="t('cmdkTitle')"
+          @keydown.esc="close"
+        />
         <span class="kbd">Esc</span>
       </div>
       <div class="cmdk-results">

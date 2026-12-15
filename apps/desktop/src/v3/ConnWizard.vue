@@ -209,7 +209,7 @@ onMounted(async () => {
 
 <template>
   <div class="backdrop" @click.self="state.connOpen = false">
-    <div class="modal-sheet conn-wizard-sheet">
+    <div class="modal-sheet conn-wizard-sheet" role="dialog" aria-modal="true" :aria-label="t('connNew')">
       <div class="modal-head">
         <div>
           <div class="modal-title">{{ editing ? t("connEditTitle") : step === 1 ? t("connStep1") : t("connStep2") }}</div>
@@ -222,7 +222,7 @@ onMounted(async () => {
         <div class="cw-toolbar">
           <div class="cw-search-wrap">
             <span class="cw-search-icon"><Icon name="search" :size="13" /></span>
-            <input v-model="search" class="cw-search-input" type="text" :placeholder="t('connSearch')" />
+            <input v-model="search" class="cw-search-input" type="text" :placeholder="t('connSearch')" :aria-label="t('connSearch')" />
           </div>
         </div>
 
@@ -261,7 +261,7 @@ onMounted(async () => {
       <div v-else class="modal-body">
         <div class="cw-row">
           <span class="cw-row-label">{{ t("connName") }}</span>
-          <input v-model="name" class="input" type="text" />
+          <input v-model="name" class="input" type="text" :aria-label="t('connName')" />
         </div>
         <div class="cw-row">
           <span class="cw-row-label">{{ t("connType") }}</span>
@@ -269,7 +269,7 @@ onMounted(async () => {
         </div>
         <div class="cw-row">
           <span class="cw-row-label">{{ t("connRoot") }}</span>
-          <input v-model="form.project_root" class="input mono" type="text" placeholder="E:/work/project" />
+          <input v-model="form.project_root" class="input mono" type="text" placeholder="E:/work/project" :aria-label="t('connRoot')" />
         </div>
         <template v-if="form.driver === 'sqlite'">
           <div class="cw-row">

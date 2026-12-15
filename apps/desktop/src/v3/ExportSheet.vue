@@ -96,7 +96,7 @@ onMounted(() => {
 
 <template>
   <div class="backdrop" @click.self="state.exportOpen = false">
-    <div class="modal-sheet">
+    <div class="modal-sheet" role="dialog" aria-modal="true" :aria-label="t('exportTitle')">
       <div class="modal-head">
         <div>
           <div class="modal-title">{{ t("exportTitle") }}</div>
