@@ -199,6 +199,24 @@ function consumeRegex(text, index) {
   return text.length;
 }
 
+function isSemanticLineComment(text, index) {
+  const end = text.indexOf("\n", index);
+  const line = text.slice(index, end === -1 ? text.length : end);
+  const match = /^\/\/\s*(SAFETY|INVARIANT|WORKAROUND):\s*(\S.*)$/.exec(line);
+  return match !== null;
+}
+
+function isRustDocLine(text, index) {
+  if (startsWith(text, index, "///")) {
+    return !startsWith(text, index, "////");
+  }
+  return startsWith(text, index, "//!");
+}
+
+function isJsDocBlock(text, index, language) {
+  return (language === "js" || language === "vue") && startsWith(text, index, "/**");
+}
+
 function scan(text, language) {
   const findings = [];
   const stack = [{ kind: "code", braceDepth: 0 }];
@@ -278,7 +296,13 @@ function scan(text, language) {
       }
     }
 
-    if (language === "js" && character === "/" && regexCanStart(text, index)) {
+    if (
+      language === "js" &&
+      character === "/" &&
+      !startsWith(text, index, "//") &&
+      !startsWith(text, index, "/*") &&
+      regexCanStart(text, index)
+    ) {
       move(consumeRegex(text, index));
       continue;
     }
@@ -289,11 +313,11 @@ function scan(text, language) {
         move(index + 1);
         continue;
       }
+      const isRust = language === "rust";
+      const isJsLike = language === "js" || language === "vue";
       if (
-        language === "rust" &&
-        ((startsWith(text, index, "///") && !startsWith(text, index, "////")) ||
-          startsWith(text, index, "//!") ||
-          startsWith(text, index, "// SAFETY:"))
+        (isRust && (isRustDocLine(text, index) || isSemanticLineComment(text, index))) ||
+        (isJsLike && isSemanticLineComment(text, index))
       ) {
         const end = text.indexOf("\n", index);
         move(end === -1 ? text.length : end);
@@ -309,6 +333,12 @@ function scan(text, language) {
       findings.push({ line, token: "<!--" });
       const end = text.indexOf("-->", index + 4);
       move(end === -1 ? text.length : end + 3);
+      continue;
+    }
+
+    if (blockComments && isJsDocBlock(text, index, language)) {
+      const end = text.indexOf("*/", index + 3);
+      move(end === -1 ? text.length : end + 2);
       continue;
     }
 
@@ -357,6 +387,47 @@ function scan(text, language) {
 
   return findings;
 }
+
+function selfTest() {
+  const allowed = [
+    ["rust", "/// doc comment\nfn a() {}"],
+    ["rust", "//! crate doc\nfn a() {}"],
+    ["rust", "// SAFETY: caller holds the lock\nfn a() {}"],
+    ["rust", "// INVARIANT: len() >= 1\nfn a() {}"],
+    ["rust", "// WORKAROUND: upstream bug 123\nfn a() {}"],
+    ["js", "/** jsdoc block */\nfunction a() {}"],
+    ["js", "// SAFETY: only called after init"],
+    ["vue", "/** jsdoc block */\nconst a = 1;"],
+    ["js", "const text = '// not a comment';"],
+    ["rust", "fn a() { let s = \"/* not a comment */\"; }"]
+  ];
+  const blocked = [
+    ["rust", "// increment counter\nfn a() {}"],
+    ["rust", "// TODO: fix later\nfn a() {}"],
+    ["rust", "//// not an outer doc comment\nfn a() {}"],
+    ["rust", "// SAFETY:\nfn a() {}"],
+    ["rust", "/* plain block comment */\nfn a() {}"],
+    ["js", "// helper\nconst a = 1;"],
+    ["js", "/* plain block comment */\nconst a = 1;"],
+    ["vue", "<!-- template comment -->\n<template></template>"],
+    ["html", "<!-- html comment -->"],
+    ["sql", "-" + "- plain sql comment\nSELECT 1;"]
+  ];
+  for (const [language, text] of allowed) {
+    const findings = scan(text, language);
+    if (findings.length !== 0) {
+      throw new Error(`self-test expected allowed ${language} comment, got ${findings.length}: ${JSON.stringify(text)}`);
+    }
+  }
+  for (const [language, text] of blocked) {
+    const findings = scan(text, language);
+    if (findings.length !== 1) {
+      throw new Error(`self-test expected blocked ${language} comment, got ${findings.length}: ${JSON.stringify(text)}`);
+    }
+  }
+}
+
+selfTest();
 
 const files = [];
 collectFiles(root, files);
