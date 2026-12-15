@@ -45,6 +45,8 @@ const fieldsError = ref("");
 const excludedFields = ref<Record<string, boolean>>({});
 const expandedFieldTables = ref<Record<string, boolean>>({});
 const fieldQuery = ref("");
+const fieldTypeFilter = ref("all");
+const fieldRuleFilter = ref("all");
 const busy = ref(false);
 const error = ref("");
 const result = ref<SemanticAuditResult | null>(null);
@@ -227,13 +229,77 @@ function clearAll(): void {
 }
 
 const searchingFields = computed(() => fieldQuery.value.trim().length > 0);
+const fieldFiltersActive = computed(
+  () =>
+    searchingFields.value ||
+    fieldTypeFilter.value !== "all" ||
+    fieldRuleFilter.value !== "all",
+);
+
+function baseDataType(type: string): string {
+  return (type || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\(.*$/, "")
+    .replace(/<.*$/, "");
+}
+
+const selectedFieldsAll = computed<SemanticFieldPreview[]>(() => {
+  const list: SemanticFieldPreview[] = [];
+  for (const name of selectedNames.value) {
+    list.push(...(fieldsByTable.value.get(name) ?? []));
+  }
+  return list;
+});
+
+const fieldTypeOptions = computed(() => {
+  const counts = new Map<string, number>();
+  for (const field of selectedFieldsAll.value) {
+    const key = baseDataType(field.data_type) || "unknown";
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+    .map(([key, count]) => ({ key, count }));
+});
+
+const fieldRuleOptions = computed(() => {
+  const rules: string[] = [];
+  for (const field of selectedFieldsAll.value) {
+    for (const rule of field.rules) {
+      if (!rules.includes(rule)) rules.push(rule);
+    }
+  }
+  return rules;
+});
+
+function ruleLabel(rule: string): string {
+  return ruleLabels([rule]);
+}
 
 function visibleFields(fields: SemanticFieldPreview[]): SemanticFieldPreview[] {
   const query = fieldQuery.value.trim().toLowerCase();
-  if (!query) return fields;
-  return fields.filter((field) =>
-    `${field.column} ${field.comment} ${field.table}`.toLowerCase().includes(query),
-  );
+  const typeFilter = fieldTypeFilter.value;
+  const ruleFilter = fieldRuleFilter.value;
+  return fields.filter((field) => {
+    if (typeFilter !== "all" && (baseDataType(field.data_type) || "unknown") !== typeFilter) {
+      return false;
+    }
+    if (ruleFilter === "any" && field.rules.length === 0) return false;
+    if (ruleFilter === "none" && field.rules.length > 0) return false;
+    if (
+      ruleFilter !== "all" &&
+      ruleFilter !== "any" &&
+      ruleFilter !== "none" &&
+      !field.rules.includes(ruleFilter)
+    ) {
+      return false;
+    }
+    if (!query) return true;
+    return `${field.column} ${field.comment} ${field.table} ${field.data_type}`
+      .toLowerCase()
+      .includes(query);
+  });
 }
 
 const fieldGroups = computed(() =>
@@ -305,6 +371,13 @@ function clearFields(): void {
   for (const name of selectedNames.value) {
     setFieldSelection(fieldsByTable.value.get(name) ?? [], false);
   }
+}
+
+const filteredFieldList = computed(() => fieldGroups.value.flatMap((group) => group.fields));
+
+function selectFilteredFields(): void {
+  if (busy.value) return;
+  setFieldSelection(filteredFieldList.value, true);
 }
 
 function selectRuleFields(): void {
@@ -532,6 +605,24 @@ watch(scopeMode, (mode) => {
   if (mode === "pick") ensureFields();
 });
 
+watch([fieldTypeOptions, fieldRuleOptions], () => {
+  if (
+    fieldTypeFilter.value !== "all" &&
+    !fieldTypeOptions.value.some((item) => item.key === fieldTypeFilter.value)
+  ) {
+    fieldTypeFilter.value = "all";
+  }
+  const rule = fieldRuleFilter.value;
+  if (
+    rule !== "all" &&
+    rule !== "any" &&
+    rule !== "none" &&
+    !fieldRuleOptions.value.includes(rule)
+  ) {
+    fieldRuleFilter.value = "all";
+  }
+});
+
 watch(connectionKey, () => {
   result.value = null;
   error.value = "";
@@ -542,6 +633,8 @@ watch(connectionKey, () => {
   excludedFields.value = {};
   expandedFieldTables.value = {};
   fieldQuery.value = "";
+  fieldTypeFilter.value = "all";
+  fieldRuleFilter.value = "all";
   fieldsError.value = "";
   fieldsLoading.value = false;
   fieldRequest += 1;
@@ -713,6 +806,30 @@ onMounted(() => {
               :placeholder="t('semanticFieldSearch')"
               :aria-label="t('semanticFieldSearch')"
             />
+            <select
+              v-model="fieldTypeFilter"
+              class="semantic-field-select"
+              :aria-label="t('semanticFieldTypeLabel')"
+              :disabled="busy"
+            >
+              <option value="all">{{ t("semanticFieldTypeAll") }}</option>
+              <option v-for="item in fieldTypeOptions" :key="item.key" :value="item.key">
+                {{ item.key }} ({{ item.count }})
+              </option>
+            </select>
+            <select
+              v-model="fieldRuleFilter"
+              class="semantic-field-select"
+              :aria-label="t('semanticFieldRuleLabel')"
+              :disabled="busy"
+            >
+              <option value="all">{{ t("semanticFieldRuleAll") }}</option>
+              <option value="any">{{ t("semanticFieldRuleAny") }}</option>
+              <option value="none">{{ t("semanticFieldRuleNone") }}</option>
+              <option v-for="rule in fieldRuleOptions" :key="rule" :value="rule">
+                {{ ruleLabel(rule) }}
+              </option>
+            </select>
             <button
               class="btn btn-sm"
               :disabled="busy || activeFieldCount === selectedFieldTotal"
@@ -731,6 +848,14 @@ onMounted(() => {
               {{ t("semanticFieldsRulesOnly") }}
             </button>
             <button
+              v-if="fieldFiltersActive"
+              class="btn btn-sm"
+              :disabled="busy || !filteredFieldList.length"
+              @click="selectFilteredFields()"
+            >
+              {{ t("semanticFieldsSelectFiltered", filteredFieldList.length) }}
+            </button>
+            <button
               class="btn btn-sm"
               :disabled="busy || !fieldGroups.length || searchingFields"
               @click="toggleAllFieldTables()"
@@ -744,17 +869,17 @@ onMounted(() => {
               <div
                 class="semantic-prefix-head"
                 :class="{
-                  active: fieldGroupState(group.all) === 'all',
-                  partial: fieldGroupState(group.all) === 'some',
+                  active: fieldGroupState(group.fields) === 'all',
+                  partial: fieldGroupState(group.fields) === 'some',
                 }"
               >
                 <button
                   type="button"
                   class="semantic-prefix-select"
                   :disabled="busy"
-                  :aria-pressed="fieldGroupState(group.all) === 'all'"
+                  :aria-pressed="fieldGroupState(group.fields) === 'all'"
                   :aria-label="t('semanticSelectFieldsOfTable', group.name)"
-                  @click="toggleFieldGroup(group.all)"
+                  @click="toggleFieldGroup(group.fields)"
                 >
                   <span class="semantic-check" aria-hidden="true"></span>
                 </button>
@@ -773,7 +898,11 @@ onMounted(() => {
                   />
                   <span class="mono">{{ group.name }}</span>
                   <span class="section-note">
-                    {{ t("semanticFieldCount", activeInGroup(group.all), group.all.length) }}
+                    {{
+                      fieldFiltersActive
+                        ? t("semanticFieldCount", activeInGroup(group.fields), group.fields.length)
+                        : t("semanticFieldCount", activeInGroup(group.all), group.all.length)
+                    }}
                   </span>
                 </button>
               </div>

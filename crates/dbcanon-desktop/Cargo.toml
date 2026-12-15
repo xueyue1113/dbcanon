@@ -38,6 +38,7 @@ keyring = { version = "3.6.3", default-features = false, features = ["apple-nati
 serde.workspace = true
 serde_json.workspace = true
 tauri.workspace = true
+tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 
 [target.'cfg(windows)'.dependencies]

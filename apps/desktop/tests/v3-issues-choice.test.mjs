@@ -767,3 +767,101 @@ test("semantic check tab lets users pick fields per table before querying", { ti
     await ui.cleanup();
   }
 });
+
+test("semantic check field filters narrow fields by type and rule", { timeout: 20000 }, async () => {
+  const base = makeInvoke();
+  const auditInputs = [];
+  const catalogWithTables = {
+    ...catalog,
+    tables: [
+      { name: "ods_orders", schema: "main", kind: "table", comment: null, prefix: "ods_", column_count: 2, confirmed_count: 0, missing_count: 0, issue_count: 0 },
+      { name: "ods_users", schema: "main", kind: "table", comment: null, prefix: "ods_", column_count: 1, confirmed_count: 0, missing_count: 0, issue_count: 0 },
+    ],
+  };
+  const fieldPreviews = [
+    { table: "ods_orders", column: "name", data_type: "varchar", comment: "店铺名称", source: "schema", rules: [] },
+    { table: "ods_orders", column: "status", data_type: "int", comment: "0:待支付 1:已支付", source: "schema", rules: ["enum"] },
+    { table: "ods_users", column: "mobile", data_type: "varchar(32)", comment: "手机号", source: "schema", rules: ["phone"] },
+  ];
+  const audit = {
+    report: {
+      project_root: "E:/work/demo",
+      generated_at: "2026-12-15T10:00:00Z",
+      sample_rows: 200,
+      max_tables: 2,
+      queries: 1,
+      sampled_tables: 1,
+      checked_fields: 0,
+      mismatch_fields: 0,
+      partial_fields: 0,
+      ok_fields: 0,
+      info_fields: 0,
+      unknown_fields: 0,
+      rows: [],
+    },
+    markdown: "# 字段语义清单",
+    ai_prompt: "prompt",
+    directory: "E:/work/demo/semantic-check",
+    markdown_path: "E:/work/demo/semantic-check/semantic-checklist.md",
+    csv_path: "E:/work/demo/semantic-check/semantic-checklist.csv",
+  };
+  const invoke = async (command, args) => {
+    if (command === "catalog_overview") return catalogWithTables;
+    if (command === "semantic_fields") return fieldPreviews;
+    if (command === "semantic_audit") {
+      auditInputs.push(args.input);
+      return audit;
+    }
+    return base(command, args);
+  };
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.text().includes("数据资产总览"));
+    await ui.clickLabel("语义核对");
+    await waitFor(() => ui.text().includes("共 2 张表"));
+    await ui.clickLabel("选择表 / 前缀");
+    await waitFor(() => ui.text().includes("已选 0 / 200 张表"));
+    ui.host.querySelector(".semantic-prefix-groups .semantic-prefix-select").click();
+    await waitFor(() => ui.text().includes("已选 2 / 200 张表"));
+    await waitFor(() => ui.text().includes("已选 3 / 3 个字段"));
+    const fieldExpand = [...ui.host.querySelectorAll(".semantic-field-section button")].find((node) =>
+      node.textContent.includes("展开全部"),
+    );
+    fieldExpand.click();
+    await waitFor(() => ui.host.querySelectorAll(".semantic-field-groups .semantic-table-chip").length === 3);
+
+    const selects = [...ui.host.querySelectorAll(".semantic-field-select")];
+    assert.equal(selects.length, 2);
+    const [typeSelect, ruleSelect] = selects;
+    const typeLabels = [...typeSelect.options].map((node) => node.textContent.trim());
+    assert.ok(typeLabels.some((label) => label.startsWith("int")));
+    assert.ok(typeLabels.some((label) => label.startsWith("varchar")));
+    assert.ok(!typeLabels.some((label) => label.includes("varchar(32)")));
+
+    ruleSelect.value = "enum";
+    ruleSelect.dispatchEvent(new ui.window.Event("change", { bubbles: true }));
+    await waitFor(() => ui.host.querySelectorAll(".semantic-field-groups .semantic-table-chip").length === 1);
+    assert.ok(ui.host.querySelector(".semantic-field-groups .semantic-table-chip").textContent.includes("status"));
+    await ui.clickLabel("清空字段");
+    await waitFor(() => ui.text().includes("已选 0 / 3 个字段"));
+    await ui.clickLabel("选中筛选结果（1）");
+    await waitFor(() => ui.text().includes("已选 1 / 3 个字段"));
+    await ui.clickLabel("开始核对");
+    await waitFor(() => auditInputs.length === 1);
+    assert.deepEqual(auditInputs[0].fields, [{ table: "ods_orders", column: "status" }]);
+
+    ruleSelect.value = "all";
+    ruleSelect.dispatchEvent(new ui.window.Event("change", { bubbles: true }));
+    typeSelect.value = "varchar";
+    typeSelect.dispatchEvent(new ui.window.Event("change", { bubbles: true }));
+    await waitFor(() => ui.host.querySelectorAll(".semantic-field-groups .semantic-table-chip").length === 2);
+    const visibleText = [...ui.host.querySelectorAll(".semantic-field-groups .semantic-table-chip")]
+      .map((node) => node.textContent)
+      .join(" ");
+    assert.ok(visibleText.includes("name"));
+    assert.ok(visibleText.includes("mobile"));
+    assert.ok(!visibleText.includes("status"));
+  } finally {
+    await ui.cleanup();
+  }
+});
