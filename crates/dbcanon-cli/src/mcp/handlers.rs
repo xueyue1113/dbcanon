@@ -1,0 +1,456 @@
+use dbcanon_types::schema::{SchemaTable, SchemaTrap};
+use dbcanon_types::{Concept, Metric};
+use serde::Serialize;
+use serde_json::{json, Map, Value};
+
+use super::catalog::status_label;
+use super::protocol::{
+    jsonrpc_error, tool_result_error, tool_result_ok, ERR_INVALID_PARAMS, ERR_METHOD_NOT_FOUND,
+};
+use super::*;
+
+const DEFAULT_SEARCH_LIMIT: usize = 20;
+const MAX_SEARCH_LIMIT: usize = 100;
+
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct McpTableSummary {
+    pub(super) name: String,
+    pub(super) kind: String,
+    pub(super) comment: Option<String>,
+    pub(super) temporary: bool,
+    pub(super) column_count: usize,
+    pub(super) primary_key: Vec<String>,
+    pub(super) unique_columns: Vec<String>,
+}
+
+impl<'a> McpServer<'a> {
+    pub(super) fn handle_tools_call(&self, req_id: Value, params: Option<&Value>) -> Value {
+        let Some(params_obj) = params.and_then(Value::as_object) else {
+            return jsonrpc_error(
+                req_id,
+                ERR_INVALID_PARAMS,
+                "Invalid params: tools/call expects an object".to_string(),
+            );
+        };
+        let Some(name) = params_obj.get("name").and_then(Value::as_str) else {
+            return jsonrpc_error(
+                req_id,
+                ERR_INVALID_PARAMS,
+                "Invalid params: tools/call requires string field 'name'".to_string(),
+            );
+        };
+        let empty_args = Map::new();
+        let args = match params_obj.get("arguments") {
+            None | Some(Value::Null) => &empty_args,
+            Some(Value::Object(map)) => map,
+            Some(_) => {
+                return jsonrpc_error(
+                    req_id,
+                    ERR_INVALID_PARAMS,
+                    "Invalid params: 'arguments' must be an object".to_string(),
+                );
+            }
+        };
+
+        match name {
+            "list_tables" => self.call_list_tables(req_id, args),
+            "describe_table" => self.call_describe_table(req_id, args),
+            "search_semantics" => self.call_search_semantics(req_id, args),
+            "get_traps" => self.call_get_traps(req_id, args),
+            "get_metrics" => self.call_get_metrics(req_id, args),
+            "query_readonly" => self.call_query_readonly(req_id, args),
+            other => jsonrpc_error(
+                req_id,
+                ERR_METHOD_NOT_FOUND,
+                format!("Tool not found: {other}"),
+            ),
+        }
+    }
+
+    fn call_list_tables(&self, req_id: Value, args: &Map<String, Value>) -> Value {
+        let pattern = match optional_string_arg(args, "pattern") {
+            Ok(value) => value.map(|s| s.to_ascii_lowercase()),
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let kind = match optional_string_arg(args, "kind") {
+            Ok(value) => value.map(|s| s.to_ascii_lowercase()),
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let include_temporary = match optional_bool_arg(args, "include_temporary") {
+            Ok(value) => value.unwrap_or(false),
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+
+        let mut hidden_temporary = 0usize;
+        let mut tables = Vec::new();
+        for table in &self.context.tables {
+            if table.temporary && !include_temporary {
+                hidden_temporary += 1;
+                continue;
+            }
+            if let Some(ref wanted_kind) = kind {
+                if table.kind.to_ascii_lowercase() != *wanted_kind {
+                    continue;
+                }
+            }
+            if let Some(ref pat) = pattern {
+                let name_matches = table.name.to_ascii_lowercase().contains(pat);
+                let comment_matches = table
+                    .comment
+                    .as_deref()
+                    .map(|c| c.to_ascii_lowercase().contains(pat))
+                    .unwrap_or(false);
+                if !name_matches && !comment_matches {
+                    continue;
+                }
+            }
+            tables.push(McpTableSummary {
+                name: table.name.clone(),
+                kind: table.kind.clone(),
+                comment: table.comment.clone(),
+                temporary: table.temporary,
+                column_count: table.columns.len(),
+                primary_key: table.primary_key.clone(),
+                unique_columns: table.unique_columns.clone(),
+            });
+        }
+
+        let payload = json!({
+            "total": tables.len(),
+            "hidden_temporary": hidden_temporary,
+            "tables": tables,
+        });
+        tool_result_ok(req_id, &payload)
+    }
+
+    fn call_describe_table(&self, req_id: Value, args: &Map<String, Value>) -> Value {
+        let table_name = match required_string_arg(args, "table") {
+            Ok(value) => value,
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let found = self
+            .context
+            .tables
+            .iter()
+            .find(|t| t.name == table_name)
+            .or_else(|| {
+                self.context
+                    .tables
+                    .iter()
+                    .find(|t| t.name.eq_ignore_ascii_case(&table_name))
+            })
+            .or_else(|| {
+                let matches: Vec<&SchemaTable> = self
+                    .context
+                    .tables
+                    .iter()
+                    .filter(|t| {
+                        t.name
+                            .rsplit_once('.')
+                            .map(|(_, suffix)| suffix.eq_ignore_ascii_case(&table_name))
+                            .unwrap_or(false)
+                    })
+                    .collect();
+                if matches.len() == 1 {
+                    Some(matches[0])
+                } else {
+                    None
+                }
+            });
+
+        let Some(table) = found else {
+            return tool_result_error(req_id, format!("table not found: {table_name}"));
+        };
+
+        let markdown = self
+            .context
+            .table_markdowns
+            .get(&table.name)
+            .cloned()
+            .or_else(|| {
+                self.context
+                    .table_markdowns
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case(&table.name))
+                    .map(|(_, value)| value.clone())
+            });
+
+        let payload = json!({
+            "table": table,
+            "markdown": markdown,
+        });
+        tool_result_ok(req_id, &payload)
+    }
+
+    fn call_search_semantics(&self, req_id: Value, args: &Map<String, Value>) -> Value {
+        let query = match required_string_arg(args, "query") {
+            Ok(value) => value,
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let limit = match optional_positive_int_arg(args, "limit", MAX_SEARCH_LIMIT as u64) {
+            Ok(value) => value.map(|v| v as usize).unwrap_or(DEFAULT_SEARCH_LIMIT),
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let q = query.to_ascii_lowercase();
+
+        let concepts: Vec<&Concept> = self
+            .context
+            .concepts
+            .iter()
+            .filter(|concept| {
+                concept.id.to_ascii_lowercase().contains(&q)
+                    || concept.name.to_ascii_lowercase().contains(&q)
+                    || concept
+                        .definition
+                        .as_deref()
+                        .map(|d| d.to_ascii_lowercase().contains(&q))
+                        .unwrap_or(false)
+                    || concept
+                        .aliases
+                        .iter()
+                        .any(|a| a.to_ascii_lowercase().contains(&q))
+            })
+            .take(limit)
+            .collect();
+
+        let metrics: Vec<&Metric> = self
+            .context
+            .metrics
+            .iter()
+            .filter(|metric| {
+                metric.id.to_ascii_lowercase().contains(&q)
+                    || metric.name.to_ascii_lowercase().contains(&q)
+                    || metric.expression.to_ascii_lowercase().contains(&q)
+                    || metric
+                        .definition
+                        .as_deref()
+                        .map(|d| d.to_ascii_lowercase().contains(&q))
+                        .unwrap_or(false)
+            })
+            .take(limit)
+            .collect();
+
+        let tables: Vec<McpTableSummary> = self
+            .context
+            .tables
+            .iter()
+            .filter(|table| {
+                table.name.to_ascii_lowercase().contains(&q)
+                    || table
+                        .comment
+                        .as_deref()
+                        .map(|c| c.to_ascii_lowercase().contains(&q))
+                        .unwrap_or(false)
+            })
+            .take(limit)
+            .map(|table| McpTableSummary {
+                name: table.name.clone(),
+                kind: table.kind.clone(),
+                comment: table.comment.clone(),
+                temporary: table.temporary,
+                column_count: table.columns.len(),
+                primary_key: table.primary_key.clone(),
+                unique_columns: table.unique_columns.clone(),
+            })
+            .collect();
+
+        let mut fields = Vec::new();
+        for table in &self.context.tables {
+            for col in &table.columns {
+                let matched = col.name.to_ascii_lowercase().contains(&q)
+                    || col
+                        .comment
+                        .as_deref()
+                        .map(|c| c.to_ascii_lowercase().contains(&q))
+                        .unwrap_or(false)
+                    || col
+                        .concept_name
+                        .as_deref()
+                        .map(|c| c.to_ascii_lowercase().contains(&q))
+                        .unwrap_or(false)
+                    || col
+                        .concept_id
+                        .as_deref()
+                        .map(|c| c.to_ascii_lowercase().contains(&q))
+                        .unwrap_or(false)
+                    || col
+                        .note
+                        .as_deref()
+                        .map(|n| n.to_ascii_lowercase().contains(&q))
+                        .unwrap_or(false);
+                if matched {
+                    fields.push(json!({
+                        "table": table.name,
+                        "column": col.name,
+                        "data_type": col.data_type,
+                        "comment": col.comment,
+                        "concept_id": col.concept_id,
+                        "concept_name": col.concept_name,
+                        "semantic_status": col.semantic_status,
+                        "note": col.note,
+                    }));
+                    if fields.len() >= limit {
+                        break;
+                    }
+                }
+            }
+            if fields.len() >= limit {
+                break;
+            }
+        }
+
+        let payload = json!({
+            "query": query,
+            "concepts": concepts,
+            "metrics": metrics,
+            "tables": tables,
+            "fields": fields,
+        });
+        tool_result_ok(req_id, &payload)
+    }
+
+    fn call_get_traps(&self, req_id: Value, args: &Map<String, Value>) -> Value {
+        let kind = match optional_string_arg(args, "kind") {
+            Ok(value) => value.map(|s| s.to_ascii_lowercase()),
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let severity = match optional_string_arg(args, "severity") {
+            Ok(value) => value.map(|s| s.to_ascii_lowercase()),
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let include_resolved = match optional_bool_arg(args, "include_resolved") {
+            Ok(value) => value.unwrap_or(false),
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+
+        let traps: Vec<&SchemaTrap> = self
+            .context
+            .traps
+            .iter()
+            .filter(|trap| include_resolved || !trap.resolved)
+            .filter(|trap| {
+                kind.as_ref()
+                    .map(|k| trap.kind.to_ascii_lowercase() == *k)
+                    .unwrap_or(true)
+            })
+            .filter(|trap| {
+                severity
+                    .as_ref()
+                    .map(|s| trap.severity.to_ascii_lowercase() == *s)
+                    .unwrap_or(true)
+            })
+            .collect();
+
+        let payload = json!({
+            "total": traps.len(),
+            "traps": traps,
+            "has_traps_md": self.context.traps_md.is_some(),
+            "has_llms_txt": self.context.llms_txt.is_some(),
+        });
+        tool_result_ok(req_id, &payload)
+    }
+
+    fn call_get_metrics(&self, req_id: Value, args: &Map<String, Value>) -> Value {
+        let name = match optional_string_arg(args, "name") {
+            Ok(value) => value.map(|s| s.to_ascii_lowercase()),
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let status = match optional_string_arg(args, "status") {
+            Ok(value) => value.map(|s| s.to_ascii_lowercase()),
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+
+        let metrics: Vec<&Metric> = self
+            .context
+            .metrics
+            .iter()
+            .filter(|metric| {
+                name.as_ref()
+                    .map(|n| {
+                        metric.name.to_ascii_lowercase().contains(n)
+                            || metric.id.to_ascii_lowercase().contains(n)
+                    })
+                    .unwrap_or(true)
+            })
+            .filter(|metric| {
+                status
+                    .as_ref()
+                    .map(|s| status_label(metric.status) == s.as_str())
+                    .unwrap_or(true)
+            })
+            .collect();
+
+        let payload = json!({
+            "total": metrics.len(),
+            "metrics": metrics,
+        });
+        tool_result_ok(req_id, &payload)
+    }
+}
+
+pub(super) fn required_string_arg(args: &Map<String, Value>, key: &str) -> Result<String, String> {
+    let Some(value) = args.get(key) else {
+        return Err(format!("Invalid params: missing required field '{key}'"));
+    };
+    let Some(text) = value.as_str() else {
+        return Err(format!("Invalid params: field '{key}' must be a string"));
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(format!("Invalid params: field '{key}' must not be empty"));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub(super) fn optional_string_arg(
+    args: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<String>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed.to_string()))
+            }
+        }
+        Some(_) => Err(format!("Invalid params: field '{key}' must be a string")),
+    }
+}
+
+pub(super) fn optional_bool_arg(
+    args: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<bool>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(flag)) => Ok(Some(*flag)),
+        Some(_) => Err(format!("Invalid params: field '{key}' must be a boolean")),
+    }
+}
+
+pub(super) fn optional_positive_int_arg(
+    args: &Map<String, Value>,
+    key: &str,
+    max: u64,
+) -> Result<Option<u64>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(num)) => {
+            let Some(val) = num.as_u64() else {
+                return Err(format!(
+                    "Invalid params: field '{key}' must be a positive integer"
+                ));
+            };
+            if val == 0 {
+                return Err(format!("Invalid params: field '{key}' must be >= 1"));
+            }
+            Ok(Some(val.min(max)))
+        }
+        Some(_) => Err(format!(
+            "Invalid params: field '{key}' must be a positive integer"
+        )),
+    }
+}

@@ -1,0 +1,535 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use dbcanon_core::project::ProjectPaths;
+use dbcanon_export::registry::RegistryDocument;
+use dbcanon_types::{AssetStatus, Catalog, ColumnMeta, Concept, Metric, ScanSnapshot, TableMeta};
+use serde_json::{json, Value};
+
+use super::*;
+use std::io::Cursor;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use dbcanon_core::assets::{generate_assets, AssetRequest};
+use dbcanon_core::project::{ProjectConnection, ProjectMeta, StoredSqlDocuments};
+use dbcanon_export::registry::{CoverageInfo, RegistrySource, SCHEMA_VERSION, SOURCE_COVERED};
+use dbcanon_types::assets::SOURCE_SNAPSHOT_FILE;
+use dbcanon_types::{
+    ColumnRef, ConnectionConfig, DriverKind, Evidence, ExportLang, FieldMapping, Issue, SourceKind,
+    SqlDocument,
+};
+
+use super::protocol::{ERR_INVALID_PARAMS, ERR_METHOD_NOT_FOUND, ERR_PARSE_ERROR};
+
+fn temp_dir(label: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    std::env::temp_dir().join(format!(
+        "dbcanon-mcp-{label}-{}-{nanos}",
+        std::process::id()
+    ))
+}
+
+fn test_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+}
+
+fn default_args(dir: &Path) -> McpArgs {
+    McpArgs {
+        dir: dir.to_string_lossy().into_owned(),
+        allow_readonly_query: false,
+        url: None,
+        driver: None,
+        database: None,
+        host: None,
+        port: None,
+        username: None,
+    }
+}
+
+fn sample_snapshot() -> ScanSnapshot {
+    ScanSnapshot {
+        catalog: Catalog {
+            foreign_keys: Default::default(),
+            tables: vec![
+                TableMeta {
+                    name: "orders".to_string(),
+                    kind: "table".to_string(),
+                    comment: Some("Customer orders".to_string()),
+                    columns: vec![
+                        ColumnMeta {
+                            name: "id".to_string(),
+                            data_type: "BIGINT".to_string(),
+                            nullable: false,
+                            comment: Some("Order ID".to_string()),
+                            primary_key: true,
+                            unique: false,
+                            comment_source: Some("source_db".to_string()),
+                        },
+                        ColumnMeta {
+                            name: "amount".to_string(),
+                            data_type: "DECIMAL".to_string(),
+                            nullable: false,
+                            comment: Some("Gross order total".to_string()),
+                            primary_key: false,
+                            unique: false,
+                            comment_source: Some("source_db".to_string()),
+                        },
+                    ],
+                },
+                TableMeta {
+                    name: "tmp_orders_debug".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![ColumnMeta {
+                        name: "id".to_string(),
+                        data_type: "INT".to_string(),
+                        nullable: true,
+                        comment: None,
+                        primary_key: false,
+                        unique: false,
+                        comment_source: None,
+                    }],
+                },
+            ],
+        },
+        routines: Vec::new(),
+        profiles: Vec::new(),
+    }
+}
+
+fn sample_registry() -> RegistryDocument {
+    RegistryDocument {
+        schema_version: SCHEMA_VERSION.to_string(),
+        concepts: vec![Concept {
+            id: "concept_gmv".to_string(),
+            name: "Gross Merchandise Value".to_string(),
+            kind: "measure".to_string(),
+            entity: Some("orders".to_string()),
+            definition: Some("Total pre-discount order amount".to_string()),
+            aliases: vec!["GMV".to_string(), "gross_amount".to_string()],
+            status: AssetStatus::Confirmed,
+            confidence: None,
+        }],
+        field_mappings: vec![FieldMapping {
+            field: ColumnRef {
+                table: "orders".to_string(),
+                column: "amount".to_string(),
+            },
+            concept_id: Some("concept_gmv".to_string()),
+            status: AssetStatus::Confirmed,
+            confidence: None,
+            evidence: vec![Evidence {
+                kind: "manual_confirmation".to_string(),
+                summary: "Confirmed by finance".to_string(),
+                source: Some("manual".to_string()),
+                score: None,
+                data_verified: false,
+            }],
+            draft: None,
+        }],
+        metrics: vec![
+            Metric {
+                id: "metric_sales_amount".to_string(),
+                name: "sales_amount".to_string(),
+                definition: Some("Confirmed net sales".to_string()),
+                expression: "SUM(amount)".to_string(),
+                sources: vec!["monthly_report".to_string()],
+                status: AssetStatus::Confirmed,
+                confidence: None,
+            },
+            Metric {
+                id: "metric_refund_rate".to_string(),
+                name: "refund_rate".to_string(),
+                definition: None,
+                expression: "COUNT(refund_id) / COUNT(*)".to_string(),
+                sources: vec!["refund_report".to_string()],
+                status: AssetStatus::Conflict,
+                confidence: None,
+            },
+        ],
+        issues: vec![
+            Issue {
+                id: "issue_metric_conflict_1".to_string(),
+                kind: "metric_conflict".to_string(),
+                severity: "medium".to_string(),
+                evidence: vec![Evidence {
+                    kind: "expression".to_string(),
+                    summary: "SUM(amount) @ orders (monthly_report)".to_string(),
+                    source: Some("monthly_report".to_string()),
+                    score: None,
+                    data_verified: false,
+                }],
+                status: AssetStatus::Conflict,
+                source: Some("monthly_report".to_string()),
+            },
+            Issue {
+                id: "issue_resolved_1".to_string(),
+                kind: "same_comment_different_data".to_string(),
+                severity: "high".to_string(),
+                evidence: vec![
+                    Evidence {
+                        kind: "data_features".to_string(),
+                        summary: "orders.amount vs refunds.amount".to_string(),
+                        source: Some("orders".to_string()),
+                        score: None,
+                        data_verified: true,
+                    },
+                    Evidence {
+                        kind: "issue_resolution".to_string(),
+                        summary: "Resolved by owner".to_string(),
+                        source: Some("manual".to_string()),
+                        score: None,
+                        data_verified: false,
+                    },
+                ],
+                status: AssetStatus::Confirmed,
+                source: Some("orders".to_string()),
+            },
+        ],
+        sources: vec![RegistrySource::from_document(
+            &SqlDocument {
+                source_kind: SourceKind::SqlFile,
+                source_name: "monthly_report".to_string(),
+                relative_path: Some("monthly_report.sql".to_string()),
+                dialect: "sqlite".to_string(),
+                text: String::new(),
+            },
+            SOURCE_COVERED,
+            None,
+        )],
+        coverage: CoverageInfo::default(),
+    }
+}
+
+fn parse_tool_json(response: &Value) -> Value {
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    serde_json::from_str(text).unwrap()
+}
+
+#[test]
+fn mcp_fails_fast_on_missing_or_empty_directory() {
+    let runtime = test_runtime();
+    let root = temp_dir("empty");
+    assert!(McpServer::from_args(&runtime, &default_args(&root)).is_err());
+    fs::create_dir_all(&root).unwrap();
+    let err = McpServer::from_args(&runtime, &default_args(&root))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("no dbcanon context files"), "{err}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn mcp_stdio_lifecycle_and_five_readonly_tools_work_without_credentials() {
+    let root = temp_dir("stdio");
+    let paths = ProjectPaths::new(&root);
+    paths
+        .save_scan_inputs(
+            &ProjectMeta::new(DriverKind::Sqlite),
+            &sample_snapshot(),
+            &StoredSqlDocuments::default(),
+        )
+        .unwrap();
+    paths.save_registry(&sample_registry()).unwrap();
+
+    let runtime = test_runtime();
+    let server = McpServer::from_args(&runtime, &default_args(&root)).unwrap();
+
+    let input = [
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_tables","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"list_tables","arguments":{"include_temporary":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"describe_table","arguments":{"table":"orders"}}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"search_semantics","arguments":{"query":"GMV"}}}"#,
+            r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"get_traps","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"get_traps","arguments":{"include_resolved":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"get_metrics","arguments":{"status":"confirmed"}}}"#,
+            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"query_readonly","arguments":{"sql":"SELECT 1"}}}"#,
+            r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"describe_table","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"describe_table","arguments":{"table":"missing_tbl"}}}"#,
+            "not valid json",
+        ]
+        .join("\n");
+
+    let mut output = Vec::new();
+    server
+        .serve_stdio(Cursor::new(input.as_bytes()), &mut output)
+        .unwrap();
+
+    let lines: Vec<Value> = String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+
+    assert_eq!(lines.len(), 14);
+    assert_eq!(lines[0]["id"], 1);
+    assert_eq!(lines[0]["result"]["protocolVersion"], "2024-11-05");
+    assert_eq!(lines[0]["result"]["serverInfo"]["name"], "dbcanon");
+
+    assert_eq!(lines[1]["id"], 2);
+    assert_eq!(lines[1]["result"], json!({}));
+
+    assert_eq!(lines[2]["id"], 3);
+    let tool_names: Vec<&str> = lines[2]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        tool_names,
+        vec![
+            "list_tables",
+            "describe_table",
+            "search_semantics",
+            "get_traps",
+            "get_metrics"
+        ]
+    );
+
+    let list_default = parse_tool_json(&lines[3]);
+    assert_eq!(list_default["total"], 1);
+    assert_eq!(list_default["hidden_temporary"], 1);
+    assert_eq!(list_default["tables"][0]["name"], "orders");
+
+    let list_all = parse_tool_json(&lines[4]);
+    assert_eq!(list_all["total"], 2);
+
+    let desc = parse_tool_json(&lines[5]);
+    assert_eq!(desc["table"]["name"], "orders");
+    assert_eq!(
+        desc["table"]["columns"][1]["concept_name"],
+        "Gross Merchandise Value"
+    );
+    assert_eq!(desc["table"]["columns"][1]["semantic_status"], "confirmed");
+
+    let search = parse_tool_json(&lines[6]);
+    assert_eq!(search["concepts"].as_array().unwrap().len(), 1);
+    assert_eq!(search["concepts"][0]["id"], "concept_gmv");
+
+    let traps_open = parse_tool_json(&lines[7]);
+    assert_eq!(traps_open["total"], 2);
+    let traps_all = parse_tool_json(&lines[8]);
+    assert_eq!(traps_all["total"], 3);
+
+    let metrics = parse_tool_json(&lines[9]);
+    assert_eq!(metrics["total"], 1);
+    assert_eq!(metrics["metrics"][0]["name"], "sales_amount");
+
+    assert_eq!(lines[10]["id"], 11);
+    assert_eq!(lines[10]["error"]["code"], ERR_METHOD_NOT_FOUND);
+
+    assert_eq!(lines[11]["id"], 12);
+    assert_eq!(lines[11]["error"]["code"], ERR_INVALID_PARAMS);
+
+    assert_eq!(lines[12]["id"], 13);
+    assert_eq!(lines[12]["result"]["isError"], true);
+
+    assert_eq!(lines[13]["error"]["code"], ERR_PARSE_ERROR);
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn mcp_loads_from_assets_generate_and_knowledge_fallback_dirs() {
+    let root = temp_dir("assets-and-kb");
+    let assets_dir = root.join("assets");
+    let snapshot = sample_snapshot();
+    let request = AssetRequest {
+        snapshot: &snapshot,
+        documents: &[],
+        routine_dialect: "sqlite",
+        source_kind: SOURCE_SNAPSHOT_FILE,
+        source_label: "snapshot.json",
+        notes: Vec::new(),
+        include_temporary: false,
+        annotations: &[],
+        lang: ExportLang::En,
+        targets: Vec::new(),
+    };
+    generate_assets(&request, &assets_dir).unwrap();
+
+    let runtime = test_runtime();
+    let assets_server = McpServer::from_args(&runtime, &default_args(&assets_dir)).unwrap();
+    let desc = assets_server
+            .handle_line(
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"table":"orders"}}}"#,
+            )
+            .unwrap();
+    let body = parse_tool_json(&desc);
+    assert_eq!(body["table"]["name"], "orders");
+    assert!(body["markdown"].as_str().unwrap().contains("orders"));
+
+    let kb_dir = assets_dir.join("knowledge");
+    let kb_server = McpServer::from_args(&runtime, &default_args(&kb_dir)).unwrap();
+    let list = kb_server
+            .handle_line(
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_tables","arguments":{}}}"#,
+            )
+            .unwrap();
+    let list_body = parse_tool_json(&list);
+    assert_eq!(list_body["total"], 1);
+    assert_eq!(list_body["tables"][0]["name"], "orders");
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn mcp_allow_readonly_query_fails_fast_without_target_or_driver() {
+    let root = temp_dir("readonly-fail");
+    let paths = ProjectPaths::new(&root);
+    paths
+        .save_scan_inputs(
+            &ProjectMeta::new(DriverKind::Sqlite),
+            &sample_snapshot(),
+            &StoredSqlDocuments::default(),
+        )
+        .unwrap();
+    let runtime = test_runtime();
+
+    let no_target = McpArgs {
+        allow_readonly_query: true,
+        ..default_args(&root)
+    };
+    assert!(McpServer::from_args(&runtime, &no_target).is_err());
+
+    let unknown_driver = McpArgs {
+        allow_readonly_query: true,
+        driver: Some("oracle".to_string()),
+        database: Some("sales".to_string()),
+        ..default_args(&root)
+    };
+    assert!(McpServer::from_args(&runtime, &unknown_driver).is_err());
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn mcp_allow_readonly_query_enforces_ast_whitelist_and_executes_sqlite() {
+    let root = temp_dir("readonly-sqlite");
+    let paths = ProjectPaths::new(&root);
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let schema = fs::read_to_string(fixtures.join("fixtures/messy-demo/schema.sql")).unwrap();
+    let seed = fs::read_to_string(fixtures.join("fixtures/messy-demo/seed.sql")).unwrap();
+    let (db_path, _db_guard) = dbcanon_driver_sqlite::build_test_database("mcp-ro", &schema, &seed);
+
+    paths
+        .save_scan_inputs(
+            &ProjectMeta::new(DriverKind::Sqlite),
+            &sample_snapshot(),
+            &StoredSqlDocuments::default(),
+        )
+        .unwrap();
+    paths
+        .save_connection(&ProjectConnection::new(ConnectionConfig {
+            name: "local-sqlite".to_string(),
+            db_type: DriverKind::Sqlite,
+            database: Some(db_path.to_string_lossy().into_owned()),
+            host: None,
+            port: None,
+            username: None,
+        }))
+        .unwrap();
+
+    let runtime = test_runtime();
+    let args = McpArgs {
+        allow_readonly_query: true,
+        ..default_args(&root)
+    };
+    let server = McpServer::from_args(&runtime, &args).unwrap();
+
+    let tools_resp = server
+        .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        .unwrap();
+    let names: Vec<&str> = tools_resp["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"query_readonly"), "{names:?}");
+
+    let select_resp = server
+            .handle_line(
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"query_readonly","arguments":{"sql":"SELECT COUNT(*) AS cnt FROM orders","max_rows":10,"timeout_seconds":5}}}"#,
+            )
+            .unwrap();
+    assert_eq!(select_resp["result"]["isError"], false);
+    let result_body = parse_tool_json(&select_resp);
+    assert_eq!(result_body["columns"][0]["name"], "cnt");
+    assert!(!result_body["rows"].as_array().unwrap().is_empty());
+
+    for unsafe_sql in [
+        "DELETE FROM orders",
+        "DROP TABLE orders",
+        "SELECT pg_sleep(5)",
+        "SELECT 1; DROP TABLE orders",
+    ] {
+        let call = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "query_readonly",
+                "arguments": { "sql": unsafe_sql }
+            }
+        });
+        let rejected = server.handle_value(call).unwrap();
+        assert_eq!(rejected["result"]["isError"], true, "{unsafe_sql}");
+    }
+
+    let bad_rows = server
+            .handle_line(
+                r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"query_readonly","arguments":{"sql":"SELECT 1","max_rows":0}}}"#,
+            )
+            .unwrap();
+    assert_eq!(bad_rows["error"]["code"], ERR_INVALID_PARAMS);
+
+    let clamped = server
+            .handle_line(
+                r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"query_readonly","arguments":{"sql":"SELECT 1 AS ok","max_rows":5000,"timeout_seconds":99}}}"#,
+            )
+            .unwrap();
+    assert_eq!(clamped["result"]["isError"], false);
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn mcp_falls_back_to_standalone_tables_markdown_directory() {
+    let root = temp_dir("tables-md-only");
+    let tables_dir = root.join("tables");
+    fs::create_dir_all(&tables_dir).unwrap();
+    fs::write(
+            tables_dir.join("payments.md"),
+            "# payments\n\n- Table: payments\n- Kind: table\n- Table Comment: Payment ledger\n\n| # | Column | Data Type | Nullable | Comment | Same-Name Tables | Keys | Comment Source | Confirmed Concept |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| 1 | id | BIGINT | No | Payment ID | 1 | PK | Source DB | ∅ |\n| 2 | amount | DECIMAL | No | Captured amount | 1 | ∅ | Source DB | ∅ |\n",
+        )
+        .unwrap();
+
+    let runtime = test_runtime();
+    let server = McpServer::from_args(&runtime, &default_args(&root)).unwrap();
+    let desc = server
+            .handle_line(
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"table":"payments"}}}"#,
+            )
+            .unwrap();
+    let body = parse_tool_json(&desc);
+    assert_eq!(body["table"]["name"], "payments");
+    assert_eq!(body["table"]["comment"], "Payment ledger");
+    assert_eq!(body["table"]["primary_key"], json!(["id"]));
+    assert_eq!(body["table"]["columns"].as_array().unwrap().len(), 2);
+    assert_eq!(body["table"]["columns"][1]["name"], "amount");
+
+    fs::remove_dir_all(&root).unwrap();
+}

@@ -5,7 +5,7 @@ mod diff_cmd;
 mod eval;
 mod gate_cmd;
 mod kb_cmd;
-mod mcp_cmd;
+mod mcp;
 mod patrol_cmd;
 mod scan_cmd;
 
@@ -16,7 +16,7 @@ use connection_args::{print_drivers, AskConnectionArgs, ScanConnectionArgs};
 use diff_cmd::DiffArgs;
 use gate_cmd::GateArgs;
 use kb_cmd::KbCommand;
-use mcp_cmd::McpArgs;
+use mcp::McpArgs;
 use patrol_cmd::PatrolCommand;
 
 pub type CliResult = Result<(), Box<dyn std::error::Error>>;
@@ -397,7 +397,7 @@ fn run() -> CliResult {
         Some(Command::Kb { command }) => kb_cmd::run_kb(command)?,
         Some(Command::Mcp(args)) => {
             let runtime = build_runtime()?;
-            mcp_cmd::run_mcp(&runtime, args)?;
+            mcp::run_mcp(&runtime, args)?;
         }
         Some(Command::Diff(args)) => diff_cmd::run_diff(args)?,
         Some(Command::Patrol { command }) => {
