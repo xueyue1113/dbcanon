@@ -63,3 +63,7 @@ connections.json
 # Local release parameters (real server/key paths, never committed)
 scripts/publish-release.env
 .test-client-*/
+
+# Local AI agent workspace & handoff files
+.workbuddy/
+*.miora
