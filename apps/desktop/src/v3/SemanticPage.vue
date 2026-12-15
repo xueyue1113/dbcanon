@@ -34,10 +34,10 @@ import {
 } from "./state";
 
 type ScopeMode = "all" | "pick";
-type ResultFilter = "all" | "mismatch" | "ok" | "info" | "other";
+type ResultFilter = "all" | "mismatch" | "partial" | "ok" | "info" | "other";
 
 const SAMPLE_OPTIONS = [200, 500, 1000, 2000, 5000];
-const RESULT_FILTERS: ResultFilter[] = ["all", "mismatch", "ok", "info", "other"];
+const RESULT_FILTERS: ResultFilter[] = ["all", "mismatch", "partial", "ok", "info", "other"];
 const ALL_TABLES_CAP = 30;
 const MAX_SELECTED_TABLES = 200;
 const PAGE_SIZE = 50;
@@ -150,7 +150,7 @@ const queriesEstimate = computed(() => {
   for (const name of selectedNames.value) {
     const fields = fieldsByTable.value.get(name) ?? [];
     const active = fields.filter((field) => !isFieldExcluded(field.table, field.column)).length;
-    if (active > 0) queries += Math.ceil(active / MAX_COLUMNS_PER_QUERY);
+    if (active > 0) queries += Math.ceil(active / MAX_COLUMNS_PER_QUERY) * 4;
   }
   return queries;
 });
@@ -669,6 +669,7 @@ const rowSort = ref<"default" | "table" | "field">("default");
 const filteredRows = computed<SemanticCheckRow[]>(() => {
   let list = rows.value;
   if (filter.value === "other") {
+    list = list.filter((row) => !["mismatch", "partial", "ok", "info"].includes(row.status));
     list = list.filter((row) => !["mismatch", "ok", "info"].includes(row.status));
   } else if (filter.value !== "all") {
     list = list.filter((row) => row.status === filter.value);
@@ -697,15 +698,21 @@ watch(rowSort, () => {
 });
 const pagedRows = computed(() => filteredRows.value.slice(0, visibleCount.value));
 const otherCount = computed(
-  () => rows.value.filter((row) => !["mismatch", "ok", "info"].includes(row.status)).length,
+  () =>
+    rows.value.filter((row) => !["mismatch", "partial", "ok", "info"].includes(row.status)).length,
 );
 const infoCount = computed(() => rows.value.filter((row) => row.status === "info").length);
+const partialCount = computed(
+  () =>
+    result.value?.report.partial_fields ?? rows.value.filter((row) => row.status === "partial").length,
+);
 
 function countFor(key: ResultFilter): number {
   if (key === "all") return rows.value.length;
   if (key === "mismatch") return result.value?.report.mismatch_fields ?? 0;
   if (key === "ok") return result.value?.report.ok_fields ?? 0;
   if (key === "info") return result.value?.report.info_fields ?? infoCount.value;
+  if (key === "partial") return partialCount.value;
   return otherCount.value;
 }
 
@@ -714,6 +721,7 @@ function filterLabel(key: ResultFilter): string {
   if (key === "other") return t("semanticFilterOther");
   if (key === "mismatch") return t("semanticMismatch", countFor(key));
   if (key === "info") return t("semanticInfo", countFor(key));
+  if (key === "partial") return t("semanticPartial", countFor(key));
   return t("semanticOk", countFor(key));
 }
 
@@ -757,7 +765,7 @@ function statusLabel(status: string): string {
 
 function markClass(status: string): string {
   if (status === "mismatch" || status === "error") return "issue";
-  if (status === "empty") return "pending";
+  if (status === "empty" || status === "partial") return "pending";
   if (status === "ok") return "confirmed";
   if (status === "info") return "source";
   return "missing";
@@ -1221,6 +1229,7 @@ onMounted(() => {
         <div class="semantic-filter-tabs" role="tablist" :aria-label="t('semanticResultTitle')">
           <button
             v-for="key in RESULT_FILTERS"
+            v-show="key !== 'partial' || partialCount"
             :key="key"
             type="button"
             class="seg-tab"
@@ -1256,6 +1265,7 @@ onMounted(() => {
           {{ t("semanticHandled", resolvedCount) }}
         </span>
         <span class="badge">{{ t("semanticOk", result.report.ok_fields) }}</span>
+        <span v-if="partialCount" class="badge warn">{{ t("semanticPartial", partialCount) }}</span>
         <span v-if="infoCount" class="badge">{{ t("semanticInfo", infoCount) }}</span>
         <span v-if="otherCount" class="badge warn">{{ t("semanticFilterOther") }} {{ otherCount }}</span>
       </div>

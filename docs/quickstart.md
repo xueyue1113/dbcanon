@@ -28,7 +28,7 @@ Open **Issue List**（问题清单）. Groups are bucketed by field name: **Conf
 
 Confirmations and notes are stored in `registry.yaml` and `annotations.yaml`. Rescanning with **Scan** does not overwrite them.
 
-Optional: **Read-Only Query**（只读查询）runs ad-hoc `SELECT` / non-recursive `WITH` queries through the AST whitelist, and **Semantic Check**（语义核对）samples values per table to spot enum, boolean, phone/date or range mismatches against comments. Neither is required to publish.
+Optional: **Read-Only Query**（只读查询）runs ad-hoc `SELECT` / non-recursive `WITH` queries through the AST whitelist, and **Semantic Check**（语义核对）samples rows per table with ordered offset slices (not random, biased toward storage order) to spot enum, boolean, phone/date or range mismatches against comments. Isolated outliers are only shown as minor hints, and samples under 10 rows never produce a mismatch. Neither is required to publish.
 
 ## 4. Publish
 

@@ -1,3 +1,4 @@
+//! SAFETY: build scripts run single-threaded before Cargo invokes rustc, so mutating PATH here cannot race with worker threads.
 fn main() {
     println!("cargo:rerun-if-env-changed=DBCANON_TOOLCHAIN_BIN");
     println!("cargo:rerun-if-env-changed=GOV_TOOLCHAIN_BIN");
@@ -24,7 +25,6 @@ fn main() {
         paths.insert(0, dir);
     }
     let path = std::env::join_paths(paths).expect("invalid PATH");
-    // SAFETY: build scripts run single-threaded before Cargo invokes rustc.
     unsafe { std::env::set_var("PATH", path) };
     tauri_build::build()
 }
