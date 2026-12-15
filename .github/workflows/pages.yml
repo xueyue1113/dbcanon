@@ -1,0 +1,101 @@
+name: Deploy Live Demo to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "fixtures/messy-demo/**"
+      - "crates/dbcanon-export/**"
+      - "crates/dbcanon-cli/**"
+      - "crates/dbcanon-core/**"
+      - "crates/dbcanon-sql/**"
+      - "crates/dbcanon-types/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build live demo
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build CLI
+        run: cargo build -p dbcanon-cli --features sqlite
+
+      - name: Generate demo SQLite database
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import sqlite3
+
+          fixture = pathlib.Path("fixtures/messy-demo")
+          database = fixture / "demo.db"
+          database.unlink(missing_ok=True)
+          connection = sqlite3.connect(database)
+          for name in ("schema.sql", "seed.sql"):
+              connection.executescript((fixture / name).read_text(encoding="utf-8"))
+          connection.commit()
+          connection.close()
+          PY
+
+      - name: Generate demo dictionary
+        shell: bash
+        run: |
+          rm -rf demo-out public
+          mkdir -p demo-out
+          cp fixtures/messy-demo/annotations.yaml demo-out/annotations.yaml
+          ./target/debug/dbcanon scan \
+            --url sqlite://fixtures/messy-demo/demo.db \
+            --project-dir ./demo-out \
+            --sql-dir fixtures/messy-demo/queries \
+            --lang en \
+            --for claude,cursor,agents > /dev/null
+          ./target/debug/dbcanon report ./demo-out --lang en
+          mkdir -p public
+          cp ./demo-out/report/dict.html ./public/index.html
+          grep -q 'class="brandbar"' ./public/index.html
+          grep -q 'dbcanon' ./public/index.html
+          ls -la public
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./public
+
+  deploy:
+    name: Deploy live demo
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

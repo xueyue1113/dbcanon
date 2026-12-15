@@ -12,11 +12,17 @@ Open Source · Local-First · Read-Only by Construction · Zero-Credential MCP D
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
+<br />
+
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Open%20the%20offline%20dictionary-2f81f7?style=for-the-badge)](https://xueyue1113.github.io/dbcanon/)
+
 </div>
 
 ---
 
 ## Visual Demo
+
+Try it immediately without installing anything: **[Live Demo — interactive offline dictionary](https://xueyue1113.github.io/dbcanon/)** (generated from `fixtures/messy-demo` on every push).
 
 > The two captures below are maintained by the project; until they are added, the placeholders mark where they belong.
 >

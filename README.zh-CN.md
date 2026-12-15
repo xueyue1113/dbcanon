@@ -12,11 +12,17 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
+<br />
+
+[![在线演示](https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E6%BC%94%E7%A4%BA-%E6%89%93%E5%BC%80%E7%A6%BB%E7%BA%BF%E6%95%B0%E6%8D%AE%E5%AD%97%E5%85%B8-2f81f7?style=for-the-badge)](https://xueyue1113.github.io/dbcanon/)
+
 </div>
 
 ---
 
 ## 视觉演示
+
+无需安装，立即体验：**[在线演示 — 交互式离线数据字典](https://xueyue1113.github.io/dbcanon/)**（每次推送自动由 `fixtures/messy-demo` 生成）。
 
 > 下面两张截图由项目维护，补齐前先保留占位说明：
 >
