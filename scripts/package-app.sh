@@ -80,13 +80,37 @@ if [ "$SKIP_FRONTEND" -eq 0 ]; then
   ( cd apps/desktop && npm run build )
 fi
 
+UPDATE_ENDPOINT="${DBCANON_UPDATE_ENDPOINT:-${GOV_UPDATE_ENDPOINT:-$RELEASE_BASE/latest.json}}"
+RUNTIME_CONFIG="$TARGET_DIR/package-runtime-config.json"
+mkdir -p "$TARGET_DIR"
+ENDPOINT_JSON="{\"plugins\":{\"updater\":{\"endpoints\":[\"$UPDATE_ENDPOINT\"]}}}" \
+EXTRA_CONFIG="$EXTRA_CONFIG" RUNTIME_CONFIG="$RUNTIME_CONFIG" \
+  node -e '
+const fs = require("fs");
+const endpointConfig = JSON.parse(process.env.ENDPOINT_JSON);
+function merge(base, extra) {
+  for (const [key, value] of Object.entries(extra || {})) {
+    if (value && typeof value === "object" && !Array.isArray(value) && base[key] && typeof base[key] === "object" && !Array.isArray(base[key])) {
+      merge(base[key], value);
+    } else {
+      base[key] = value;
+    }
+  }
+  return base;
+}
+let merged = endpointConfig;
+if (process.env.EXTRA_CONFIG) {
+  const raw = fs.readFileSync(process.env.EXTRA_CONFIG, "utf8").replace(/^\uFEFF/, "");
+  merged = merge(endpointConfig, JSON.parse(raw));
+}
+fs.writeFileSync(process.env.RUNTIME_CONFIG, JSON.stringify(merged, null, 2) + "\n");
+'
+
 BUILD_ARGS=(build --bundles nsis --features "$FEATURES")
 if [ "$PROFILE" = "debug" ]; then
   BUILD_ARGS+=(--debug)
 fi
-if [ -n "$EXTRA_CONFIG" ]; then
-  BUILD_ARGS+=(--config "$EXTRA_CONFIG")
-fi
+BUILD_ARGS+=(--config "$RUNTIME_CONFIG")
 if [ "$SHOW_TAURI_LOG" -eq 0 ]; then
   BUILD_LOG="$ROOT/target/package-build.log"
 else

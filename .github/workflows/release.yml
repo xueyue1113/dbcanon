@@ -3,14 +3,47 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      - "v*.*.*"
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
+  preflight:
+    name: Version & tag preflight
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify version coherence
+        run: node scripts/check-versions.mjs
+
+      - name: Read product version
+        id: read
+        run: echo "version=$(node -p "require('./crates/dbcanon-desktop/tauri.conf.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Tag must match product version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          expected="${GITHUB_REF_NAME#v}"
+          actual="${{ steps.read.outputs.version }}"
+          if [ "$expected" != "$actual" ]; then
+            echo "tag $GITHUB_REF_NAME does not match product version $actual" >&2
+            exit 1
+          fi
+
   cli:
     name: Build CLI (${{ matrix.target }})
+    needs: preflight
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -73,6 +106,7 @@ jobs:
 
   desktop:
     name: Build Desktop (${{ matrix.os }})
+    needs: preflight
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -81,7 +115,7 @@ jobs:
           - os: windows-latest
             bundles: nsis
           - os: macos-latest
-            bundles: dmg,app
+            bundles: app,dmg
           - os: ubuntu-latest
             bundles: deb,appimage
     steps:
@@ -116,11 +150,13 @@ jobs:
         shell: bash
         run: |
           node scripts/check-versions.mjs
-          expected="${GITHUB_REF_NAME#v}"
-          actual="$(node -p "require('./crates/dbcanon-desktop/tauri.conf.json').version")"
-          if [ "$expected" != "$actual" ]; then
-            echo "tag $GITHUB_REF_NAME does not match product version $actual" >&2
-            exit 1
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            expected="${GITHUB_REF_NAME#v}"
+            actual="$(node -p "require('./crates/dbcanon-desktop/tauri.conf.json').version")"
+            if [ "$expected" != "$actual" ]; then
+              echo "tag $GITHUB_REF_NAME does not match product version $actual" >&2
+              exit 1
+            fi
           fi
 
       - name: Build Tauri bundle
@@ -135,7 +171,13 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist-desktop
-          find target/release/bundle -maxdepth 3 -type f \( -name "*.exe" -o -name "*.nsis.zip" -o -name "*.sig" -o -name "*.dmg" -o -name "*.deb" -o -name "*.AppImage" \) -exec cp {} dist-desktop/ \;
+          find target/release/bundle -maxdepth 3 -type f \( \
+            -name "*.exe" -o -name "*.exe.sig" -o \
+            -name "*.nsis.zip" -o -name "*.nsis.zip.sig" -o \
+            -name "*.dmg" -o -name "*.app.tar.gz" -o -name "*.app.tar.gz.sig" -o \
+            -name "*.deb" -o -name "*.AppImage" -o \
+            -name "*.AppImage.tar.gz" -o -name "*.AppImage.tar.gz.sig" -o -name "*.AppImage.sig" \
+            \) -exec cp {} dist-desktop/ \;
 
       - name: Upload desktop artifacts
         uses: actions/upload-artifact@v4
@@ -145,16 +187,38 @@ jobs:
 
   publish:
     name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
     needs:
+      - preflight
       - cli
       - desktop
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      RELEASE_BASE_URL: https://github.com/${{ github.repository }}/releases/download
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Download all release artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-artifacts
           merge-multiple: true
+
+      - name: Build updater manifest
+        run: |
+          node scripts/release-manifest.mjs \
+            --dir release-artifacts \
+            --version "$VERSION" \
+            --base-url "$RELEASE_BASE_URL" \
+            --notes "Release notes: https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}" \
+            --out release-artifacts/latest.json
 
       - name: Generate SHA256 checksums
         shell: bash

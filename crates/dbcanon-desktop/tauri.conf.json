@@ -23,8 +23,14 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
-    "icon": ["icons/icon.ico"],
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
     "publisher": "薛岳",
     "copyright": "Copyright © 2026 薛岳",
     "shortDescription": "dbcanon",
@@ -40,7 +46,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://xueyue.zckj.store/dl/dbcanon/latest.json"
+        "https://github.com/xueyue1113/dbcanon/releases/latest/download/latest.json"
       ],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDkwNjk5QzA3MzcxNTJCNkYKUldSdkt4VTNCNXhwa0FyRFhSUHNxY0VQWjYrNE1ZVGl4dUNrU1NRRlNQVEtuakZOaXY0Zy9GUmYK",
       "windows": {
