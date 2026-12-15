@@ -45,7 +45,7 @@ AI 编程助手在知道表和字段真实含义时能高效地写出准确 SQL�
 需要 Rust stable 与 Cargo；构建桌面端需要 Node.js 与 npm。
 
 ```bash
-git clone https://github.com/xueyue88888888-arch/dbcanon
+git clone https://github.com/xueyue1113/dbcanon
 cd dbcanon
 
 cargo run -p dbcanon-cli -- --help

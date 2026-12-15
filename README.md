@@ -45,7 +45,7 @@ AI coding assistants are good at writing SQL once they know what your tables act
 Requires Rust stable and Cargo. Building the desktop workbench additionally requires Node.js and npm.
 
 ```bash
-git clone https://github.com/xueyue88888888-arch/dbcanon
+git clone https://github.com/xueyue1113/dbcanon
 cd dbcanon
 
 cargo run -p dbcanon-cli -- --help
