@@ -10,6 +10,7 @@ import {
   overview,
   projectStatus,
   runScan,
+  scanProgress,
   state,
   t,
   toast,
@@ -19,6 +20,7 @@ const crumb = computed(() => {
   if (state.surface === "table") return state.table;
   if (state.surface === "query") return t("navQuery");
   if (state.surface === "issues") return t("navIssues");
+  if (state.surface === "semantic") return t("navSemantic");
   if (state.surface === "patrol") return t("navPatrol");
   return t("navOverview");
 });
@@ -109,9 +111,9 @@ async function scan(): Promise<void> {
       </span>
     </div>
     <div class="header-actions">
-      <button class="btn" @click="scan()">
+      <button class="btn" :disabled="state.busy === 'scan'" @click="scan()">
         <Icon name="scan" :size="14" />
-        <span>{{ t("scan") }}</span>
+        <span>{{ state.busy === "scan" ? `${t("scan")} ${scanProgress?.percent ?? 0}%` : t("scan") }}</span>
       </button>
       <button class="btn btn-primary" @click="state.exportOpen = true">
         <Icon name="export" :size="14" />
@@ -119,4 +121,22 @@ async function scan(): Promise<void> {
       </button>
     </div>
   </header>
+  <div
+    v-if="state.busy === 'scan' && scanProgress"
+    class="scan-progress"
+    role="progressbar"
+    :aria-valuenow="scanProgress.percent"
+    aria-valuemin="0"
+    aria-valuemax="100"
+    :aria-label="t('scanProgressLabel')"
+  >
+    <span class="scan-progress-phase">
+      {{ t(`scanPhase_${scanProgress.phase}`) }}
+      <span v-if="scanProgress.detail" class="mono scan-progress-detail">{{ scanProgress.detail }}</span>
+    </span>
+    <div class="scan-progress-track">
+      <span class="scan-progress-fill" :style="{ width: `${scanProgress.percent}%` }"></span>
+    </div>
+    <span class="mono tabular scan-progress-percent">{{ scanProgress.percent }}%</span>
+  </div>
 </template>

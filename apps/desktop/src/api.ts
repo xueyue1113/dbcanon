@@ -37,6 +37,18 @@ export async function scan(form: ConnectionForm, connectionId?: string | null): 
   return invoke<ScanResult>(commands.scan, scanArgs(form, connectionId));
 }
 
+export interface ScanProgressView {
+  phase: string;
+  current: number;
+  total: number;
+  percent: number;
+  detail: string | null;
+}
+
+export async function scanProgress(): Promise<ScanProgressView | null> {
+  return invoke<ScanProgressView | null>(commands.scanProgress);
+}
+
 export interface ProjectStatusView {
   project_root: string;
   has_snapshot: boolean;
@@ -252,4 +264,78 @@ export async function connectionTestDraft(
 
 export async function connectionImportLegacy(profiles: unknown[]): Promise<number> {
   return invoke<number>(commands.connectionImportLegacy, { input: { profiles } });
+}
+
+export interface SemanticEnumDeclaration {
+  value: string;
+  label: string;
+}
+
+export interface SemanticObservedValue {
+  value: string;
+  count: number;
+}
+
+export interface SemanticCheckRow {
+  table: string;
+  column: string;
+  data_type: string;
+  comment: string;
+  source: string;
+  declared: SemanticEnumDeclaration[];
+  observed: SemanticObservedValue[];
+  null_samples: number;
+  unexpected: string[];
+  missing: string[];
+  status: string;
+  note: string | null;
+}
+
+export interface SemanticCheckReport {
+  project_root: string;
+  generated_at: string;
+  sample_rows: number;
+  max_tables: number;
+  queries: number;
+  sampled_tables: number;
+  checked_fields: number;
+  skipped_fields?: number;
+  mismatch_fields: number;
+  partial_fields: number;
+  ok_fields: number;
+  unknown_fields: number;
+  rows: SemanticCheckRow[];
+}
+
+export interface SemanticAuditResult {
+  report: SemanticCheckReport;
+  markdown: string;
+  ai_prompt: string;
+  directory: string;
+  markdown_path: string;
+  csv_path: string;
+}
+
+export interface SemanticAuditOptions {
+  sampleRows?: number;
+  maxTables?: number;
+  tables?: string[] | null;
+}
+
+export async function semanticAudit(
+  form: ConnectionForm,
+  connectionId?: string | null,
+  options: SemanticAuditOptions = {},
+): Promise<SemanticAuditResult> {
+  const args = scanArgs(form, connectionId);
+  const tables =
+    options.tables && options.tables.length > 0 ? options.tables : undefined;
+  return invoke<SemanticAuditResult>(commands.semanticAudit, {
+    input: {
+      ...args.input,
+      sample_rows: options.sampleRows ?? 200,
+      max_tables: options.maxTables ?? 30,
+      ...(tables ? { tables } : {}),
+    },
+  });
 }

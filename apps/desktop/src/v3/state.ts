@@ -11,12 +11,13 @@ import {
   type TableDetail,
 } from "./api";
 import { registrySummary } from "../data/registry";
+import type { ScanProgressView } from "../api";
 import type { ConnectionRecord } from "../ipc";
 import { invoke } from "../tauri";
 import type { AutoUpdateInterval } from "../lib/update";
 import { translate, type Lang } from "./i18n";
 
-export type Surface = "overview" | "table" | "query" | "issues" | "patrol";
+export type Surface = "overview" | "table" | "query" | "issues" | "semantic" | "patrol";
 export type ThemeChoice = "light" | "dark" | "system";
 
 export interface ShellState {
@@ -63,6 +64,8 @@ export interface Prefs {
   autoUpdateInterval: AutoUpdateInterval;
   startSurface: Surface;
 }
+
+export const scanProgress = ref<ScanProgressView | null>(null);
 
 export const prefs = reactive<Prefs>({
   editorSize: 12.5,
@@ -407,8 +410,21 @@ export async function loadInventory(): Promise<void> {
 
 export async function runScan(): Promise<void> {
   const connection = activeConnection.value;
-  if (!connection) return;
+  if (!connection || state.busy === "scan") return;
   state.busy = "scan";
+  scanProgress.value = { phase: "connect", current: 0, total: 1, percent: 1, detail: null };
+  let polling = true;
+  const poll = async (): Promise<void> => {
+    try {
+      const next = await api.scanProgress();
+      if (polling && next) scanProgress.value = next;
+    } catch {
+      return;
+    }
+  };
+  const timer = window.setInterval(() => {
+    void poll();
+  }, 120);
   try {
     const form = {
       project_root: connection.project_root,
@@ -431,6 +447,9 @@ export async function runScan(): Promise<void> {
   } catch (reason) {
     state.error = describe(reason);
   } finally {
+    polling = false;
+    window.clearInterval(timer);
+    scanProgress.value = null;
     state.busy = "";
   }
 }

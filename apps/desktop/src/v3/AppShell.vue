@@ -12,6 +12,7 @@ import OverviewPage from "./OverviewPage.vue";
 import TablePage from "./TablePage.vue";
 import QueryPage from "./QueryPage.vue";
 import IssuesPage from "./IssuesPage.vue";
+import SemanticPage from "./SemanticPage.vue";
 import PatrolPage from "./PatrolPage.vue";
 import {
   applyDocumentAttrs,
@@ -71,6 +72,7 @@ watch(resolvedTheme, () => applyDocumentAttrs());
             <TablePage v-else-if="state.surface === 'table'" />
             <QueryPage v-else-if="state.surface === 'query'" />
             <IssuesPage v-else-if="state.surface === 'issues'" />
+            <SemanticPage v-else-if="state.surface === 'semantic'" />
             <PatrolPage v-else />
           </main>
         </div>

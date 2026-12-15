@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use dbcanon_driver::{Driver, DriverFactory};
@@ -24,12 +25,39 @@ pub async fn scan_snapshot_with_password(
 
 const PROFILE_CONCURRENCY: usize = 8;
 
+pub trait ScanProgressSink: Send + Sync {
+    fn progress(&self, phase: &str, current: usize, total: usize, detail: Option<&str>);
+}
+
+fn emit_progress(
+    sink: Option<&dyn ScanProgressSink>,
+    phase: &str,
+    current: usize,
+    total: usize,
+    detail: Option<&str>,
+) {
+    if let Some(sink) = sink {
+        sink.progress(phase, current, total, detail);
+    }
+}
+
 pub async fn scan_with_driver(
     driver: &dyn Driver,
     profile_columns: bool,
 ) -> Result<ScanSnapshot, DbCanonError> {
+    scan_with_driver_observed(driver, profile_columns, None).await
+}
+
+pub async fn scan_with_driver_observed(
+    driver: &dyn Driver,
+    profile_columns: bool,
+    sink: Option<&dyn ScanProgressSink>,
+) -> Result<ScanSnapshot, DbCanonError> {
+    emit_progress(sink, "connect", 0, 1, None);
     driver.test().await?;
+    emit_progress(sink, "catalog", 0, 1, None);
     let catalog = driver.catalog().await?;
+    emit_progress(sink, "routines", 0, 1, None);
     let routines = driver.routines().await?;
     let requests: Vec<ProfileRequest> = catalog
         .tables
@@ -44,18 +72,28 @@ pub async fn scan_with_driver(
             low_cardinality_threshold: None,
         })
         .collect();
+    let total = requests.len();
+    let done = Arc::new(AtomicUsize::new(0));
+    if total == 0 {
+        emit_progress(sink, "profiles", 0, 0, None);
+    }
     let mut indexed = stream_iter(requests.into_iter().enumerate())
-        .map(|(index, request)| async move {
-            let table_name = request.table.clone();
-            let profile = match driver.profile(request).await {
-                Ok(profile) => profile,
-                Err(error) => TableProfile {
-                    table: table_name.clone(),
-                    columns: Vec::new(),
-                    unavailable_reason: Some(format!("profile failed: {error}")),
-                },
-            };
-            (index, profile)
+        .map(|(index, request)| {
+            let done = Arc::clone(&done);
+            async move {
+                let table_name = request.table.clone();
+                let profile = match driver.profile(request).await {
+                    Ok(profile) => profile,
+                    Err(error) => TableProfile {
+                        table: table_name.clone(),
+                        columns: Vec::new(),
+                        unavailable_reason: Some(format!("profile failed: {error}")),
+                    },
+                };
+                let progress = done.fetch_add(1, Ordering::Relaxed) + 1;
+                emit_progress(sink, "profiles", progress, total, Some(&table_name));
+                (index, profile)
+            }
         })
         .buffer_unordered(PROFILE_CONCURRENCY)
         .collect::<Vec<_>>()
@@ -86,8 +124,18 @@ pub async fn scan_metadata_snapshot_with_password(
 }
 
 pub async fn scan_metadata_with_driver(driver: &dyn Driver) -> Result<ScanSnapshot, DbCanonError> {
+    scan_metadata_with_driver_observed(driver, None).await
+}
+
+pub async fn scan_metadata_with_driver_observed(
+    driver: &dyn Driver,
+    sink: Option<&dyn ScanProgressSink>,
+) -> Result<ScanSnapshot, DbCanonError> {
+    emit_progress(sink, "connect", 0, 1, None);
     driver.test().await?;
+    emit_progress(sink, "catalog", 0, 1, None);
     let catalog = driver.catalog().await?;
+    emit_progress(sink, "routines", 0, 1, None);
     let routines = driver.routines().await?;
     Ok(ScanSnapshot {
         catalog,

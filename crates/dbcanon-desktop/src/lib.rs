@@ -20,6 +20,7 @@ use std::sync::Mutex;
 
 use dbcanon_core::concept::{AnnotationMap, ManualConfirmation};
 use dbcanon_core::project::{ProjectConnection, ProjectMeta, ProjectPaths, StoredSqlDocuments};
+use dbcanon_core::scan::ScanProgressSink;
 use dbcanon_core::ApplicationService;
 use dbcanon_driver::{Driver, DriverFactory};
 use dbcanon_export::fixes::FixDialect;
@@ -91,6 +92,12 @@ pub struct ConnectionInput {
     pub connection_id: Option<String>,
     #[serde(default)]
     pub with_profile: bool,
+    #[serde(default)]
+    pub sample_rows: Option<u32>,
+    #[serde(default)]
+    pub max_tables: Option<u32>,
+    #[serde(default)]
+    pub tables: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -368,9 +375,48 @@ pub struct SnapshotSummary {
     pub failed_sql_files: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct ScanProgress {
+    pub phase: String,
+    pub current: usize,
+    pub total: usize,
+    pub percent: u8,
+    pub detail: Option<String>,
+}
+
+struct DesktopScanSink<'a> {
+    state: &'a DesktopState,
+}
+
+impl ScanProgressSink for DesktopScanSink<'_> {
+    fn progress(&self, phase: &str, current: usize, total: usize, detail: Option<&str>) {
+        let percent = match phase {
+            "connect" => 3,
+            "catalog" => 12,
+            "routines" => 22,
+            "profiles" if total == 0 => 62,
+            "profiles" => 28 + ((current.min(total) * 34) / total) as u8,
+            "analyze" => 76,
+            "save" => 92,
+            "done" => 100,
+            _ => 0,
+        };
+        if let Ok(mut guard) = self.state.scan_progress.lock() {
+            *guard = Some(ScanProgress {
+                phase: phase.to_string(),
+                current,
+                total,
+                percent,
+                detail: detail.map(str::to_string),
+            });
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct DesktopState {
     active: Mutex<Option<ActiveWorkspace>>,
+    scan_progress: Mutex<Option<ScanProgress>>,
 }
 
 impl DesktopState {
@@ -435,8 +481,86 @@ struct ActiveWorkspace {
 }
 
 #[tauri::command]
-fn scan(input: ConnectionInput, state: State<'_, DesktopState>) -> Result<ScanResult, String> {
-    command_result(|| {
+async fn scan(input: ConnectionInput, app: tauri::AppHandle) -> Result<ScanResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = tauri::Manager::state::<DesktopState>(&app);
+        scan_impl(input, state.inner())
+    })
+    .await
+    .map_err(|error| format!("scan task failed: {error}"))?
+}
+
+#[tauri::command]
+fn scan_progress(state: State<'_, DesktopState>) -> Option<ScanProgress> {
+    state
+        .scan_progress
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SemanticAuditResult {
+    pub report: dbcanon_core::semantic_check::SemanticCheckReport,
+    pub markdown: String,
+    pub ai_prompt: String,
+    pub directory: String,
+    pub markdown_path: String,
+    pub csv_path: String,
+}
+
+#[tauri::command]
+async fn semantic_audit(input: ConnectionInput) -> Result<SemanticAuditResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        command_result(|| {
+            let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
+            let target = target_from(&input)?;
+            let password = resolve_password(&input)?;
+            let driver = connections::build_driver(&target.config, password.as_deref())?;
+            let sample_rows = input
+                .sample_rows
+                .map(|value| value as usize)
+                .unwrap_or(dbcanon_core::semantic_check::DEFAULT_SAMPLE_ROWS);
+            let max_tables = input
+                .max_tables
+                .map(|value| value as usize)
+                .unwrap_or(dbcanon_core::semantic_check::DEFAULT_MAX_TABLES);
+            let report = tauri::async_runtime::block_on(
+                dbcanon_core::semantic_check::run_semantic_check_with_tables(
+                    driver.as_ref(),
+                    &root,
+                    sample_rows,
+                    max_tables,
+                    input.tables.as_deref(),
+                ),
+            )?;
+            let markdown = dbcanon_core::semantic_check::render_checklist_markdown(&report);
+            let ai_prompt = dbcanon_core::semantic_check::render_ai_prompt(&report);
+            let csv = dbcanon_core::semantic_check::render_checklist_csv(&report);
+            let directory = root.join("semantic-check");
+            fs::create_dir_all(&directory).map_err(|error| DbCanonError::Io(error.to_string()))?;
+            let markdown_path = directory.join("semantic-checklist.md");
+            let csv_path = directory.join("semantic-checklist.csv");
+            dbcanon_export::write_text_atomic(&markdown_path, &markdown)?;
+            dbcanon_export::write_text_atomic(&csv_path, &csv)?;
+            Ok(SemanticAuditResult {
+                report,
+                markdown,
+                ai_prompt,
+                directory: directory.to_string_lossy().into_owned(),
+                markdown_path: markdown_path.to_string_lossy().into_owned(),
+                csv_path: csv_path.to_string_lossy().into_owned(),
+            })
+        })
+    })
+    .await
+    .map_err(|error| format!("semantic audit task failed: {error}"))?
+}
+
+fn scan_impl(input: ConnectionInput, state: &DesktopState) -> Result<ScanResult, String> {
+    let result = command_result(|| {
+        let sink = DesktopScanSink { state };
+        sink.progress("connect", 0, 1, None);
         let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
         let target = target_from(&input)?;
         let db_type = target.config.db_type;
@@ -447,7 +571,7 @@ fn scan(input: ConnectionInput, state: State<'_, DesktopState>) -> Result<ScanRe
             .collect();
         let password = resolve_password(&input)?;
         let driver = connections::build_driver(&target.config, password.as_deref())?;
-        let mut snapshot = run_scan(driver.as_ref(), input.with_profile)?;
+        let mut snapshot = run_scan_observed(driver.as_ref(), input.with_profile, Some(&sink))?;
         if let Some(connection_id) = input
             .connection_id
             .as_deref()
@@ -469,6 +593,7 @@ fn scan(input: ConnectionInput, state: State<'_, DesktopState>) -> Result<ScanRe
             None
         };
         let routine_dialect = dbcanon_drivers::dialect_name(db_type).to_string();
+        sink.progress("analyze", 0, 1, None);
         let mut output = service.run_pipeline_with_routine_dialect(
             &snapshot,
             &documents,
@@ -491,6 +616,7 @@ fn scan(input: ConnectionInput, state: State<'_, DesktopState>) -> Result<ScanRe
             documents: documents.clone(),
             failures: Vec::new(),
         };
+        sink.progress("save", 0, 1, None);
         paths.archive_snapshot()?;
         paths.save_scan_inputs(&meta, &snapshot, &stored)?;
         paths.save_connection(&ProjectConnection::new(target.config.clone()))?;
@@ -509,6 +635,7 @@ fn scan(input: ConnectionInput, state: State<'_, DesktopState>) -> Result<ScanRe
         };
         share_registry(&workspace);
         *state.active.lock().map_err(lock_error)? = Some(workspace);
+        sink.progress("done", 1, 1, None);
         Ok(ScanResult {
             project_root: root.to_string_lossy().into_owned(),
             registry: output.registry,
@@ -533,7 +660,11 @@ fn scan(input: ConnectionInput, state: State<'_, DesktopState>) -> Result<ScanRe
                 failed_sql_files: output.failed_documents.len(),
             },
         })
-    })
+    });
+    if let Ok(mut guard) = state.scan_progress.lock() {
+        *guard = None;
+    }
+    result
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1259,6 +1390,9 @@ fn assets_generate(input: AssetsGenerateInput) -> Result<AssetsGenerateResult, S
                         sql_directory: input.sql_directory.clone(),
                         connection_id: input.connection_id.clone(),
                         with_profile: input.with_profile,
+                        sample_rows: None,
+                        max_tables: None,
+                        tables: None,
                     };
                     let target = target_from(&connection)?;
                     let password = resolve_password(&connection)?;
@@ -1849,11 +1983,24 @@ fn password_from_env(kind: DriverKind) -> Option<String> {
     })
 }
 
+#[cfg(test)]
 fn run_scan(driver: &dyn Driver, with_profile: bool) -> Result<ScanSnapshot, DbCanonError> {
+    run_scan_observed(driver, with_profile, None)
+}
+
+fn run_scan_observed(
+    driver: &dyn Driver,
+    with_profile: bool,
+    sink: Option<&dyn ScanProgressSink>,
+) -> Result<ScanSnapshot, DbCanonError> {
     if with_profile {
-        tauri::async_runtime::block_on(dbcanon_core::scan::scan_with_driver(driver, true))
+        tauri::async_runtime::block_on(dbcanon_core::scan::scan_with_driver_observed(
+            driver, true, sink,
+        ))
     } else {
-        tauri::async_runtime::block_on(dbcanon_core::scan::scan_metadata_with_driver(driver))
+        tauri::async_runtime::block_on(dbcanon_core::scan::scan_metadata_with_driver_observed(
+            driver, sink,
+        ))
     }
 }
 
@@ -2179,7 +2326,7 @@ fn bootstrap_demo(
     let sql_directory = queries_dir.to_string_lossy().into_owned();
     let out_dir = demo_root.join("assets").to_string_lossy().into_owned();
 
-    let scan_result = scan(
+    let scan_result = scan_impl(
         ConnectionInput {
             project_root: project_root.clone(),
             driver: "sqlite".to_string(),
@@ -2192,8 +2339,11 @@ fn bootstrap_demo(
             sql_directory: Some(sql_directory.clone()),
             connection_id: None,
             with_profile: true,
+            sample_rows: None,
+            max_tables: None,
+            tables: None,
         },
-        state,
+        state.inner(),
     )?;
 
     let assets_result = assets_generate(AssetsGenerateInput {
@@ -2246,6 +2396,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             scan,
+            scan_progress,
+            semantic_audit,
             load_registry,
             confirm_concept,
             confirm_mappings_batch,
@@ -2357,6 +2509,9 @@ mod tests {
             sql_directory: Some("fixtures/messy-demo/queries".to_string()),
             connection_id: None,
             with_profile: false,
+            sample_rows: None,
+            max_tables: None,
+            tables: None,
         }
     }
 

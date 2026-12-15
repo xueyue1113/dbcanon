@@ -14,6 +14,7 @@ pub mod project;
 pub mod publish;
 pub mod reports;
 pub mod scan;
+pub mod semantic_check;
 pub mod semantics;
 pub mod snapshot;
 

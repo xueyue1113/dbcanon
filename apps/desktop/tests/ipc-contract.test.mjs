@@ -61,6 +61,8 @@ const dorisForm = {
 test("command names match the rust handlers", () => {
   assert.deepEqual(commands, {
     scan: "scan",
+    scanProgress: "scan_progress",
+    semanticAudit: "semantic_audit",
     loadRegistry: "load_registry",
     confirmConcept: "confirm_concept",
     confirmMappingsBatch: "confirm_mappings_batch",
