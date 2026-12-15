@@ -603,6 +603,7 @@ pub struct SemanticAuditResult {
     pub directory: String,
     pub markdown_path: String,
     pub csv_path: String,
+    pub changes: dbcanon_core::semantic_check::SemanticChanges,
 }
 
 #[tauri::command]
@@ -645,7 +646,7 @@ async fn semantic_audit(
                     .map(|item| (item.table.clone(), item.column.clone()))
                     .collect()
             });
-            let report = tauri::async_runtime::block_on(
+            let mut report = tauri::async_runtime::block_on(
                 dbcanon_core::semantic_check::run_semantic_check_observed(
                     driver.as_ref(),
                     &root,
@@ -656,6 +657,7 @@ async fn semantic_audit(
                     Some(&*control),
                 ),
             )?;
+            let changes = dbcanon_core::semantic_check::record_audit(&root, &mut report)?;
             let markdown = dbcanon_core::semantic_check::render_checklist_markdown(&report);
             let ai_prompt = dbcanon_core::semantic_check::render_ai_prompt(&report);
             let csv = dbcanon_core::semantic_check::render_checklist_csv(&report);
@@ -686,6 +688,7 @@ async fn semantic_audit(
                 directory: directory.to_string_lossy().into_owned(),
                 markdown_path: markdown_path.to_string_lossy().into_owned(),
                 csv_path: csv_path.to_string_lossy().into_owned(),
+                changes,
             })
         })
     })
@@ -716,6 +719,66 @@ fn semantic_fields(
         let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
         ensure_snapshot_belongs_to_connection(&root, input.connection_id.as_deref())?;
         dbcanon_core::semantic_check::list_semantic_fields(&root, None)
+    })
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct SemanticReportInput {
+    pub project_root: String,
+}
+
+#[tauri::command]
+fn semantic_report(
+    input: SemanticReportInput,
+) -> Result<Option<dbcanon_core::semantic_check::SemanticAuditView>, String> {
+    command_result(|| {
+        let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
+        Ok(dbcanon_core::semantic_check::load_audit_view(&root))
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SemanticResolveInput {
+    pub project_root: String,
+    pub table: String,
+    pub column: String,
+    pub action: String,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub actor: Option<String>,
+}
+
+#[tauri::command]
+fn semantic_resolve(
+    input: SemanticResolveInput,
+) -> Result<dbcanon_core::semantic_check::SemanticAuditView, String> {
+    command_result(|| {
+        let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
+        dbcanon_core::semantic_check::resolve_finding(
+            &root,
+            &input.table,
+            &input.column,
+            &input.action,
+            input.note.as_deref(),
+            input.actor.as_deref().unwrap_or(""),
+        )
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SemanticReopenInput {
+    pub project_root: String,
+    pub table: String,
+    pub column: String,
+}
+
+#[tauri::command]
+fn semantic_reopen(
+    input: SemanticReopenInput,
+) -> Result<dbcanon_core::semantic_check::SemanticAuditView, String> {
+    command_result(|| {
+        let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
+        dbcanon_core::semantic_check::reopen_finding(&root, &input.table, &input.column)
     })
 }
 
@@ -2603,6 +2666,9 @@ pub fn run() {
             semantic_fields,
             semantic_audit_progress,
             semantic_audit_cancel,
+            semantic_report,
+            semantic_resolve,
+            semantic_reopen,
             app_restart,
             load_registry,
             confirm_concept,

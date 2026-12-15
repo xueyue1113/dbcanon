@@ -995,3 +995,87 @@ test("semantic check remembers the selected scope when reopened", { timeout: 200
     await ui.cleanup();
   }
 });
+
+
+test("semantic findings restore from project state and resolve into handled", { timeout: 20000 }, async () => {
+  const base = makeInvoke();
+  const resolvedInputs = [];
+  const row = (column, resolved) => ({
+    table: "orders",
+    column,
+    data_type: "int",
+    comment: "0:待支付 1:已支付",
+    source: "schema",
+    declared: [{ value: "0", label: "待支付" }, { value: "1", label: "已支付" }],
+    observed: [{ value: "2", count: 3 }],
+    null_samples: 0,
+    unexpected: ["2"],
+    missing: ["1"],
+    status: "mismatch",
+    note: null,
+    rules: ["enum"],
+    rule_issues: [],
+    stats: { sampled: 10, non_null: 10, nulls: 0, empty: 0, distinct: 2, duplicates: 0, min_value: null, max_value: null, min_length: 1, max_length: 1 },
+    issue_key: `orders.${column}`,
+    signature: `sig-${column}`,
+    resolved,
+  });
+  const makeView = (status) => ({
+    report: {
+      project_root: "E:/work/demo",
+      generated_at: "2026-12-16T00:00:00Z",
+      sample_rows: 200,
+      max_tables: 30,
+      queries: 1,
+      sampled_tables: 1,
+      checked_fields: 2,
+      skipped_fields: 0,
+      mismatch_fields: 2,
+      resolved_fields: status === null ? 0 : 1,
+      ok_fields: 0,
+      info_fields: 0,
+      unknown_fields: 0,
+      rows: [row("status", status), row("channel", null)],
+    },
+    changes: { new_keys: [], gone_keys: ["orders.legacy"] },
+  });
+  let view = makeView(null);
+  const invoke = async (command, args) => {
+    if (command === "semantic_report") return view;
+    if (command === "semantic_resolve") {
+      resolvedInputs.push(args.input);
+      view = makeView(args.input.action);
+      return view;
+    }
+    if (command === "semantic_reopen") {
+      view = makeView(null);
+      return view;
+    }
+    return base(command, args);
+  };
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.text().includes("数据资产总览"));
+    await ui.clickLabel("语义核对");
+    await waitFor(() => ui.host.querySelectorAll(".semantic-row").length === 2);
+    assert.ok(ui.text().includes("较上次：新增 0 个疑点、已消除 1 个"));
+    const first = ui.host.querySelectorAll(".semantic-row")[0];
+    assert.ok(first.textContent.includes("orders.status"));
+    const confirmButton = [...first.querySelectorAll(".semantic-row-resolve button")].find((node) =>
+      node.textContent.includes("已核对，无问题"),
+    );
+    assert.ok(confirmButton);
+    confirmButton.click();
+    await waitFor(() => resolvedInputs.length === 1);
+    assert.equal(resolvedInputs[0].action, "confirmed");
+    await waitFor(() => ui.host.querySelectorAll(".semantic-row.is-resolved").length === 1);
+    const reopenButton = [...ui.host.querySelectorAll(".semantic-row.is-resolved .semantic-row-resolve button")].find((node) =>
+      node.textContent.includes("恢复为疑点"),
+    );
+    assert.ok(reopenButton);
+    reopenButton.click();
+    await waitFor(() => ui.host.querySelectorAll(".semantic-row.is-resolved").length === 0);
+  } finally {
+    await ui.cleanup();
+  }
+});

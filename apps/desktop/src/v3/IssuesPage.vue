@@ -13,7 +13,7 @@ import {
   type RegistryRow,
   type RegistrySummary,
 } from "../data/registry";
-import { ensureRegistry, loadOverview, projectRoot, state, t, toast } from "./state";
+import { ensureRegistry, go, loadOverview, openTable, projectRoot, state, t, toast } from "./state";
 import { copyText } from "./clipboard";
 import {
   aiExplainIssue,
@@ -24,6 +24,13 @@ import {
   type RemediationPreview,
   type RemediationResolved,
 } from "./api";
+import {
+  semanticReopen,
+  semanticReport,
+  semanticResolve,
+  type SemanticAuditView,
+  type SemanticCheckRow,
+} from "../api";
 
 type Facet = "all" | "conflict" | "prefill" | "suggest" | "none" | "confirmed";
 
@@ -40,7 +47,54 @@ interface Member {
 
 type MeaningChoice = number | "custom" | null;
 
-const tab = ref<"open" | "remediation" | "resolved">("open");
+type IssueTab = "open" | "remediation" | "resolved" | "semantic";
+const tab = ref<IssueTab>("open");
+const semanticView = ref<SemanticAuditView | null>(null);
+const semanticBusy = ref(false);
+const semanticError = ref("");
+
+async function loadSemantic(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || semanticBusy.value) return;
+  semanticBusy.value = true;
+  semanticError.value = "";
+  try {
+    semanticView.value = await semanticReport(root);
+  } catch (reason) {
+    semanticError.value = String(reason);
+  } finally {
+    semanticBusy.value = false;
+  }
+}
+
+async function resolveSemantic(row: SemanticCheckRow, action: "confirmed" | "ignored"): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || semanticBusy.value) return;
+  semanticBusy.value = true;
+  try {
+    semanticView.value = await semanticResolve({ project_root: root, table: row.table, column: row.column, action });
+  } catch (reason) {
+    semanticError.value = String(reason);
+  } finally {
+    semanticBusy.value = false;
+  }
+}
+
+async function reopenSemantic(row: SemanticCheckRow): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || semanticBusy.value) return;
+  semanticBusy.value = true;
+  try {
+    semanticView.value = await semanticReopen({ project_root: root, table: row.table, column: row.column });
+  } catch (reason) {
+    semanticError.value = String(reason);
+  } finally {
+    semanticBusy.value = false;
+  }
+}
+
+const semanticFindings = computed(() => (semanticView.value?.report.rows ?? []).filter((row) => row.status === "mismatch"));
+
 const facet = ref<Facet>("conflict");
 const facetGuideOpen = ref(true);
 const summary = ref<RegistrySummary | null>(null);
@@ -156,6 +210,7 @@ async function copyDraftSql(): Promise<void> {
 watch(tab, (value) => {
   if (value === "remediation" && !remediation.value) void loadRemediation();
   if (value === "resolved" && !resolved.value) void loadResolved();
+  if (value === "semantic") void loadSemantic();
 });
 
 const PAGE = 60;
@@ -554,6 +609,7 @@ onMounted(() => {
 
     <div class="seg-tabs" role="tablist" style="max-width: 620px">
       <button class="seg-tab" :class="{ active: tab === 'open' }" @click="tab = 'open'">{{ t("issueTabOpen") }}</button>
+      <button class="seg-tab" :class="{ active: tab === 'semantic' }" @click="tab = 'semantic'">{{ t("issueTabSemantic") }}</button>
       <button class="seg-tab" :class="{ active: tab === 'remediation' }" @click="tab = 'remediation'">{{ t("issueTabRemediation") }}</button>
       <button class="seg-tab" :class="{ active: tab === 'resolved' }" @click="tab = 'resolved'">{{ t("issueTabResolved") }}</button>
     </div>
@@ -804,6 +860,71 @@ onMounted(() => {
         </div>
       </div>
     </template>
+
+    <div v-else-if="tab === 'semantic'" class="well semantic-issue-panel" style="padding: 18px; margin-top: 18px">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px">
+        <div>
+          <h2 class="section-title">{{ t("issueTabSemantic") }}</h2>
+          <p class="section-note">{{ t("issueSemanticHint") }}</p>
+        </div>
+        <div style="display: flex; gap: 8px">
+          <button class="btn btn-sm" :disabled="semanticBusy" @click="loadSemantic()">{{ t("remedRefresh") }}</button>
+          <button class="btn btn-sm btn-teal" @click="go('semantic')">{{ t("issueSemanticRun") }}</button>
+        </div>
+      </div>
+      <p v-if="semanticError" class="section-note" style="color: var(--issue)">{{ semanticError }}</p>
+      <p v-else-if="!semanticFindings.length" class="section-note">{{ t("issueSemanticEmpty") }}</p>
+      <div v-else class="semantic-rows" style="margin-top: 12px">
+        <div
+          v-for="row in semanticFindings"
+          :key="`${row.table}.${row.column}`"
+          class="well semantic-row"
+          :class="[`status-${row.status}`, { 'is-resolved': row.resolved }]"
+        >
+          <div class="semantic-row-head">
+            <span class="mono" style="font-weight: 600">{{ row.table }}.{{ row.column }}</span>
+            <span class="section-note">{{ row.comment }}</span>
+            <span v-if="row.resolved" class="badge">
+              {{ row.resolved === "confirmed" ? t("semanticResolvedConfirmed") : t("semanticResolvedIgnored") }}
+            </span>
+            <span class="semantic-row-actions">
+              <button
+                type="button"
+                class="btn btn-sm btn-quiet"
+                :title="t('issueSemanticOpenTable')"
+                :aria-label="`${t('issueSemanticOpenTable')} ${row.table}`"
+                @click="openTable(row.table)"
+              >
+                <Icon name="table" :size="12" />
+              </button>
+            </span>
+          </div>
+          <div v-for="issue in row.rule_issues ?? []" :key="issue" class="semantic-row-line">
+            <span class="badge issue">{{ issue }}</span>
+          </div>
+          <div v-if="(row.unexpected ?? []).length" class="semantic-row-line">
+            <span class="badge issue">{{ t("semanticUnexpected", (row.unexpected ?? []).join("、")) }}</span>
+          </div>
+          <div v-if="(row.unexpected ?? []).length" class="semantic-row-line">
+            <span class="semantic-label">{{ t("semanticObserved") }}</span>
+            <span class="mono">{{ (row.observed ?? []).map((item) => `${item.value} (${item.count})`).join(" · ") }}</span>
+          </div>
+          <div v-if="row.status === 'mismatch'" class="semantic-row-resolve">
+            <template v-if="!row.resolved">
+              <button type="button" class="btn btn-sm" :disabled="semanticBusy" @click="resolveSemantic(row, 'confirmed')">
+                {{ t("semanticMarkConfirmed") }}
+              </button>
+              <button type="button" class="btn btn-sm" :disabled="semanticBusy" @click="resolveSemantic(row, 'ignored')">
+                {{ t("semanticMarkIgnored") }}
+              </button>
+            </template>
+            <button v-else type="button" class="btn btn-sm" :disabled="semanticBusy" @click="reopenSemantic(row)">
+              {{ t("semanticReopen") }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
 
     <div v-else-if="tab === 'remediation'" class="well" style="padding: 18px; margin-top: 18px">
       <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px">

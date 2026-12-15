@@ -8,10 +8,15 @@ import {
   semanticAuditCancel,
   semanticAuditProgress,
   semanticFields,
+  semanticReopen,
+  semanticReport,
+  semanticResolve,
   type ConnectionForm,
   type SemanticAuditProgress,
   type SemanticAuditResult,
+  type SemanticAuditView,
   type SemanticCheckRow,
+  type SemanticCheckReport,
   type SemanticFieldPreview,
   type SemanticFieldRef,
   type SemanticFieldStats,
@@ -29,10 +34,10 @@ import {
 } from "./state";
 
 type ScopeMode = "all" | "pick";
-type ResultFilter = "all" | "mismatch" | "partial" | "ok" | "info" | "other";
+type ResultFilter = "all" | "mismatch" | "ok" | "info" | "other";
 
 const SAMPLE_OPTIONS = [200, 500, 1000, 2000, 5000];
-const RESULT_FILTERS: ResultFilter[] = ["all", "mismatch", "partial", "ok", "info", "other"];
+const RESULT_FILTERS: ResultFilter[] = ["all", "mismatch", "ok", "info", "other"];
 const ALL_TABLES_CAP = 30;
 const MAX_SELECTED_TABLES = 200;
 const PAGE_SIZE = 50;
@@ -586,6 +591,66 @@ async function cancelAudit(): Promise<void> {
   }
 }
 
+function applyView(view: SemanticAuditView): void {
+  if (!result.value) return;
+  result.value = { ...result.value, report: view.report, changes: view.changes };
+}
+
+async function loadPersisted(): Promise<void> {
+  const connection = activeConnection.value;
+  if (!connection) return;
+  try {
+    const view = await semanticReport(connection.project_root);
+    if (!view || result.value) return;
+    result.value = {
+      report: view.report,
+      markdown: "",
+      ai_prompt: "",
+      directory: "",
+      markdown_path: "",
+      csv_path: "",
+      changes: view.changes,
+    };
+    filter.value = "all";
+    visibleCount.value = PAGE_SIZE;
+  } catch {
+    undefined;
+  }
+}
+
+async function resolveRow(row: SemanticCheckRow, action: "confirmed" | "ignored"): Promise<void> {
+  const connection = activeConnection.value;
+  if (!connection || busy.value) return;
+  try {
+    const view = await semanticResolve({
+      project_root: connection.project_root,
+      table: row.table,
+      column: row.column,
+      action,
+    });
+    applyView(view);
+  } catch (reason) {
+    error.value = String(reason);
+  }
+}
+
+async function reopenRow(row: SemanticCheckRow): Promise<void> {
+  const connection = activeConnection.value;
+  if (!connection || busy.value) return;
+  try {
+    const view = await semanticReopen({
+      project_root: connection.project_root,
+      table: row.table,
+      column: row.column,
+    });
+    applyView(view);
+  } catch (reason) {
+    error.value = String(reason);
+  }
+}
+
+const resolvedCount = computed(() => rows.value.filter((row) => row.status === "mismatch" && row.resolved).length);
+
 const rows = computed<SemanticCheckRow[]>(() => result.value?.report.rows ?? []);
 const estimateLabel = computed(() => {
   if (!queriesEstimate.value) return "";
@@ -603,21 +668,20 @@ const filteredRows = computed<SemanticCheckRow[]>(() => {
   if (filter.value === "all") return rows.value;
   if (filter.value === "other") {
     return rows.value.filter(
-      (row) => !["mismatch", "partial", "ok", "info"].includes(row.status),
+      (row) => !["mismatch", "ok", "info"].includes(row.status),
     );
   }
   return rows.value.filter((row) => row.status === filter.value);
 });
 const pagedRows = computed(() => filteredRows.value.slice(0, visibleCount.value));
 const otherCount = computed(
-  () => rows.value.filter((row) => !["mismatch", "partial", "ok", "info"].includes(row.status)).length,
+  () => rows.value.filter((row) => !["mismatch", "ok", "info"].includes(row.status)).length,
 );
 const infoCount = computed(() => rows.value.filter((row) => row.status === "info").length);
 
 function countFor(key: ResultFilter): number {
   if (key === "all") return rows.value.length;
   if (key === "mismatch") return result.value?.report.mismatch_fields ?? 0;
-  if (key === "partial") return result.value?.report.partial_fields ?? 0;
   if (key === "ok") return result.value?.report.ok_fields ?? 0;
   if (key === "info") return result.value?.report.info_fields ?? infoCount.value;
   return otherCount.value;
@@ -627,7 +691,6 @@ function filterLabel(key: ResultFilter): string {
   if (key === "all") return t("semanticFilterAll");
   if (key === "other") return t("semanticFilterOther");
   if (key === "mismatch") return t("semanticMismatch", countFor(key));
-  if (key === "partial") return t("semanticPartial", countFor(key));
   if (key === "info") return t("semanticInfo", countFor(key));
   return t("semanticOk", countFor(key));
 }
@@ -672,7 +735,7 @@ function statusLabel(status: string): string {
 
 function markClass(status: string): string {
   if (status === "mismatch" || status === "error") return "issue";
-  if (status === "partial" || status === "empty") return "pending";
+  if (status === "empty") return "pending";
   if (status === "ok") return "confirmed";
   if (status === "info") return "source";
   return "missing";
@@ -777,12 +840,14 @@ watch(connectionKey, () => {
   pendingScopeRestore = Boolean(activeConnection.value);
   if (state.surface === "semantic" && activeConnection.value) void loadOverview();
   if (scopeMode.value === "pick" && activeConnection.value) ensureFields();
+  if (activeConnection.value) void loadPersisted();
 });
 
 onMounted(() => {
   if (overview.value && tables.value.length) restoreScope();
   else if (activeConnection.value) pendingScopeRestore = true;
   if (!overview.value && !overviewLoading.value && activeConnection.value) void loadOverview();
+  if (activeConnection.value) void loadPersisted();
 });
 </script>
 
@@ -1151,8 +1216,8 @@ onMounted(() => {
         <span v-if="result.report.mismatch_fields" class="badge issue">
           {{ t("semanticMismatch", result.report.mismatch_fields) }}
         </span>
-        <span v-if="result.report.partial_fields" class="badge warn">
-          {{ t("semanticPartial", result.report.partial_fields) }}
+        <span v-if="resolvedCount" class="badge">
+          {{ t("semanticHandled", resolvedCount) }}
         </span>
         <span class="badge">{{ t("semanticOk", result.report.ok_fields) }}</span>
         <span v-if="infoCount" class="badge">{{ t("semanticInfo", infoCount) }}</span>
@@ -1161,10 +1226,16 @@ onMounted(() => {
       <p class="section-note semantic-meta">
         {{ t("semanticMeta", result.report.sample_rows, result.report.sampled_tables, result.report.queries) }}
       </p>
+      <p
+        v-if="result.changes && (result.changes.new_keys.length || result.changes.gone_keys.length)"
+        class="section-note"
+      >
+        {{ t("semanticChanges", result.changes.new_keys.length, result.changes.gone_keys.length) }}
+      </p>
       <p v-if="result.report.skipped_fields" class="section-note semantic-warning">
         {{ t("semanticSkipped", result.report.max_tables, result.report.skipped_fields) }}
       </p>
-      <p class="section-note mono semantic-path">{{ t("semanticSaved", result.directory) }}</p>
+      <p v-if="result.directory" class="section-note mono semantic-path">{{ t("semanticSaved", result.directory) }}</p>
 
       <p v-if="!rows.length" class="section-note semantic-empty">{{ t("semanticEmpty") }}</p>
       <template v-else>
@@ -1176,12 +1247,15 @@ onMounted(() => {
             v-for="row in pagedRows"
             :key="`${row.table}.${row.column}`"
             class="well semantic-row"
-            :class="`status-${row.status}`"
+            :class="[`status-${row.status}`, { 'is-resolved': Boolean(row.resolved) }]"
           >
             <div class="semantic-row-head">
               <span class="mono" style="font-weight: 600">{{ row.table }}.{{ row.column }}</span>
               <span class="section-note mono">{{ row.data_type }}</span>
               <span class="status-mark" :class="markClass(row.status)">{{ statusLabel(row.status) }}</span>
+              <span v-if="row.resolved" class="badge">
+                {{ row.resolved === "confirmed" ? t("semanticResolvedConfirmed") : t("semanticResolvedIgnored") }}
+              </span>
               <span class="semantic-row-actions">
                 <button
                   type="button"
@@ -1233,10 +1307,39 @@ onMounted(() => {
               <span v-if="row.unexpected.length" class="badge issue">
                 {{ t("semanticUnexpected", row.unexpected.join("、")) }}
               </span>
-              <span v-if="row.missing.length" class="badge warn">
+              <span v-if="row.missing.length" class="badge">
                 {{ t("semanticMissing", row.missing.join("、")) }}
               </span>
               <span v-if="row.note" class="section-note">{{ row.note }}</span>
+            </div>
+            <div v-if="row.status === 'mismatch'" class="semantic-row-resolve">
+              <template v-if="!row.resolved">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  :disabled="busy"
+                  @click="resolveRow(row, 'confirmed')"
+                >
+                  {{ t("semanticMarkConfirmed") }}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  :disabled="busy"
+                  @click="resolveRow(row, 'ignored')"
+                >
+                  {{ t("semanticMarkIgnored") }}
+                </button>
+              </template>
+              <button
+                v-else
+                type="button"
+                class="btn btn-sm"
+                :disabled="busy"
+                @click="reopenRow(row)"
+              >
+                {{ t("semanticReopen") }}
+              </button>
             </div>
           </div>
         </div>
@@ -1246,7 +1349,7 @@ onMounted(() => {
         </div>
       </template>
 
-      <div class="semantic-actions">
+      <div v-if="result.directory" class="semantic-actions">
         <button class="btn btn-sm" @click="copyList()">{{ t("copyMarkdown") }}</button>
         <button class="btn btn-sm" @click="copyPrompt()">{{ t("semanticCopyAi") }}</button>
         <button class="btn btn-sm" @click="openFolder()">{{ t("semanticOpenFolder") }}</button>

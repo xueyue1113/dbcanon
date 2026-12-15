@@ -6,7 +6,9 @@ use dbcanon_export::csv::render_csv;
 use dbcanon_types::{
     CellValue, ColumnMeta, DbCanonError, DriverKind, QueryLimits, ScanSnapshot, TableMeta,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 
 use crate::project::ProjectPaths;
 
@@ -19,19 +21,19 @@ const MAX_COLUMNS_PER_QUERY: usize = 60;
 const AI_PROMPT_MAX_ROWS: usize = 400;
 const MANUAL_CONFIRMATION_KIND: &str = "manual_confirmation";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnumDeclaration {
     pub value: String,
     pub label: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObservedValue {
     pub value: String,
     pub count: u64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SemanticFieldStats {
     pub sampled: u64,
     pub non_null: u64,
@@ -45,7 +47,7 @@ pub struct SemanticFieldStats {
     pub max_length: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SemanticFieldPreview {
     pub table: String,
     pub column: String,
@@ -55,7 +57,7 @@ pub struct SemanticFieldPreview {
     pub rules: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SemanticCheckRow {
     pub table: String,
     pub column: String,
@@ -75,9 +77,15 @@ pub struct SemanticCheckRow {
     pub rule_issues: Vec<String>,
     #[serde(default)]
     pub stats: SemanticFieldStats,
+    #[serde(default)]
+    pub issue_key: String,
+    #[serde(default)]
+    pub signature: String,
+    #[serde(default)]
+    pub resolved: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SemanticCheckReport {
     pub project_root: String,
     pub generated_at: String,
@@ -88,7 +96,7 @@ pub struct SemanticCheckReport {
     pub checked_fields: usize,
     pub skipped_fields: usize,
     pub mismatch_fields: usize,
-    pub partial_fields: usize,
+    pub resolved_fields: usize,
     pub ok_fields: usize,
     pub info_fields: usize,
     pub unknown_fields: usize,
@@ -99,8 +107,45 @@ impl SemanticCheckReport {
     pub fn suspicious(&self) -> impl Iterator<Item = &SemanticCheckRow> {
         self.rows
             .iter()
-            .filter(|row| row.status == "mismatch" || row.status == "partial")
+            .filter(|row| row.status == "mismatch" && row.resolved.is_none())
     }
+
+    pub fn open_mismatch_count(&self) -> usize {
+        self.mismatch_fields.saturating_sub(self.resolved_fields)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SemanticResolution {
+    pub key: String,
+    pub table: String,
+    pub column: String,
+    pub action: String,
+    pub note: Option<String>,
+    pub actor: String,
+    pub at: String,
+    pub signature: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SemanticChanges {
+    pub new_keys: Vec<String>,
+    pub gone_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SemanticAuditState {
+    pub version: u32,
+    pub generated_at: String,
+    pub report: SemanticCheckReport,
+    pub resolutions: Vec<SemanticResolution>,
+    pub changes: SemanticChanges,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SemanticAuditView {
+    pub report: SemanticCheckReport,
+    pub changes: SemanticChanges,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -650,8 +695,6 @@ fn status_label(status: &str, lang: &str) -> &'static str {
     match (status, lang) {
         ("mismatch", "en") => "Mismatch: undeclared value observed",
         ("mismatch", _) => "疑点：出现未声明值",
-        ("partial", "en") => "Partial: some declared values not sampled",
-        ("partial", _) => "待确认：部分声明值未在样本出现",
         ("empty", "en") => "No non-null values in sample",
         ("empty", _) => "样本全为空值",
         ("no_sample", "en") => "No rows sampled",
@@ -716,11 +759,11 @@ pub fn render_checklist_markdown(report: &SemanticCheckReport) -> String {
     let mut out = String::new();
     out.push_str("# 字段取值语义核对清单\n\n");
     out.push_str(&format!(
-        "- 生成时间：{}\n- 核对范围：有注释字段 {} 个，其中发现疑点 {} 个、待确认 {} 个、相符 {} 个、待判断 {} 个、无法判断 {} 个\n- 采样方式：只读轻量采样，按列分批执行 `SELECT ... LIMIT {}`（不排序、不 COUNT、不写库），最多检查 {} 张表（本次 {} 张表、{} 条查询）\n- 说明：只读取样本值，不修改数据库；未命中自动规则的字段只提供样本概况，样本有限，结论仅供人工/AI 核对参考\n\n",
+"- 生成时间：{}\n- 核对范围：有注释字段 {} 个，其中发现疑点 {} 个（已处理 {} 个）、相符 {} 个、待判断 {} 个、无法判断 {} 个\n- 采样方式：只读轻量采样，按列分批执行 `SELECT ... LIMIT {}`（不排序、不 COUNT、不写库），最多检查 {} 张表（本次 {} 张表、{} 条查询）\n- 说明：只读取样本值，不修改数据库；未命中自动规则的字段只提供样本概况；注释声明的枚举值未在样本中出现不再计为疑点，仅供人工/AI 核对参考\n\n", 
         report.generated_at,
         report.checked_fields,
         report.mismatch_fields,
-        report.partial_fields,
+        report.resolved_fields,
         report.ok_fields,
         report.info_fields,
         report.unknown_fields,
@@ -735,11 +778,11 @@ pub fn render_checklist_markdown(report: &SemanticCheckReport) -> String {
             report.max_tables, report.skipped_fields
         ));
     }
-    out.push_str("\n## 疑点与待确认\n\n");
+    out.push_str("\n## 疑点\n\n");
     let suspicious: Vec<&SemanticCheckRow> = report
         .rows
         .iter()
-        .filter(|row| row.status == "mismatch" || row.status == "partial")
+        .filter(|row| row.status == "mismatch" && row.resolved.is_none())
         .collect();
     if suspicious.is_empty() {
         out.push_str("本次样本中未发现与注释声明明显冲突的字段。\n\n");
@@ -1272,7 +1315,6 @@ fn classify_row(row: &mut SemanticCheckRow, claims: &Claims, all_keys: &[String]
     row.rule_issues.clear();
     let has_values = !all_keys.is_empty();
     let mut mismatch = false;
-    let mut partial = false;
     if has_values && row.declared.len() >= 2 {
         let declared_keys: Vec<String> = row
             .declared
@@ -1297,8 +1339,6 @@ fn classify_row(row: &mut SemanticCheckRow, claims: &Claims, all_keys: &[String]
             .collect();
         if !row.unexpected.is_empty() {
             mismatch = true;
-        } else if !row.missing.is_empty() {
-            partial = true;
         }
     }
     if has_values && claims.boolean {
@@ -1387,19 +1427,33 @@ fn classify_row(row: &mut SemanticCheckRow, claims: &Claims, all_keys: &[String]
         } else {
             "empty".to_string()
         }
-    } else if partial {
-        "partial".to_string()
     } else if has_explicit_rules {
         "ok".to_string()
     } else {
         "info".to_string()
     };
+    row.issue_key = format!("{}.{}", row.table, row.column);
+    row.signature = if row.status == "mismatch" {
+        finding_signature(row)
+    } else {
+        String::new()
+    };
+    row.resolved = None;
+}
+
+fn finding_signature(row: &SemanticCheckRow) -> String {
+    let mut hasher = DefaultHasher::new();
+    row.table.hash(&mut hasher);
+    row.column.hash(&mut hasher);
+    row.status.hash(&mut hasher);
+    row.unexpected.hash(&mut hasher);
+    row.rule_issues.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
 }
 
 fn status_rank(status: &str) -> u8 {
     match status {
         "mismatch" => 0,
-        "partial" => 1,
         "ok" => 2,
         "info" => 3,
         "empty" => 4,
@@ -1511,6 +1565,9 @@ pub async fn run_semantic_check_observed(
             rules: candidate.claims.rules.clone(),
             rule_issues: Vec::new(),
             stats: SemanticFieldStats::default(),
+            issue_key: format!("{}.{}", candidate.table, candidate.column),
+            signature: String::new(),
+            resolved: None,
         })
         .collect();
     let kind = driver.kind();
@@ -1635,11 +1692,10 @@ pub async fn run_semantic_check_observed(
     });
     let checked_fields = rows.len();
     let mismatch_fields = rows.iter().filter(|row| row.status == "mismatch").count();
-    let partial_fields = rows.iter().filter(|row| row.status == "partial").count();
+    let resolved_fields = 0usize;
     let ok_fields = rows.iter().filter(|row| row.status == "ok").count();
     let info_fields = rows.iter().filter(|row| row.status == "info").count();
-    let unknown_fields =
-        checked_fields.saturating_sub(mismatch_fields + partial_fields + ok_fields + info_fields);
+    let unknown_fields = checked_fields.saturating_sub(mismatch_fields + ok_fields + info_fields);
     Ok(SemanticCheckReport {
         project_root: root.to_string_lossy().into_owned(),
         generated_at: dbcanon_types::time::now_iso8601(),
@@ -1650,12 +1706,207 @@ pub async fn run_semantic_check_observed(
         checked_fields,
         skipped_fields: total_commented_fields.saturating_sub(checked_fields),
         mismatch_fields,
-        partial_fields,
+        resolved_fields,
         ok_fields,
         info_fields,
         unknown_fields,
         rows,
     })
+}
+
+pub const AUDIT_STATE_DIR: &str = "semantic-check";
+pub const AUDIT_STATE_FILE: &str = "semantic-audit.json";
+pub const RESOLUTION_CONFIRMED: &str = "confirmed";
+pub const RESOLUTION_IGNORED: &str = "ignored";
+
+pub fn state_path(root: &Path) -> std::path::PathBuf {
+    root.join(AUDIT_STATE_DIR).join(AUDIT_STATE_FILE)
+}
+
+fn save_state_file(root: &Path, state: &SemanticAuditState) -> Result<(), DbCanonError> {
+    let path = state_path(root);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| DbCanonError::Io(error.to_string()))?;
+    }
+    let text =
+        serde_json::to_string_pretty(state).map_err(|error| DbCanonError::Io(error.to_string()))?;
+    std::fs::write(&path, text).map_err(|error| DbCanonError::Io(error.to_string()))
+}
+
+fn read_state_file(root: &Path) -> Option<SemanticAuditState> {
+    let text = std::fs::read_to_string(state_path(root)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn apply_resolutions(report: &mut SemanticCheckReport, resolutions: &[SemanticResolution]) {
+    for row in report.rows.iter_mut() {
+        row.resolved = None;
+        if row.status != "mismatch" || row.signature.is_empty() {
+            continue;
+        }
+        if let Some(hit) = resolutions
+            .iter()
+            .find(|item| item.key == row.issue_key && item.signature == row.signature)
+        {
+            row.resolved = Some(hit.action.clone());
+        }
+    }
+    report.mismatch_fields = report
+        .rows
+        .iter()
+        .filter(|row| row.status == "mismatch")
+        .count();
+    report.resolved_fields = report
+        .rows
+        .iter()
+        .filter(|row| row.status == "mismatch" && row.resolved.is_some())
+        .count();
+}
+
+pub fn load_audit_view(root: &Path) -> Option<SemanticAuditView> {
+    let state = read_state_file(root)?;
+    let mut report = state.report;
+    apply_resolutions(&mut report, &state.resolutions);
+    Some(SemanticAuditView {
+        report,
+        changes: state.changes,
+    })
+}
+
+pub fn record_audit(
+    root: &Path,
+    report: &mut SemanticCheckReport,
+) -> Result<SemanticChanges, DbCanonError> {
+    let previous = read_state_file(root);
+    let previous_open: Vec<String> = previous
+        .as_ref()
+        .map(|state| {
+            state
+                .report
+                .rows
+                .iter()
+                .filter(|row| row.status == "mismatch")
+                .map(|row| row.issue_key.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let current_keys: Vec<String> = report
+        .rows
+        .iter()
+        .filter(|row| row.status == "mismatch")
+        .map(|row| row.issue_key.clone())
+        .collect();
+    let changes = SemanticChanges {
+        new_keys: current_keys
+            .iter()
+            .filter(|key| !previous_open.contains(key))
+            .cloned()
+            .collect(),
+        gone_keys: previous_open
+            .iter()
+            .filter(|key| !current_keys.contains(key))
+            .cloned()
+            .collect(),
+    };
+    let resolutions: Vec<SemanticResolution> = previous
+        .as_ref()
+        .map(|state| {
+            state
+                .resolutions
+                .iter()
+                .filter(|item| {
+                    report.rows.iter().any(|row| {
+                        row.status == "mismatch"
+                            && row.issue_key == item.key
+                            && row.signature == item.signature
+                    })
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    apply_resolutions(report, &resolutions);
+    let state = SemanticAuditState {
+        version: 1,
+        generated_at: report.generated_at.clone(),
+        report: report.clone(),
+        resolutions,
+        changes: changes.clone(),
+    };
+    save_state_file(root, &state)?;
+    Ok(changes)
+}
+
+fn require_state(root: &Path) -> Result<SemanticAuditState, DbCanonError> {
+    read_state_file(root).ok_or_else(|| {
+        DbCanonError::InvalidInput("no semantic audit result in project".to_string())
+    })
+}
+
+pub fn resolve_finding(
+    root: &Path,
+    table: &str,
+    column: &str,
+    action: &str,
+    note: Option<&str>,
+    actor: &str,
+) -> Result<SemanticAuditView, DbCanonError> {
+    let normalized = match action.trim() {
+        RESOLUTION_CONFIRMED => RESOLUTION_CONFIRMED,
+        RESOLUTION_IGNORED => RESOLUTION_IGNORED,
+        other => {
+            return Err(DbCanonError::InvalidInput(format!(
+                "unsupported resolution action: {other}"
+            )))
+        }
+    };
+    let mut state = require_state(root)?;
+    let key = format!("{}.{}", table.trim(), column.trim());
+    let signature = state
+        .report
+        .rows
+        .iter()
+        .find(|row| row.issue_key == key && row.status == "mismatch")
+        .map(|row| row.signature.clone())
+        .ok_or_else(|| DbCanonError::InvalidInput(format!("no open semantic finding for {key}")))?;
+    state.resolutions.retain(|item| item.key != key);
+    state.resolutions.push(SemanticResolution {
+        key,
+        table: table.trim().to_string(),
+        column: column.trim().to_string(),
+        action: normalized.to_string(),
+        note: note
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
+        actor: actor.trim().to_string(),
+        at: dbcanon_types::time::now_iso8601(),
+        signature,
+    });
+    apply_resolutions(&mut state.report, &state.resolutions);
+    let view = SemanticAuditView {
+        report: state.report.clone(),
+        changes: state.changes.clone(),
+    };
+    save_state_file(root, &state)?;
+    Ok(view)
+}
+
+pub fn reopen_finding(
+    root: &Path,
+    table: &str,
+    column: &str,
+) -> Result<SemanticAuditView, DbCanonError> {
+    let mut state = require_state(root)?;
+    let key = format!("{}.{}", table.trim(), column.trim());
+    state.resolutions.retain(|item| item.key != key);
+    apply_resolutions(&mut state.report, &state.resolutions);
+    let view = SemanticAuditView {
+        report: state.report.clone(),
+        changes: state.changes.clone(),
+    };
+    save_state_file(root, &state)?;
+    Ok(view)
 }
 
 #[cfg(test)]
@@ -1776,6 +2027,9 @@ mod tests {
             rules: vec!["enum".into()],
             rule_issues: vec![],
             stats: SemanticFieldStats::default(),
+            issue_key: String::new(),
+            signature: String::new(),
+            resolved: None,
         };
         let mut keys: Vec<String> = row.observed.iter().map(|item| item.value.clone()).collect();
         classify_row(&mut row, &Claims::default(), &keys);
@@ -1789,7 +2043,8 @@ mod tests {
         }];
         keys = vec!["0".into()];
         classify_row(&mut row, &Claims::default(), &keys);
-        assert_eq!(row.status, "partial");
+        assert_eq!(row.status, "ok");
+        assert_eq!(row.missing, vec!["1"]);
         row.observed.push(ObservedValue {
             value: "1".into(),
             count: 3,
@@ -1811,7 +2066,7 @@ mod tests {
             checked_fields: 1,
             skipped_fields: 0,
             mismatch_fields: 1,
-            partial_fields: 0,
+            resolved_fields: 0,
             ok_fields: 0,
             info_fields: 0,
             unknown_fields: 0,
@@ -1834,6 +2089,9 @@ mod tests {
                 rules: vec!["enum".into()],
                 rule_issues: vec![],
                 stats: SemanticFieldStats::default(),
+                issue_key: "orders.status".into(),
+                signature: "sig".into(),
+                resolved: None,
             }],
         };
         let markdown = render_checklist_markdown(&report);
@@ -2330,5 +2588,95 @@ mod tests {
         assert!(error.to_string().contains("canceled"));
         assert_eq!(sink.phases.lock().unwrap().as_slice(), ["prepare"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn audit_row(table: &str, column: &str, status: &str, signature: &str) -> SemanticCheckRow {
+        SemanticCheckRow {
+            table: table.into(),
+            column: column.into(),
+            data_type: "int".into(),
+            comment: "0:待支付 1:已支付".into(),
+            source: "schema".into(),
+            declared: Vec::new(),
+            observed: Vec::new(),
+            null_samples: 0,
+            unexpected: Vec::new(),
+            missing: Vec::new(),
+            status: status.into(),
+            note: None,
+            rules: Vec::new(),
+            rule_issues: Vec::new(),
+            stats: SemanticFieldStats::default(),
+            issue_key: format!("{table}.{column}"),
+            signature: signature.into(),
+            resolved: None,
+        }
+    }
+
+    fn audit_report(rows: Vec<SemanticCheckRow>) -> SemanticCheckReport {
+        let mismatch_fields = rows.iter().filter(|row| row.status == "mismatch").count();
+        let checked_fields = rows.len();
+        SemanticCheckReport {
+            project_root: String::new(),
+            generated_at: "2026-12-16T00:00:00Z".into(),
+            sample_rows: 200,
+            max_tables: 30,
+            queries: 1,
+            sampled_tables: 1,
+            checked_fields,
+            skipped_fields: 0,
+            mismatch_fields,
+            resolved_fields: 0,
+            ok_fields: checked_fields - mismatch_fields,
+            info_fields: 0,
+            unknown_fields: 0,
+            rows,
+        }
+    }
+
+    #[test]
+    fn audit_state_persists_resolutions_and_tracks_changes() {
+        let root =
+            std::env::temp_dir().join(format!("dbcanon-semantic-audit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut first = audit_report(vec![
+            audit_row("orders", "status", "mismatch", "sig-a"),
+            audit_row("orders", "channel", "mismatch", "sig-x"),
+        ]);
+        let changes = record_audit(&root, &mut first).unwrap();
+        assert_eq!(changes.new_keys, vec!["orders.status", "orders.channel"]);
+        assert!(changes.gone_keys.is_empty());
+
+        let view = resolve_finding(
+            &root,
+            "orders",
+            "status",
+            "ignored",
+            Some("人工确认"),
+            "tester",
+        )
+        .unwrap();
+        assert_eq!(view.report.rows[0].resolved.as_deref(), Some("ignored"));
+        assert_eq!(view.report.open_mismatch_count(), 1);
+        let restored = load_audit_view(&root).unwrap();
+        assert_eq!(restored.report.rows[0].resolved.as_deref(), Some("ignored"));
+
+        let mut second = audit_report(vec![
+            audit_row("orders", "status", "mismatch", "sig-a"),
+            audit_row("orders", "pay", "mismatch", "sig-b"),
+        ]);
+        let changes = record_audit(&root, &mut second).unwrap();
+        assert_eq!(changes.new_keys, vec!["orders.pay"]);
+        assert_eq!(changes.gone_keys, vec!["orders.channel"]);
+        assert_eq!(second.rows[0].resolved.as_deref(), Some("ignored"));
+        assert_eq!(second.rows[1].resolved, None);
+
+        let mut third = audit_report(vec![audit_row("orders", "status", "mismatch", "sig-c")]);
+        record_audit(&root, &mut third).unwrap();
+        assert_eq!(third.rows[0].resolved, None);
+        let reopened = reopen_finding(&root, "orders", "status");
+        assert!(reopened.is_ok());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
