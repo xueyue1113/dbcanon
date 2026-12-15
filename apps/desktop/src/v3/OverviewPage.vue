@@ -167,6 +167,29 @@ const issueGroups = computed(() =>
     .slice(0, 6),
 );
 
+const nextTask = computed(() => {
+  const metrics = counts.value;
+  const issues = metrics?.issues ?? 0;
+  const drafts = metrics?.drafts_pending ?? 0;
+  const coverage = metrics?.coverage_pct ?? 0;
+  if (issues > 0) {
+    return { key: "workIssues", value: String(issues), action: () => go("issues") };
+  }
+  if (drafts > 0) {
+    return { key: "workDrafts", value: String(drafts), action: () => void acceptAllProjectDrafts() };
+  }
+  if (coverage < 100) {
+    return { key: "workSemantic", value: "", action: () => go("semantic") };
+  }
+  return {
+    key: "workExport",
+    value: "",
+    action: () => {
+      state.exportOpen = true;
+    },
+  };
+});
+
 const dictPages = computed(() => Math.max(1, Math.ceil(dictMatched.value / PAGE)));
 
 const humanArtifacts = computed(() => artifacts.value.filter((file) => file.group === "human"));
@@ -305,6 +328,11 @@ function meaningLabel(row: CatalogColumn): string {
           <button class="btn" disabled>{{ t("emptyPaste") }}</button>
         </div>
         <p class="section-note" style="margin-top: 8px">{{ t("emptyPasteNote") }}</p>
+        <div class="onboarding-steps">
+          <div><span class="onboarding-step">1</span><span>{{ t("onboardingStep1") }}</span></div>
+          <div><span class="onboarding-step">2</span><span>{{ t("onboardingStep2") }}</span></div>
+          <div><span class="onboarding-step">3</span><span>{{ t("onboardingStep3") }}</span></div>
+        </div>
       </div>
     </div>
 
@@ -332,6 +360,19 @@ function meaningLabel(row: CatalogColumn): string {
         <span v-for="check in gateReport.passed ? [] : failedChecks" :key="check.id" class="gate-check">
           {{ gateCheckLabel(check) }}
         </span>
+      </div>
+      <div class="well workbench-card">
+        <div class="workbench-main">
+          <span class="workbench-kicker">{{ t("workbenchKicker") }}</span>
+          <strong class="workbench-title">{{ t(nextTask.key, nextTask.value) }}</strong>
+          <span class="section-note">{{ t(`${nextTask.key}Hint`) }}</span>
+        </div>
+        <div class="workbench-actions">
+          <button class="btn btn-teal" :aria-label="t(nextTask.key, nextTask.value)" @click="nextTask.action()">
+            {{ t("workbenchContinue") }}
+          </button>
+          <button class="btn btn-sm" @click="go('semantic')">{{ t("navSemantic") }}</button>
+        </div>
       </div>
       <div class="ledger-card">
         <div class="ledger-card-head">

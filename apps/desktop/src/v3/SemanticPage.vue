@@ -20,6 +20,7 @@ import type { CatalogTable } from "./api";
 import {
   activeConnection,
   loadOverview,
+  openTable,
   overview,
   overviewLoading,
   state,
@@ -689,6 +690,21 @@ async function copyPrompt(): Promise<void> {
   toast(t("toastCopied"));
 }
 
+async function copyRow(row: SemanticCheckRow): Promise<void> {
+  const lines = [
+    `${row.table}.${row.column} · ${statusLabel(row.status)}`,
+    `${t("semanticComment")}：${row.comment}`,
+    `${t("semanticDeclared")}：${mappingText(row) || "—"}`,
+    `${t("semanticObserved")}：${observedText(row)}`,
+  ];
+  await copyText(lines.join("\n"));
+  toast(t("toastCopied"));
+}
+
+function openRowTable(row: SemanticCheckRow): void {
+  void openTable(row.table);
+}
+
 async function openFolder(): Promise<void> {
   if (!result.value) return;
   try {
@@ -1166,6 +1182,26 @@ onMounted(() => {
               <span class="mono" style="font-weight: 600">{{ row.table }}.{{ row.column }}</span>
               <span class="section-note mono">{{ row.data_type }}</span>
               <span class="status-mark" :class="markClass(row.status)">{{ statusLabel(row.status) }}</span>
+              <span class="semantic-row-actions">
+                <button
+                  type="button"
+                  class="btn btn-sm btn-quiet"
+                  :title="t('semanticOpenTable')"
+                  :aria-label="`${t('semanticOpenTable')} ${row.table}`"
+                  @click="openRowTable(row)"
+                >
+                  <Icon name="table" :size="12" />
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-quiet"
+                  :title="t('semanticCopyRow')"
+                  :aria-label="`${t('semanticCopyRow')} ${row.table}.${row.column}`"
+                  @click="copyRow(row)"
+                >
+                  <Icon name="copy" :size="12" />
+                </button>
+              </span>
             </div>
             <div class="semantic-row-line">
               <span class="semantic-label">{{ t("semanticComment") }}</span>

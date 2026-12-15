@@ -449,3 +449,16 @@ test("escape closes the command palette", { timeout: 20000 }, async () => {
     await ui.cleanup();
   }
 });
+
+test("overview suggests the next task using existing issue data", { timeout: 20000 }, async () => {
+  const ui = await mountApp(makeInvoke());
+  try {
+    await waitFor(ui, "数据资产总览");
+    await waitFor(ui, "下一步建议");
+    await waitFor(ui, "处理 1 个待定口径");
+    await ui.clickLabel("继续处理");
+    await waitFor(ui, "按字段名成组裁决");
+  } finally {
+    await ui.cleanup();
+  }
+});

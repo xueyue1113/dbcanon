@@ -476,6 +476,20 @@ function statusLabel(value: string): string {
   return t(key === "none" ? "statusNone" : key === "prefill" ? "statusPrefill" : key === "suggest" ? "statusSuggest" : key === "conflict" ? "statusConflict" : "statusConfirmed");
 }
 
+function selectNextPending(): void {
+  const list = rows.value;
+  if (!list.length) return;
+  const index = selected.value ? list.indexOf(selected.value) : -1;
+  for (let step = 1; step <= list.length; step += 1) {
+    const row = list[(index + step) % list.length];
+    if ((row.status ?? "none").toLowerCase() !== "confirmed") {
+      void select(row);
+      return;
+    }
+  }
+  toast(t("issueAllConfirmed"));
+}
+
 function onKey(event: KeyboardEvent): void {
   const list = rows.value;
   if (tab.value !== "open" || !list.length) return;
@@ -522,6 +536,16 @@ onMounted(() => {
         <p class="page-subtitle">{{ t("issueDesc") }}</p>
       </div>
       <div class="title-actions">
+        <button
+          v-if="tab === 'open'"
+          class="btn btn-sm"
+          :disabled="!rows.length"
+          :title="t('issueNextPending')"
+          :aria-label="t('issueNextPending')"
+          @click="selectNextPending()"
+        >
+          {{ t("issueNextPending") }}
+        </button>
         <button v-if="batchUndoable" class="btn btn-sm" @click="revertBatch()">{{ t("batchUndo") }}</button>
         <button v-if="undoTarget" class="btn btn-sm" @click="undo()">{{ t("undo") }}</button>
         <span v-if="undoTarget" class="section-note">{{ t("undoHint") }}</span>

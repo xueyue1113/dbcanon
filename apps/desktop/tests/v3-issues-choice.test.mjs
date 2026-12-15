@@ -165,6 +165,9 @@ test("issue meaning selection locks other options and keeps the confirmed choice
     await ui.clickLabel("问题清单");
     await waitFor(() => ui.text().includes("按字段名成组裁决"));
     await waitFor(() => ui.host.querySelectorAll(".meaning-option").length >= 3);
+    assert.ok([...ui.host.querySelectorAll("button")].some((node) => node.textContent.includes("下一条待确认")));
+    await ui.clickLabel("下一条待确认");
+    await waitFor(() => ui.host.querySelector(".triage-item.active") !== null);
 
     const options = () => [...ui.host.querySelectorAll(".meaning-option")];
     const presets = () => options().filter((node) => !node.classList.contains("meaning-custom"));
@@ -552,6 +555,7 @@ test("semantic check tab configures sampling, shows checklist rows and copy acti
     assert.ok(ui.text().includes("每表最多采样 200 行"));
     const rows = [...ui.host.querySelectorAll(".semantic-row")];
     assert.equal(rows.length, 3);
+    assert.ok(rows.every((row) => row.querySelectorAll(".semantic-row-actions button").length === 2));
     const mismatch = rows[0];
     assert.ok(mismatch.classList.contains("status-mismatch"));
     assert.ok(mismatch.textContent.includes("orders.status"));

@@ -990,7 +990,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-ai"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "async-trait",
  "dbcanon-types",
@@ -1003,7 +1003,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-cli"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "async-trait",
  "clap",
@@ -1025,7 +1025,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-core"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "async-trait",
  "dbcanon-ai",
@@ -1043,7 +1043,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-desktop"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -1077,7 +1077,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-driver"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "async-trait",
  "dbcanon-types",
@@ -1087,7 +1087,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-driver-doris"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "async-trait",
  "dbcanon-driver",
@@ -1100,7 +1100,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-driver-mysql"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "async-trait",
  "dbcanon-driver",
@@ -1113,7 +1113,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-driver-postgres"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "async-trait",
  "dbcanon-driver",
@@ -1126,7 +1126,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-driver-sqlite"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "async-trait",
  "dbcanon-driver",
@@ -1139,7 +1139,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-drivers"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "dbcanon-driver",
  "dbcanon-driver-doris",
@@ -1152,7 +1152,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-export"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "dbcanon-sql",
  "dbcanon-types",
@@ -1163,7 +1163,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-notify"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "dbcanon-types",
  "keyring",
@@ -1177,7 +1177,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-patrol"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "dbcanon-core",
  "dbcanon-export",
@@ -1190,7 +1190,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-query"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "async-trait",
  "dbcanon-driver",
@@ -1204,7 +1204,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-sql"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "dbcanon-types",
  "serde",
@@ -1213,7 +1213,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-types"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "serde",
  "serde_json",
