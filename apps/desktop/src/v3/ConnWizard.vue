@@ -5,7 +5,7 @@ import { copyText } from "./clipboard";
 import { connectionCatalog, connectionList, connectionSave, connectionTestDraft } from "../api";
 import type { ConnectionForm, ConnectionTestResult, ConnectionTypeDescriptor } from "../ipc";
 import { connectionMetaSave } from "./api";
-import { CONNECTION_COLORS, maskedConnectionUrl, parseConnectionUrl, parseSmartQueryJson } from "./connUrl";
+import { CONNECTION_COLOR_SWATCH, CONNECTION_COLORS, maskedConnectionUrl, parseConnectionUrl, parseSmartQueryJson } from "./connUrl";
 import { connectionMeta, loadConnectionMeta, refreshConnections, selectConnection, state, t, toast } from "./state";
 
 const step = ref<1 | 2>(1);
@@ -303,18 +303,27 @@ onMounted(async () => {
           <input v-model="form.sql_directory" class="input mono" type="text" />
         </div>
 
-        <div class="cw-row">
+        <div class="cw-row cw-color-row">
           <span class="cw-row-label">{{ t("connColorHint") }}</span>
-          <div style="display: flex; gap: 6px; flex-wrap: wrap">
-            <button
-              v-for="item in CONNECTION_COLORS"
-              :key="item"
-              class="btn btn-sm"
-              :style="{ background: item === color ? 'var(--teal-wash)' : 'transparent', borderColor: item === color ? 'var(--teal)' : 'var(--line-ctrl)' }"
-              @click="color = item"
-            >
-              {{ item }}
-            </button>
+          <div class="cw-color-group">
+            <div class="color-dots" role="radiogroup" :aria-label="t('connColorHint')">
+              <button
+                v-for="item in CONNECTION_COLORS"
+                :key="item"
+                type="button"
+                role="radio"
+                class="color-dot-btn"
+                :class="{ active: item === color }"
+                :style="{ background: CONNECTION_COLOR_SWATCH[item] }"
+                :title="t('connColor_' + item)"
+                :aria-label="t('connColor_' + item)"
+                :aria-checked="item === color"
+                @click="color = item"
+              >
+                <Icon v-if="item === color" name="check" :size="11" />
+              </button>
+            </div>
+            <span class="cw-color-name">{{ t('connColor_' + color) }}</span>
           </div>
         </div>
         <div class="cw-row">

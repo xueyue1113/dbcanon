@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import Icon from "./Icon.vue";
+import { connectionDelete } from "../api";
+import { CONNECTION_COLOR_SWATCH } from "./connUrl";
 import {
   activeConnection,
   activeConnectionId,
@@ -9,15 +11,18 @@ import {
   expandedGroups,
   filteredTables,
   go,
+  loadOverview,
   openTable,
   overview,
   recentRows,
+  refreshConnections,
   resolvedTheme,
   selectConnection,
   setTheme,
   state,
   t,
   tableState,
+  toast,
   treeFilter,
   treeGroupBy,
   treeGroups,
@@ -39,19 +44,9 @@ interface PlanGroup {
   items: typeof filteredTables.value;
 }
 
-const COLOR_TOKENS: Record<string, string> = {
-  teal: "var(--teal)",
-  blue: "#2563EB",
-  violet: "#7C3AED",
-  amber: "#D97706",
-  rose: "#DB2777",
-  slate: "#64748B",
-  lime: "#65A30D",
-};
-
 function metaColor(id: string): string {
   const meta = connectionMeta.value[id];
-  return COLOR_TOKENS[meta?.color ?? ""] ?? "var(--ink-3)";
+  return CONNECTION_COLOR_SWATCH[meta?.color ?? ""] ?? "var(--ink-3)";
 }
 
 function metaGroup(id: string): string {
@@ -95,6 +90,48 @@ function switchConnection(id: string): void {
   selectConnection(id);
 }
 
+const pendingDelete = ref<{ id: string; name: string } | null>(null);
+const deleting = ref(false);
+const deleteError = ref("");
+
+function openEdit(id: string): void {
+  state.connEditId = id;
+  connMenuOpen.value = false;
+  state.connOpen = true;
+}
+
+function askDelete(item: { id: string; name: string }): void {
+  deleteError.value = "";
+  pendingDelete.value = { id: item.id, name: item.name };
+}
+
+async function confirmDelete(): Promise<void> {
+  const target = pendingDelete.value;
+  if (!target || deleting.value) return;
+  deleting.value = true;
+  deleteError.value = "";
+  try {
+    await connectionDelete(target.id);
+    const wasActive = target.id === activeConnectionId.value;
+    pendingDelete.value = null;
+    connMenuOpen.value = false;
+    await refreshConnections();
+    if (wasActive) {
+      const next = connections.value.find((item) => item.id !== target.id);
+      if (next) selectConnection(next.id);
+      else {
+        activeConnectionId.value = "";
+        void loadOverview();
+      }
+    }
+    toast(t("connDeleted"));
+  } catch (reason) {
+    deleteError.value = String(reason);
+  } finally {
+    deleting.value = false;
+  }
+}
+
 function toggleTheme(): void {
   setTheme(resolvedTheme.value === "dark" ? "light" : "dark");
 }
@@ -125,32 +162,28 @@ function iconFor(kind: string): string {
       </button>
       <div v-if="connMenuOpen" class="conn-menu" role="menu">
         <div v-if="connections.length" class="conn-group-label">{{ t("treeAll") }}</div>
-        <div v-for="item in connections" :key="item.id" class="conn-menu-row">
-          <button
-            class="conn-menu-item"
-            :class="{ active: item.id === activeConnectionId }"
-            @click="switchConnection(item.id)"
-          >
-            <span style="display: inline-flex; align-items: center; gap: 6px; min-width: 0">
+        <div
+          v-for="item in connections"
+          :key="item.id"
+          class="conn-menu-row"
+          :class="{ active: item.id === activeConnectionId }"
+        >
+          <button class="conn-menu-item" :class="{ active: item.id === activeConnectionId }" @click="switchConnection(item.id)">
+            <span class="conn-menu-main">
               <span class="conn-dot" :style="{ background: metaColor(item.id) }"></span>
-              <span class="mono">{{ item.name }}</span>
+              <span class="mono conn-menu-name">{{ item.name }}</span>
               <span v-if="metaGroup(item.id)" class="kind-mini">{{ metaGroup(item.id) }}</span>
             </span>
-            <span style="display: inline-flex; align-items: center; gap: 4px">
+            <span class="conn-menu-meta">
               <span class="kind-mini">{{ item.type_key }}</span>
-              <button
-                class="btn btn-sm"
-                style="padding: 1px 6px"
-                @click.stop="
-                  state.connEditId = item.id;
-                  connMenuOpen = false;
-                  state.connOpen = true;
-                "
-              >
-                {{ t("connEdit") }}
-              </button>
               <Icon v-if="item.id === activeConnectionId" name="check" :size="12" />
             </span>
+          </button>
+          <button class="conn-edit-btn" type="button" :title="t('connEdit')" :aria-label="t('connEdit')" @click="openEdit(item.id)">
+            <Icon name="pencil" :size="13" />
+          </button>
+          <button class="conn-edit-btn conn-del-btn" type="button" :title="t('connDelete')" :aria-label="t('connDelete')" @click="askDelete(item)">
+            <Icon name="trash" :size="13" />
           </button>
         </div>
         <div class="conn-menu-divider"></div>
@@ -286,4 +319,22 @@ function iconFor(kind: string): string {
       </button>
     </div>
   </aside>
+
+  <div v-if="pendingDelete" class="backdrop" @click.self="pendingDelete = null">
+    <div class="modal-sheet conn-delete-sheet">
+      <div class="modal-head">
+        <div class="modal-title">{{ t("connDeleteTitle") }}</div>
+        <button class="btn btn-sm" @click="pendingDelete = null"><Icon name="close" :size="15" /></button>
+      </div>
+      <div class="modal-body">
+        <p class="conn-delete-lead">{{ t("connDeleteBody", pendingDelete.name) }}</p>
+        <p class="section-note">{{ t("connDeleteHint") }}</p>
+        <p v-if="deleteError" class="section-note conn-delete-error">{{ deleteError }}</p>
+        <div class="cw-footer">
+          <button class="btn" @click="pendingDelete = null">{{ t("connCancel") }}</button>
+          <button class="btn btn-danger" :disabled="deleting" @click="confirmDelete()">{{ deleting ? t("connDeleting") : t("connDeleteConfirm") }}</button>
+        </div>
+      </div>
+    </div>
+  </div>
 </template>

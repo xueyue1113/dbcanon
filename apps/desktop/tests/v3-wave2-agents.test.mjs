@@ -103,16 +103,21 @@ const connection = {
 function makeInvoke() {
   const calls = [];
   const payloads = [];
+  const state = { connections: [connection] };
   const invoke = async (command, args) => {
     calls.push(command);
     payloads.push(args);
-    if (command === "connection_list") return [connection];
+    if (command === "connection_list") return state.connections.slice();
     if (command === "connection_catalog") return driverCatalog;
     if (command === "connection_meta_list") {
       return [{ connection_id: "conn-1", color: "blue", group: "生产", schemas: ["sales"], excluded_tables: ["tmp_*"] }];
     }
     if (command === "connection_meta_save") return { ...args.input };
     if (command === "connection_save") return { connection: { ...connection, id: "conn-2", name: args.input.name } };
+    if (command === "connection_delete") {
+      state.connections = state.connections.filter((item) => item.id !== args.input.connection_id);
+      return null;
+    }
     if (command === "connection_test_draft") {
       return { ok: true, status: "ok", message: "mysql ok", info: { product: "MySQL", version: "8.0.36", database: "sales" } };
     }
@@ -179,6 +184,7 @@ function makeInvoke() {
     const index = calls.lastIndexOf(command);
     return index < 0 ? null : payloads[index];
   };
+  invoke.state = state;
   return invoke;
 }
 
@@ -283,6 +289,13 @@ test("connection wizard parses a pasted url and saves color, group and scope", {
     groupInput.value = "测试";
     groupInput.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
 
+    const swatches = [...ui.host.querySelectorAll(".cw-color-row .color-dot-btn")];
+    assert.equal(swatches.length, 7);
+    swatches[1].click();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.ok(swatches[1].classList.contains("active"));
+    assert.ok(!swatches[0].classList.contains("active"));
+
     const schemaInput = [...ui.host.querySelectorAll("input")].find((item) =>
       item.placeholder.includes("Schema 白名单"),
     );
@@ -303,6 +316,7 @@ test("connection wizard parses a pasted url and saves color, group and scope", {
     assert.deepEqual(meta.input.schemas, ["sales", "ops"]);
     assert.equal(meta.input.group, "测试");
     assert.ok(meta.input.color.length > 0);
+    assert.equal(meta.input.color, "blue");
   } finally {
     await ui.cleanup();
   }
@@ -314,8 +328,8 @@ test("editing an existing connection prefills it from saved state", { timeout: 2
   try {
     await waitFor(() => ui.host.querySelector(".conn-btn") !== null);
     ui.host.querySelector(".conn-btn").click();
-    await waitFor(() => buttonByText(ui, "编辑") !== undefined);
-    buttonByText(ui, "编辑").click();
+    await waitFor(() => ui.host.querySelector('button[aria-label="编辑"]') !== null);
+    ui.host.querySelector('button[aria-label="编辑"]').click();
     await waitFor(() => ui.text().includes("编辑连接"));
     await waitFor(() => {
       const nameInput = [...ui.host.querySelectorAll(".cw-row input")][0];
@@ -334,6 +348,33 @@ test("editing an existing connection prefills it from saved state", { timeout: 2
     );
     assert.equal(excludeInput.value, "tmp_*");
     assert.ok(ui.text().includes("db.internal"));
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("connection menu deletes a connection only after confirmation", { timeout: 20000 }, async () => {
+  const invoke = makeInvoke();
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.host.querySelector(".conn-btn") !== null);
+    ui.host.querySelector(".conn-btn").click();
+    await waitFor(() => ui.host.querySelector('button[aria-label="删除"]') !== null);
+    ui.host.querySelector('button[aria-label="删除"]').click();
+    await waitFor(() => ui.host.querySelector(".conn-delete-sheet") !== null);
+    assert.equal(invoke.count("connection_delete"), 0);
+    assert.ok(ui.text().includes("确定删除连接「老连接」吗？"));
+    buttonByText(ui, "取消").click();
+    await waitFor(() => ui.host.querySelector(".conn-delete-sheet") === null);
+    assert.equal(invoke.count("connection_delete"), 0);
+    ui.host.querySelector('.conn-menu button[aria-label="删除"]').click();
+    await waitFor(() => ui.host.querySelector(".conn-delete-sheet") !== null);
+    buttonByText(ui, "删除连接").click();
+    await waitFor(() => invoke.count("connection_delete") === 1);
+    assert.equal(invoke.last("connection_delete").input.connection_id, "conn-1");
+    await waitFor(() => ui.host.querySelector(".conn-delete-sheet") === null);
+    assert.ok(ui.text().includes("已删除连接"));
+    assert.equal(invoke.state.connections.length, 0);
   } finally {
     await ui.cleanup();
   }

@@ -10,6 +10,16 @@ export interface ParsedConnectionUrl {
 
 export const CONNECTION_COLORS = ["teal", "blue", "violet", "amber", "rose", "slate", "lime"];
 
+export const CONNECTION_COLOR_SWATCH: Record<string, string> = {
+  teal: "var(--teal)",
+  blue: "#2563EB",
+  violet: "#7C3AED",
+  amber: "#D97706",
+  rose: "#DB2777",
+  slate: "#64748B",
+  lime: "#65A30D",
+};
+
 const SCHEMES: Record<string, string> = {
   mysql: "mysql",
   mariadb: "mysql",

@@ -360,7 +360,18 @@
     .conn-menu-row {
       display: flex;
       align-items: center;
-      gap: 4px;
+      gap: 2px;
+      padding-right: 4px;
+      border-radius: var(--r-sm);
+      transition: background 140ms var(--ease-out);
+    }
+
+    .conn-menu-row:hover {
+      background: var(--bg-hover);
+    }
+
+    .conn-menu-row.active {
+      background: var(--teal-wash);
     }
 
     .conn-menu-item {
@@ -369,8 +380,8 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 6px;
-      padding: 6px 8px;
+      gap: 8px;
+      padding: 7px 8px;
       border: 0;
       border-radius: var(--r-sm);
       background: transparent;
@@ -379,13 +390,33 @@
     }
 
     .conn-menu-item:hover {
-      background: var(--bg-hover);
+      background: transparent;
     }
 
     .conn-menu-item.active {
-      background: var(--teal-wash);
       color: var(--teal);
       font-weight: 600;
+    }
+
+    .conn-menu-main {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .conn-menu-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .conn-menu-meta {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      color: var(--ink-3);
+      flex-shrink: 0;
     }
 
     .conn-edit-btn {
@@ -403,6 +434,27 @@
     .conn-edit-btn:hover {
       background: var(--bg-hover);
       color: var(--ink-1);
+    }
+
+    .conn-del-btn:hover {
+      color: var(--issue);
+      background: var(--issue-wash);
+    }
+
+    .modal-sheet.conn-delete-sheet {
+      width: min(420px, calc(100vw - 32px));
+      height: auto;
+    }
+
+    .conn-delete-lead {
+      font-size: 13px;
+      font-weight: 550;
+      margin-bottom: 6px;
+    }
+
+    .conn-delete-error {
+      color: var(--issue);
+      margin-top: 8px;
     }
 
     .conn-menu-divider {
@@ -998,6 +1050,18 @@
     .btn-quiet:hover:not(:disabled) {
       background: var(--bg-hover);
       color: var(--ink-1);
+    }
+
+    .btn-danger {
+      background: var(--issue);
+      border-color: var(--issue);
+      color: #FFFFFF;
+    }
+
+    .btn-danger:hover:not(:disabled) {
+      background: var(--issue);
+      border-color: var(--issue);
+      filter: brightness(0.94);
     }
 
     .btn-sm {
@@ -2589,18 +2653,31 @@
     }
 
     .color-dot-btn {
-      width: 18px;
-      height: 18px;
+      width: 20px;
+      height: 20px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       border-radius: 999px;
       border: 1px solid rgba(20, 20, 19, 0.16);
       padding: 0;
-      transition: transform 110ms var(--ease-out);
+      color: #FFFFFF;
+      transition: transform 110ms var(--ease-out), box-shadow 110ms var(--ease-out);
+    }
+
+    .color-dot-btn:hover {
+      transform: scale(1.08);
     }
 
     .color-dot-btn.active {
       outline: 2px solid var(--ink-1);
       outline-offset: 2px;
       transform: scale(1.06);
+    }
+
+    .cw-color-name {
+      font-size: 12px;
+      color: var(--ink-3);
     }
 
     .cw-probe {
