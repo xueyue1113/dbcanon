@@ -159,6 +159,10 @@ impl QueryStatus {
 pub struct QueryError {
     pub kind: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
 }
 
 impl QueryError {
@@ -166,7 +170,15 @@ impl QueryError {
         Self {
             kind: kind.into(),
             message: message.into(),
+            code: None,
+            suggestion: None,
         }
+    }
+
+    pub fn with_reason(mut self, reason: &dbcanon_sql::UnsafeQueryReason) -> Self {
+        self.code = reason.code.clone();
+        self.suggestion = reason.suggestion.clone();
+        self
     }
 }
 

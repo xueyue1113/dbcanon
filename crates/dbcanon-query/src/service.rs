@@ -103,9 +103,10 @@ impl QueryService {
         }
         if let Err(reason) = check_readonly_sql(&input.sql, SqlDialect::for_driver(kind)) {
             return (
-                RunResult::failed(
+                RunResult::failed_with_reason(
                     error_kind::VALIDATION,
                     format!("read-only SQL validation failed: {reason}"),
+                    &reason,
                 ),
                 false,
             );
@@ -202,6 +203,18 @@ impl RunResult {
             status: QueryStatus::Failed,
             result: None,
             error: Some(QueryError::new(kind, message)),
+        }
+    }
+
+    fn failed_with_reason(
+        kind: &str,
+        message: impl Into<String>,
+        reason: &dbcanon_sql::UnsafeQueryReason,
+    ) -> Self {
+        Self {
+            status: QueryStatus::Failed,
+            result: None,
+            error: Some(QueryError::new(kind, message).with_reason(reason)),
         }
     }
 

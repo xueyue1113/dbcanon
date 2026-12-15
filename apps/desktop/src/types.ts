@@ -187,7 +187,10 @@ export type TruncationReason = QueryResultView["truncation"];
 export interface QueryError {
   kind: string;
   message: string;
-}export interface QueryAuditEntry {
+  code?: string | null;
+  suggestion?: string | null;
+}
+export interface QueryAuditEntry {
   id: string;
   executed_at: string;
   execution_id: string;

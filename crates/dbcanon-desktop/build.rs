@@ -24,7 +24,6 @@ fn main() {
         paths.insert(0, dir);
     }
     let path = std::env::join_paths(paths).expect("invalid PATH");
-    // SAFETY: build scripts run single-threaded before Cargo invokes rustc.
     unsafe { std::env::set_var("PATH", path) };
     tauri_build::build()
 }

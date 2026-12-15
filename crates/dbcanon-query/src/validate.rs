@@ -47,8 +47,9 @@ pub fn prepare(input: &QueryExecuteInput) -> Result<PreparedQuery, QueryError> {
             ),
         )
     })?;
-    check_readonly_sql(&input.sql, SqlDialect::for_driver(kind))
-        .map_err(|reason| validation(format!("read-only SQL validation failed: {reason}")))?;
+    check_readonly_sql(&input.sql, SqlDialect::for_driver(kind)).map_err(|reason| {
+        validation(format!("read-only SQL validation failed: {reason}")).with_reason(&reason)
+    })?;
     let driver_target = input
         .target
         .to_driver_target(kind)
@@ -200,6 +201,32 @@ mod tests {
         let error = prepare(&request).err().expect("must reject");
         assert_eq!(error.kind, error_kind::VALIDATION);
         assert!(error.message.contains("sqlite_path"), "{error:?}");
+    }
+
+    #[test]
+    fn subquery_limit_keeps_validation_kind_and_adds_code_and_suggestion() {
+        let error = prepare(&input(
+            "SELECT * FROM (SELECT id FROM demo LIMIT 5) x",
+        ))
+        .err()
+        .expect("must reject");
+        assert_eq!(error.kind, error_kind::VALIDATION);
+        assert!(error.message.contains("read-only SQL validation failed"));
+        assert!(error.message.contains("LIMIT/FETCH inside a subquery"));
+        assert_eq!(error.code.as_deref(), Some("limit_in_subquery"));
+        assert!(error
+            .suggestion
+            .as_deref()
+            .unwrap_or_default()
+            .contains("ROW_NUMBER() OVER"));
+    }
+
+    #[test]
+    fn other_rejections_keep_code_and_suggestion_empty() {
+        let error = prepare(&input("DELETE FROM demo")).err().expect("must reject");
+        assert_eq!(error.kind, error_kind::VALIDATION);
+        assert_eq!(error.code, None);
+        assert_eq!(error.suggestion, None);
     }
 
     #[test]

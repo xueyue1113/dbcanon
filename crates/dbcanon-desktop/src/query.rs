@@ -204,6 +204,48 @@ mod tests {
         let error = outcome.error.expect("error");
         assert_eq!(error.kind, dbcanon_query::error_kind::VALIDATION);
         assert!(error.message.contains("read-only"));
+        assert_eq!(error.code, None);
+        assert_eq!(error.suggestion, None);
+        let serialized = serde_json::to_value(&error).unwrap();
+        assert!(serialized.get("code").is_none());
+        assert!(serialized.get("suggestion").is_none());
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        let count: i64 = connection
+            .query_row("select count(*) from orders", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[tokio::test]
+    async fn subquery_limit_failure_carries_code_and_suggestion() {
+        let path = demo_db("subquery-limit");
+        let outcome = service()
+            .execute(QueryExecuteInput {
+                execution_id: "exec-3".to_string(),
+                target: target(&path),
+                sql: "select * from (select id from orders limit 1) x".to_string(),
+                limits: QueryLimits::default(),
+                source: QuerySource::Adhoc,
+                project_root: None,
+                sql_file: None,
+            })
+            .await;
+        assert_eq!(outcome.status, dbcanon_query::QueryStatus::Failed);
+        let error = outcome.error.expect("error");
+        assert_eq!(error.kind, dbcanon_query::error_kind::VALIDATION);
+        assert!(error.message.contains("read-only"));
+        assert_eq!(error.code.as_deref(), Some("limit_in_subquery"));
+        assert!(error
+            .suggestion
+            .as_deref()
+            .unwrap_or_default()
+            .contains("ROW_NUMBER() OVER"));
+        let serialized = serde_json::to_value(&error).unwrap();
+        assert_eq!(serialized["code"], "limit_in_subquery");
+        assert!(serialized["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains("ROW_NUMBER()"));
         let connection = rusqlite::Connection::open(&path).unwrap();
         let count: i64 = connection
             .query_row("select count(*) from orders", [], |row| row.get(0))
