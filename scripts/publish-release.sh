@@ -11,14 +11,29 @@ set -euo pipefail
 # 可用环境变量覆盖：SERVER_HOST、SERVER_KEY、SERVER_UPDATES_DIR、SITE_BASE、
 #   RELEASE_DIR(默认 dist-release)、SKIP_VERIFY=1 跳过发布后的线上校验。
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUT_DIR="${RELEASE_DIR:-$ROOT/dist-release}"
 case "$OUT_DIR" in /*) ;; *) OUT_DIR="$ROOT/$OUT_DIR" ;; esac
 if command -v cygpath >/dev/null 2>&1; then OUT_DIR="$(cygpath -m "$OUT_DIR")"; fi
+
+# 真实发布参数放在本地未入库的 publish-release.env（与脚本同目录），环境变量可继续覆盖。
+ENV_FILE="$SCRIPT_DIR/publish-release.env"
+if [ -f "$ENV_FILE" ]; then
+  set -a
+  . "$ENV_FILE"
+  set +a
+else
+  echo "缺少 publish-release.env，发布参数不完整" >&2
+fi
 SERVER_HOST="${SERVER_HOST:-root@10.0.0.1}"
 SERVER_KEY="${SERVER_KEY:-$HOME/.ssh/deploy_key}"
 SERVER_UPDATES_DIR="${SERVER_UPDATES_DIR:-/srv/updates/app}"
 SITE_BASE="${SITE_BASE:-https://xueyue.zckj.store}"
+if [ "$SERVER_HOST" = "root@10.0.0.1" ] || [ "$SERVER_KEY" = "$HOME/.ssh/deploy_key" ] || [ "$SERVER_UPDATES_DIR" = "/srv/updates/app" ]; then
+  echo "发布参数不完整，已中止：请创建 $ENV_FILE 或通过环境变量提供 SERVER_HOST / SERVER_KEY / SERVER_UPDATES_DIR / SITE_BASE" >&2
+  exit 1
+fi
 RELEASE_BASE="${DBCANON_RELEASE_BASE:-$SITE_BASE/dl/dbcanon}"
 
 if [ ! -f "$OUT_DIR/latest.json" ]; then

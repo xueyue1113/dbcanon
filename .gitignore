@@ -59,4 +59,7 @@ connections.json
 *.nsis.zip
 *.nsis.zip.sig
 # Frontend test harness build output
+
+# Local release parameters (real server/key paths, never committed)
+scripts/publish-release.env
 .test-client-*/
