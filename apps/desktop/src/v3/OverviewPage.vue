@@ -192,9 +192,7 @@ const nextTask = computed(() => {
 
 const dictPages = computed(() => Math.max(1, Math.ceil(dictMatched.value / PAGE)));
 
-const humanArtifacts = computed(() => artifacts.value.filter((file) => file.group === "human"));
-
-const aiArtifacts = computed(() => artifacts.value.filter((file) => file.group === "ai"));
+const folderOf = (file: ArtifactInfo): string => (file.group === "knowledge" ? "knowledge/" : "report/");
 
 const selectedArtifact = computed(
   () => artifacts.value.find((file) => file.key === artifactKey.value) ?? artifacts.value[0] ?? null,
@@ -643,31 +641,21 @@ function meaningLabel(row: CatalogColumn): string {
       <template v-else>
         <div class="export-split" style="grid-template-columns: 290px 1fr; margin-top: 16px">
           <div class="export-sidebar">
-            <div style="font-size: 12px; font-weight: 600; margin: 2px 0 4px">{{ t("exportHuman") }}</div>
+            <div style="font-size: 12px; font-weight: 600; margin: 2px 0 6px">
+              {{ t("exportAllFiles", artifacts.length) }}
+            </div>
             <button
-              v-for="file in humanArtifacts"
+              v-for="file in artifacts"
               :key="file.key"
               class="export-file-btn"
               :class="{ active: selectedArtifact?.key === file.key }"
               @click="artifactKey = file.key"
             >
               <span style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-                <span>{{ artifactLabel(file.key) }}</span>
-                <span class="mono tabular" style="font-size: 10.5px; color: var(--ink-3)">
-                  {{ file.exists ? `${(file.bytes / 1024).toFixed(1)} KB` : t("exportMissing") }}
+                <span style="display: flex; align-items: center; gap: 6px; min-width: 0">
+                  <span class="mono export-folder-tag" :class="{ knowledge: file.group === 'knowledge' }">{{ folderOf(file) }}</span>
+                  <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ artifactLabel(file.key) }}</span>
                 </span>
-              </span>
-            </button>
-            <div style="font-size: 12px; font-weight: 600; margin: 12px 0 4px">{{ t("exportAi") }}</div>
-            <button
-              v-for="file in aiArtifacts"
-              :key="file.key"
-              class="export-file-btn"
-              :class="{ active: selectedArtifact?.key === file.key }"
-              @click="artifactKey = file.key"
-            >
-              <span style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-                <span>{{ artifactLabel(file.key) }}</span>
                 <span class="mono tabular" style="font-size: 10.5px; color: var(--ink-3)">
                   {{ file.exists ? `${(file.bytes / 1024).toFixed(1)} KB` : t("exportMissing") }}
                 </span>

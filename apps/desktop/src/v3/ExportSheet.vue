@@ -7,17 +7,18 @@ import { openPath } from "../api";
 import { exportArtifact, exportBundle, exportStatus, type ArtifactInfo, type ExportBundleResult } from "./api";
 import { projectRoot, state, t, toast } from "./state";
 
-const track = ref<"human" | "ai">("human");
 const selectedKey = ref("");
 const busy = ref(false);
 const error = ref("");
 const result = ref<ExportBundleResult | null>(null);
 
-const files = computed(() => (result.value?.files ?? []).filter((file) => file.group === track.value));
+const files = computed(() => result.value?.files ?? []);
 
 const current = computed(() => files.value.find((file) => file.key === selectedKey.value) ?? files.value[0] ?? null);
 
 const labelOf = (key: string): string => t(`artifact_${key}`);
+
+const folderOf = (file: ArtifactInfo): string => (file.group === "knowledge" ? "knowledge/" : "report/");
 
 async function refresh(): Promise<void> {
   const root = projectRoot.value;
@@ -105,19 +106,12 @@ onMounted(() => {
         <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="state.exportOpen = false"><Icon name="close" :size="15" /></button>
       </div>
       <div class="modal-body">
-        <div class="seg-tabs" style="max-width: 460px; margin-bottom: 12px">
-          <button class="seg-tab" :class="{ active: track === 'human' }" @click="track = 'human'">{{ t("exportHuman") }}</button>
-          <button class="seg-tab" :class="{ active: track === 'ai' }" @click="track = 'ai'">{{ t("exportAi") }}</button>
-        </div>
-
         <div class="export-split" style="grid-template-columns: 320px 1fr">
           <div class="export-sidebar">
-            <div style="font-size: 12px; font-weight: 600; margin: 2px 0 6px">
-              {{ track === "human" ? t("exportHumanDesc") : t("exportAiDesc") }}
+            <div style="font-size: 12px; font-weight: 600; margin: 2px 0 4px">
+              {{ t("exportAllFiles", files.length) }}
             </div>
-            <div style="font-size: 12px; font-weight: 600; margin: 8px 0 4px" class="mono">
-              {{ track === "human" ? "report/" : "knowledge/" }}
-            </div>
+            <div class="section-note" style="margin-bottom: 8px">{{ t("exportFilesHint") }}</div>
             <button
               v-for="file in files"
               :key="file.key"
@@ -126,7 +120,10 @@ onMounted(() => {
               @click="selectedKey = file.key"
             >
               <span style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-                <span>{{ labelOf(file.key) }}</span>
+                <span style="display: flex; align-items: center; gap: 6px; min-width: 0">
+                  <span class="mono export-folder-tag" :class="{ knowledge: file.group === 'knowledge' }">{{ folderOf(file) }}</span>
+                  <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ labelOf(file.key) }}</span>
+                </span>
                 <span class="mono tabular" style="font-size: 10.5px; color: var(--ink-3)">
                   {{ file.exists ? `${(file.bytes / 1024).toFixed(1)} KB` : t("exportMissing") }}
                 </span>

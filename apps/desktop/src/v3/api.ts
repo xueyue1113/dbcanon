@@ -124,7 +124,7 @@ export function annotationSave(input: {
 
 export interface ArtifactInfo {
   key: string;
-  group: "human" | "ai";
+  group: "report" | "knowledge";
   path: string;
   relative: string;
   bytes: number;

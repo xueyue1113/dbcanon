@@ -35,8 +35,8 @@ enum Group {
 impl Group {
     fn as_str(self) -> &'static str {
         match self {
-            Self::Human => "human",
-            Self::Ai => "ai",
+            Self::Human => "report",
+            Self::Ai => "knowledge",
         }
     }
 }
@@ -615,7 +615,7 @@ pub fn export_bundle(input: ExportInput) -> Result<ExportBundleResult, String> {
         let files = write_all(&workspace, selected)?;
         let directory = files
             .iter()
-            .find(|file| file.group == "human")
+            .find(|file| file.group == "report")
             .map(|file| {
                 Path::new(&file.path)
                     .parent()

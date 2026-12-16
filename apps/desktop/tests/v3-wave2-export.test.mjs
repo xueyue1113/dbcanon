@@ -26,7 +26,7 @@ function artifacts(exists) {
   return [
     ...HUMAN_KEYS.map(([key, relative, bytes]) => ({
       key,
-      group: "human",
+      group: "report",
       path: `E:/work/demo/report/${relative}`,
       relative,
       bytes: exists ? bytes : 0,
@@ -35,7 +35,7 @@ function artifacts(exists) {
     })),
     ...AI_KEYS.map(([key, relative, bytes]) => ({
       key,
-      group: "ai",
+      group: "knowledge",
       path: `E:/work/demo/knowledge/${relative}`,
       relative,
       bytes: exists ? bytes : 0,
@@ -146,7 +146,7 @@ function makeInvoke() {
     if (command === "export_artifact") {
       return {
         key: args.input.key,
-        group: "human",
+        group: "report",
         path: `E:/work/demo/report/remediation.md`,
         relative: "remediation.md",
         bytes: 2048,
@@ -205,10 +205,12 @@ test("export sheet lists real artifacts and exports the whole matrix", { timeout
     await waitFor(() => ui.text().includes("数据字典（离线 HTML）"));
     assert.ok(ui.text().includes("整改建议文档"));
     assert.ok(ui.text().includes("字段清单（CSV）"));
-    const aiTab = buttonByText(ui, "给「AI」看");
-    aiTab.click();
-    await waitFor(() => ui.text().includes("llms.txt"));
+    assert.equal(buttonByText(ui, "给「AI」看"), undefined);
+    assert.equal(buttonByText(ui, "给「人」看"), undefined);
+    assert.ok(ui.text().includes("全部导出物（12）"));
+    assert.ok(ui.text().includes("llms.txt"));
     assert.ok(ui.text().includes("MCP 示例配置"));
+    assert.ok(ui.host.querySelectorAll(".export-folder-tag").length === 12);
     buttonByText(ui, "导出全部").click();
     await waitFor(() => invoke.count("export_bundle") === 1);
     await waitFor(() => ui.text().includes("已导出 12 个文件"));
@@ -217,7 +219,7 @@ test("export sheet lists real artifacts and exports the whole matrix", { timeout
     await waitFor(() => ui.host.querySelector(".vim-mode") !== null);
     const vimViewer = ui.host.querySelector(".vim-viewer");
     assert.ok(vimViewer.querySelector(".vim-mode").textContent.includes("NORMAL"));
-    assert.ok(vimViewer.querySelector(".vim-status").textContent.includes("llms.txt"));
+    assert.ok(vimViewer.querySelector(".vim-status").textContent.includes("dictionary.html"));
     assert.ok(vimViewer.querySelectorAll(".vim-line").length >= 1);
   } finally {
     await ui.cleanup();
