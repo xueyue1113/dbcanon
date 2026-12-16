@@ -326,9 +326,7 @@ function meaningLabel(row: CatalogColumn): string {
         <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px">
           <button class="btn btn-primary" @click="state.connEditId = ''; state.connOpen = true">{{ t("emptyConnect") }}</button>
           <button class="btn" @click="runDemo()">{{ t("emptyDemo") }}</button>
-          <button class="btn" disabled>{{ t("emptyPaste") }}</button>
         </div>
-        <p class="section-note" style="margin-top: 8px">{{ t("emptyPasteNote") }}</p>
         <div class="onboarding-steps">
           <div><span class="onboarding-step">1</span><span>{{ t("onboardingStep1") }}</span></div>
           <div><span class="onboarding-step">2</span><span>{{ t("onboardingStep2") }}</span></div>
@@ -348,6 +346,70 @@ function meaningLabel(row: CatalogColumn): string {
     </div>
 
     <template v-if="overview && overview.ready">
+      <section class="overview-summary">
+        <p class="summary-line">
+          {{ t("summaryScope", counts?.tables ?? 0, counts?.views ?? 0, counts?.fields ?? 0) }}
+          <span class="summary-sep">·</span>
+          {{ t("summaryDescribed", counts?.covered_fields ?? 0) }}
+          <span class="summary-sep">·</span>
+          <strong class="issue tabular">{{ counts?.issues ?? 0 }}</strong> {{ t("summaryIssuesTail") }}
+        </p>
+        <div class="summary-coverage">
+          <div class="coverage-track big">
+            <span class="coverage-fill" :style="{ width: `${counts?.coverage_pct ?? 0}%` }"></span>
+          </div>
+          <span class="mono tabular summary-coverage-value">{{ counts?.coverage_pct ?? 0 }}%</span>
+          <span class="section-note">{{ t("ledgerCoverageLabel") }}</span>
+          <template v-if="ledgerLatest">
+            <span class="summary-sep">·</span>
+            <span class="section-note">{{ t("ledgerTitle") }} {{ ledgerLatest.comment_coverage_pct.toFixed(1) }}%</span>
+            <span v-if="ledgerDelta !== null" :class="ledgerDelta >= 0 ? 'ledger-up' : 'ledger-down'">
+              {{ t("ledgerDelta", ledgerDelta >= 0 ? `+${ledgerDelta}` : `${ledgerDelta}`) }}
+            </span>
+            <span class="section-note">{{ t("ledgerMissing", ledgerLatest.missing_columns) }}</span>
+            <span v-if="ledgerLatest.open_issues !== null" class="section-note">
+              {{ t("ledgerOpenIssues", ledgerLatest.open_issues) }}
+            </span>
+            <span class="section-note">{{ t("ledgerPoints", ledger.length) }}</span>
+            <svg
+              v-if="ledgerSpark"
+              class="ledger-spark"
+              viewBox="0 0 132 30"
+              role="img"
+              :aria-label="t('ledgerTitle')"
+            >
+              <polyline :points="ledgerSpark" fill="none" stroke="currentColor" stroke-width="1.8" />
+            </svg>
+          </template>
+          <button class="btn btn-sm btn-quiet" @click="go('patrol')">{{ t("ledgerGoPatrol") }}</button>
+        </div>
+        <div v-if="workload" class="summary-workrow">
+          <span class="workload-line">{{ t("workloadLine", workload.decide, workload.prefill, workload.none) }}</span>
+          <span class="section-note" :title="t('workloadHint')">{{ t("workloadHintShort") }}</span>
+        </div>
+        <div class="summary-actions">
+          <button class="btn btn-teal" :aria-label="t(nextTask.key, nextTask.value)" @click="nextTask.action()">
+            {{ t("workbenchContinue") }}
+          </button>
+          <span class="summary-next">{{ t(nextTask.key, nextTask.value) }}</span>
+          <button
+            v-if="(counts?.drafts_pending ?? 0) > 0"
+            class="btn btn-sm btn-teal-soft"
+            :disabled="acceptingDrafts"
+            @click="acceptAllProjectDrafts()"
+          >
+            {{ t("aiDraftAcceptAll", counts?.drafts_pending ?? 0) }}
+          </button>
+          <button
+            class="btn btn-sm btn-quiet"
+            :disabled="draftingProject"
+            :title="t('aiDraftProjectHint')"
+            @click="draftForProject()"
+          >
+            {{ draftingProject ? t("aiDrafting") : t("aiDraftProjectButton") }}
+          </button>
+        </div>
+      </section>
       <div
         v-if="gateReport"
         class="gate-strip"
@@ -355,122 +417,15 @@ function meaningLabel(row: CatalogColumn): string {
       >
         <span class="gate-dot"></span>
         <strong>{{ gateReport.passed ? t("gatePassed") : t("gateFailed") }}</strong>
-        <span class="gate-metric">
-          {{ t("gateCoverage", gateReport.metrics.comment_coverage_pct) }}
-        </span>
         <span v-for="check in gateReport.passed ? [] : failedChecks" :key="check.id" class="gate-check">
           {{ gateCheckLabel(check) }}
         </span>
       </div>
-      <div class="well workbench-card">
-        <div class="workbench-main">
-          <span class="workbench-kicker">{{ t("workbenchKicker") }}</span>
-          <strong class="workbench-title">{{ t(nextTask.key, nextTask.value) }}</strong>
-          <span class="section-note">{{ t(`${nextTask.key}Hint`) }}</span>
-        </div>
-        <div class="workbench-actions">
-          <button class="btn btn-teal" :aria-label="t(nextTask.key, nextTask.value)" @click="nextTask.action()">
-            {{ t("workbenchContinue") }}
-          </button>
-          <button class="btn btn-sm" @click="go('semantic')">{{ t("navSemantic") }}</button>
-        </div>
-      </div>
-      <div class="ledger-card">
-        <div class="ledger-card-head">
-          <strong>{{ t("ledgerTitle") }}</strong>
-          <span v-if="ledgerLatest" class="section-note">
-            {{ t("ledgerPoints", ledger.length) }}
-          </span>
-          <button class="btn btn-sm btn-quiet" style="margin-left: auto" @click="go('patrol')">
-            {{ t("ledgerGoPatrol") }}
-          </button>
-        </div>
-        <p v-if="!ledgerLatest" class="section-note" style="margin: 4px 0 0">{{ t("ledgerEmpty") }}</p>
-        <template v-else>
-          <div class="ledger-stats">
-            <span class="ledger-main">
-              <strong>{{ ledgerLatest.comment_coverage_pct.toFixed(1) }}%</strong>
-              {{ t("ledgerCoverageLabel") }}
-            </span>
-            <span
-              v-if="ledgerDelta !== null"
-              :class="ledgerDelta >= 0 ? 'ledger-up' : 'ledger-down'"
-            >
-              {{ t("ledgerDelta", ledgerDelta >= 0 ? `+${ledgerDelta}` : `${ledgerDelta}`) }}
-            </span>
-            <span class="section-note">{{ t("ledgerMissing", ledgerLatest.missing_columns) }}</span>
-            <span v-if="ledgerLatest.open_issues !== null" class="section-note">
-              {{ t("ledgerOpenIssues", ledgerLatest.open_issues) }}
-            </span>
-          </div>
-          <svg
-            v-if="ledgerSpark"
-            class="ledger-spark"
-            viewBox="0 0 132 30"
-            role="img"
-            :aria-label="t('ledgerTitle')"
-          >
-            <polyline :points="ledgerSpark" fill="none" stroke="currentColor" stroke-width="1.8" />
-          </svg>
-        </template>
-      </div>
-      <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px">
-        <button
-          class="btn btn-teal-soft"
-          :disabled="draftingProject"
-          @click="draftForProject()"
-        >
-          {{ draftingProject ? t("aiDrafting") : t("aiDraftProjectButton") }}
-        </button>
-        <span class="section-note" style="align-self: center">{{ t("aiDraftProjectHint") }}</span>
-      </div>
-      <div class="editorial-ledger" aria-label="Database Ledger">
-        <div class="ledger-cell">
-          <div class="ledger-label">{{ t("ledgerTables") }}</div>
-          <div class="ledger-val">{{ counts?.tables ?? 0 }}</div>
-          <div class="ledger-sub mono">{{ overview.db_type ?? "—" }}</div>
-        </div>
-        <div class="ledger-cell">
-          <div class="ledger-label">{{ t("ledgerViews") }}</div>
-          <div class="ledger-val">{{ counts?.views ?? 0 }}</div>
-          <div class="ledger-sub mono">{{ t("ledgerSource") }}</div>
-        </div>
-        <div class="ledger-cell">
-          <div class="ledger-label">{{ t("ledgerFields") }}</div>
-          <div class="ledger-val">{{ counts?.fields ?? 0 }}</div>
-          <div class="ledger-sub tabular" :title="t('ledgerConfirmedHint')">
-            {{ counts?.confirmed_fields ?? 0 }} {{ t("statusConfirmed") }}
-          </div>
-        </div>
-        <div class="ledger-cell">
-          <div class="ledger-label">{{ t("ledgerCoverage") }}</div>
-          <div class="ledger-val teal">{{ counts?.coverage_pct ?? 0 }}%</div>
-          <div class="ledger-sub tabular">{{ counts?.covered_fields ?? 0 }} / {{ counts?.fields ?? 0 }}</div>
-        </div>
-        <div class="ledger-cell">
-          <div class="ledger-label">{{ t("ledgerIssues") }}</div>
-          <div class="ledger-val" :class="{ issue: (counts?.issues ?? 0) > 0 }">{{ counts?.issues ?? 0 }}</div>
-          <div class="ledger-sub">{{ counts?.drafts_pending ?? 0 }} {{ t("statusPrefill") }}</div>
-          <button
-            v-if="(counts?.drafts_pending ?? 0) > 0"
-            class="btn btn-sm btn-teal"
-            style="margin-top: 8px"
-            :disabled="acceptingDrafts"
-            @click="acceptAllProjectDrafts()"
-          >
-            {{ t("aiDraftAcceptAll", counts?.drafts_pending ?? 0) }}
-          </button>
-        </div>
-      </div>
 
-      <p v-if="workload" class="workload-line" :title="t('workloadHint')">
-        {{ t("workloadLine", workload.decide, workload.prefill, workload.none) }}
-      </p>
-
-      <div class="seg-tabs" role="tablist" style="max-width: 620px">
-        <button class="seg-tab" :class="{ active: tab === 'overview' }" @click="tab = 'overview'">{{ t("tabOverview") }}</button>
-        <button class="seg-tab" :class="{ active: tab === 'dictionary' }" @click="tab = 'dictionary'">{{ t("tabDictionary") }}</button>
-        <button class="seg-tab" :class="{ active: tab === 'exports' }" @click="tab = 'exports'">{{ t("tabExports") }}</button>
+      <div class="tabs-line" role="tablist">
+        <button class="tab-line" :class="{ active: tab === 'overview' }" @click="tab = 'overview'">{{ t("tabOverview") }}</button>
+        <button class="tab-line" :class="{ active: tab === 'dictionary' }" @click="tab = 'dictionary'">{{ t("tabDictionary") }}</button>
+        <button class="tab-line" :class="{ active: tab === 'exports' }" @click="tab = 'exports'">{{ t("tabExports") }}</button>
       </div>
 
       <template v-if="tab === 'overview'">
@@ -479,17 +434,23 @@ function meaningLabel(row: CatalogColumn): string {
           <button class="btn btn-sm btn-quiet" @click="go('issues')">{{ t("navIssues") }}</button>
         </div>
         <div v-if="issueGroups.length">
-          <div v-for="table in issueGroups" :key="table.name" class="issue-list-row">
-            <div>
-              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
-                <span class="badge issue">{{ table.issue_count }}</span>
-                <strong class="mono" style="font-size: 13px">{{ table.name }}</strong>
-                <span class="badge mono">{{ table.kind.toUpperCase() }}</span>
+          <button
+            v-for="table in issueGroups"
+            :key="table.name"
+            type="button"
+            class="issue-list-row"
+            @click="openTable(table.name)"
+          >
+            <div class="issue-list-main">
+              <div class="issue-list-title">
+                <span class="issue-count tabular">{{ table.issue_count }}</span>
+                <strong class="mono">{{ table.name }}</strong>
+                <span class="kind-text">{{ table.kind }}</span>
               </div>
-              <div style="font-size: 12.5px; color: var(--ink-2); margin-top: 3px">{{ table.comment ?? t("tableMissing") }}</div>
+              <div class="issue-list-note">{{ table.comment ?? t("tableMissing") }}</div>
             </div>
-            <button class="btn btn-sm" @click="openTable(table.name)">{{ t("openTable") }}</button>
-          </div>
+            <span class="row-action">{{ t("openTable") }} →</span>
+          </button>
         </div>
         <p v-else class="section-note">{{ t("issueEmpty") }}</p>
 
@@ -499,15 +460,15 @@ function meaningLabel(row: CatalogColumn): string {
         </div>
 
         <div class="query-toolbar" style="margin-bottom: 12px">
-          <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap">
-            <button class="btn btn-sm" :class="{ 'btn-teal-soft': prefixFilter === 'all' }" @click="prefixFilter = 'all'">
-              {{ t("filterAll") }} ({{ tables.length }})
+          <div class="filter-row">
+            <button class="filter-pill" :class="{ active: prefixFilter === 'all' }" @click="prefixFilter = 'all'">
+              {{ t("filterAll") }} <span class="tabular">{{ tables.length }}</span>
             </button>
             <button
               v-for="prefix in prefixes"
               :key="prefix"
-              class="btn btn-sm mono"
-              :class="{ 'btn-teal-soft': prefixFilter === prefix }"
+              class="filter-pill mono"
+              :class="{ active: prefixFilter === prefix }"
               @click="prefixFilter = prefix"
             >
               {{ prefix }}*
@@ -532,25 +493,25 @@ function meaningLabel(row: CatalogColumn): string {
             </thead>
             <tbody>
               <template v-for="table in pagedTables" :key="table.name">
-                <tr>
+                <tr class="clickable-row" @click="openTable(table.name)">
                   <td>
-                    <div style="display: inline-flex; align-items: center; gap: 6px">
+                    <div style="display: inline-flex; align-items: center; gap: 4px">
                       <button
                         class="btn btn-sm btn-quiet"
-                        style="padding: 2px 6px; font-family: var(--font-mono)"
+                        style="padding: 2px 5px; font-family: var(--font-mono)"
                         :aria-expanded="Boolean(expanded[table.name])"
-                        @click="expanded[table.name] = !expanded[table.name]"
+                        :aria-label="table.name"
+                        @click.stop="expanded[table.name] = !expanded[table.name]"
                       >
                         {{ expanded[table.name] ? '▾' : '▸' }}
                       </button>
-                      <button class="col-ident" style="border: 0; padding: 0; color: var(--teal); background: none" @click="openTable(table.name)">
-                        {{ table.name }}
-                      </button>
+                      <span class="col-ident">{{ table.name }}</span>
                     </div>
                   </td>
-                  <td>
-                    <span class="mono" style="font-size: 12px; color: var(--ink-2)">{{ table.schema }}</span>
-                    · <span class="badge mono">{{ table.kind.toUpperCase() }}</span>
+                  <td class="kind-text">
+                    <span class="mono">{{ table.schema }}</span>
+                    <span class="summary-sep">·</span>
+                    <span>{{ table.kind }}</span>
                   </td>
                   <td class="mono tabular" style="color: var(--ink-2)">{{ table.column_count }}</td>
                   <td>
@@ -572,7 +533,7 @@ function meaningLabel(row: CatalogColumn): string {
                       {{ table.column_count }} {{ t("tablePart") }} · {{ table.missing_count }} {{ t("tableMissing") }} ·
                       {{ table.confirmed_count }} {{ t("statusConfirmed") }}
                     </div>
-                    <button class="btn btn-sm" style="margin-top: 8px" @click="openTable(table.name)">{{ t("openTable") }}</button>
+                    <button class="btn btn-sm" style="margin-top: 8px" @click.stop="openTable(table.name)">{{ t("openTable") }}</button>
                   </td>
                 </tr>
               </template>

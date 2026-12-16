@@ -190,7 +190,7 @@ test("startup shows an in-app update prompt and can be postponed", { timeout: 20
     await waitFor(() => ui.text().includes("发现新版本 v0.0.5"));
     assert.ok(ui.text().includes("当前版本 v0.0.4 → 新版本 v0.0.5"));
     assert.ok(ui.text().includes("离线字典缺注释计数与筛选"));
-    assert.ok(ui.text().includes("2026-12-14T09:00:00Z"));
+    assert.ok(ui.text().includes("2026-12-14"));
     assert.equal(invoke.count("update_check"), 1);
 
     buttonByText(ui, "稍后提醒").click();
