@@ -133,7 +133,7 @@ fn live_cancel_kills_running_query() {
         async move {
             driver
                 .execute_readonly_with(
-                    "SELECT COUNT(*) FROM generate_series(1, 1000000000) AS g",
+                    "SELECT COUNT(*) FROM information_schema.columns AS c1, information_schema.columns AS c2, information_schema.columns AS c3",
                     QueryLimits {
                         max_rows: 100,
                         timeout_seconds: 120,
@@ -161,7 +161,7 @@ fn live_query_timeout_reports_timeout_reason() {
     let driver = live_driver();
     let view = runtime
         .block_on(driver.execute_readonly_with(
-            "SELECT COUNT(*) FROM generate_series(1, 1000000000) AS g",
+            "SELECT COUNT(*) FROM information_schema.columns AS c1, information_schema.columns AS c2, information_schema.columns AS c3",
             QueryLimits {
                 max_rows: 10,
                 timeout_seconds: 1,
