@@ -191,7 +191,7 @@ test("issue queue number stays equal to the rendered rows after switching facets
     assert.equal(queueNumber(ui), 3, "the default conflict facet holds every group in this fixture");
 
     const chips = [...ui.host.querySelectorAll(".query-toolbar .seg-tab")];
-    const prefill = chips.find((item) => item.textContent.includes("有依据"));
+    const prefill = chips.find((item) => item.textContent.includes("有证据"));
     assert.ok(prefill, "the prefill facet chip must exist");
     prefill.click();
     await delay(1000);
@@ -199,7 +199,7 @@ test("issue queue number stays equal to the rendered rows after switching facets
     assert.equal(queueNumber(ui), 0);
     assert.deepEqual(rowNames(ui), []);
 
-    const conflict = chips.find((item) => item.textContent.includes("冲突"));
+    const conflict = chips.find((item) => item.textContent.includes("说法不一致"));
     assert.ok(conflict, "conflict facet chip must exist");
     conflict.click();
     await delay(1000);
@@ -220,6 +220,8 @@ test("the confirmed facet explains that groups and fields are counted differentl
     }
     await ui.clickLabel("问题清单");
     await delay(300);
+    await ui.clickLabel("状态说明");
+    await delay(60);
     const text = ui.text();
     assert.ok(text.includes("按字段名计组"), "the hint must spell out how the group facet is counted");
     assert.ok(text.includes("按字段个数计"), "the hint must spell out how the overview counts fields");

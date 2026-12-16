@@ -238,7 +238,7 @@ test("patrol page shows the archive timeline and runs a real patrol", { timeout:
     await waitFor(() => ui.host.querySelectorAll(".rail-nav .nav-item").length >= 4);
     buttonByText(ui, "巡查与留档").click();
     await waitFor(() => invoke.count("patrol_history_list") === 1);
-    await waitFor(() => ui.text().includes("20261212T080000Z") || ui.text().includes("2026-12-12T08:00:00Z"));
+    await waitFor(() => ui.text().includes("12-12"));
     assert.ok(ui.text().includes("应用开启时按此计划自动执行巡查"));
     assert.ok(ui.text().includes("2 份留档"));
     assert.ok(ui.text().includes("下次计划"));

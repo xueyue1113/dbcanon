@@ -7,7 +7,8 @@ import {
   restartApp,
   type UpdateCheck,
 } from "../lib/update";
-import { prefs, savePrefs, t } from "./state";
+import { prefs, savePrefs, state, t } from "./state";
+import { formatDate } from "./time";
 
 const visible = ref(false);
 const installing = ref(false);
@@ -115,7 +116,7 @@ onBeforeUnmount(() => {
       </div>
       <div class="modal-body update-body">
         <p v-if="info.published" class="mono section-note" style="margin: 0 0 10px">
-          {{ t("settingUpdatePublished", info.published) }}
+          {{ t("settingUpdatePublished", formatDate(info.published, state.lang)) }}
         </p>
         <div v-if="info.notes" class="update-notes">{{ info.notes }}</div>
         <p v-if="installed" class="section-note update-hint">{{ t("updateInstalledHint") }}</p>

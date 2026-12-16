@@ -224,15 +224,13 @@ function verifySql(): void {
         <div class="page-title-main">
           <div class="title-line">
             <h1 class="page-h1 mono">{{ table.schema }}.{{ table.name }}</h1>
-            <span class="badge mono">{{ table.kind.toUpperCase() }}</span>
-            <span class="badge tabular">{{ table.column_count }} {{ t("tablePart") }}</span>
-            <span class="badge" style="color: var(--ink-3); border-style: dashed">{{ t("tableBadgeUnset") }}</span>
+            <span class="kind-text">{{ table.kind }}</span>
+            <span class="section-note tabular">{{ table.column_count }} {{ t("tablePart") }}</span>
           </div>
           <p class="page-subtitle">{{ table.comment ?? t("tableMissing") }}</p>
         </div>
         <div class="title-actions">
-          <button class="btn btn-teal-soft" :disabled="drafting" @click="draftWithAi()">
-            <Icon name="sparkles" :size="14" />
+          <button class="btn" :disabled="drafting" @click="draftWithAi()">
             <span>{{ drafting ? t("aiDrafting") : t("aiDraftButton") }}</span>
           </button>
           <button
@@ -244,8 +242,8 @@ function verifySql(): void {
             <Icon name="check" :size="14" />
             <span>{{ t("aiDraftAcceptAll", draftCount) }}</span>
           </button>
-          <button class="btn btn-teal-soft" @click="copyForAi()">
-            <Icon name="copy" :size="14" />
+          <button class="btn" @click="copyForAi()">
+            <Icon name="copy" :size="13" />
             <span>{{ t("copyForAi") }}</span>
           </button>
           <button class="gov-switch" :class="{ active: editing }" :aria-pressed="editing" @click="editing = !editing">
@@ -261,14 +259,9 @@ function verifySql(): void {
             <span class="issue-icon-wrap"><Icon name="issue" :size="16" /></span>
             <div>
               <div class="issue-title">{{ issues[0].summary.slice(0, 90) }}</div>
-              <p class="issue-desc">{{ issues[0].kind }} · {{ issues[0].severity }}</p>
             </div>
           </div>
           <div class="issue-actions">
-            <button class="btn btn-sm" disabled :title="t('issueExplainNote')">
-              <Icon name="sparkles" :size="13" />
-              <span>{{ t("issueExplain") }}</span>
-            </button>
             <button class="btn btn-sm" @click="startNote(columns[0])">{{ t("recordNote") }}</button>
             <button class="btn btn-sm" @click="verifySql()">
               <Icon name="terminal" :size="13" />
@@ -276,7 +269,6 @@ function verifySql(): void {
             </button>
           </div>
         </div>
-        <p class="section-note">{{ t("issueExplainNote") }}</p>
       </div>
 
       <div class="well graph-well">
@@ -325,7 +317,7 @@ function verifySql(): void {
                   {{ node.name }}
                 </text>
                 <text x="478" :y="38 + index * ((graphHeight - 60) / Math.max(1, graphNodes.length))" text-anchor="end" font-size="9.5" fill="var(--ink-3)" font-family="var(--font-mono)">
-                  {{ node.kind.toUpperCase() }}
+                  {{ node.kind }}
                 </text>
               </g>
             </g>
@@ -344,7 +336,8 @@ function verifySql(): void {
         </div>
         <div class="downstream-row" style="justify-content: flex-start">
           <span style="color: var(--ink-3); font-size: 12px">{{ t("downstreamViews") }}:</span>
-          <span class="section-note">{{ t("downstreamViewsEmpty") }}</span>
+          <span v-if="detail?.downstream_views.length" class="mono" style="font-size: 12px">{{ detail.downstream_views.join(" · ") }}</span>
+          <span v-else class="section-note">{{ t("downstreamViewsEmpty") }}</span>
         </div>
         <div v-if="detail?.downstream_sql.length" style="display: flex; flex-direction: column; gap: 4px">
           <div v-for="ref in detail.downstream_sql" :key="`${ref.path}:${ref.line}`" class="downstream-row" style="justify-content: flex-start">
@@ -395,7 +388,6 @@ function verifySql(): void {
                   </div>
                   <div v-if="hasDraft(row)" class="gov-inline-bar" @click.stop>
                     <span class="status-mark pending">
-                      <Icon name="sparkles" :size="11" />
                       <span>{{ t("aiDraftBadge") }}</span>
                     </span>
                     <span style="font-size: 12.5px">{{ row.draft_comment }}</span>

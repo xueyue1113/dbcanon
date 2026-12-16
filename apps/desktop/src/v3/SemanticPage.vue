@@ -649,7 +649,6 @@ async function reopenRow(row: SemanticCheckRow): Promise<void> {
   }
 }
 
-const resolvedCount = computed(() => rows.value.filter((row) => row.status === "mismatch" && row.resolved).length);
 
 const rows = computed<SemanticCheckRow[]>(() => result.value?.report.rows ?? []);
 const estimateLabel = computed(() => {
@@ -739,7 +738,13 @@ function observedText(row: SemanticCheckRow): string {
 }
 
 function ruleLabels(rules: string[]): string {
-  return rules.map((rule) => t(`semanticRule_${rule}`)).join(" · ");
+  return rules
+    .map((rule) => {
+      const key = `semanticRule_${rule}`;
+      const label = t(key);
+      return label === key ? rule.replace(/_/g, " ") : label;
+    })
+    .join(" · ");
 }
 
 function statsText(stats?: SemanticFieldStats): string {
@@ -1226,13 +1231,13 @@ onMounted(() => {
     <template v-else-if="result">
       <div class="semantic-result-head">
         <h2 class="semantic-result-title">{{ t("semanticResultTitle") }}</h2>
-        <div class="semantic-filter-tabs" role="tablist" :aria-label="t('semanticResultTitle')">
+        <div class="tabs-line semantic-filter-tabs" role="tablist" :aria-label="t('semanticResultTitle')">
           <button
             v-for="key in RESULT_FILTERS"
             v-show="key !== 'partial' || partialCount"
             :key="key"
             type="button"
-            class="seg-tab"
+            class="tab-line"
             :class="{ active: filter === key }"
             @click="filter = key"
           >
@@ -1256,21 +1261,8 @@ onMounted(() => {
         </select>
       </div>
 
-      <div class="semantic-summary">
-        <span class="badge teal">{{ t("semanticChecked", result.report.checked_fields) }}</span>
-        <span v-if="result.report.mismatch_fields" class="badge issue">
-          {{ t("semanticMismatch", result.report.mismatch_fields) }}
-        </span>
-        <span v-if="resolvedCount" class="badge">
-          {{ t("semanticHandled", resolvedCount) }}
-        </span>
-        <span class="badge">{{ t("semanticOk", result.report.ok_fields) }}</span>
-        <span v-if="partialCount" class="badge warn">{{ t("semanticPartial", partialCount) }}</span>
-        <span v-if="infoCount" class="badge">{{ t("semanticInfo", infoCount) }}</span>
-        <span v-if="otherCount" class="badge warn">{{ t("semanticFilterOther") }} {{ otherCount }}</span>
-      </div>
       <p class="section-note semantic-meta">
-        {{ t("semanticMeta", result.report.sample_rows, result.report.sampled_tables, result.report.queries) }}
+        {{ t("semanticChecked", result.report.checked_fields) }} · {{ t("semanticMeta", result.report.sample_rows, result.report.sampled_tables, result.report.queries) }}
       </p>
       <p
         v-if="result.changes && (result.changes.new_keys.length || result.changes.gone_keys.length)"

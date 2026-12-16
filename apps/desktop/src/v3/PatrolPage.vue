@@ -21,6 +21,7 @@ import {
   type PatrolView,
 } from "./api";
 import { loadLedger, projectRoot, state, t, toast } from "./state";
+import { formatStamp } from "./time";
 
 const plan = ref<PatrolView | null>(null);
 const history = ref<PatrolHistoryView | null>(null);
@@ -238,7 +239,7 @@ onMounted(() => {
       </button>
       <span class="policy-sep">·</span>
       <span class="mono section-note">
-        {{ history?.next_run_at ? t("patrolNextRun", history.next_run_at) : t("patrolNoPlan") }}
+        {{ history?.next_run_at ? t("patrolNextRun", formatStamp(history.next_run_at, state.lang)) : t("patrolNoPlan") }}
       </span>
       <span class="policy-sep">·</span>
       <span class="mono section-note">{{ history?.archive_dir ?? plan?.archive_dir ?? "—" }}</span>
@@ -254,7 +255,7 @@ onMounted(() => {
       </div>
       <div v-if="entries.length" class="archive-timeline">
         <div v-for="entry in entries" :key="entry.id" class="policy-strip" style="gap: 12px; flex-wrap: wrap">
-          <span class="mono" style="font-weight: 600">{{ entry.created_at }}</span>
+          <span class="mono" style="font-weight: 600">{{ formatStamp(entry.created_at, state.lang) }}</span>
           <span class="section-note">{{ t("patrolIssues") }} {{ entry.issue_count }}</span>
           <span class="section-note">{{ t("patrolStructural") }} {{ entry.change_total }}</span>
           <span class="section-note mono">{{ entry.table_count }} / {{ entry.column_count }}</span>
@@ -278,11 +279,11 @@ onMounted(() => {
       </div>
       <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
         <select v-model="diffFrom" class="select" style="max-width: 220px">
-          <option v-for="entry in entries" :key="entry.id" :value="entry.id">{{ entry.created_at }}</option>
+          <option v-for="entry in entries" :key="entry.id" :value="entry.id">{{ formatStamp(entry.created_at, state.lang) }}</option>
         </select>
         <span class="section-note">→</span>
         <select v-model="diffTo" class="select" style="max-width: 220px">
-          <option v-for="entry in entries" :key="entry.id" :value="entry.id">{{ entry.created_at }}</option>
+          <option v-for="entry in entries" :key="entry.id" :value="entry.id">{{ formatStamp(entry.created_at, state.lang) }}</option>
         </select>
         <button class="btn btn-sm" @click="compare()">{{ t("patrolCompare") }}</button>
       </div>
@@ -364,7 +365,7 @@ onMounted(() => {
         <div class="modal-head">
           <div>
             <div class="modal-title mono">{{ detail.entry.id }}</div>
-            <div class="section-note">{{ detail.entry.created_at }}</div>
+            <div class="section-note">{{ formatStamp(detail.entry.created_at, state.lang) }}</div>
           </div>
           <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="detail = null"><Icon name="close" :size="14" /></button>
         </div>

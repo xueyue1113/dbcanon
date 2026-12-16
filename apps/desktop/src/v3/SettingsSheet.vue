@@ -39,6 +39,7 @@ import {
   t,
   toast,
 } from "./state";
+import { formatDate } from "./time";
 
 type Section =
   | "language"
@@ -708,7 +709,7 @@ onMounted(async () => {
                   <strong>{{ t("settingUpdateFound", updateInfo.latest ?? "—") }}</strong>
                 </p>
                 <p v-if="updateInfo.published" class="mono section-note" style="margin: 0 0 4px">
-                  {{ t("settingUpdatePublished", updateInfo.published) }}
+                  {{ t("settingUpdatePublished", formatDate(updateInfo.published, state.lang)) }}
                 </p>
                 <p v-if="updateInfo.notes" class="section-note" style="margin: 0; white-space: pre-wrap">
                   {{ updateInfo.notes }}

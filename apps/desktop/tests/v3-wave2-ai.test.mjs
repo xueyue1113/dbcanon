@@ -262,7 +262,7 @@ test("table page drafts with ai and accepts the pending draft as a note", { time
     buttonByText(ui, "AI 起草缺失注释").click();
     await waitFor(() => invoke.count("ai_draft_comments") === 1);
     assert.equal(invoke.last("ai_draft_comments").input.table, "orders");
-    await waitFor(() => ui.text().includes("AI 草稿待确认"));
+    await waitFor(() => ui.text().includes("AI 草稿·待确认"));
     assert.ok(ui.text().includes("订单主键标识"));
 
     buttonByText(ui, "采纳为备注").click();
@@ -306,7 +306,7 @@ test("table page accepts every pending draft at once", { timeout: 20000 }, async
     await openTree(ui, "orders");
     await waitFor(() => buttonByText(ui, "AI 起草缺失注释") !== undefined);
     buttonByText(ui, "AI 起草缺失注释").click();
-    await waitFor(() => ui.text().includes("AI 草稿待确认"));
+    await waitFor(() => ui.text().includes("AI 草稿·待确认"));
 
     await waitFor(() => buttonByText(ui, "全部采纳（1）") !== undefined);
     buttonByText(ui, "全部采纳（1）").click();

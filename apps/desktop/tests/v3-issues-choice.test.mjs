@@ -249,7 +249,7 @@ test("batch confirm dialog uses padded body and right-aligned footer actions", {
     await ui.clickLabel("问题清单");
     await waitFor(() => ui.text().includes("按字段名成组裁决"));
     const tabs = [...ui.host.querySelectorAll(".query-toolbar .seg-tab")];
-    const prefillTab = tabs.find((node) => (node.textContent || "").includes("有依据"));
+    const prefillTab = tabs.find((node) => (node.textContent || "").includes("有证据"));
     assert.ok(prefillTab);
     prefillTab.click();
     await new Promise((resolve) => setTimeout(resolve, 60));

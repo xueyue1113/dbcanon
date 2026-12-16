@@ -7,6 +7,7 @@ import { validateSql } from "../ipc";
 import type { ConnectionTarget, QueryOutcome, QueryHistoryListResult, SavedSqlEntry, TruncationReason } from "../types";
 import { catalogFields, type CatalogColumn } from "./api";
 import { activeConnection, detail, overview, prefs, projectRoot, state, t, toast } from "./state";
+import { formatStamp } from "./time";
 import { pendingSql } from "./queryBus";
 import {
   applyCompletion,
@@ -452,12 +453,12 @@ onMounted(() => {
 
     <div class="query-workspace">
       <div class="query-toolbar">
-        <div class="seg-tabs query-tabs">
+        <div class="tabs-line query-tabs">
           <button
             v-for="tab in tabs"
             :key="tab.id"
             type="button"
-            class="seg-tab"
+            class="tab-line"
             :class="{ active: tab.id === activeId }"
             @click="activeId = tab.id"
           >
@@ -491,7 +492,7 @@ onMounted(() => {
           v-for="preset in presets"
           :key="preset.key"
           type="button"
-          class="btn btn-sm query-preset-chip"
+          class="query-preset-chip"
           :title="t(preset.key)"
           @click="active.sql = preset.sql"
         >
@@ -502,7 +503,6 @@ onMounted(() => {
       <div class="sql-editor-card" :class="{ invalid: !validation.ok }">
         <div class="sql-editor-head">
           <div class="sql-editor-meta">
-            <span class="sql-editor-badge">SQL</span>
             <span class="sql-editor-readonly">{{ t("queryReadonlyBadge") }}</span>
             <span class="sql-editor-dot"></span>
             <span class="sql-editor-lines">{{ t("queryLineCount", sqlLineCount) }}</span>
@@ -618,7 +618,6 @@ onMounted(() => {
             </tbody>
           </table>
           <div v-else class="query-result-empty">
-            <Icon name="terminal" :size="22" />
             <span>{{ t("resultEmpty") }}</span>
           </div>
         </div>
@@ -637,7 +636,7 @@ onMounted(() => {
             class="export-file-btn query-history-row"
             @click="active.sql = entry.sql"
           >
-            <span class="mono query-history-time">{{ entry.executed_at }}</span>
+            <span class="mono query-history-time">{{ formatStamp(entry.executed_at, state.lang) }}</span>
             <span class="query-history-mark" :class="entry.success ? 'ok' : 'fail'">{{ entry.success ? "✓" : "✕" }}</span>
             <span class="mono query-history-sql">{{ entry.sql.slice(0, 60) }}</span>
           </button>
@@ -655,7 +654,7 @@ onMounted(() => {
             @click="openSaved(entry.path)"
           >
             <span class="mono query-saved-title">{{ entry.title }}</span>
-            <span class="section-note query-saved-time">{{ entry.updated_at }}</span>
+            <span class="section-note query-saved-time">{{ formatStamp(entry.updated_at, state.lang) }}</span>
           </button>
         </div>
       </div>
