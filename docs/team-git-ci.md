@@ -115,7 +115,7 @@ jobs:
           path: gate-report.json
 ```
 
-The build step only needs Rust; if you prefer a prebuilt binary, replace it with the release archive for your platform from the dbcanon Releases page. Either way, the gate step itself needs no network and no database access.
+The build step only needs Rust; the Releases page does not ship prebuilt CLI archives yet, so build the binary in CI as shown. Either way, the gate step itself needs no network and no database access.
 
 Freshness note: the gate checks `snapshot.json` age, so CI does not need database access when a scheduled job (or a developer's patrol run) refreshes the snapshot and opens a PR. Keep the scan interval below `max_stale_days`.
 

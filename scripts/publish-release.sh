@@ -9,7 +9,10 @@ set -euo pipefail
 #   bash scripts/publish-release.sh           # 再发布
 #
 # 可用环境变量覆盖：SERVER_HOST、SERVER_KEY、SERVER_UPDATES_DIR、SITE_BASE、
-#   RELEASE_DIR(默认 dist-release)、SKIP_VERIFY=1 跳过发布后的线上校验。
+#   RELEASE_DIR(默认 dist-release)、SKIP_VERIFY=1 跳过发布后的自有站校验、
+#   SKIP_GITHUB=1 跳过 GitHub Release 同步、GITHUB_TOKEN/GITHUB_REPO 覆盖 GitHub 凭据与仓库。
+# 同一次发布还会生成 SHA256SUMS.txt，并把安装包、.sig、latest.json、SHA256SUMS.txt
+# 同步到 GitHub 的 v<版本> Release，保证仓库里配置的更新端点指向同一份清单。
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -101,6 +104,71 @@ if [ "${SKIP_VERIFY:-0}" != "1" ]; then
   code="$(curl -s -o /dev/null --max-time 20 -w '%{http_code}' "$EXPECTED_URL" || true)"
   echo "  安装包 HEAD -> ${code:-000} ($EXPECTED_URL)"
   [ "$code" = "200" ] || { echo "  ✗ 安装包不可下载" >&2; exit 1; }
+fi
+
+SUMS_FILE="$OUT_DIR/SHA256SUMS.txt"
+(
+  cd "$OUT_DIR"
+  sha256sum "$(basename "$INSTALLER")" "$(basename "$SIG_FILE")" latest.json > SHA256SUMS.txt
+)
+node "$ROOT/scripts/check-release-assets.mjs" --dir "$OUT_DIR" --version "$VERSION" --sums
+
+if [ "${SKIP_GITHUB:-0}" = "1" ]; then
+  echo "== 跳过 GitHub Release 同步（SKIP_GITHUB=1）=="
+else
+  echo "== 同步 GitHub Release $TAG =="
+  REPO="${GITHUB_REPO:-xueyue1113/dbcanon}"
+  GH_TOKEN="${GITHUB_TOKEN:-}"
+  if [ -z "$GH_TOKEN" ]; then
+    GH_TOKEN="$(printf 'protocol=https\nhost=github.com\npath=%s.git\n\n' "$REPO" | git credential fill 2>/dev/null | awk -F= '/^password=/{print $2}' || true)"
+  fi
+  if [ -z "$GH_TOKEN" ]; then
+    echo "  ✗ 找不到 GitHub 凭据：设置 GITHUB_TOKEN，或让 git credential 提供 github.com 的 token" >&2
+    exit 1
+  fi
+  API="https://api.github.com/repos/$REPO"
+  GH_JSON="$OUT_DIR/.github-release.json"
+  gh_curl() {
+    curl -sS --max-time 60 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$@"
+  }
+  status="$(gh_curl -o "$GH_JSON" -w '%{http_code}' "$API/releases/tags/$TAG")"
+  if [ "$status" = "404" ]; then
+    REQUEST_JSON="$OUT_DIR/.github-release-request.json"
+    TAG="$TAG" node -e 'const fs=require("fs");const m=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));fs.writeFileSync(process.argv[2],JSON.stringify({tag_name:process.env.TAG,name:"dbcanon "+m.version,body:m.notes||"",draft:false,prerelease:false}))' "$OUT_DIR/latest.json" "$REQUEST_JSON"
+    status="$(gh_curl -o "$GH_JSON" -w '%{http_code}' -X POST -H "Content-Type: application/json" --data-binary @"$REQUEST_JSON" "$API/releases")"
+    if [ "$status" != "201" ]; then
+      echo "  ✗ 创建 GitHub Release 失败（HTTP $status）" >&2
+      cat "$GH_JSON" >&2
+      exit 1
+    fi
+  elif [ "$status" != "200" ]; then
+    echo "  ✗ 读取 GitHub Release 失败（HTTP $status）" >&2
+    exit 1
+  fi
+  release_id="$(node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(r.id||""))' "$GH_JSON")"
+  node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));for(const a of r.assets||[])console.log(a.id+"\t"+a.name)' "$GH_JSON" > "$OUT_DIR/.github-assets.tsv"
+  for file in "$INSTALLER" "$SIG_FILE" "$OUT_DIR/latest.json" "$SUMS_FILE"; do
+    name="$(basename "$file")"
+    existing="$(awk -F'\t' -v n="$name" '$2==n{print $1}' "$OUT_DIR/.github-assets.tsv")"
+    if [ -n "$existing" ]; then
+      gh_curl -o /dev/null -X DELETE "$API/releases/assets/$existing"
+    fi
+    upload_status="$(curl -sS --max-time 300 -o "$OUT_DIR/.github-upload.json" -w '%{http_code}' -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -H "Content-Type: application/octet-stream" --data-binary @"$file" "https://uploads.github.com/repos/$REPO/releases/$release_id/assets?name=$name")"
+    if [ "$upload_status" != "201" ]; then
+      echo "  ✗ 上传 $name 到 GitHub Release 失败（HTTP $upload_status）" >&2
+      cat "$OUT_DIR/.github-upload.json" >&2
+      exit 1
+    fi
+    echo "  已上传 $name"
+  done
+  endpoint="https://github.com/$REPO/releases/latest/download/latest.json"
+  status="$(curl -sS -L --max-time 60 -o "$OUT_DIR/.github-endpoint.json" -w '%{http_code}' "$endpoint" || true)"
+  if [ "$status" != "200" ] || ! cmp -s "$OUT_DIR/.github-endpoint.json" "$OUT_DIR/latest.json"; then
+    echo "  ✗ GitHub 更新端点校验失败（HTTP $status）：$endpoint" >&2
+    exit 1
+  fi
+  echo "  $endpoint -> 200 ✓"
+  rm -f "$GH_JSON" "$OUT_DIR/.github-release-request.json" "$OUT_DIR/.github-assets.tsv" "$OUT_DIR/.github-upload.json" "$OUT_DIR/.github-endpoint.json"
 fi
 
 echo
