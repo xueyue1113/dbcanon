@@ -167,7 +167,7 @@ async function exportOne(file: ArtifactInfo): Promise<void> {
       };
     }
     selectedKey.value = info.key;
-    toast(t("exportOneDone", labelOf(info.key)));
+    toast(t("exportOneDone", labelOf(info.key), directoryOf(info)));
   } catch (reason) {
     error.value = String(reason);
   } finally {
@@ -251,6 +251,23 @@ onMounted(() => {
           </div>
         </div>
 
+        <div v-if="hasResult" class="export-dest">
+          <div class="export-dest-head">{{ t("exportDestTitle") }}</div>
+          <div class="export-dest-row">
+            <span class="export-dest-label mono">report/</span>
+            <span class="mono export-dest-path">{{ reportDir }}</span>
+            <button class="btn btn-sm" :disabled="!reportDir" @click="openFolder(reportDir)">{{ t("exportOpenFolder") }}</button>
+          </div>
+          <div class="section-note export-dest-note">{{ t("exportDestReport") }}</div>
+          <div class="export-dest-row">
+            <span class="export-dest-label mono">knowledge/</span>
+            <span class="mono export-dest-path">{{ knowledgeDir }}</span>
+            <button class="btn btn-sm" :disabled="!knowledgeDir" @click="openFolder(knowledgeDir)">{{ t("exportOpenFolder") }}</button>
+          </div>
+          <div class="section-note export-dest-note">{{ t("exportDestKnowledge") }}</div>
+        </div>
+        <div v-else class="section-note export-dest-pending">{{ t("exportDestPending") }}</div>
+
         <div class="export-split" style="grid-template-columns: 320px 1fr">
           <div class="export-sidebar">
             <div style="font-size: 12px; font-weight: 600; margin: 2px 0 4px">
@@ -304,22 +321,6 @@ onMounted(() => {
 
         <p v-if="error" class="section-note" style="color: var(--issue); margin-top: 10px">{{ error }}</p>
 
-        <div v-if="hasResult" class="export-dest">
-          <div class="export-dest-head">{{ t("exportDestTitle") }}</div>
-          <div class="export-dest-row">
-            <span class="export-dest-label mono">report/</span>
-            <span class="mono export-dest-path">{{ reportDir }}</span>
-            <button class="btn btn-sm" :disabled="!reportDir" @click="openFolder(reportDir)">{{ t("exportOpenFolder") }}</button>
-          </div>
-          <div class="section-note export-dest-note">{{ t("exportDestReport") }}</div>
-          <div class="export-dest-row">
-            <span class="export-dest-label mono">knowledge/</span>
-            <span class="mono export-dest-path">{{ knowledgeDir }}</span>
-            <button class="btn btn-sm" :disabled="!knowledgeDir" @click="openFolder(knowledgeDir)">{{ t("exportOpenFolder") }}</button>
-          </div>
-          <div class="section-note export-dest-note">{{ t("exportDestKnowledge") }}</div>
-        </div>
-        <div v-else class="section-note" style="margin-top: 10px">{{ t("exportDestPending") }}</div>
 
         <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px">
           <span class="mono section-note">{{ projectRoot }}</span>
@@ -422,5 +423,8 @@ onMounted(() => {
 }
 .export-dest-note {
   margin: 2px 0 6px;
+}
+.export-dest-pending {
+  margin: 10px 0 2px;
 }
 </style>

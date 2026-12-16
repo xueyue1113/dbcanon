@@ -50,7 +50,7 @@ struct Descriptor {
     relative: &'static str,
 }
 
-const DESCRIPTORS: [Descriptor; 12] = [
+const DESCRIPTORS: [Descriptor; 13] = [
     Descriptor {
         key: "dictionary",
         group: Group::Human,
@@ -65,6 +65,11 @@ const DESCRIPTORS: [Descriptor; 12] = [
         key: "inventory",
         group: Group::Human,
         relative: "field-inventory.csv",
+    },
+    Descriptor {
+        key: "tables",
+        group: Group::Human,
+        relative: "table-inventory.csv",
     },
     Descriptor {
         key: "downstream",
@@ -366,6 +371,72 @@ impl Workspace {
         ))
     }
 
+    fn table_inventory_csv(&self, reconciled: &[ReconciledItem]) -> String {
+        use std::collections::HashMap;
+        let mut issue_counts: HashMap<&str, usize> = HashMap::new();
+        for row in reconciled {
+            *issue_counts.entry(row.item.table.as_str()).or_default() += 1;
+        }
+        let header = match self.lang {
+            ExportLang::En => [
+                "Table",
+                "Object Type",
+                "Table Comment",
+                "Fields",
+                "Commented Fields",
+                "Comment Coverage",
+                "Open Issues",
+            ],
+            ExportLang::Zh => [
+                "表名",
+                "对象类型",
+                "表注释",
+                "字段数",
+                "已写含义字段数",
+                "注释覆盖率",
+                "待处理问题数",
+            ],
+        };
+        let mut tables: Vec<&dbcanon_types::TableMeta> =
+            self.snapshot.catalog.tables.iter().collect();
+        tables.sort_by(|left, right| left.name.cmp(&right.name));
+        let mut out = String::new();
+        out.push('\u{feff}');
+        out.push_str(&header.map(csv_cell).join(","));
+        out.push('\n');
+        for table in tables {
+            let fields = table.columns.len();
+            let commented = table
+                .columns
+                .iter()
+                .filter(|column| dbcanon_export::knowledge::column_comment_confirmed(column))
+                .count();
+            let coverage = if fields == 0 {
+                0.0
+            } else {
+                commented as f64 * 100.0 / fields as f64
+            };
+            let issues = issue_counts.get(table.name.as_str()).copied().unwrap_or(0);
+            let row = [
+                table.name.clone(),
+                table.kind.clone(),
+                table.comment.clone().unwrap_or_default(),
+                fields.to_string(),
+                commented.to_string(),
+                format!("{coverage:.1}%"),
+                issues.to_string(),
+            ];
+            out.push_str(
+                &row.iter()
+                    .map(|value| csv_cell(value))
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
+            out.push('\n');
+        }
+        out
+    }
+
     fn schema_document(&self) -> Result<dbcanon_types::schema::SchemaDocument, DbCanonError> {
         let semantics =
             dbcanon_core::publish::build_semantics(&self.registry, &self.snapshot.catalog);
@@ -451,6 +522,11 @@ impl Workspace {
             ),
             ("inventory", Group::Human, self.field_inventory_csv()?),
             (
+                "tables",
+                Group::Human,
+                self.table_inventory_csv(&reconciled),
+            ),
+            (
                 "downstream",
                 Group::Human,
                 dbcanon_export::impact::render_downstream_markdown(&self.downstream, self.lang),
@@ -461,6 +537,10 @@ impl Workspace {
         }
         Ok(out)
     }
+}
+
+fn csv_cell(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
 }
 
 fn report_dir(workspace: &Workspace) -> PathBuf {
@@ -1052,6 +1132,7 @@ mod tests {
                 "dictionary",
                 "remediation",
                 "inventory",
+                "tables",
                 "downstream",
                 "llms",
                 "schema",

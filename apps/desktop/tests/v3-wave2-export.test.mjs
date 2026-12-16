@@ -8,6 +8,7 @@ const HUMAN_KEYS = [
   ["dictionary", "dictionary.html", 18432],
   ["remediation", "remediation.md", 2048],
   ["inventory", "field-inventory.csv", 4096],
+  ["tables", "table-inventory.csv", 2048],
   ["downstream", "downstream.md", 512],
 ];
 
@@ -207,13 +208,13 @@ test("export sheet lists real artifacts and exports the whole matrix", { timeout
     assert.ok(ui.text().includes("字段清单（CSV）"));
     assert.equal(buttonByText(ui, "给「AI」看"), undefined);
     assert.equal(buttonByText(ui, "给「人」看"), undefined);
-    assert.ok(ui.text().includes("全部导出物（12）"));
+    assert.ok(ui.text().includes("全部导出物（13）"));
     assert.ok(ui.text().includes("llms.txt"));
     assert.ok(ui.text().includes("MCP 示例配置"));
-    assert.ok(ui.host.querySelectorAll(".export-folder-tag").length === 12);
+    assert.ok(ui.host.querySelectorAll(".export-folder-tag").length === 13);
     buttonByText(ui, "导出全部文件").click();
     await waitFor(() => invoke.count("export_bundle") === 1);
-    await waitFor(() => ui.text().includes("已导出 12 个文件"));
+    await waitFor(() => ui.text().includes("已导出 13 个文件"));
     assert.ok(ui.text().includes("KB"));
     assert.equal(invoke.count("export_artifact"), 0);
     await waitFor(() => ui.host.querySelector(".vim-mode") !== null);
