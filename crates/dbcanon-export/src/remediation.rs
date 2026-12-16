@@ -168,6 +168,9 @@ pub fn issue_field_refs(issue: &Issue) -> Vec<(String, String)> {
     let mut tokens = Vec::new();
     let mut seen = BTreeSet::new();
     for entry in &issue.evidence {
+        if entry.kind == dbcanon_types::semantic::EVIDENCE_KIND_SEMANTIC_SIGNATURE {
+            continue;
+        }
         for text in [Some(entry.summary.as_str()), entry.source.as_deref()]
             .into_iter()
             .flatten()

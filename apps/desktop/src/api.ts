@@ -101,6 +101,7 @@ export interface GateMetricsView {
   missing_views: number;
   conflicts: number;
   open_issues: number;
+  open_semantic_mismatches: number;
   stale_days: number | null;
   scanned_at: string | null;
 }
@@ -320,6 +321,7 @@ export interface SemanticCheckReport {
   checked_fields: number;
   skipped_fields?: number;
   mismatch_fields: number;
+  partial_fields?: number;
   resolved_fields?: number;
   ok_fields: number;
   info_fields?: number;

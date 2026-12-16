@@ -24,6 +24,11 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Verify updater signing secret
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: node scripts/check-signing-secret.mjs
+
       - name: Verify version coherence
         run: node scripts/check-versions.mjs
 
@@ -224,7 +229,10 @@ jobs:
         shell: bash
         run: |
           cd release-artifacts
-          sha256sum * > SHA256SUMS.txt
+          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS.txt
+
+      - name: Verify updater manifest and checksums
+        run: node scripts/check-release-assets.mjs --dir release-artifacts --version "$VERSION" --sums
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

@@ -66,7 +66,8 @@ use crate::query::{
 };
 use crate::registry_query::{RegistryIndex, RegistryPage, RegistrySummary};
 use crate::remediation::{
-    export_artifact, export_bundle, export_status, remediation_preview, remediation_resolved_list,
+    export_artifact, export_bundle, export_prefix_groups, export_status, remediation_preview,
+    remediation_resolved_list,
 };
 use crate::secrets::{KeyringKeyProvider, SecretCodec};
 
@@ -2640,23 +2641,6 @@ pub fn run() {
                 shell::configure(&window);
             }
             scheduler::install(app.handle());
-            use tauri::menu::{Menu, MenuItem};
-            use tauri::tray::TrayIconBuilder;
-            if let Some(icon) = app.default_window_icon().cloned() {
-                let show = MenuItem::with_id(app, "show_window", "显示窗口", true, None::<&str>)?;
-                let quit = MenuItem::with_id(app, "quit_app", "退出 dbcanon", true, None::<&str>)?;
-                let menu = Menu::with_items(app, &[&show, &quit])?;
-                let tray = TrayIconBuilder::new()
-                    .icon(icon)
-                    .menu(&menu)
-                    .on_menu_event(|app, event| match event.id().as_ref() {
-                        "show_window" => focus_main_window(app),
-                        "quit_app" => app.exit(0),
-                        _ => {}
-                    })
-                    .build(app)?;
-                app.manage(tray);
-            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -2742,6 +2726,7 @@ pub fn run() {
             notify_config_save,
             notify_send_test,
             notify_preview_digest,
+            export_prefix_groups,
             export_bundle,
             export_status,
             export_artifact,

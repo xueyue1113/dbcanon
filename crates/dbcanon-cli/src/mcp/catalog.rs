@@ -125,7 +125,11 @@ pub(super) fn build_traps(
         let summary = issue
             .evidence
             .iter()
-            .filter(|e| e.kind != "metric_name" && e.kind != "issue_resolution")
+            .filter(|e| {
+                e.kind != "metric_name"
+                    && e.kind != "issue_resolution"
+                    && e.kind != dbcanon_types::semantic::EVIDENCE_KIND_SEMANTIC_SIGNATURE
+            })
             .map(|e| e.summary.as_str())
             .collect::<Vec<_>>()
             .join(" | ");

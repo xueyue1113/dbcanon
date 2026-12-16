@@ -18,9 +18,17 @@ as documented comments.
 | `missing_tables` | tables and views with an empty table comment | disabled |
 | `conflicts` | issues whose status is `conflict` | `<= 0` |
 | `open_issues` | issues without an `issue_resolution` record | disabled |
+| `semantic_mismatch` | open `semantic_mismatch` issues written by the semantic value check | `<= 0` |
 | `snapshot_freshness` | age of the last scan in days | `<= 7` |
 
 An unknown scan time fails `snapshot_freshness` rather than silently passing.
+
+`semantic_mismatch` counts semantic-check findings whose field comment declarations
+disagree with sampled values and that have no human resolution in `registry.yaml`.
+To fix: open the semantic value check (取值核对), review each mismatch and mark it
+已核对，无问题 or 忽略, or fix the column comment/data and rerun the check.
+Reviewed and ignored decisions are saved in the registry and exported to `traps.md`
+so AI tools can read the verified findings without seeing ignored non-issues.
 
 ## Thresholds
 
@@ -33,6 +41,7 @@ override individual values without editing the file.
   "max_missing_columns": 20,
   "max_conflicts": 0,
   "max_issues": 5,
+  "max_semantic_mismatches": 0,
   "max_stale_days": 14
 }
 ```
@@ -45,6 +54,7 @@ Omitted fields keep their defaults. Setting a rule to `null` disables it
 ```bash
 dbcanon gate ./my-project
 dbcanon gate ./my-project --min-column-coverage 85 --max-missing-columns 10
+dbcanon gate ./my-project --max-semantic-mismatches 0
 dbcanon gate ./my-project --config ./ci/gate.json --json
 ```
 

@@ -249,7 +249,7 @@ test("batch confirm dialog uses padded body and right-aligned footer actions", {
     await ui.clickLabel("问题清单");
     await waitFor(() => ui.text().includes("按字段名成组裁决"));
     const tabs = [...ui.host.querySelectorAll(".query-toolbar .seg-tab")];
-    const prefillTab = tabs.find((node) => (node.textContent || "").includes("有依据"));
+    const prefillTab = tabs.find((node) => (node.textContent || "").includes("有证据"));
     assert.ok(prefillTab);
     prefillTab.click();
     await new Promise((resolve) => setTimeout(resolve, 60));
@@ -746,7 +746,7 @@ test("semantic check tab lets users pick fields per table before querying", { ti
     assert.ok(statusChip.textContent.includes("枚举映射"));
     statusChip.click();
     await waitFor(() => ui.text().includes("已选 2 / 3 个字段"));
-    assert.ok(ui.text().includes("最多 2 条只读查询（2 张表 / 2 个字段）"));
+    assert.ok(ui.text().includes("最多 8 条只读查询（2 张表 / 2 个字段）"));
 
     await ui.clickLabel("开始核对");
     await waitFor(() => auditInputs.length === 1);

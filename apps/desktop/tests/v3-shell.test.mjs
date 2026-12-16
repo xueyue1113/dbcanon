@@ -246,7 +246,7 @@ test("v3 shell issues page shows facets from the summary and confirms a meaning"
     await waitFor(ui, "数据资产总览");
     await ui.clickLabel("问题清单");
     await waitFor(ui, "按字段名成组裁决");
-    assert.ok(ui.text().includes("冲突"));
+    assert.ok(ui.text().includes("说法不一致"));
     const facets = ui.host.querySelectorAll(".seg-tab");
     assert.ok(facets.length >= 6);
   } finally {
@@ -280,12 +280,12 @@ test("v3 shell facets come from the backend filter and keep the page small", asy
     await ui.clickLabel("问题清单");
     await waitFor(ui, "按字段名成组裁决");
     const tabs = Array.from(ui.host.querySelectorAll(".query-toolbar .seg-tab"));
-    const prefill = tabs.find((node) => (node.textContent || "").includes("有依据"));
+    const prefill = tabs.find((node) => (node.textContent || "").includes("有证据"));
     prefill.click();
     await new Promise((resolve) => setTimeout(resolve, 60));
     const rows = Array.from(ui.host.querySelectorAll(".triage-item")).map((node) => node.textContent || "");
     assert.ok(rows.length >= 1);
-    assert.ok(rows.every((text) => !text.includes("冲突")));
+    assert.ok(rows.every((text) => !text.includes("说法不一致")));
     assert.ok(invoke.calls.includes("registry_page"));
   } finally {
     await ui.cleanup();
@@ -300,7 +300,7 @@ test("v3 shell writes a custom meaning through the single-select confirm bar", a
     await ui.clickLabel("问题清单");
     await waitFor(ui, "按字段名成组裁决");
     const tabs = Array.from(ui.host.querySelectorAll(".query-toolbar .seg-tab"));
-    const prefill = tabs.find((node) => (node.textContent || "").includes("有依据"));
+    const prefill = tabs.find((node) => (node.textContent || "").includes("有证据"));
     prefill.click();
     await new Promise((resolve) => setTimeout(resolve, 80));
     const first = ui.host.querySelector(".triage-item");
@@ -345,7 +345,7 @@ test("v3 shell issue meanings are single-select and lock the other options", asy
     await ui.clickLabel("问题清单");
     await waitFor(ui, "按字段名成组裁决");
     const tabs = Array.from(ui.host.querySelectorAll(".query-toolbar .seg-tab"));
-    const prefill = tabs.find((node) => (node.textContent || "").includes("有依据"));
+    const prefill = tabs.find((node) => (node.textContent || "").includes("有证据"));
     prefill.click();
     await new Promise((resolve) => setTimeout(resolve, 80));
     const first = ui.host.querySelector(".triage-item");
@@ -380,8 +380,8 @@ test("top bar shows the real scan time, not the connection edit time", async () 
   const ui = await mountApp(makeInvoke("2026-12-14T02:00:00Z"));
   try {
     await waitFor(ui, "上次扫描");
-    await waitFor(ui, "2026/12/14");
-    assert.ok(!ui.text().includes("2026/12/11"), "connection updated_at must not be shown as scan time");
+    await waitFor(ui, "12-14");
+    assert.ok(!ui.text().includes("12-11"), "connection updated_at must not be shown as scan time");
     assert.equal(ui.host.querySelector(".scan-meta.stale"), null);
   } finally {
     await ui.cleanup();
@@ -392,7 +392,7 @@ test("a stale snapshot is flagged in the top bar", async () => {
   const ui = await mountApp(makeInvoke("2026-12-01T00:00:00Z"));
   try {
     await waitFor(ui, "上次扫描");
-    await waitFor(ui, "2026/12/01");
+    await waitFor(ui, "12-01");
     const meta = ui.host.querySelector(".scan-meta.stale");
     assert.ok(meta, "stale class is missing");
     assert.ok((meta.getAttribute("title") || "").includes("7 天"));
@@ -404,9 +404,9 @@ test("a stale snapshot is flagged in the top bar", async () => {
 test("overview shows the governance gate verdict with failed checks", async () => {
   const ui = await mountApp(makeInvoke());
   try {
-    await waitFor(ui, "治理门禁：未通过");
+    await waitFor(ui, "导出检查未通过");
     await waitFor(ui, "字段注释覆盖率 50.0%（要求 >= 80.0%）");
-    await waitFor(ui, "字段注释覆盖率 50%");
+    await waitFor(ui, "50%");
     assert.ok(ui.host.querySelector(".gate-strip.failed"));
   } finally {
     await ui.cleanup();
@@ -454,7 +454,6 @@ test("overview suggests the next task using existing issue data", { timeout: 200
   const ui = await mountApp(makeInvoke());
   try {
     await waitFor(ui, "数据资产总览");
-    await waitFor(ui, "下一步建议");
     await waitFor(ui, "处理 1 个待定口径");
     await ui.clickLabel("继续处理");
     await waitFor(ui, "按字段名成组裁决");

@@ -3,6 +3,9 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import "./support/ts-loader.mjs";
+import { englishLeaks, hasKey, translate } from "../src/v3/i18n.ts";
+import { formatStamp } from "../src/v3/time.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const css = readFileSync(path.join(root, "src", "styles", "app.css"), "utf8");
@@ -56,4 +59,46 @@ test("readonly query page renders a code-editor card with line numbers and resul
   assert.ok(query.includes('@keydown="onEditorKeydown"'));
   const shell = readFileSync(path.join(root, "tests", "v3-shell.test.mjs"), "utf8");
   assert.ok(shell.includes("只读校验"));
+});
+
+test("interface copy uses task language for statuses and workload", () => {
+  assert.equal(translate("zh", "statusConflict"), "说法不一致");
+  assert.equal(translate("zh", "statusPrefill"), "有证据可参考");
+  assert.equal(translate("zh", "statusNone"), "需要你写含义");
+  assert.equal(translate("en", "statusPrefill"), "Has evidence");
+  const line = translate("zh", "workloadLine", 3, 14, 41);
+  assert.equal(line, "说法不一致 3 组 · 有证据可参考 14 组 · 需要你写含义 41 组");
+  assert.equal(line.includes("一键采纳"), false);
+  assert.deepEqual(englishLeaks(), []);
+  for (const key of ["summaryScope", "summaryDescribed", "summaryIssuesTail", "workloadHintShort"]) {
+    assert.ok(hasKey(key), "missing key: " + key);
+  }
+});
+
+test("overview drops the five-column KPI row and repeated readonly pill", () => {
+  const overview = readFileSync(path.join(root, "src", "v3", "OverviewPage.vue"), "utf8");
+  assert.ok(overview.includes('class="overview-summary"'));
+  assert.ok(overview.includes('class="tabs-line"'));
+  assert.equal(overview.includes("editorial-ledger"), false);
+  assert.equal(overview.includes("workbench-kicker"), false);
+  assert.equal(overview.includes("emptyPaste"), false);
+  assert.equal(overview.includes("table.kind.toUpperCase()"), false);
+  const topBar = readFileSync(path.join(root, "src", "v3", "TopBar.vue"), "utf8");
+  assert.equal(topBar.includes("readonly-pill"), false);
+});
+
+test("timestamps render as short local dates instead of raw ISO strings", () => {
+  const zh = formatStamp("2026-12-11T09:31:00Z", "zh");
+  assert.match(zh, /^\d{2}-\d{2} \d{2}:\d{2}$/);
+  const en = formatStamp("2026-12-11T09:31:00Z", "en");
+  assert.match(en, /^[A-Z][a-z]{2} \d{1,2}, \d{2}:\d{2}$/);
+  assert.equal(formatStamp("", "zh"), "");
+});
+
+test("design tokens define a compact type scale and desktop radii", () => {
+  assert.ok(css.includes("--fs-xs: 11px;"));
+  assert.ok(css.includes("--fs-xl: 20px;"));
+  assert.ok(css.includes("--r-sm: 4px;"));
+  assert.ok(css.includes("--r-md: 6px;"));
+  assert.equal(css.includes("backdrop-filter: blur(3px)"), false);
 });

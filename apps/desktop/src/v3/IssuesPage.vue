@@ -14,6 +14,7 @@ import {
   type RegistrySummary,
 } from "../data/registry";
 import { ensureRegistry, go, loadOverview, openTable, projectRoot, state, t, toast } from "./state";
+import { formatStamp } from "./time";
 import { copyText } from "./clipboard";
 import {
   aiExplainIssue,
@@ -96,7 +97,7 @@ async function reopenSemantic(row: SemanticCheckRow): Promise<void> {
 const semanticFindings = computed(() => (semanticView.value?.report.rows ?? []).filter((row) => row.status === "mismatch"));
 
 const facet = ref<Facet>("conflict");
-const facetGuideOpen = ref(true);
+const facetGuideOpen = ref(false);
 const summary = ref<RegistrySummary | null>(null);
 const rows = ref<RegistryRow[]>([]);
 const matched = ref(0);
@@ -607,11 +608,11 @@ onMounted(() => {
       </div>
     </div>
 
-    <div class="seg-tabs" role="tablist" style="max-width: 620px">
-      <button class="seg-tab" :class="{ active: tab === 'open' }" @click="tab = 'open'">{{ t("issueTabOpen") }}</button>
-      <button class="seg-tab" :class="{ active: tab === 'semantic' }" @click="tab = 'semantic'">{{ t("issueTabSemantic") }}</button>
-      <button class="seg-tab" :class="{ active: tab === 'remediation' }" @click="tab = 'remediation'">{{ t("issueTabRemediation") }}</button>
-      <button class="seg-tab" :class="{ active: tab === 'resolved' }" @click="tab = 'resolved'">{{ t("issueTabResolved") }}</button>
+    <div class="tabs-line" role="tablist">
+      <button class="tab-line" :class="{ active: tab === 'open' }" @click="tab = 'open'">{{ t("issueTabOpen") }}</button>
+      <button class="tab-line" :class="{ active: tab === 'semantic' }" @click="tab = 'semantic'">{{ t("issueTabSemantic") }}</button>
+      <button class="tab-line" :class="{ active: tab === 'remediation' }" @click="tab = 'remediation'">{{ t("issueTabRemediation") }}</button>
+      <button class="tab-line" :class="{ active: tab === 'resolved' }" @click="tab = 'resolved'">{{ t("issueTabResolved") }}</button>
     </div>
 
     <template v-if="tab === 'open'">
@@ -646,9 +647,6 @@ onMounted(() => {
       </div>
       <div class="facet-guide">
         <div class="facet-guide-head">
-          <div>
-            <strong>{{ t("facetGuideTitle") }}</strong>
-          </div>
           <button type="button" class="btn btn-sm btn-quiet" :aria-expanded="facetGuideOpen" @click="facetGuideOpen = !facetGuideOpen">
             {{ facetGuideOpen ? t("facetGuideCollapse") : t("facetGuideExpand") }}
           </button>
@@ -839,9 +837,8 @@ onMounted(() => {
           <p v-else class="section-note">{{ t("evidenceEmpty") }}</p>
           <div class="well" style="margin-top: 12px; padding: 12px">
             <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-              <strong style="font-size: 12.5px">{{ t("issueExplain") }}</strong>
-              <button class="btn btn-sm btn-teal" :disabled="explainBusy || !selected" @click="explainIssue()">
-                <Icon name="sparkles" :size="13" />
+              <span class="section-note">{{ t("aiExplainEmpty") }}</span>
+              <button class="btn btn-sm" :disabled="explainBusy || !selected" @click="explainIssue()">
                 <span>{{ explainBusy ? t("aiExplainBusy") : t("issueExplain") }}</span>
               </button>
             </div>
@@ -851,9 +848,6 @@ onMounted(() => {
             </p>
             <p v-if="explainView?.confidence !== null && explainView" class="mono section-note" style="margin-top: 4px">
               {{ t("aiConfidence", explainView.confidence) }} · {{ explainView.provider }} · {{ explainView.model }}
-            </p>
-            <p v-if="!explainView && !explainBusy && !explainError" class="section-note" style="margin-top: 6px">
-              {{ t("aiExplainEmpty") }}
             </p>
             <p v-if="explainError" class="section-note" style="margin-top: 6px; color: var(--issue)">{{ explainError }}</p>
           </div>
@@ -958,7 +952,7 @@ onMounted(() => {
       <div v-if="remediation" class="code-well" style="margin-top: 12px">
         <div class="code-well-head">
           <span class="mono" style="font-weight: 600">{{ t("remedMarkdown") }}</span>
-          <span class="mono tabular" style="font-size: 11.5px; color: var(--ink-3)">{{ remediation.generated_at }}</span>
+          <span class="mono tabular" style="font-size: 11.5px; color: var(--ink-3)">{{ formatStamp(remediation.generated_at, state.lang) }}</span>
         </div>
         <VimViewer :text="remediation.markdown" filename="remediation.md" max-height="260px" />
       </div>

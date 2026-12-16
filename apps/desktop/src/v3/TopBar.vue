@@ -15,6 +15,7 @@ import {
   t,
   toast,
 } from "./state";
+import { formatStamp } from "./time";
 
 const crumb = computed(() => {
   if (state.surface === "table") return state.table;
@@ -47,17 +48,18 @@ const scanStale = computed(() => {
   return date !== null && Date.now() - date.getTime() > SCAN_STALE_MS;
 });
 
+const scanTitle = computed(() => {
+  const stamp = projectStatus.value?.scanned_at;
+  if (!stamp) return undefined;
+  if (scanStale.value) return t("lastScanStaleTip");
+  return formatStamp(stamp, state.lang);
+});
+
 const scannedAt = computed(() => {
+  const stamp = projectStatus.value?.scanned_at;
   const date = scanStamp.value;
-  if (!date) return t("lastScanNone");
-  const absolute = date.toLocaleString(state.lang === "zh" ? "zh-CN" : "en-US", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-  return `${absolute} · ${relativeAge(Date.now() - date.getTime())}`;
+  if (!stamp || !date) return "";
+  return `${formatStamp(stamp, state.lang)} · ${relativeAge(Date.now() - date.getTime())}`;
 });
 
 async function scan(): Promise<void> {
@@ -100,16 +102,13 @@ async function scan(): Promise<void> {
         <span class="breadcrumb-sep">/</span>
         <span class="breadcrumb-current" :class="{ mono: state.surface === 'table' }">{{ crumb }}</span>
       </div>
-      <span class="readonly-pill">
-        <span class="nav-pill-dot"></span>
-        <span>{{ t("readonly") }}</span>
-      </span>
       <span
         class="scan-meta"
         :class="{ stale: scanStale }"
-        :title="scanStale ? t('lastScanStaleTip') : undefined"
+        :title="scanTitle"
       >
-        {{ t("lastScan") }} {{ scannedAt }}
+        <template v-if="scanStamp">{{ t("lastScan") }} {{ scannedAt }}</template>
+        <template v-else>{{ t("lastScanNone") }}</template>
       </span>
     </div>
     <div class="header-actions">

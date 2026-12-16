@@ -228,6 +228,26 @@ fn next_unique_id(base: &str, used: &mut HashSet<String>) -> String {
     }
 }
 
+fn trap_is_verified_semantic(trap: &SchemaTrap) -> bool {
+    trap.resolved
+        && trap.kind == dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH
+        && trap
+            .resolution_note
+            .as_deref()
+            .and_then(dbcanon_types::semantic::resolution_action)
+            == Some(dbcanon_types::semantic::ACTION_CONFIRMED)
+}
+
+fn trap_is_ignored_semantic(trap: &SchemaTrap) -> bool {
+    trap.resolved
+        && trap.kind == dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH
+        && trap
+            .resolution_note
+            .as_deref()
+            .and_then(dbcanon_types::semantic::resolution_action)
+            == Some(dbcanon_types::semantic::ACTION_IGNORED)
+}
+
 fn issue_resolved(issue: &Issue) -> bool {
     issue
         .evidence
@@ -247,7 +267,11 @@ fn issue_summary(issue: &Issue) -> String {
     let parts: Vec<&str> = issue
         .evidence
         .iter()
-        .filter(|entry| entry.kind != "issue_resolution" && entry.kind != "metric_name")
+        .filter(|entry| {
+            entry.kind != "issue_resolution"
+                && entry.kind != "metric_name"
+                && entry.kind != dbcanon_types::semantic::EVIDENCE_KIND_SEMANTIC_SIGNATURE
+        })
         .map(|entry| entry.summary.trim())
         .filter(|summary| !summary.is_empty())
         .collect();
@@ -261,7 +285,9 @@ fn issue_summary(issue: &Issue) -> String {
 fn issue_subjects(issue: &Issue) -> Vec<String> {
     let mut subjects: Vec<String> = Vec::new();
     for entry in &issue.evidence {
-        if entry.kind == "issue_resolution" {
+        if entry.kind == "issue_resolution"
+            || entry.kind == dbcanon_types::semantic::EVIDENCE_KIND_SEMANTIC_SIGNATURE
+        {
             continue;
         }
         if let Some(source) = entry.source.as_deref() {
@@ -647,6 +673,11 @@ pub fn render_llms_txt(doc: &SchemaDocument, options: LlmsTxtOptions<'_>) -> Str
         .filter(|metric| metric.status == AssetStatus::Confirmed)
         .collect();
     let open_traps = doc.traps.iter().filter(|trap| !trap.resolved).count();
+    let verified_traps = doc
+        .traps
+        .iter()
+        .filter(|trap| trap_is_verified_semantic(trap))
+        .count();
     let confirmed_columns = doc
         .tables
         .iter()
@@ -664,7 +695,7 @@ pub fn render_llms_txt(doc: &SchemaDocument, options: LlmsTxtOptions<'_>) -> Str
             );
             let _ = writeln!(
                 out,
-                "> Read-only semantic context for AI coding tools. Schema version `{}` | Dialect `{}` | {} tables, {} views, {} columns ({} commented) | {} confirmed concept(s) covering {} column(s) | {} confirmed metric(s) | {} open traps.\n",
+                "> Read-only semantic context for AI coding tools. Schema version `{}` | Dialect `{}` | {} tables, {} views, {} columns ({} commented) | {} confirmed concept(s) covering {} column(s) | {} confirmed metric(s) | {} open traps, {} verified issue(s).\n",
                 doc.schema_version,
                 doc.source.dialect,
                 table_count,
@@ -674,7 +705,8 @@ pub fn render_llms_txt(doc: &SchemaDocument, options: LlmsTxtOptions<'_>) -> Str
                 confirmed_concepts.len(),
                 confirmed_columns,
                 confirmed_metrics.len(),
-                open_traps
+                open_traps,
+                verified_traps
             );
             let _ = writeln!(
                 out,
@@ -730,7 +762,7 @@ pub fn render_llms_txt(doc: &SchemaDocument, options: LlmsTxtOptions<'_>) -> Str
             );
             let _ = writeln!(
                 out,
-                "> 面向 AI 编程工具的只读语义上下文。Schema 版本 `{}` | 方言 `{}` | {} 张表、{} 个视图、{} 个字段（注释覆盖率 {}） | {} 个已确认概念（共覆盖 {} 个字段） | {} 个已确认指标 | {} 个未处置陷阱。\n",
+                "> 面向 AI 编程工具的只读语义上下文。Schema 版本 `{}` | 方言 `{}` | {} 张表、{} 个视图、{} 个字段（注释覆盖率 {}） | {} 个已确认概念（共覆盖 {} 个字段） | {} 个已确认指标 | {} 个未处置陷阱，{} 个已核实问题。\n",
                 doc.schema_version,
                 doc.source.dialect,
                 table_count,
@@ -740,7 +772,8 @@ pub fn render_llms_txt(doc: &SchemaDocument, options: LlmsTxtOptions<'_>) -> Str
                 confirmed_concepts.len(),
                 confirmed_columns,
                 confirmed_metrics.len(),
-                open_traps
+                open_traps,
+                verified_traps
             );
             let _ = writeln!(
                 out,
@@ -1165,7 +1198,23 @@ fn write_trap_section(
 
 pub fn render_traps_markdown(doc: &SchemaDocument) -> String {
     let open: Vec<&SchemaTrap> = doc.traps.iter().filter(|trap| !trap.resolved).collect();
-    let resolved: Vec<&SchemaTrap> = doc.traps.iter().filter(|trap| trap.resolved).collect();
+    let semantic_verified: Vec<&SchemaTrap> = doc
+        .traps
+        .iter()
+        .filter(|trap| trap_is_verified_semantic(trap))
+        .collect();
+    let semantic_ignored = doc
+        .traps
+        .iter()
+        .filter(|trap| trap_is_ignored_semantic(trap))
+        .count();
+    let resolved: Vec<&SchemaTrap> = doc
+        .traps
+        .iter()
+        .filter(|trap| {
+            trap.resolved && !trap_is_verified_semantic(trap) && !trap_is_ignored_semantic(trap)
+        })
+        .collect();
 
     let metric_conflicts: Vec<&SchemaTrap> = open
         .iter()
@@ -1178,7 +1227,9 @@ pub fn render_traps_markdown(doc: &SchemaDocument) -> String {
         .filter(|trap| {
             matches!(
                 trap.kind.as_str(),
-                TRAP_SAME_COMMENT_DIFFERENT_DATA | TRAP_SAME_NAME_DIFFERENT_MEANING
+                TRAP_SAME_COMMENT_DIFFERENT_DATA
+                    | TRAP_SAME_NAME_DIFFERENT_MEANING
+                    | dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH
             ) || (!matches!(
                 trap.kind.as_str(),
                 TRAP_METRIC_CONFLICT
@@ -1221,10 +1272,12 @@ pub fn render_traps_markdown(doc: &SchemaDocument) -> String {
             let _ = writeln!(out, "# Semantic & Schema Traps\n");
             let _ = writeln!(
                 out,
-                "Source: {} (`{}`) | Open traps: {} | Resolved: {}\n",
+                "Source: {} (`{}`) | Open traps: {} | Verified: {} | Ignored: {} | Resolved: {}\n",
                 source_display(&doc.source.label, doc.lang, false),
                 doc.source.dialect,
                 open.len(),
+                semantic_verified.len(),
+                semantic_ignored,
                 resolved.len()
             );
             let _ = writeln!(
@@ -1245,7 +1298,7 @@ pub fn render_traps_markdown(doc: &SchemaDocument) -> String {
             );
             write_trap_section(
                 &mut out,
-                "Semantic Traps (Same Comment / Different Data or Meaning)",
+                "Semantic Traps (Same Comment / Different Data, Meaning, or Values)",
                 "None.",
                 &semantic_traps,
                 doc.lang,
@@ -1271,6 +1324,15 @@ pub fn render_traps_markdown(doc: &SchemaDocument) -> String {
                 &view_and_sql_failures,
                 doc.lang,
             );
+            if !semantic_verified.is_empty() {
+                write_trap_section(
+                    &mut out,
+                    "Verified Issues (Reviewed)",
+                    "None.",
+                    &semantic_verified,
+                    doc.lang,
+                );
+            }
             if !resolved.is_empty() {
                 write_trap_section(&mut out, "Resolved Traps", "None.", &resolved, doc.lang);
             }
@@ -1279,10 +1341,12 @@ pub fn render_traps_markdown(doc: &SchemaDocument) -> String {
             let _ = writeln!(out, "# 语义与结构陷阱清单\n");
             let _ = writeln!(
                 out,
-                "来源：{}（`{}`） | 未处置陷阱：{} | 已处置：{}\n",
+                "来源：{}（`{}`） | 未处置陷阱：{} | 已核实：{} | 已忽略：{} | 已处置：{}\n",
                 source_display(&doc.source.label, doc.lang, false),
                 doc.source.dialect,
                 open.len(),
+                semantic_verified.len(),
+                semantic_ignored,
                 resolved.len()
             );
             let _ = writeln!(
@@ -1303,7 +1367,7 @@ pub fn render_traps_markdown(doc: &SchemaDocument) -> String {
             );
             write_trap_section(
                 &mut out,
-                "语义陷阱（同注释不同数据 / 同名不同含义）",
+                "语义陷阱（同注释不同数据 / 同名不同含义 / 取值不符）",
                 "无。",
                 &semantic_traps,
                 doc.lang,
@@ -1323,6 +1387,15 @@ pub fn render_traps_markdown(doc: &SchemaDocument) -> String {
                 &view_and_sql_failures,
                 doc.lang,
             );
+            if !semantic_verified.is_empty() {
+                write_trap_section(
+                    &mut out,
+                    "已核实的问题（人工已核对）",
+                    "无。",
+                    &semantic_verified,
+                    doc.lang,
+                );
+            }
             if !resolved.is_empty() {
                 write_trap_section(&mut out, "已处置陷阱", "无。", &resolved, doc.lang);
             }
@@ -2190,5 +2263,89 @@ mod tests {
             .unwrap();
         assert!(cross_line.contains("schema.json"), "{cross_line}");
         assert!(!cross_line.contains("registry.yaml"), "{cross_line}");
+    }
+
+    fn semantic_issue(id: &str, summary: &str, action: Option<&str>) -> Issue {
+        let mut evidence = vec![
+            Evidence {
+                kind: dbcanon_types::semantic::EVIDENCE_KIND_SEMANTIC_MISMATCH.to_string(),
+                summary: summary.to_string(),
+                source: Some("orders.status".to_string()),
+                score: None,
+                data_verified: false,
+            },
+            Evidence {
+                kind: dbcanon_types::semantic::EVIDENCE_KIND_SEMANTIC_SIGNATURE.to_string(),
+                summary: "sig-a".to_string(),
+                source: None,
+                score: None,
+                data_verified: false,
+            },
+        ];
+        if let Some(action) = action {
+            evidence.push(Evidence {
+                kind: dbcanon_types::semantic::EVIDENCE_KIND_ISSUE_RESOLUTION.to_string(),
+                summary: dbcanon_types::semantic::resolution_summary(action, Some("人工备注"))
+                    .unwrap(),
+                source: Some("manual".to_string()),
+                score: None,
+                data_verified: false,
+            });
+        }
+        Issue {
+            id: id.to_string(),
+            kind: dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH.to_string(),
+            severity: "medium".to_string(),
+            evidence,
+            status: if action.is_some() {
+                AssetStatus::Confirmed
+            } else {
+                AssetStatus::Pending
+            },
+            source: Some("semantic_check".to_string()),
+        }
+    }
+
+    #[test]
+    fn traps_md_lists_open_and_verified_semantic_findings_but_not_ignored_ones() {
+        let snapshot = sample_snapshot();
+        let mut registry = sample_registry();
+        registry.issues.push(semantic_issue(
+            "issue_semantic_mismatch_orders_status",
+            "OPEN_SEMANTIC_MARKER 未声明值 9",
+            None,
+        ));
+        registry.issues.push(semantic_issue(
+            "issue_semantic_mismatch_orders_pay",
+            "VERIFIED_SEMANTIC_MARKER 已确认",
+            Some("confirmed"),
+        ));
+        registry.issues.push(semantic_issue(
+            "issue_semantic_mismatch_orders_note",
+            "IGNORED_SEMANTIC_MARKER 非问题",
+            Some("ignored"),
+        ));
+        let doc = build_schema_document(&ContextExportInput {
+            tool_version: "0.1.0",
+            generated_at: "2026-12-10T00:00:00Z",
+            lang: ExportLang::En,
+            source: AssetSource {
+                kind: "snapshot_file".to_string(),
+                label: "demo".to_string(),
+                dialect: "postgres".to_string(),
+            },
+            snapshot: &snapshot,
+            registry: &registry,
+            semantics: &SemanticMap::new(),
+            unparseable_views: &[],
+        })
+        .unwrap();
+        let traps = render_traps_markdown(&doc);
+        assert!(traps.contains("OPEN_SEMANTIC_MARKER"));
+        assert!(traps.contains("VERIFIED_SEMANTIC_MARKER"));
+        assert!(traps.contains("Verified Issues (Reviewed)"));
+        assert!(!traps.contains("IGNORED_SEMANTIC_MARKER"));
+        let llms = render_llms_txt(&doc, LlmsTxtOptions::default());
+        assert!(llms.contains("1 verified issue(s)"));
     }
 }

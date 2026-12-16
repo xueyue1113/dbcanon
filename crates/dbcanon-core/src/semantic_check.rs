@@ -3,8 +3,10 @@ use std::path::Path;
 
 use dbcanon_driver::{Driver, QueryExecutionContext};
 use dbcanon_export::csv::render_csv;
+use dbcanon_export::registry::RegistryDocument;
 use dbcanon_types::{
-    CellValue, ColumnMeta, DbCanonError, DriverKind, QueryLimits, ScanSnapshot, TableMeta,
+    CellValue, ColumnMeta, DbCanonError, DriverKind, Evidence, Issue, QueryLimits, QueryResultView,
+    ScanSnapshot, TableMeta,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -19,6 +21,12 @@ const MAX_OBSERVED_VALUES: usize = 8;
 const MAX_VALUE_CHARS: usize = 80;
 const MAX_COLUMNS_PER_QUERY: usize = 60;
 const AI_PROMPT_MAX_ROWS: usize = 400;
+const SAMPLE_SEGMENTS: usize = 4;
+const SAMPLE_OFFSET_STRIDE: usize = 4;
+const MIN_SAMPLE_ROWS_FOR_MISMATCH: u64 = 10;
+const MISMATCH_MIN_VIOLATIONS: u64 = 3;
+const MISMATCH_MIN_RATIO: f64 = 0.01;
+const MISMATCH_STRONG_RATIO: f64 = 0.05;
 const MANUAL_CONFIRMATION_KIND: &str = "manual_confirmation";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +104,8 @@ pub struct SemanticCheckReport {
     pub checked_fields: usize,
     pub skipped_fields: usize,
     pub mismatch_fields: usize,
+    #[serde(default)]
+    pub partial_fields: usize,
     pub resolved_fields: usize,
     pub ok_fields: usize,
     pub info_fields: usize,
@@ -138,6 +148,7 @@ pub struct SemanticAuditState {
     pub version: u32,
     pub generated_at: String,
     pub report: SemanticCheckReport,
+    #[serde(default, skip_serializing)]
     pub resolutions: Vec<SemanticResolution>,
     pub changes: SemanticChanges,
 }
@@ -509,6 +520,10 @@ pub fn parse_enum_declaration(comment: &str) -> Vec<EnumDeclaration> {
 }
 
 fn parse_length_range(comment: &str) -> Option<(usize, usize)> {
+    const EXCLUSIONS: [&str; 5] = ["非长度", "不是长度", "长度说明", "长度备注", "不限制长度"];
+    if EXCLUSIONS.iter().any(|word| comment.contains(word)) {
+        return None;
+    }
     let chars: Vec<char> = normalize_text(comment).chars().collect();
     let mut index = 0usize;
     while index < chars.len() {
@@ -561,6 +576,9 @@ fn parse_length_range(comment: &str) -> Option<(usize, usize)> {
             rest.starts_with("个字") || rest.starts_with("字符") || rest.starts_with('位');
         let has_keyword =
             prefix.contains("长度") || prefix.contains("最长") || prefix.contains("最多");
+        if prefix.contains('第') {
+            continue;
+        }
         if min <= max && max > 0 && (has_unit || has_keyword) {
             return Some((min, max));
         }
@@ -612,6 +630,20 @@ fn find_chars(haystack: &[char], needle: &str) -> Option<usize> {
 }
 
 fn parse_numeric_range(comment: &str) -> Option<(f64, f64)> {
+    const EXCLUSIONS: [&str; 9] = [
+        "非取值范围",
+        "不是取值范围",
+        "范围说明",
+        "区间说明",
+        "非区间",
+        "不是区间",
+        "非介于",
+        "不是介于",
+        "取值范围说明",
+    ];
+    if EXCLUSIONS.iter().any(|word| comment.contains(word)) {
+        return None;
+    }
     let chars: Vec<char> = normalize_text(comment).chars().collect();
     for word in ["取值范围", "范围", "区间", "介于"] {
         let Some(pos) = find_chars(&chars, word) else {
@@ -651,6 +683,173 @@ fn parse_numeric_range(comment: &str) -> Option<(f64, f64)> {
     None
 }
 
+fn strip_phrases(text: &str, phrases: &[&str]) -> String {
+    let mut cleaned = text.to_string();
+    for phrase in phrases {
+        cleaned = cleaned.replace(phrase, " ");
+    }
+    cleaned
+}
+
+fn declares_boolean(comment: &str, declared_count: usize) -> bool {
+    if declared_count >= 2 || !comment.contains("是否") {
+        return false;
+    }
+    const DESCRIPTIVE: [&str; 8] = [
+        "说明", "描述", "表示", "记录", "备注", "用于", "含义", "判断",
+    ];
+    let trimmed = comment.trim();
+    if DESCRIPTIVE.iter().any(|word| trimmed.contains(word)) {
+        return false;
+    }
+    trimmed.chars().count() <= 16
+}
+
+fn declares_phone(comment: &str, lower: &str) -> bool {
+    const EXCLUSIONS: [&str; 10] = [
+        "手机品牌",
+        "手机型号",
+        "手机厂商",
+        "手机名称",
+        "手机颜色",
+        "手机内存",
+        "手机配置",
+        "手机壳",
+        "智能手机",
+        "smartphone",
+    ];
+    if EXCLUSIONS
+        .iter()
+        .any(|word| comment.contains(word) || lower.contains(word))
+    {
+        return false;
+    }
+    let cleaned = strip_phrases(
+        comment,
+        &[
+            "非手机号",
+            "不是手机号",
+            "非手机号码",
+            "不是手机号码",
+            "非联系电话",
+            "不是联系电话",
+        ],
+    );
+    let cleaned_lower = cleaned.to_lowercase();
+    ["手机号", "手机号码", "联系电话", "移动电话", "联系手机"]
+        .iter()
+        .any(|word| cleaned.contains(word))
+        || ["phone", "mobile", "telephone"]
+            .iter()
+            .any(|word| cleaned_lower.contains(word))
+}
+
+fn declares_email(comment: &str, lower: &str) -> bool {
+    const EXCLUSIONS: [&str; 9] = [
+        "邮箱验证码",
+        "邮箱后缀",
+        "邮箱类型",
+        "邮箱服务商",
+        "非邮箱",
+        "不是邮箱",
+        "email type",
+        "email domain",
+        "email suffix",
+    ];
+    if EXCLUSIONS
+        .iter()
+        .any(|word| comment.contains(word) || lower.contains(word))
+    {
+        return false;
+    }
+    let cleaned = strip_phrases(comment, &["非邮箱", "不是邮箱"]);
+    let cleaned_lower = cleaned.to_lowercase();
+    cleaned.contains("邮箱") || cleaned_lower.contains("email") || cleaned_lower.contains("e-mail")
+}
+
+fn declares_id_card(comment: &str) -> bool {
+    const EXCLUSIONS: [&str; 5] = [
+        "身份证类型",
+        "身份证地址",
+        "身份证签发",
+        "非身份证号",
+        "不是身份证号",
+    ];
+    if EXCLUSIONS.iter().any(|word| comment.contains(word)) {
+        return false;
+    }
+    comment.contains("身份证号") || comment.contains("身份证号码")
+}
+
+fn declares_percent(comment: &str) -> bool {
+    const EXCLUSIONS: [&str; 8] = [
+        "百分比说明",
+        "百分比描述",
+        "百分比备注",
+        "百分比规则",
+        "非百分比",
+        "不是百分比",
+        "不含百分比",
+        "无百分比",
+    ];
+    if EXCLUSIONS.iter().any(|word| comment.contains(word)) {
+        return false;
+    }
+    comment.contains('%')
+        || comment.contains('％')
+        || comment.contains("百分比")
+        || comment.contains("百分率")
+}
+
+fn declares_unique(comment: &str) -> bool {
+    const REMOVALS: [&str; 17] = [
+        "非唯一",
+        "不唯一",
+        "不是唯一",
+        "不要求唯一",
+        "无需唯一",
+        "不做唯一",
+        "非主键",
+        "不是主键",
+        "关联主键",
+        "引用主键",
+        "外键",
+        "非 unique",
+        "非unique",
+        "not unique",
+        "non-unique",
+        "non unique",
+        "unique 说明",
+    ];
+    let cleaned = strip_phrases(comment, &REMOVALS);
+    let cleaned_lower = cleaned.to_lowercase();
+    cleaned.contains("唯一")
+        || cleaned.contains("主键")
+        || cleaned_lower.contains("unique")
+        || cleaned_lower.contains("primary key")
+}
+
+fn declares_non_null(comment: &str, lower: &str) -> bool {
+    const EXCLUSIONS: [&str; 6] = [
+        "非空说明",
+        "非空校验",
+        "非空判断",
+        "可为空",
+        "允许为空",
+        "not null 说明",
+    ];
+    if EXCLUSIONS
+        .iter()
+        .any(|word| comment.contains(word) || lower.contains(word))
+    {
+        return false;
+    }
+    comment.contains("非空")
+        || comment.contains("不能为空")
+        || comment.contains("不为空")
+        || lower.contains("not null")
+}
+
 fn claims_for(
     comment: &str,
     declared_count: usize,
@@ -661,7 +860,7 @@ fn claims_for(
     if declared_count >= 2 {
         claims.push_rule("enum");
     }
-    if comment.contains("是否") && declared_count < 2 {
+    if declares_boolean(comment, declared_count) {
         claims.boolean = true;
         claims.push_rule("boolean");
     }
@@ -669,17 +868,15 @@ fn claims_for(
     let encrypted = ["加密", "脱敏", "掩码", "mask", "encrypt"]
         .iter()
         .any(|word| lower.contains(word));
-    if comment.contains("手机") && !encrypted {
+    if declares_phone(comment, &lower) && !encrypted {
         claims.formats.push(FormatClaim::Phone);
         claims.push_rule(FormatClaim::Phone.rule_key());
     }
-    if (comment.contains("邮箱") || lower.contains("email") || lower.contains("e-mail"))
-        && !encrypted
-    {
+    if declares_email(comment, &lower) && !encrypted {
         claims.formats.push(FormatClaim::Email);
         claims.push_rule(FormatClaim::Email.rule_key());
     }
-    if comment.contains("身份证号") {
+    if declares_id_card(comment) {
         claims.formats.push(FormatClaim::IdCard);
         claims.push_rule(FormatClaim::IdCard.rule_key());
     }
@@ -698,7 +895,7 @@ fn claims_for(
         claims.length = Some(range);
         claims.push_rule("length");
     }
-    if comment.contains('%') || comment.contains("百分比") {
+    if declares_percent(comment) {
         claims.percent = true;
         claims.push_rule("percent");
     }
@@ -706,21 +903,11 @@ fn claims_for(
         claims.range = Some(range);
         claims.push_rule("range");
     }
-    if primary_key
-        || unique_meta
-        || comment.contains("唯一")
-        || comment.contains("主键")
-        || lower.contains("unique")
-        || lower.contains("primary key")
-    {
+    if primary_key || unique_meta || declares_unique(comment) {
         claims.unique = true;
         claims.push_rule("unique");
     }
-    if comment.contains("非空")
-        || comment.contains("不能为空")
-        || comment.contains("不为空")
-        || lower.contains("not null")
-    {
+    if declares_non_null(comment, &lower) {
         claims.non_null = true;
         claims.push_rule("non_null");
     }
@@ -786,6 +973,8 @@ fn status_label(status: &str, lang: &str) -> &'static str {
     match (status, lang) {
         ("mismatch", "en") => "Mismatch: undeclared value observed",
         ("mismatch", _) => "疑点：出现未声明值",
+        ("partial", "en") => "Minor anomaly: a few sampled values differ",
+        ("partial", _) => "个别样本异常：少量取值与注释不符",
         ("empty", "en") => "No non-null values in sample",
         ("empty", _) => "样本全为空值",
         ("no_sample", "en") => "No rows sampled",
@@ -850,11 +1039,12 @@ pub fn render_checklist_markdown(report: &SemanticCheckReport) -> String {
     let mut out = String::new();
     out.push_str("# 字段取值语义核对清单\n\n");
     out.push_str(&format!(
-"- 生成时间：{}\n- 核对范围：有注释字段 {} 个，其中发现疑点 {} 个（已处理 {} 个）、相符 {} 个、待判断 {} 个、无法判断 {} 个\n- 采样方式：只读轻量采样，按列分批执行 `SELECT ... LIMIT {}`（不排序、不 COUNT、不写库），最多检查 {} 张表（本次 {} 张表、{} 条查询）\n- 说明：只读取样本值，不修改数据库；未命中自动规则的字段只提供样本概况；注释声明的枚举值未在样本中出现不再计为疑点，仅供人工/AI 核对参考\n\n", 
+"- 生成时间：{}\n- 核对范围：有注释字段 {} 个，其中发现疑点 {} 个（已处理 {} 个）、个别样本异常 {} 个、相符 {} 个、待判断 {} 个、无法判断 {} 个\n- 采样方式：只读轻量采样，按列分批执行 `SELECT ... LIMIT ...`（不排序、不 COUNT、不写库）；小表整表覆盖，大表按存储顺序分段偏移补采。样本非严格随机、存在顺序偏置；每表最多采样 {} 行，最多检查 {} 张表（本次 {} 张表、{} 条查询）\n- 说明：只读取样本值，不修改数据库；样本少于 10 行不作疑点结论；异常样本占比超过 5%，或达到 3 行且占比超过 1% 才计为疑点，其余只作个别样本异常提示；未命中自动规则的字段只提供样本概况；注释声明的枚举值未在样本中出现不再计为疑点，仅供人工/AI 核对参考\n\n",
         report.generated_at,
         report.checked_fields,
         report.mismatch_fields,
         report.resolved_fields,
+        report.partial_fields,
         report.ok_fields,
         report.info_fields,
         report.unknown_fields,
@@ -938,7 +1128,7 @@ pub fn render_ai_prompt(report: &SemanticCheckReport) -> String {
     out.push_str("请逐条判断：1) 注释声明是否与样本实际值冲突；2) 哪些值缺少解释或可能被误用；3) 建议的修正注释/口径是什么。\n");
     out.push_str("约束：只能依据给出的注释和样本值判断，样本有限，不确定的地方请明确标注「需查库确认」，不要编造业务规则。\n\n");
     out.push_str(&format!(
-        "背景：每表最多采样 {} 行、最多 {} 张表（本次实际 {} 张表、{} 个有注释字段）。\n\n",
+        "背景：每表最多采样 {} 行、最多 {} 张表（本次实际 {} 张表、{} 个有注释字段）；样本按存储顺序分段偏移抽取，非严格随机，存在顺序偏置，少量异常只作提示。\n\n",
         report.sample_rows, report.max_tables, report.sampled_tables, report.checked_fields
     ));
     if report.skipped_fields > 0 {
@@ -1408,12 +1598,93 @@ fn format_bound(value: f64) -> String {
     }
 }
 
-fn classify_row(row: &mut SemanticCheckRow, claims: &Claims, all_keys: &[String]) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ViolationSeverity {
+    None,
+    SmallSample,
+    Minor,
+    Mismatch,
+}
+
+fn violation_severity(invalid: u64, total: u64) -> ViolationSeverity {
+    if invalid == 0 {
+        return ViolationSeverity::None;
+    }
+    if total < MIN_SAMPLE_ROWS_FOR_MISMATCH {
+        return ViolationSeverity::SmallSample;
+    }
+    let ratio = invalid as f64 / total as f64;
+    if (invalid >= MISMATCH_MIN_VIOLATIONS && ratio > MISMATCH_MIN_RATIO)
+        || ratio > MISMATCH_STRONG_RATIO
+    {
+        ViolationSeverity::Mismatch
+    } else {
+        ViolationSeverity::Minor
+    }
+}
+
+#[derive(Default)]
+struct RuleTally {
+    mismatch: bool,
+    minor: bool,
+    issues: Vec<String>,
+    notes: Vec<String>,
+}
+
+impl RuleTally {
+    fn add(&mut self, message: String, invalid: u64, total: u64) {
+        match violation_severity(invalid, total) {
+            ViolationSeverity::None => {}
+            ViolationSeverity::SmallSample => {
+                self.minor = true;
+                self.notes.push(format!(
+                    "样本仅 {} 行（少于 {} 行），暂不作疑点结论：{}",
+                    total, MIN_SAMPLE_ROWS_FOR_MISMATCH, message
+                ));
+            }
+            ViolationSeverity::Minor => {
+                self.minor = true;
+                self.notes
+                    .push(format!("个别样本异常（{invalid}/{total} 行）：{message}"));
+            }
+            ViolationSeverity::Mismatch => {
+                self.mismatch = true;
+                self.issues.push(message);
+            }
+        }
+    }
+}
+
+fn push_finding_note(row: &mut SemanticCheckRow, note: String) {
+    if note.trim().is_empty() {
+        return;
+    }
+    match row.note.as_mut() {
+        Some(existing) if !existing.trim().is_empty() => {
+            existing.push('；');
+            existing.push_str(&note);
+        }
+        _ => row.note = Some(note),
+    }
+}
+
+fn count_where(counts: &BTreeMap<String, u64>, mut predicate: impl FnMut(&str) -> bool) -> u64 {
+    counts
+        .iter()
+        .filter(|(value, _)| predicate(value))
+        .map(|(_, count)| *count)
+        .sum()
+}
+
+fn classify_row(row: &mut SemanticCheckRow, claims: &Claims, counts: &BTreeMap<String, u64>) {
     row.unexpected.clear();
     row.missing.clear();
     row.rule_issues.clear();
+    let all_keys: Vec<String> = counts.keys().cloned().collect();
     let has_values = !all_keys.is_empty();
-    let mut mismatch = false;
+    let total_values: u64 = counts.values().sum();
+    let total_rows = row.stats.sampled;
+    let mut tally = RuleTally::default();
     if has_values && row.declared.len() >= 2 {
         let declared_keys: Vec<String> = row
             .declared
@@ -1437,7 +1708,27 @@ fn classify_row(row: &mut SemanticCheckRow, claims: &Claims, all_keys: &[String]
             .map(|item| item.value.clone())
             .collect();
         if !row.unexpected.is_empty() {
-            mismatch = true;
+            let invalid = count_where(counts, |value| {
+                !declared_keys.contains(&normalize_value_key(value))
+            });
+            let message = format!("未声明值：{}", summarize_values(&row.unexpected));
+            match violation_severity(invalid, total_values) {
+                ViolationSeverity::Mismatch => tally.mismatch = true,
+                ViolationSeverity::None => {}
+                ViolationSeverity::SmallSample => {
+                    tally.minor = true;
+                    tally.notes.push(format!(
+                        "样本仅 {} 行（少于 {} 行），暂不作疑点结论：{}",
+                        total_values, MIN_SAMPLE_ROWS_FOR_MISMATCH, message
+                    ));
+                }
+                ViolationSeverity::Minor => {
+                    tally.minor = true;
+                    tally.notes.push(format!(
+                        "个别样本异常（{invalid}/{total_values} 行）：{message}"
+                    ));
+                }
+            }
         }
     }
     if has_values && claims.boolean {
@@ -1447,9 +1738,12 @@ fn classify_row(row: &mut SemanticCheckRow, claims: &Claims, all_keys: &[String]
             .cloned()
             .collect();
         if !invalid.is_empty() {
-            row.rule_issues
-                .push(format!("非布尔取值：{}", summarize_values(&invalid)));
-            mismatch = true;
+            let invalid_count = count_where(counts, |value| !is_boolean_value(value));
+            tally.add(
+                format!("非布尔取值：{}", summarize_values(&invalid)),
+                invalid_count,
+                total_values,
+            );
         }
     }
     if has_values {
@@ -1460,9 +1754,12 @@ fn classify_row(row: &mut SemanticCheckRow, claims: &Claims, all_keys: &[String]
                 .cloned()
                 .collect();
             if !invalid.is_empty() {
-                row.rule_issues
-                    .push(format_issue_message(*format, &invalid));
-                mismatch = true;
+                let invalid_count = count_where(counts, |value| !format.accepts(value.trim()));
+                tally.add(
+                    format_issue_message(*format, &invalid),
+                    invalid_count,
+                    total_values,
+                );
             }
         }
         if let Some((min, max)) = claims.length {
@@ -1475,13 +1772,20 @@ fn classify_row(row: &mut SemanticCheckRow, claims: &Claims, all_keys: &[String]
                 .map(|value| format!("{}（{}字）", display_value(value), value.chars().count()))
                 .collect();
             if !invalid.is_empty() {
-                row.rule_issues.push(format!(
-                    "长度不符（应为 {}~{}）：{}",
-                    min,
-                    max,
-                    summarize_values(&invalid)
-                ));
-                mismatch = true;
+                let invalid_count = count_where(counts, |value| {
+                    let length = value.chars().count();
+                    length < min || length > max
+                });
+                tally.add(
+                    format!(
+                        "长度不符（应为 {}~{}）：{}",
+                        min,
+                        max,
+                        summarize_values(&invalid)
+                    ),
+                    invalid_count,
+                    total_values,
+                );
             }
         }
         if claims.percent {
@@ -1500,9 +1804,15 @@ fn classify_row(row: &mut SemanticCheckRow, claims: &Claims, all_keys: &[String]
                     .cloned()
                     .collect();
                 if !invalid.is_empty() {
-                    row.rule_issues
-                        .push(format!("百分比超出 0~100：{}", summarize_values(&invalid)));
-                    mismatch = true;
+                    let invalid_count = count_where(
+                        counts,
+                        |value| matches!(value.parse::<f64>(), Ok(number) if number.is_finite() && (number < 0.0 || number > 100.0)),
+                    );
+                    tally.add(
+                        format!("百分比超出 0~100：{}", summarize_values(&invalid)),
+                        invalid_count,
+                        total_values,
+                    );
                 }
             }
         }
@@ -1520,37 +1830,63 @@ fn classify_row(row: &mut SemanticCheckRow, claims: &Claims, all_keys: &[String]
                 }
             }
             if !out_of_range.is_empty() {
-                row.rule_issues.push(format!(
-                    "取值超出范围 {}~{}：{}",
-                    format_bound(min),
-                    format_bound(max),
-                    summarize_values(&out_of_range)
-                ));
-                mismatch = true;
+                let invalid_count = count_where(
+                    counts,
+                    |value| matches!(value.trim().parse::<f64>(), Ok(number) if number.is_finite() && (number < min || number > max)),
+                );
+                tally.add(
+                    format!(
+                        "取值超出范围 {}~{}：{}",
+                        format_bound(min),
+                        format_bound(max),
+                        summarize_values(&out_of_range)
+                    ),
+                    invalid_count,
+                    total_values,
+                );
             }
             if !non_numeric.is_empty() {
-                row.rule_issues.push(format!(
-                    "非数值取值（应为 {}~{}）：{}",
-                    format_bound(min),
-                    format_bound(max),
-                    summarize_values(&non_numeric)
-                ));
-                mismatch = true;
+                let invalid_count = count_where(
+                    counts,
+                    |value| !matches!(value.trim().parse::<f64>(), Ok(number) if number.is_finite()),
+                );
+                tally.add(
+                    format!(
+                        "非数值取值（应为 {}~{}）：{}",
+                        format_bound(min),
+                        format_bound(max),
+                        summarize_values(&non_numeric)
+                    ),
+                    invalid_count,
+                    total_values,
+                );
             }
         }
     }
-    if claims.unique && row.stats.duplicates > 0 {
-        row.rule_issues
-            .push(format!("样本中出现重复值（{} 组）", row.stats.duplicates));
-        mismatch = true;
+    if claims.unique && has_values {
+        let duplicate_groups = counts.values().filter(|count| **count > 1).count();
+        if duplicate_groups > 0 {
+            let duplicate_rows: u64 = counts.values().filter(|count| **count > 1).sum();
+            tally.add(
+                format!("样本中出现重复值（{duplicate_groups} 组）"),
+                duplicate_rows,
+                total_values,
+            );
+        }
     }
     if claims.non_null && row.stats.nulls > 0 {
-        row.rule_issues
-            .push(format!("存在空值样本 {} 行", row.stats.nulls));
-        mismatch = true;
+        tally.add(
+            format!("存在空值样本 {} 行", row.stats.nulls),
+            row.stats.nulls,
+            total_rows.max(total_values),
+        );
+    }
+    row.rule_issues.extend(tally.issues);
+    for note in tally.notes {
+        push_finding_note(row, note);
     }
     let has_explicit_rules = !row.rules.is_empty();
-    row.status = if mismatch {
+    row.status = if tally.mismatch {
         "mismatch".to_string()
     } else if !has_values {
         if row.stats.sampled == 0 {
@@ -1558,6 +1894,8 @@ fn classify_row(row: &mut SemanticCheckRow, claims: &Claims, all_keys: &[String]
         } else {
             "empty".to_string()
         }
+    } else if tally.minor {
+        "partial".to_string()
     } else if has_explicit_rules {
         "ok".to_string()
     } else {
@@ -1585,6 +1923,7 @@ fn finding_signature(row: &SemanticCheckRow) -> String {
 fn status_rank(status: &str) -> u8 {
     match status {
         "mismatch" => 0,
+        "partial" => 1,
         "ok" => 2,
         "info" => 3,
         "empty" => 4,
@@ -1617,6 +1956,91 @@ fn semantic_check_canceled(sink: Option<&dyn SemanticCheckSink>) -> bool {
 
 fn canceled_error() -> DbCanonError {
     DbCanonError::Io("semantic check canceled".to_string())
+}
+fn offset_windows(sample_rows: usize) -> (usize, Vec<usize>) {
+    if sample_rows < SAMPLE_SEGMENTS * 2 {
+        return (sample_rows, Vec::new());
+    }
+    let window = (sample_rows / SAMPLE_SEGMENTS).max(1);
+    let mut offsets = Vec::with_capacity(SAMPLE_SEGMENTS - 1);
+    let mut offset = sample_rows;
+    for _ in 1..SAMPLE_SEGMENTS {
+        offsets.push(offset);
+        offset = offset.saturating_mul(SAMPLE_OFFSET_STRIDE);
+    }
+    (window, offsets)
+}
+
+fn sample_sql(
+    kind: DriverKind,
+    table: &str,
+    columns: &[String],
+    limit: usize,
+    offset: Option<usize>,
+) -> String {
+    let columns = columns.join(", ");
+    let table = quote_identifier(kind, table);
+    match offset {
+        Some(offset) if offset > 0 => {
+            format!("SELECT {columns} FROM {table} LIMIT {limit} OFFSET {offset}")
+        }
+        _ => format!("SELECT {columns} FROM {table} LIMIT {limit}"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn collect_sample_rows(
+    driver: &dyn Driver,
+    sink: Option<&dyn SemanticCheckSink>,
+    kind: DriverKind,
+    table: &str,
+    columns: &[String],
+    sample_rows: usize,
+    limits: QueryLimits,
+    primary: QueryResultView,
+    queries: &mut usize,
+) -> Result<(Vec<Vec<CellValue>>, bool), DbCanonError> {
+    if primary.rows.len() < sample_rows {
+        return Ok((primary.rows, false));
+    }
+    let (window, offsets) = offset_windows(sample_rows);
+    if offsets.is_empty() {
+        return Ok((primary.rows, false));
+    }
+    let mut rows: Vec<Vec<CellValue>> = primary.rows.iter().take(window).cloned().collect();
+    let mut failed = false;
+    for offset in offsets {
+        if semantic_check_canceled(sink) {
+            return Err(canceled_error());
+        }
+        let sql = sample_sql(kind, table, columns, window, Some(offset));
+        *queries += 1;
+        let window_limits = QueryLimits {
+            max_rows: window as u32,
+            ..limits
+        };
+        match driver
+            .execute_readonly_with(&sql, window_limits, &QueryExecutionContext::new())
+            .await
+        {
+            Ok(extra) => {
+                rows.extend(extra.rows.into_iter().take(window));
+            }
+            Err(_) => {
+                failed = true;
+                break;
+            }
+        }
+    }
+    if failed {
+        return Ok((primary.rows, true));
+    }
+    if rows.len() < sample_rows {
+        let remaining = sample_rows - rows.len();
+        rows.extend(primary.rows.iter().skip(window).take(remaining).cloned());
+    }
+    rows.truncate(sample_rows);
+    Ok((rows, false))
 }
 
 pub async fn run_semantic_check(
@@ -1733,17 +2157,12 @@ pub async fn run_semantic_check_observed(
                 .iter()
                 .map(|index| quote_identifier(kind, &candidates[*index].column))
                 .collect();
-            let sql = format!(
-                "SELECT {} FROM {} LIMIT {}",
-                columns.join(", "),
-                quote_identifier(kind, table),
-                sample_rows
-            );
+            let primary_sql = sample_sql(kind, table, &columns, sample_rows, None);
             queries += 1;
             let outcome = driver
-                .execute_readonly_with(&sql, limits, &QueryExecutionContext::new())
+                .execute_readonly_with(&primary_sql, limits, &QueryExecutionContext::new())
                 .await;
-            let result = match outcome {
+            let primary = match outcome {
                 Ok(result) => result,
                 Err(error) => {
                     for index in chunk {
@@ -1754,10 +2173,22 @@ pub async fn run_semantic_check_observed(
                 }
             };
             table_sampled = true;
+            let (sampled_rows, sampling_fallback) = collect_sample_rows(
+                driver,
+                sink,
+                kind,
+                table,
+                &columns,
+                sample_rows,
+                limits,
+                primary,
+                &mut queries,
+            )
+            .await?;
             let mut observed: Vec<BTreeMap<String, u64>> = vec![BTreeMap::new(); chunk.len()];
             let mut nulls: Vec<u64> = vec![0; chunk.len()];
             let mut empties: Vec<u64> = vec![0; chunk.len()];
-            for row in &result.rows {
+            for row in &sampled_rows {
                 for (position, _index) in chunk.iter().enumerate() {
                     match row.get(position) {
                         Some(value) => observe_cell(
@@ -1774,12 +2205,11 @@ pub async fn run_semantic_check_observed(
                 let counts = &observed[position];
                 let stats = build_stats(
                     &candidates[*index].data_type,
-                    result.rows.len() as u64,
+                    sampled_rows.len() as u64,
                     nulls[position],
                     empties[position],
                     counts,
                 );
-                let all_keys: Vec<String> = counts.keys().cloned().collect();
                 let mut entries: Vec<ObservedValue> = counts
                     .iter()
                     .map(|(value, count)| ObservedValue {
@@ -1804,7 +2234,16 @@ pub async fn run_semantic_check_observed(
                         overflow
                     ));
                 }
-                classify_row(&mut rows[*index], &candidates[*index].claims, &all_keys);
+                if sampling_fallback {
+                    push_finding_note(
+                        &mut rows[*index],
+                        format!(
+                            "偏移补充采样失败，本次退回前 {} 行顺序样本（存在顺序偏置）",
+                            sample_rows
+                        ),
+                    );
+                }
+                classify_row(&mut rows[*index], &candidates[*index].claims, counts);
             }
         }
         if table_sampled {
@@ -1823,10 +2262,12 @@ pub async fn run_semantic_check_observed(
     });
     let checked_fields = rows.len();
     let mismatch_fields = rows.iter().filter(|row| row.status == "mismatch").count();
+    let partial_fields = rows.iter().filter(|row| row.status == "partial").count();
     let resolved_fields = 0usize;
     let ok_fields = rows.iter().filter(|row| row.status == "ok").count();
     let info_fields = rows.iter().filter(|row| row.status == "info").count();
-    let unknown_fields = checked_fields.saturating_sub(mismatch_fields + ok_fields + info_fields);
+    let unknown_fields =
+        checked_fields.saturating_sub(mismatch_fields + partial_fields + ok_fields + info_fields);
     Ok(SemanticCheckReport {
         project_root: root.to_string_lossy().into_owned(),
         generated_at: dbcanon_types::time::now_iso8601(),
@@ -1837,6 +2278,7 @@ pub async fn run_semantic_check_observed(
         checked_fields,
         skipped_fields: total_commented_fields.saturating_sub(checked_fields),
         mismatch_fields,
+        partial_fields,
         resolved_fields,
         ok_fields,
         info_fields,
@@ -1845,6 +2287,7 @@ pub async fn run_semantic_check_observed(
     })
 }
 
+pub const AUDIT_STATE_VERSION: u32 = 2;
 pub const AUDIT_STATE_DIR: &str = "semantic-check";
 pub const AUDIT_STATE_FILE: &str = "semantic-audit.json";
 pub const RESOLUTION_CONFIRMED: &str = "confirmed";
@@ -1869,15 +2312,176 @@ fn read_state_file(root: &Path) -> Option<SemanticAuditState> {
     serde_json::from_str(&text).ok()
 }
 
+fn semantic_row_key(row: &SemanticCheckRow) -> String {
+    if row.issue_key.is_empty() {
+        format!("{}.{}", row.table, row.column)
+    } else {
+        row.issue_key.clone()
+    }
+}
+
+fn semantic_issue_id(key: &str) -> String {
+    let cleaned: String = key
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("issue_semantic_mismatch_{cleaned}")
+}
+
+fn semantic_issue_summary(row: &SemanticCheckRow) -> String {
+    let mut parts = vec![format!(
+        "{}.{} 注释「{}」",
+        row.table,
+        row.column,
+        row.comment.trim()
+    )];
+    if !row.declared.is_empty() {
+        parts.push(format!("声明 {}", mapping_text(&row.declared)));
+    }
+    if !row.observed.is_empty() {
+        parts.push(format!("样本 {}", observed_text(&row.observed)));
+    }
+    if !row.unexpected.is_empty() {
+        parts.push(format!("未声明值 {}", row.unexpected.join("、")));
+    }
+    if !row.missing.is_empty() {
+        parts.push(format!("样本未出现 {}", row.missing.join("、")));
+    }
+    let findings = row_findings(row);
+    if !findings.is_empty() {
+        parts.push(findings);
+    }
+    parts.join("；")
+}
+
+fn build_semantic_issue(
+    row: &SemanticCheckRow,
+    key: &str,
+    signature: &str,
+    resolution: Option<(String, Option<String>)>,
+) -> Issue {
+    let mut evidence = vec![
+        Evidence {
+            kind: dbcanon_types::semantic::EVIDENCE_KIND_SEMANTIC_MISMATCH.to_string(),
+            summary: semantic_issue_summary(row),
+            source: Some(key.to_string()),
+            score: None,
+            data_verified: false,
+        },
+        Evidence {
+            kind: dbcanon_types::semantic::EVIDENCE_KIND_SEMANTIC_SIGNATURE.to_string(),
+            summary: signature.to_string(),
+            source: None,
+            score: None,
+            data_verified: false,
+        },
+    ];
+    let mut status = dbcanon_types::AssetStatus::Pending;
+    if let Some((action, note)) = resolution {
+        if let Some(summary) = dbcanon_types::semantic::resolution_summary(&action, note.as_deref())
+        {
+            evidence.push(Evidence {
+                kind: dbcanon_types::semantic::EVIDENCE_KIND_ISSUE_RESOLUTION.to_string(),
+                summary,
+                source: Some("manual".to_string()),
+                score: None,
+                data_verified: false,
+            });
+            status = dbcanon_types::AssetStatus::Confirmed;
+        }
+    }
+    Issue {
+        id: semantic_issue_id(key),
+        kind: dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH.to_string(),
+        severity: "medium".to_string(),
+        evidence,
+        status,
+        source: Some("semantic_check".to_string()),
+    }
+}
+
+fn semantic_issue_index(registry: &RegistryDocument, key: &str) -> Option<usize> {
+    registry.issues.iter().position(|issue| {
+        issue.kind == dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH
+            && dbcanon_types::semantic::issue_field_key(issue).as_deref() == Some(key)
+    })
+}
+
+fn existing_resolution(issue: &Issue, signature: &str) -> Option<(String, Option<String>)> {
+    if dbcanon_types::semantic::issue_signature(issue).as_deref() != Some(signature) {
+        return None;
+    }
+    dbcanon_types::semantic::issue_resolution_pair(issue)
+}
+
+fn legacy_resolution_for(
+    legacy: &[SemanticResolution],
+    key: &str,
+    signature: &str,
+) -> Option<(String, Option<String>)> {
+    legacy
+        .iter()
+        .find(|item| item.key == key && item.signature == signature)
+        .map(|item| (item.action.clone(), item.note.clone()))
+}
+
+fn resolutions_from_registry(registry: &RegistryDocument) -> Vec<SemanticResolution> {
+    let mut resolutions = Vec::new();
+    for issue in &registry.issues {
+        if issue.kind != dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH {
+            continue;
+        }
+        let Some(key) = dbcanon_types::semantic::issue_field_key(issue) else {
+            continue;
+        };
+        let Some(signature) = dbcanon_types::semantic::issue_signature(issue) else {
+            continue;
+        };
+        let Some((action, note)) = dbcanon_types::semantic::issue_resolution_pair(issue) else {
+            continue;
+        };
+        let (table, column) = key
+            .split_once('.')
+            .map(|(table, column)| (table.to_string(), column.to_string()))
+            .unwrap_or_else(|| (key.clone(), String::new()));
+        resolutions.push(SemanticResolution {
+            key,
+            table,
+            column,
+            action,
+            note,
+            actor: String::new(),
+            at: String::new(),
+            signature,
+        });
+    }
+    resolutions
+}
+
+fn load_registry_or_new(paths: &ProjectPaths) -> Result<RegistryDocument, DbCanonError> {
+    if paths.has_registry() {
+        paths.load_registry()
+    } else {
+        Ok(RegistryDocument::new())
+    }
+}
+
 fn apply_resolutions(report: &mut SemanticCheckReport, resolutions: &[SemanticResolution]) {
     for row in report.rows.iter_mut() {
         row.resolved = None;
         if row.status != "mismatch" || row.signature.is_empty() {
             continue;
         }
+        let key = semantic_row_key(row);
         if let Some(hit) = resolutions
             .iter()
-            .find(|item| item.key == row.issue_key && item.signature == row.signature)
+            .find(|item| item.key == key && item.signature == row.signature)
         {
             row.resolved = Some(hit.action.clone());
         }
@@ -1895,11 +2499,78 @@ fn apply_resolutions(report: &mut SemanticCheckReport, resolutions: &[SemanticRe
 }
 
 pub fn load_audit_view(root: &Path) -> Option<SemanticAuditView> {
-    let state = read_state_file(root)?;
-    let mut report = state.report;
-    apply_resolutions(&mut report, &state.resolutions);
+    let mut state = read_state_file(root)?;
+    let paths = ProjectPaths::new(root);
+    let resolutions = match load_registry_or_new(&paths).ok() {
+        Some(mut registry) => {
+            let legacy = state.resolutions.clone();
+            let mut changed = false;
+            for item in &legacy {
+                let Some(row) = state.report.rows.iter().find(|row| {
+                    row.status == "mismatch"
+                        && semantic_row_key(row) == item.key
+                        && row.signature == item.signature
+                }) else {
+                    continue;
+                };
+                let resolution = Some((item.action.clone(), item.note.clone()));
+                match semantic_issue_index(&registry, &item.key) {
+                    Some(index) => {
+                        if dbcanon_types::semantic::issue_resolution_pair(&registry.issues[index])
+                            .is_none()
+                        {
+                            registry.issues[index] =
+                                build_semantic_issue(row, &item.key, &row.signature, resolution);
+                            changed = true;
+                        }
+                    }
+                    None => {
+                        registry.issues.push(build_semantic_issue(
+                            row,
+                            &item.key,
+                            &row.signature,
+                            resolution,
+                        ));
+                        changed = true;
+                    }
+                }
+            }
+            let mut save_ok = true;
+            if changed && paths.save_registry_replace(&registry).is_err() {
+                save_ok = false;
+            }
+            let stored = legacy.iter().all(|item| {
+                semantic_issue_index(&registry, &item.key).is_some_and(|index| {
+                    let issue = &registry.issues[index];
+                    dbcanon_types::semantic::issue_signature(issue).as_deref()
+                        == Some(item.signature.as_str())
+                        && dbcanon_types::semantic::issue_resolution_pair(issue)
+                            .is_some_and(|(action, _)| action == item.action)
+                })
+            });
+            if save_ok && stored && !legacy.is_empty() {
+                state.version = AUDIT_STATE_VERSION;
+                state.resolutions.clear();
+                let _ = save_state_file(root, &state);
+            }
+            let mut resolutions = resolutions_from_registry(&registry);
+            if !(save_ok && stored) {
+                for item in &legacy {
+                    if !resolutions
+                        .iter()
+                        .any(|hit| hit.key == item.key && hit.signature == item.signature)
+                    {
+                        resolutions.push(item.clone());
+                    }
+                }
+            }
+            resolutions
+        }
+        None => state.resolutions.clone(),
+    };
+    apply_resolutions(&mut state.report, &resolutions);
     Some(SemanticAuditView {
-        report,
+        report: state.report,
         changes: state.changes,
     })
 }
@@ -1917,7 +2588,7 @@ pub fn record_audit(
                 .rows
                 .iter()
                 .filter(|row| row.status == "mismatch")
-                .map(|row| row.issue_key.clone())
+                .map(semantic_row_key)
                 .collect()
         })
         .unwrap_or_default();
@@ -1925,7 +2596,7 @@ pub fn record_audit(
         .rows
         .iter()
         .filter(|row| row.status == "mismatch")
-        .map(|row| row.issue_key.clone())
+        .map(semantic_row_key)
         .collect();
     let changes = SemanticChanges {
         new_keys: current_keys
@@ -1939,29 +2610,48 @@ pub fn record_audit(
             .cloned()
             .collect(),
     };
-    let resolutions: Vec<SemanticResolution> = previous
+    let paths = ProjectPaths::new(root);
+    let mut registry = load_registry_or_new(&paths)?;
+    let legacy = previous
         .as_ref()
-        .map(|state| {
-            state
-                .resolutions
-                .iter()
-                .filter(|item| {
-                    report.rows.iter().any(|row| {
-                        row.status == "mismatch"
-                            && row.issue_key == item.key
-                            && row.signature == item.signature
-                    })
-                })
-                .cloned()
-                .collect()
-        })
+        .map(|state| state.resolutions.clone())
         .unwrap_or_default();
+    let mut changed = false;
+    for row in report.rows.iter() {
+        let key = semantic_row_key(row);
+        if row.status == "mismatch" {
+            let existing_index = semantic_issue_index(&registry, &key);
+            let resolution = existing_index
+                .and_then(|index| existing_resolution(&registry.issues[index], &row.signature))
+                .or_else(|| legacy_resolution_for(&legacy, &key, &row.signature));
+            let desired = build_semantic_issue(row, &key, &row.signature, resolution);
+            match existing_index {
+                Some(index) => {
+                    if registry.issues[index] != desired {
+                        registry.issues[index] = desired;
+                        changed = true;
+                    }
+                }
+                None => {
+                    registry.issues.push(desired);
+                    changed = true;
+                }
+            }
+        } else if let Some(index) = semantic_issue_index(&registry, &key) {
+            registry.issues.remove(index);
+            changed = true;
+        }
+    }
+    if changed {
+        paths.save_registry_replace(&registry)?;
+    }
+    let resolutions = resolutions_from_registry(&registry);
     apply_resolutions(report, &resolutions);
     let state = SemanticAuditState {
-        version: 1,
+        version: AUDIT_STATE_VERSION,
         generated_at: report.generated_at.clone(),
         report: report.clone(),
-        resolutions,
+        resolutions: Vec::new(),
         changes: changes.clone(),
     };
     save_state_file(root, &state)?;
@@ -1991,30 +2681,31 @@ pub fn resolve_finding(
             )))
         }
     };
+    let _ = actor;
     let mut state = require_state(root)?;
     let key = format!("{}.{}", table.trim(), column.trim());
-    let signature = state
+    let row = state
         .report
         .rows
         .iter()
-        .find(|row| row.issue_key == key && row.status == "mismatch")
-        .map(|row| row.signature.clone())
+        .find(|row| row.status == "mismatch" && semantic_row_key(row) == key)
+        .cloned()
         .ok_or_else(|| DbCanonError::InvalidInput(format!("no open semantic finding for {key}")))?;
-    state.resolutions.retain(|item| item.key != key);
-    state.resolutions.push(SemanticResolution {
-        key,
-        table: table.trim().to_string(),
-        column: column.trim().to_string(),
-        action: normalized.to_string(),
-        note: note
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string),
-        actor: actor.trim().to_string(),
-        at: dbcanon_types::time::now_iso8601(),
-        signature,
-    });
-    apply_resolutions(&mut state.report, &state.resolutions);
+    let note = note
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let resolution = Some((normalized.to_string(), note));
+    let paths = ProjectPaths::new(root);
+    let mut registry = load_registry_or_new(&paths)?;
+    let issue = build_semantic_issue(&row, &key, &row.signature, resolution);
+    match semantic_issue_index(&registry, &key) {
+        Some(index) => registry.issues[index] = issue,
+        None => registry.issues.push(issue),
+    }
+    paths.save_registry_replace(&registry)?;
+    let resolutions = resolutions_from_registry(&registry);
+    apply_resolutions(&mut state.report, &resolutions);
     let view = SemanticAuditView {
         report: state.report.clone(),
         changes: state.changes.clone(),
@@ -2030,8 +2721,43 @@ pub fn reopen_finding(
 ) -> Result<SemanticAuditView, DbCanonError> {
     let mut state = require_state(root)?;
     let key = format!("{}.{}", table.trim(), column.trim());
-    state.resolutions.retain(|item| item.key != key);
-    apply_resolutions(&mut state.report, &state.resolutions);
+    let row = state
+        .report
+        .rows
+        .iter()
+        .find(|row| row.status == "mismatch" && semantic_row_key(row) == key)
+        .cloned();
+    let paths = ProjectPaths::new(root);
+    let mut registry = load_registry_or_new(&paths)?;
+    let mut changed = false;
+    if let Some(row) = &row {
+        let issue = build_semantic_issue(row, &key, &row.signature, None);
+        match semantic_issue_index(&registry, &key) {
+            Some(index) => {
+                if registry.issues[index] != issue {
+                    registry.issues[index] = issue;
+                    changed = true;
+                }
+            }
+            None => {
+                registry.issues.push(issue);
+                changed = true;
+            }
+        }
+    } else if let Some(index) = semantic_issue_index(&registry, &key) {
+        let issue = &mut registry.issues[index];
+        let before = issue.evidence.len();
+        issue
+            .evidence
+            .retain(|entry| entry.kind != dbcanon_types::semantic::EVIDENCE_KIND_ISSUE_RESOLUTION);
+        issue.status = dbcanon_types::AssetStatus::Pending;
+        changed = issue.evidence.len() != before;
+    }
+    if changed {
+        paths.save_registry_replace(&registry)?;
+    }
+    let resolutions = resolutions_from_registry(&registry);
+    apply_resolutions(&mut state.report, &resolutions);
     let view = SemanticAuditView {
         report: state.report.clone(),
         changes: state.changes.clone(),
@@ -2162,8 +2888,15 @@ mod tests {
             signature: String::new(),
             resolved: None,
         };
-        let mut keys: Vec<String> = row.observed.iter().map(|item| item.value.clone()).collect();
-        classify_row(&mut row, &Claims::default(), &keys);
+        let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+        counts.insert("0".into(), 10);
+        counts.insert("2".into(), 2);
+        row.stats = SemanticFieldStats {
+            sampled: 12,
+            non_null: 12,
+            ..Default::default()
+        };
+        classify_row(&mut row, &Claims::default(), &counts);
         assert_eq!(row.status, "mismatch");
         assert_eq!(row.unexpected, vec!["2"]);
         assert_eq!(row.missing, vec!["1"]);
@@ -2172,16 +2905,22 @@ mod tests {
             value: "0".into(),
             count: 10,
         }];
-        keys = vec!["0".into()];
-        classify_row(&mut row, &Claims::default(), &keys);
+        row.stats = SemanticFieldStats {
+            sampled: 10,
+            non_null: 10,
+            ..Default::default()
+        };
+        counts.clear();
+        counts.insert("0".into(), 10);
+        classify_row(&mut row, &Claims::default(), &counts);
         assert_eq!(row.status, "ok");
         assert_eq!(row.missing, vec!["1"]);
         row.observed.push(ObservedValue {
             value: "1".into(),
             count: 3,
         });
-        keys = vec!["0".into(), "1".into()];
-        classify_row(&mut row, &Claims::default(), &keys);
+        counts.insert("1".into(), 3);
+        classify_row(&mut row, &Claims::default(), &counts);
         assert_eq!(row.status, "ok");
     }
 
@@ -2197,6 +2936,7 @@ mod tests {
             checked_fields: 1,
             skipped_fields: 0,
             mismatch_fields: 1,
+            partial_fields: 0,
             resolved_fields: 0,
             ok_fields: 0,
             info_fields: 0,
@@ -2328,18 +3068,17 @@ mod tests {
             serde_json::to_string(&snapshot).unwrap(),
         )
         .unwrap();
-        let driver = FakeDriver {
-            rows: vec![
-                vec![CellValue::Number { value: "0".into() }],
-                vec![CellValue::Number { value: "7".into() }],
-                vec![CellValue::Null],
-            ],
-        };
+        let mut sample_rows: Vec<Vec<CellValue>> =
+            vec![vec![CellValue::Number { value: "0".into() }]; 8];
+        sample_rows.extend(vec![vec![CellValue::Number { value: "7".into() }]; 3]);
+        sample_rows.push(vec![CellValue::Null]);
+        let driver = FakeDriver { rows: sample_rows };
         let report = run_semantic_check(&driver, &dir, 500, 30).await.unwrap();
         assert_eq!(report.checked_fields, 1);
         assert_eq!(report.queries, 1);
         assert_eq!(report.mismatch_fields, 1);
         let row = &report.rows[0];
+        assert_eq!(row.status, "mismatch");
         assert_eq!(row.unexpected, vec!["7"]);
         assert_eq!(row.null_samples, 1);
         let _ = std::fs::remove_dir_all(&dir);
@@ -2400,7 +3139,7 @@ mod tests {
         let (database, _guard) = dbcanon_driver_sqlite::build_test_database(
             "semantic-check",
             "CREATE TABLE orders (id INTEGER PRIMARY KEY, status INTEGER);",
-            "INSERT INTO orders (id, status) VALUES (1, 0), (2, 0), (3, 2), (4, NULL);",
+            "INSERT INTO orders (id, status) VALUES (1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (9, 2), (10, 2), (11, 2), (12, NULL);",
         );
         let driver = dbcanon_driver_sqlite::SqliteDriver::new(dbcanon_types::ConnectionConfig {
             name: "semantic".into(),
@@ -2465,8 +3204,8 @@ mod tests {
         assert_eq!(row.unexpected, vec!["2"]);
         assert_eq!(row.missing, vec!["1"]);
         assert_eq!(row.null_samples, 1);
-        assert_eq!(row.stats.sampled, 4);
-        assert_eq!(row.stats.non_null, 3);
+        assert_eq!(row.stats.sampled, 12);
+        assert_eq!(row.stats.non_null, 11);
         assert_eq!(row.stats.nulls, 1);
         let id_row = report.rows.iter().find(|item| item.column == "id").unwrap();
         assert_eq!(id_row.status, "ok");
@@ -2518,28 +3257,30 @@ mod tests {
         let text = |value: &str| CellValue::Text {
             value: value.into(),
         };
-        let driver = FakeDriver {
-            rows: vec![
-                vec![
-                    CellValue::Number { value: "1".into() },
-                    CellValue::Number { value: "0".into() },
-                    CellValue::Number { value: "1".into() },
-                    text("13800138000"),
-                    text("店铺A"),
-                    text("AB"),
-                    text("50"),
-                ],
-                vec![
-                    CellValue::Number { value: "2".into() },
-                    CellValue::Number { value: "2".into() },
-                    CellValue::Number { value: "0".into() },
-                    text("123"),
-                    text("店铺B"),
-                    text("ABCDEFG"),
-                    text("120"),
-                ],
-            ],
-        };
+        let mut rows: Vec<Vec<CellValue>> = Vec::new();
+        for index in 0..12 {
+            let good = index < 9;
+            rows.push(vec![
+                CellValue::Number {
+                    value: (index + 1).to_string(),
+                },
+                CellValue::Number {
+                    value: if index < 6 { "0".into() } else { "2".into() },
+                },
+                CellValue::Number {
+                    value: if index % 2 == 0 {
+                        "1".into()
+                    } else {
+                        "0".into()
+                    },
+                },
+                text(if good { "13800138000" } else { "123" }),
+                text(if index % 2 == 0 { "店铺A" } else { "店铺B" }),
+                text(if good { "AB" } else { "ABCDEFG" }),
+                text(if good { "50" } else { "120" }),
+            ]);
+        }
+        let driver = FakeDriver { rows };
         let report = run_semantic_check(&driver, &dir, 200, 30).await.unwrap();
         assert_eq!(report.checked_fields, 7);
         assert_eq!(report.queries, 1);
@@ -2549,8 +3290,8 @@ mod tests {
         let find = |name: &str| report.rows.iter().find(|row| row.column == name).unwrap();
         let id = find("id");
         assert_eq!(id.status, "ok");
-        assert_eq!(id.stats.sampled, 2);
-        assert_eq!(id.stats.distinct, 2);
+        assert_eq!(id.stats.sampled, 12);
+        assert_eq!(id.stats.distinct, 12);
         let status = find("status");
         assert_eq!(status.status, "mismatch");
         assert_eq!(status.unexpected, vec!["2"]);
@@ -2730,14 +3471,297 @@ mod tests {
         let length = claims_for("长度 2~10", 0, false, false);
         assert_eq!(length.length, Some((2, 10)));
         let mut row = audit_row("orders", "score", "no_sample", "");
-        let keys = vec!["50".to_string(), "150".to_string()];
+        let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+        counts.insert("50".into(), 5);
+        counts.insert("150".into(), 5);
+        row.stats = SemanticFieldStats {
+            sampled: 10,
+            non_null: 10,
+            ..Default::default()
+        };
         let claims = Claims {
             range: Some((0.0, 100.0)),
             ..Claims::default()
         };
-        classify_row(&mut row, &claims, &keys);
+        classify_row(&mut row, &claims, &counts);
         assert_eq!(row.status, "mismatch");
         assert!(row.rule_issues[0].contains("超出范围"));
+    }
+
+    #[test]
+    fn keyword_rules_ignore_negated_and_descriptive_comments() {
+        for comment in ["手机品牌", "手机型号", "手机厂商", "手机名称"] {
+            let claims = claims_for(comment, 0, false, false);
+            assert!(!claims.rules.contains(&"phone".to_string()), "{comment}");
+        }
+        for comment in ["手机号码", "联系电话", "移动电话"] {
+            let claims = claims_for(comment, 0, false, false);
+            assert!(claims.rules.contains(&"phone".to_string()), "{comment}");
+        }
+        assert!(!claims_for("非唯一", 0, false, false).unique);
+        assert!(!claims_for("不唯一", 0, false, false).unique);
+        assert!(!claims_for("非主键", 0, false, false).unique);
+        assert!(claims_for("唯一", 0, false, false).unique);
+        assert!(claims_for("主键", 0, false, false).unique);
+        assert!(!claims_for("记录该用户是否已实名", 0, false, false).boolean);
+        assert!(claims_for("是否有效", 0, false, false).boolean);
+        assert!(!claims_for("百分比说明", 0, false, false).percent);
+        assert!(claims_for("完成率（%）", 0, false, false).percent);
+        assert!(!claims_for("邮箱验证码", 0, false, false)
+            .rules
+            .contains(&"email".to_string()));
+        assert!(claims_for("邮箱", 0, false, false)
+            .rules
+            .contains(&"email".to_string()));
+        assert!(!claims_for("身份证地址", 0, false, false)
+            .rules
+            .contains(&"id_card".to_string()));
+        assert!(claims_for("取第 2~6 位", 0, false, false).length.is_none());
+        assert!(claims_for("范围说明 0~100", 0, false, false)
+            .range
+            .is_none());
+        assert!(!claims_for("允许为空", 0, false, false).non_null);
+    }
+
+    #[test]
+    fn single_outlier_in_large_sample_is_demoted_to_minor_note() {
+        let claims = claims_for("手机号", 0, false, false);
+        let mut row = audit_row("orders", "mobile", "no_sample", "");
+        row.rules = claims.rules.clone();
+        row.stats = SemanticFieldStats {
+            sampled: 200,
+            non_null: 200,
+            ..Default::default()
+        };
+        let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+        counts.insert("13800138000".into(), 199);
+        counts.insert("bad".into(), 1);
+        classify_row(&mut row, &claims, &counts);
+        assert_eq!(row.status, "partial");
+        assert!(row.rule_issues.is_empty());
+        let note = row.note.unwrap();
+        assert!(note.contains("个别样本异常"));
+        assert!(note.contains("1/200"));
+
+        let mut many = audit_row("orders", "mobile", "no_sample", "");
+        many.rules = claims.rules.clone();
+        many.stats = SemanticFieldStats {
+            sampled: 200,
+            non_null: 200,
+            ..Default::default()
+        };
+        let mut many_counts: BTreeMap<String, u64> = BTreeMap::new();
+        many_counts.insert("13800138000".into(), 150);
+        many_counts.insert("bad".into(), 50);
+        classify_row(&mut many, &claims, &many_counts);
+        assert_eq!(many.status, "mismatch");
+        assert!(many.rule_issues[0].contains("手机号格式不符"));
+    }
+
+    #[test]
+    fn small_samples_never_report_mismatch() {
+        let claims = claims_for("手机号", 0, false, false);
+        let mut row = audit_row("orders", "mobile", "no_sample", "");
+        row.rules = claims.rules.clone();
+        row.stats = SemanticFieldStats {
+            sampled: 3,
+            non_null: 3,
+            ..Default::default()
+        };
+        let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+        counts.insert("bad".into(), 3);
+        classify_row(&mut row, &claims, &counts);
+        assert_eq!(row.status, "partial");
+        assert!(row.rule_issues.is_empty());
+        assert!(row.note.unwrap().contains("少于 10 行"));
+    }
+
+    #[test]
+    fn sample_sql_shapes_and_readonly_guard_for_all_dialects() {
+        assert_eq!(offset_windows(200), (50, vec![200, 800, 3200]));
+        assert_eq!(offset_windows(4), (4, Vec::new()));
+        for kind in [
+            DriverKind::Sqlite,
+            DriverKind::Mysql,
+            DriverKind::Doris,
+            DriverKind::Postgres,
+        ] {
+            let columns = vec![quote_identifier(kind, "status")];
+            let primary = sample_sql(kind, "orders", &columns, 200, None);
+            assert!(primary.ends_with("LIMIT 200"), "{primary}");
+            let offset_sql = sample_sql(kind, "orders", &columns, 50, Some(200));
+            assert!(offset_sql.ends_with("LIMIT 50 OFFSET 200"), "{offset_sql}");
+            let dialect = dbcanon_sql::dialect::SqlDialect::for_driver(kind);
+            assert!(
+                dbcanon_sql::check_readonly_sql(&offset_sql, dialect).is_ok(),
+                "{kind:?}: {offset_sql}"
+            );
+        }
+    }
+
+    struct RecordingDriver {
+        sqls: std::sync::Mutex<Vec<String>>,
+        small: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl Driver for RecordingDriver {
+        fn kind(&self) -> DriverKind {
+            DriverKind::Sqlite
+        }
+        fn try_from_config(
+            _config: &dbcanon_types::ConnectionTarget,
+        ) -> Result<Self, DbCanonError> {
+            Err(DbCanonError::NotImplemented("recording".into()))
+        }
+        fn info(&self) -> dbcanon_driver::DriverInfo {
+            dbcanon_driver::DriverInfo {
+                kind: DriverKind::Sqlite,
+                name: "recording".into(),
+                description: "recording".into(),
+                default_port: None,
+            }
+        }
+        async fn test(&self) -> Result<ConnectionStatus, DbCanonError> {
+            Ok(ConnectionStatus {
+                ok: true,
+                message: String::new(),
+            })
+        }
+        async fn catalog(&self) -> Result<dbcanon_types::Catalog, DbCanonError> {
+            Ok(dbcanon_types::Catalog::default())
+        }
+        async fn routines(&self) -> Result<Vec<Routine>, DbCanonError> {
+            Ok(Vec::new())
+        }
+        async fn profile(&self, _request: ProfileRequest) -> Result<TableProfile, DbCanonError> {
+            Ok(TableProfile::default())
+        }
+        async fn execute_readonly(
+            &self,
+            _sql: &str,
+            _limits: QueryLimits,
+        ) -> Result<dbcanon_types::QueryResult, DbCanonError> {
+            Err(DbCanonError::NotImplemented("recording".into()))
+        }
+        async fn execute_readonly_with(
+            &self,
+            sql: &str,
+            _limits: QueryLimits,
+            _context: &QueryExecutionContext,
+        ) -> Result<dbcanon_types::QueryResultView, DbCanonError> {
+            self.sqls.lock().unwrap().push(sql.to_string());
+            if self.small {
+                let rows = vec![vec![CellValue::Number { value: "0".into() }]; 5];
+                return Ok(dbcanon_types::QueryResultView {
+                    columns: Vec::new(),
+                    rows,
+                    ..Default::default()
+                });
+            }
+            let value = if sql.contains("OFFSET 800") { "9" } else { "0" };
+            let count = if sql.contains("OFFSET 3200") {
+                0
+            } else if sql.contains("OFFSET") {
+                50
+            } else {
+                200
+            };
+            let rows = vec![
+                vec![CellValue::Number {
+                    value: value.into()
+                }];
+                count
+            ];
+            Ok(dbcanon_types::QueryResultView {
+                columns: Vec::new(),
+                rows,
+                ..Default::default()
+            })
+        }
+    }
+
+    fn write_orders_snapshot(dir: &Path) {
+        let snapshot = ScanSnapshot {
+            catalog: dbcanon_types::Catalog {
+                tables: vec![TableMeta {
+                    name: "orders".into(),
+                    kind: "table".into(),
+                    comment: None,
+                    columns: vec![ColumnMeta {
+                        name: "status".into(),
+                        data_type: "int".into(),
+                        nullable: true,
+                        comment: Some("0:待支付 1:已支付".into()),
+                        primary_key: false,
+                        unique: false,
+                        comment_source: None,
+                    }],
+                }],
+                foreign_keys: Default::default(),
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        let paths = ProjectPaths::new(dir);
+        std::fs::write(
+            paths.snapshot_path(),
+            serde_json::to_string(&snapshot).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn samples_spread_offset_windows_for_large_tables() {
+        let dir =
+            std::env::temp_dir().join(format!("dbcanon-semantic-offset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        write_orders_snapshot(&dir);
+        let driver = RecordingDriver {
+            sqls: std::sync::Mutex::new(Vec::new()),
+            small: false,
+        };
+        let report = run_semantic_check(&driver, &dir, 200, 30).await.unwrap();
+        let sqls = driver.sqls.lock().unwrap().clone();
+        assert_eq!(sqls.len(), 4);
+        assert!(sqls[0].ends_with("LIMIT 200"));
+        assert!(!sqls[0].contains("OFFSET"));
+        assert!(sqls[1].ends_with("LIMIT 50 OFFSET 200"));
+        assert!(sqls[2].ends_with("LIMIT 50 OFFSET 800"));
+        assert!(sqls[3].ends_with("LIMIT 50 OFFSET 3200"));
+        assert_eq!(report.queries, 4);
+        let row = &report.rows[0];
+        assert_eq!(row.stats.sampled, 200);
+        assert_eq!(row.status, "mismatch");
+        assert!(row.unexpected.contains(&"9".to_string()));
+        assert!(row
+            .observed
+            .iter()
+            .any(|item| item.value == "9" && item.count == 50));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn small_tables_are_sampled_without_offset_queries() {
+        let dir =
+            std::env::temp_dir().join(format!("dbcanon-semantic-small-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        write_orders_snapshot(&dir);
+        let driver = RecordingDriver {
+            sqls: std::sync::Mutex::new(Vec::new()),
+            small: true,
+        };
+        let report = run_semantic_check(&driver, &dir, 200, 30).await.unwrap();
+        let sqls = driver.sqls.lock().unwrap().clone();
+        assert_eq!(sqls.len(), 1);
+        assert!(!sqls[0].contains("OFFSET"));
+        assert_eq!(report.queries, 1);
+        let row = &report.rows[0];
+        assert_eq!(row.stats.sampled, 5);
+        assert_eq!(row.status, "ok");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn audit_row(table: &str, column: &str, status: &str, signature: &str) -> SemanticCheckRow {
@@ -2765,6 +3789,7 @@ mod tests {
 
     fn audit_report(rows: Vec<SemanticCheckRow>) -> SemanticCheckReport {
         let mismatch_fields = rows.iter().filter(|row| row.status == "mismatch").count();
+        let partial_fields = rows.iter().filter(|row| row.status == "partial").count();
         let checked_fields = rows.len();
         SemanticCheckReport {
             project_root: String::new(),
@@ -2776,8 +3801,9 @@ mod tests {
             checked_fields,
             skipped_fields: 0,
             mismatch_fields,
+            partial_fields,
             resolved_fields: 0,
-            ok_fields: checked_fields - mismatch_fields,
+            ok_fields: checked_fields - mismatch_fields - partial_fields,
             info_fields: 0,
             unknown_fields: 0,
             rows,
@@ -2827,6 +3853,150 @@ mod tests {
         assert_eq!(third.rows[0].resolved, None);
         let reopened = reopen_finding(&root, "orders", "status");
         assert!(reopened.is_ok());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn semantic_resolution_is_stored_in_registry_and_survives_reload_and_reopen() {
+        let root =
+            std::env::temp_dir().join(format!("dbcanon-semantic-registry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = ProjectPaths::new(&root);
+        paths
+            .save_registry_replace(&RegistryDocument::new())
+            .unwrap();
+        let mut report = audit_report(vec![audit_row("orders", "status", "mismatch", "sig-a")]);
+        record_audit(&root, &mut report).unwrap();
+        let registry = paths.load_registry().unwrap();
+        let issue = registry
+            .issues
+            .iter()
+            .find(|issue| issue.kind == dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH)
+            .unwrap();
+        assert_eq!(issue.status, dbcanon_types::AssetStatus::Pending);
+        assert_eq!(
+            dbcanon_types::semantic::issue_field_key(issue).as_deref(),
+            Some("orders.status")
+        );
+        assert!(dbcanon_types::semantic::issue_resolution_pair(issue).is_none());
+
+        let view = resolve_finding(
+            &root,
+            "orders",
+            "status",
+            "confirmed",
+            Some("核对过"),
+            "tester",
+        )
+        .unwrap();
+        assert_eq!(view.report.rows[0].resolved.as_deref(), Some("confirmed"));
+        let registry = paths.load_registry().unwrap();
+        let issue = registry
+            .issues
+            .iter()
+            .find(|issue| issue.kind == dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH)
+            .unwrap();
+        assert_eq!(issue.status, dbcanon_types::AssetStatus::Confirmed);
+        let (action, note) = dbcanon_types::semantic::issue_resolution_pair(issue).unwrap();
+        assert_eq!(action, "confirmed");
+        assert_eq!(note.as_deref(), Some("核对过"));
+        let state_text = std::fs::read_to_string(state_path(&root)).unwrap();
+        assert!(!state_text.contains("\"resolutions\""));
+
+        let reloaded = load_audit_view(&root).unwrap();
+        assert_eq!(
+            reloaded.report.rows[0].resolved.as_deref(),
+            Some("confirmed")
+        );
+        let reopened = reopen_finding(&root, "orders", "status").unwrap();
+        assert_eq!(reopened.report.rows[0].resolved, None);
+        let registry = paths.load_registry().unwrap();
+        let issue = registry
+            .issues
+            .iter()
+            .find(|issue| issue.kind == dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH)
+            .unwrap();
+        assert_eq!(issue.status, dbcanon_types::AssetStatus::Pending);
+        assert!(dbcanon_types::semantic::issue_resolution_pair(issue).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn semantic_resolution_invalidates_when_signature_changes() {
+        let root =
+            std::env::temp_dir().join(format!("dbcanon-semantic-sig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = ProjectPaths::new(&root);
+        paths
+            .save_registry_replace(&RegistryDocument::new())
+            .unwrap();
+        let mut first = audit_report(vec![audit_row("orders", "status", "mismatch", "sig-a")]);
+        record_audit(&root, &mut first).unwrap();
+        resolve_finding(&root, "orders", "status", "ignored", None, "tester").unwrap();
+        let mut second = audit_report(vec![audit_row("orders", "status", "mismatch", "sig-b")]);
+        record_audit(&root, &mut second).unwrap();
+        assert_eq!(second.rows[0].resolved, None);
+        let registry = paths.load_registry().unwrap();
+        let issue = registry
+            .issues
+            .iter()
+            .find(|issue| issue.kind == dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH)
+            .unwrap();
+        assert_eq!(issue.status, dbcanon_types::AssetStatus::Pending);
+        assert_eq!(
+            dbcanon_types::semantic::issue_signature(issue).as_deref(),
+            Some("sig-b")
+        );
+        assert!(dbcanon_types::semantic::issue_resolution_pair(issue).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_audit_resolutions_migrate_into_registry_once() {
+        let root =
+            std::env::temp_dir().join(format!("dbcanon-semantic-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = ProjectPaths::new(&root);
+        paths
+            .save_registry_replace(&RegistryDocument::new())
+            .unwrap();
+        let report = audit_report(vec![audit_row("orders", "status", "mismatch", "sig-a")]);
+        let legacy = serde_json::json!({
+            "version": 1,
+            "generated_at": "2026-12-15T00:00:00Z",
+            "report": report,
+            "resolutions": [{
+                "key": "orders.status",
+                "table": "orders",
+                "column": "status",
+                "action": "confirmed",
+                "note": "旧备注",
+                "actor": "legacy",
+                "at": "2026-12-15T00:00:00Z",
+                "signature": "sig-a"
+            }],
+            "changes": {"new_keys": ["orders.status"], "gone_keys": []}
+        });
+        let path = state_path(&root);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_string_pretty(&legacy).unwrap()).unwrap();
+        let view = load_audit_view(&root).unwrap();
+        assert_eq!(view.report.rows[0].resolved.as_deref(), Some("confirmed"));
+        let registry = paths.load_registry().unwrap();
+        let issue = registry
+            .issues
+            .iter()
+            .find(|issue| issue.kind == dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH)
+            .unwrap();
+        assert_eq!(issue.status, dbcanon_types::AssetStatus::Confirmed);
+        let (action, note) = dbcanon_types::semantic::issue_resolution_pair(issue).unwrap();
+        assert_eq!(action, "confirmed");
+        assert_eq!(note.as_deref(), Some("旧备注"));
+        let state_text = std::fs::read_to_string(state_path(&root)).unwrap();
+        assert!(!state_text.contains("\"resolutions\""));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

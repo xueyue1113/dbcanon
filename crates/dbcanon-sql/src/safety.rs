@@ -16,6 +16,12 @@ pub struct SafeQuery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnsafeQueryReason {
     pub message: String,
+    pub code: Option<String>,
+    pub suggestion: Option<String>,
+}
+
+pub mod reason_code {
+    pub const LIMIT_IN_SUBQUERY: &str = "limit_in_subquery";
 }
 
 impl std::fmt::Display for UnsafeQueryReason {
@@ -30,17 +36,15 @@ pub fn check_readonly_sql(sql: &str, dialect: SqlDialect) -> Result<SafeQuery, U
     let parsed =
         Parser::parse_sql(&*dialect.parser_dialect(), sql).map_err(|e| UnsafeQueryReason {
             message: format!("SQL parse error: {e}"),
+            code: None,
+            suggestion: None,
         })?;
 
     if parsed.is_empty() {
-        return Err(UnsafeQueryReason {
-            message: "empty SQL statement".to_string(),
-        });
+        return Err(reject("empty SQL statement"));
     }
     if parsed.len() > 1 {
-        return Err(UnsafeQueryReason {
-            message: "multiple SQL statements are not allowed".to_string(),
-        });
+        return Err(reject("multiple SQL statements are not allowed"));
     }
 
     let statement = parsed
@@ -48,12 +52,10 @@ pub fn check_readonly_sql(sql: &str, dialect: SqlDialect) -> Result<SafeQuery, U
         .next()
         .expect("one statement was checked");
     let Statement::Query(query) = &statement else {
-        return Err(UnsafeQueryReason {
-            message: format!(
-                "only SELECT is allowed, found {}",
-                statement_kind(&statement)
-            ),
-        });
+        return Err(reject(format!(
+            "only SELECT is allowed, found {}",
+            statement_kind(&statement)
+        )));
     };
 
     validate_query(query, true)?;
@@ -103,6 +105,20 @@ fn statement_kind(statement: &Statement) -> &'static str {
 fn reject(message: impl Into<String>) -> UnsafeQueryReason {
     UnsafeQueryReason {
         message: message.into(),
+        code: None,
+        suggestion: None,
+    }
+}
+
+fn reject_with_suggestion(
+    message: impl Into<String>,
+    code: &str,
+    suggestion: impl Into<String>,
+) -> UnsafeQueryReason {
+    UnsafeQueryReason {
+        message: message.into(),
+        code: Some(code.to_string()),
+        suggestion: Some(suggestion.into()),
     }
 }
 
@@ -117,7 +133,11 @@ fn validate_query(query: &Query, top_level: bool) -> Result<(), UnsafeQueryReaso
         return Err(reject("dangerous SELECT clause is not allowed"));
     }
     if !top_level && (query.limit_clause.is_some() || query.fetch.is_some()) {
-        return Err(reject("LIMIT/FETCH inside a subquery is not allowed"));
+        return Err(reject_with_suggestion(
+            "LIMIT/FETCH inside a subquery is not allowed",
+            reason_code::LIMIT_IN_SUBQUERY,
+            "Move LIMIT/FETCH to the outermost query, or rank inside the subquery with ROW_NUMBER() OVER (PARTITION BY ... ORDER BY ...) and filter outside it, e.g. SELECT * FROM (SELECT t.*, ROW_NUMBER() OVER (PARTITION BY k ORDER BY ts DESC) AS rn FROM t) x WHERE rn <= 5",
+        ));
     }
     if let Some(with) = &query.with {
         if with.recursive {
@@ -630,6 +650,17 @@ mod tests {
     }
 
     #[test]
+    fn accepts_cross_join_probe_used_by_live_tests() {
+        let sql = "SELECT COUNT(*) FROM information_schema.columns AS c1, information_schema.columns AS c2, information_schema.columns AS c3";
+        assert!(is_readonly_sql(sql, SqlDialect::PostgreSql));
+        assert!(is_readonly_sql(sql, SqlDialect::Mysql));
+        assert!(!is_readonly_sql(
+            "SELECT COUNT(*) FROM generate_series(1, 10) AS g",
+            SqlDialect::PostgreSql
+        ));
+    }
+
+    #[test]
     fn rejects_write_statements() {
         for sql in [
             "INSERT INTO customers VALUES (3, 'x', 'active', '2026-01-01')",
@@ -731,6 +762,38 @@ mod tests {
     fn keeps_reason_for_rejected_query() {
         let err = check_readonly_sql("DELETE FROM customers", SqlDialect::Sqlite).unwrap_err();
         assert!(err.message.contains("only SELECT is allowed"));
+    }
+
+    #[test]
+    fn subquery_limit_returns_a_structured_suggestion() {
+        for sql in [
+            "SELECT * FROM (SELECT cust_id FROM customers LIMIT 5) x",
+            "SELECT cust_id FROM customers WHERE cust_id IN (SELECT cust_id FROM orders FETCH FIRST 5 ROWS ONLY)",
+        ] {
+            let err = check_readonly_sql(sql, SqlDialect::Sqlite).unwrap_err();
+            assert!(
+                err.message
+                    .contains("LIMIT/FETCH inside a subquery is not allowed"),
+                "{sql}: {}",
+                err.message
+            );
+            assert_eq!(err.code.as_deref(), Some(reason_code::LIMIT_IN_SUBQUERY), "{sql}");
+            let suggestion = err.suggestion.expect("suggestion");
+            assert!(suggestion.contains("ROW_NUMBER() OVER"), "{suggestion}");
+            assert!(suggestion.contains("outermost"), "{suggestion}");
+        }
+        let windowed = check_readonly_sql(
+            "SELECT * FROM (SELECT t.*, ROW_NUMBER() OVER (PARTITION BY k ORDER BY ts DESC) AS rn FROM t) x WHERE rn <= 5",
+            SqlDialect::Sqlite,
+        )
+        .expect("a window rewrite without a nested LIMIT is allowed");
+        assert!(windowed.sql.contains("ROW_NUMBER() OVER"));
+        let outer = check_readonly_sql("SELECT cust_id FROM customers LIMIT 5", SqlDialect::Sqlite)
+            .expect("a top-level LIMIT is allowed");
+        assert_eq!(outer.sql, "SELECT cust_id FROM customers LIMIT 5");
+        let other = check_readonly_sql("SELECT pg_sleep(1)", SqlDialect::Sqlite).unwrap_err();
+        assert_eq!(other.code, None);
+        assert_eq!(other.suggestion, None);
     }
 
     #[test]

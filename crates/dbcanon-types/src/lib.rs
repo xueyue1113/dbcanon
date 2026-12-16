@@ -5,6 +5,7 @@ pub mod connection;
 pub mod digest;
 pub mod export;
 pub mod schema;
+pub mod semantic;
 pub mod time;
 pub use export::{AgentTarget, ExportLang};
 use serde::{Deserialize, Serialize};

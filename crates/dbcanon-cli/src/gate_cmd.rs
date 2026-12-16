@@ -44,6 +44,12 @@ pub struct GateArgs {
     #[arg(
         long,
         value_name = "N",
+        help = "Maximum unhandled semantic value mismatches from semantic check."
+    )]
+    pub max_semantic_mismatches: Option<usize>,
+    #[arg(
+        long,
+        value_name = "N",
         help = "Maximum age of the scan snapshot in days."
     )]
     pub max_stale_days: Option<u64>,
@@ -76,6 +82,9 @@ pub fn evaluate(args: &GateArgs) -> Result<GateReport, String> {
     if let Some(value) = args.max_issues {
         thresholds.max_issues = Some(value);
     }
+    if let Some(value) = args.max_semantic_mismatches {
+        thresholds.max_semantic_mismatches = Some(value);
+    }
     if let Some(value) = args.max_stale_days {
         thresholds.max_stale_days = Some(value);
     }
@@ -102,7 +111,7 @@ pub fn gate_command(args: &GateArgs) -> CliResult {
         }
         let metrics = &report.metrics;
         println!(
-            "metrics: tables={} views={} columns={} documented={} coverage={:.1}% missing_columns={} missing_tables={} missing_views={} conflicts={} open_issues={} stale_days={}",
+            "metrics: tables={} views={} columns={} documented={} coverage={:.1}% missing_columns={} missing_tables={} missing_views={} conflicts={} open_issues={} semantic_mismatches={} stale_days={}",
             metrics.total_tables,
             metrics.total_views,
             metrics.total_columns,
@@ -113,6 +122,7 @@ pub fn gate_command(args: &GateArgs) -> CliResult {
             metrics.missing_views,
             metrics.conflicts,
             metrics.open_issues,
+            metrics.open_semantic_mismatches,
             metrics
                 .stale_days
                 .map_or_else(|| "unknown".to_string(), |days| days.to_string())
@@ -199,6 +209,7 @@ mod tests {
             max_missing_tables: None,
             max_conflicts: None,
             max_issues: None,
+            max_semantic_mismatches: None,
             max_stale_days: None,
             json: false,
         }
@@ -230,7 +241,7 @@ mod tests {
         let dir = project("config", true);
         std::fs::write(
             dir.join("gate.json"),
-            r#"{"min_column_coverage_pct": 90.0, "max_stale_days": null, "max_conflicts": null}"#,
+            r#"{"min_column_coverage_pct": 90.0, "max_stale_days": null, "max_conflicts": null, "max_semantic_mismatches": null}"#,
         )
         .unwrap();
         let mut options = args(&dir);
