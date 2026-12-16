@@ -140,22 +140,22 @@ async function openExport(ui, invoke) {
   buttonByText(ui, "导出").click();
   await waitFor(() => invoke.count("export_status") === 1);
   await waitFor(() => invoke.count("export_prefix_groups") === 1);
+}
+
+async function openPrefix(ui) {
+  buttonByText(ui, "按表前缀").click();
   await waitFor(() => ui.host.querySelectorAll(".export-prefix-list button").length === 3);
 }
 
-test("export sheet lists prefix groups with counts and defaults to selecting every group", { timeout: 20000 }, async () => {
+test("export sheet defaults to whole database and exports without a prefix filter", { timeout: 20000 }, async () => {
   const invoke = makeInvoke();
   const ui = await mountApp(invoke);
   try {
     await openExport(ui, invoke);
-    assert.ok(ui.text().includes("按表名前缀筛选导出范围"));
-    assert.ok(ui.text().includes("已选 3 / 3 个分组"));
-    assert.ok(ui.text().includes("ods_"));
-    assert.ok(ui.text().includes("2 张表 · 6 个字段"));
-    assert.ok(ui.text().includes("dwd_"));
-    assert.ok(ui.text().includes("1 张表 · 4 个字段"));
-    assert.ok(ui.text().includes("无前缀"));
-    buttonByText(ui, "导出全部").click();
+    assert.ok(ui.text().includes("① 选择表范围"));
+    assert.ok(ui.text().includes("全库 4 个对象 · 12 个字段"));
+    assert.ok(ui.text().includes("② 选择要导出的文件"));
+    buttonByText(ui, "导出全部文件").click();
     await waitFor(() => invoke.count("export_bundle") === 1);
     assert.equal(invoke.last("export_bundle").input.prefixes, null);
     await waitFor(() => ui.text().includes("已导出 3 个文件"));
@@ -164,51 +164,50 @@ test("export sheet lists prefix groups with counts and defaults to selecting eve
   }
 });
 
-test("unchecking a prefix group sends only the selected prefixes to bundle and single artifact export", { timeout: 20000 }, async () => {
+test("choosing one prefix sends only that prefix for bundle and single-file export", { timeout: 20000 }, async () => {
   const invoke = makeInvoke();
   const ui = await mountApp(invoke);
   try {
     await openExport(ui, invoke);
+    await openPrefix(ui);
+    assert.ok(ui.text().includes("0 / 3 个前缀"));
     groupChip(ui, "ods_").click();
-    await waitFor(() => ui.text().includes("已选 2 / 3 个分组"));
-    buttonByText(ui, "导出全部").click();
+    await waitFor(() => ui.text().includes("已选 1 / 3 个前缀"));
+    assert.ok(ui.text().includes("已选 1 个前缀 · 2 张表 · 6 个字段"));
+    buttonByText(ui, "导出全部文件").click();
     await waitFor(() => invoke.count("export_bundle") === 1);
-    const sent = invoke.last("export_bundle").input.prefixes;
-    assert.deepEqual([...sent].sort(), ["", "dwd_"]);
-    await waitFor(() => invoke.count("export_bundle") === 1);
-    buttonByText(ui, "导出此件").click();
+    assert.deepEqual(invoke.last("export_bundle").input.prefixes, ["ods_"]);
+    await waitFor(() => {
+      const btn = ui.host.querySelector(".export-file-row .export-row-btn");
+      return Boolean(btn) && !btn.disabled;
+    });
+    const rowButton = ui.host.querySelector(".export-file-row .export-row-btn");
+    rowButton.click();
     await waitFor(() => invoke.count("export_artifact") === 1);
-    assert.deepEqual([...invoke.last("export_artifact").input.prefixes].sort(), ["", "dwd_"]);
-    assert.equal(invoke.last("export_artifact").input.key, "dictionary");
-    groupChip(ui, "ods_").click();
-    await waitFor(() => ui.text().includes("已选 3 / 3 个分组"));
+    assert.deepEqual(invoke.last("export_artifact").input.prefixes, ["ods_"]);
   } finally {
     await ui.cleanup();
   }
 });
 
-test("clearing the selection blocks export with a clear message and select all restores full export", { timeout: 20000 }, async () => {
+test("empty prefix selection blocks export and select all restores the whole database", { timeout: 20000 }, async () => {
   const invoke = makeInvoke();
   const ui = await mountApp(invoke);
   try {
     await openExport(ui, invoke);
-    buttonByText(ui, "清空").click();
-    await waitFor(() => ui.text().includes("至少选择一个分组才能导出"));
-    assert.ok(ui.text().includes("已选 0 / 3 个分组"));
-    const exportAll = buttonByText(ui, "导出全部");
-    const exportOne = buttonByText(ui, "导出此件");
+    await openPrefix(ui);
+    await waitFor(() => ui.text().includes("至少选择一个前缀才能导出"));
+    const exportAll = buttonByText(ui, "导出全部文件");
     assert.equal(exportAll.disabled, true);
-    assert.equal(exportOne.disabled, true);
     exportAll.click();
     await new Promise((resolve) => setTimeout(resolve, 60));
     assert.equal(invoke.count("export_bundle"), 0);
-    assert.equal(invoke.count("export_artifact"), 0);
     buttonByText(ui, "全选").click();
-    await waitFor(() => ui.text().includes("已选 3 / 3 个分组"));
-    assert.ok(!ui.text().includes("至少选择一个分组才能导出"));
-    buttonByText(ui, "导出全部").click();
+    await waitFor(() => ui.text().includes("已选 3 / 3 个前缀"));
+    assert.ok(!ui.text().includes("至少选择一个前缀才能导出"));
+    buttonByText(ui, "导出全部文件").click();
     await waitFor(() => invoke.count("export_bundle") === 1);
-    assert.equal(invoke.last("export_bundle").input.prefixes, null);
+    assert.deepEqual([...invoke.last("export_bundle").input.prefixes].sort(), ["", "dwd_", "ods_"]);
   } finally {
     await ui.cleanup();
   }
@@ -219,13 +218,14 @@ test("search narrows the visible prefix groups without changing the selection", 
   const ui = await mountApp(invoke);
   try {
     await openExport(ui, invoke);
+    await openPrefix(ui);
     const search = ui.host.querySelector(".export-prefix-search");
     assert.ok(search);
     search.value = "ods";
     search.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
     await waitFor(() => ui.host.querySelectorAll(".export-prefix-list button").length === 1);
     assert.ok(ui.host.querySelector(".export-prefix-list button").textContent.includes("ods_"));
-    assert.ok(ui.text().includes("已选 3 / 3 个分组"));
+    assert.ok(ui.text().includes("0 / 3 个前缀"));
     search.value = "zzz";
     search.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
     await waitFor(() => ui.text().includes("没有匹配的前缀"));
@@ -247,6 +247,17 @@ test("export prefix i18n keys exist in both dictionaries", () => {
     "exportPrefixGroupCount",
     "exportPrefixEmpty",
     "exportPrefixNoMatch",
+    "exportScopeTitle",
+    "exportScopeAll",
+    "exportScopePrefix",
+    "exportScopeAllSummary",
+    "exportScopePickedSummary",
+    "exportFilesTitle",
+    "exportDestTitle",
+    "exportDestReport",
+    "exportDestKnowledge",
+    "exportDestPending",
+    "exportOpenFolder",
   ];
   for (const key of keys) assert.ok(hasKey(key), `missing i18n key: ${key}`);
 });

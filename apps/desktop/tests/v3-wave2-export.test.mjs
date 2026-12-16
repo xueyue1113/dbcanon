@@ -211,7 +211,7 @@ test("export sheet lists real artifacts and exports the whole matrix", { timeout
     assert.ok(ui.text().includes("llms.txt"));
     assert.ok(ui.text().includes("MCP 示例配置"));
     assert.ok(ui.host.querySelectorAll(".export-folder-tag").length === 12);
-    buttonByText(ui, "导出全部").click();
+    buttonByText(ui, "导出全部文件").click();
     await waitFor(() => invoke.count("export_bundle") === 1);
     await waitFor(() => ui.text().includes("已导出 12 个文件"));
     assert.ok(ui.text().includes("KB"));
