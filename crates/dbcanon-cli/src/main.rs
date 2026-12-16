@@ -148,6 +148,12 @@ enum Command {
             help = "Generate AI coding agent integration files: claude,cursor,agents."
         )]
         for_targets: Option<String>,
+        #[arg(
+            long,
+            value_name = "PREFIXES",
+            help = "Comma-separated table name prefixes to include in the bundle (for example ods_,dwd_); omit to export every table."
+        )]
+        prefix: Option<String>,
     },
     #[command(
         about = "List the concepts of the project registry with status, evidence and source."
@@ -352,7 +358,8 @@ fn run() -> CliResult {
             project,
             lang,
             for_targets,
-        }) => scan_cmd::report_command(&project, lang, for_targets)?,
+            prefix,
+        }) => scan_cmd::report_command(&project, lang, for_targets, prefix.as_deref())?,
         Some(Command::Gate(args)) => gate_cmd::gate_command(&args)?,
         Some(Command::Concepts { project }) => scan_cmd::concepts_command(&project)?,
         Some(Command::Issues { project }) => scan_cmd::issues_command(&project)?,
