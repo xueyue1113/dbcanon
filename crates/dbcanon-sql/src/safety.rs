@@ -650,6 +650,17 @@ mod tests {
     }
 
     #[test]
+    fn accepts_cross_join_probe_used_by_live_tests() {
+        let sql = "SELECT COUNT(*) FROM information_schema.columns AS c1, information_schema.columns AS c2, information_schema.columns AS c3";
+        assert!(is_readonly_sql(sql, SqlDialect::PostgreSql));
+        assert!(is_readonly_sql(sql, SqlDialect::Mysql));
+        assert!(!is_readonly_sql(
+            "SELECT COUNT(*) FROM generate_series(1, 10) AS g",
+            SqlDialect::PostgreSql
+        ));
+    }
+
+    #[test]
     fn rejects_write_statements() {
         for sql in [
             "INSERT INTO customers VALUES (3, 'x', 'active', '2026-01-01')",

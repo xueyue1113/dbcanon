@@ -36,7 +36,22 @@ trap cleanup EXIT
 PROJECT="$WORK/project"
 SQL_SRC="$WORK/sql"
 mkdir -p "$PROJECT" "$SQL_SRC"
-cp fixtures/messy-demo/demo.db "$WORK/demo.db"
+PYTHON="${PYTHON:-python3}"
+if ! command -v "$PYTHON" >/dev/null 2>&1; then
+  PYTHON=python
+fi
+"$PYTHON" - "$ROOT/fixtures/messy-demo" "$WORK/demo.db" <<'PY'
+import pathlib
+import sqlite3
+import sys
+
+fixture = pathlib.Path(sys.argv[1])
+connection = sqlite3.connect(sys.argv[2])
+for name in ("schema.sql", "seed.sql"):
+    connection.executescript((fixture / name).read_text(encoding="utf-8"))
+connection.commit()
+connection.close()
+PY
 cp fixtures/messy-demo/queries/*.sql "$SQL_SRC/" 2>/dev/null || true
 if [ -f fixtures/messy-demo/annotations.yaml ]; then
   cp fixtures/messy-demo/annotations.yaml "$PROJECT/annotations.yaml"
