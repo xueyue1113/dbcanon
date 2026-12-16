@@ -66,7 +66,8 @@ use crate::query::{
 };
 use crate::registry_query::{RegistryIndex, RegistryPage, RegistrySummary};
 use crate::remediation::{
-    export_artifact, export_bundle, export_status, remediation_preview, remediation_resolved_list,
+    export_artifact, export_bundle, export_prefix_groups, export_status, remediation_preview,
+    remediation_resolved_list,
 };
 use crate::secrets::{KeyringKeyProvider, SecretCodec};
 
@@ -2742,6 +2743,7 @@ pub fn run() {
             notify_config_save,
             notify_send_test,
             notify_preview_digest,
+            export_prefix_groups,
             export_bundle,
             export_status,
             export_artifact,

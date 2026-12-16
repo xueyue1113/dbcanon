@@ -4,7 +4,15 @@ import Icon from "./Icon.vue";
 import VimViewer from "./VimViewer.vue";
 import { copyText } from "./clipboard";
 import { openPath } from "../api";
-import { exportArtifact, exportBundle, exportStatus, type ArtifactInfo, type ExportBundleResult } from "./api";
+import {
+  exportArtifact,
+  exportBundle,
+  exportPrefixGroups,
+  exportStatus,
+  type ArtifactInfo,
+  type ExportBundleResult,
+  type ExportPrefixGroup,
+} from "./api";
 import { projectRoot, state, t, toast } from "./state";
 
 const track = ref<"human" | "ai">("human");
@@ -12,12 +20,55 @@ const selectedKey = ref("");
 const busy = ref(false);
 const error = ref("");
 const result = ref<ExportBundleResult | null>(null);
+const groups = ref<ExportPrefixGroup[]>([]);
+const selectedPrefixes = ref<string[]>([]);
+const groupsLoaded = ref(false);
+const groupQuery = ref("");
 
 const files = computed(() => (result.value?.files ?? []).filter((file) => file.group === track.value));
 
 const current = computed(() => files.value.find((file) => file.key === selectedKey.value) ?? files.value[0] ?? null);
 
 const labelOf = (key: string): string => t(`artifact_${key}`);
+
+const groupLabel = (group: ExportPrefixGroup): string => (group.prefix ? group.prefix : t("treeUnprefixed"));
+
+const filteredGroups = computed(() => {
+  const needle = groupQuery.value.trim().toLowerCase();
+  if (!needle) return groups.value;
+  return groups.value.filter((group) => groupLabel(group).toLowerCase().includes(needle));
+});
+
+const selectedGroupCount = computed(
+  () => groups.value.filter((group) => selectedPrefixes.value.includes(group.prefix)).length,
+);
+
+const allGroupsSelected = computed(
+  () => groups.value.length > 0 && selectedGroupCount.value === groups.value.length,
+);
+
+const noneSelected = computed(() => groups.value.length > 0 && selectedGroupCount.value === 0);
+
+function exportPrefixes(): string[] | null {
+  if (!groups.value.length || allGroupsSelected.value) return null;
+  return [...selectedPrefixes.value];
+}
+
+function toggleGroup(prefix: string): void {
+  if (selectedPrefixes.value.includes(prefix)) {
+    selectedPrefixes.value = selectedPrefixes.value.filter((item) => item !== prefix);
+  } else {
+    selectedPrefixes.value = [...selectedPrefixes.value, prefix];
+  }
+}
+
+function selectAllGroups(): void {
+  selectedPrefixes.value = groups.value.map((group) => group.prefix);
+}
+
+function clearGroups(): void {
+  selectedPrefixes.value = [];
+}
 
 async function refresh(): Promise<void> {
   const root = projectRoot.value;
@@ -32,13 +83,32 @@ async function refresh(): Promise<void> {
   }
 }
 
-async function exportAll(): Promise<void> {
+async function loadGroups(): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
+  try {
+    const response = await exportPrefixGroups(root);
+    const loaded = Array.isArray(response) ? response : [];
+    groups.value = loaded;
+    if (!groupsLoaded.value) {
+      selectedPrefixes.value = loaded.map((group) => group.prefix);
+      groupsLoaded.value = true;
+    } else {
+      const available = new Set(loaded.map((group) => group.prefix));
+      selectedPrefixes.value = selectedPrefixes.value.filter((prefix) => available.has(prefix));
+    }
+  } catch (reason) {
+    error.value = String(reason);
+  }
+}
+
+async function exportAll(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || noneSelected.value) return;
   busy.value = true;
   error.value = "";
   try {
-    const bundle = await exportBundle({ project_root: root, lang: state.lang });
+    const bundle = await exportBundle({ project_root: root, lang: state.lang, prefixes: exportPrefixes() });
     result.value = bundle;
     const first = files.value[0];
     if (first) selectedKey.value = first.key;
@@ -52,11 +122,16 @@ async function exportAll(): Promise<void> {
 
 async function exportOne(file: ArtifactInfo): Promise<void> {
   const root = projectRoot.value;
-  if (!root) return;
+  if (!root || noneSelected.value) return;
   busy.value = true;
   error.value = "";
   try {
-    const info = await exportArtifact({ project_root: root, key: file.key, lang: state.lang });
+    const info = await exportArtifact({
+      project_root: root,
+      key: file.key,
+      lang: state.lang,
+      prefixes: exportPrefixes(),
+    });
     if (result.value) {
       result.value = {
         ...result.value,
@@ -91,6 +166,7 @@ async function copyCurrent(): Promise<void> {
 
 onMounted(() => {
   void refresh();
+  void loadGroups();
 });
 </script>
 
@@ -105,6 +181,41 @@ onMounted(() => {
         <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="state.exportOpen = false"><Icon name="close" :size="15" /></button>
       </div>
       <div class="modal-body">
+        <div class="export-prefix-panel">
+          <div class="export-prefix-head">
+            <span class="export-prefix-title">{{ t("exportPrefixTitle") }}</span>
+            <span class="section-note">{{ t("exportPrefixSelected", selectedGroupCount, groups.length) }}</span>
+            <input
+              v-model="groupQuery"
+              class="input export-prefix-search"
+              type="search"
+              :placeholder="t('exportPrefixSearch')"
+              :aria-label="t('exportPrefixSearch')"
+            />
+            <div class="export-prefix-actions">
+              <button class="btn btn-sm" :disabled="!groups.length || allGroupsSelected" @click="selectAllGroups()">{{ t("exportPrefixAll") }}</button>
+              <button class="btn btn-sm" :disabled="!selectedPrefixes.length" @click="clearGroups()">{{ t("exportPrefixClear") }}</button>
+            </div>
+          </div>
+          <div class="export-prefix-list">
+            <button
+              v-for="group in filteredGroups"
+              :key="group.prefix || '__none__'"
+              type="button"
+              class="semantic-table-chip"
+              :class="{ active: selectedPrefixes.includes(group.prefix) }"
+              :aria-pressed="selectedPrefixes.includes(group.prefix)"
+              @click="toggleGroup(group.prefix)"
+            >
+              <span class="semantic-check" aria-hidden="true"></span>
+              <span :class="{ mono: Boolean(group.prefix) }">{{ groupLabel(group) }}</span>
+              <span class="section-note">{{ t("exportPrefixGroupCount", group.tables, group.fields) }}</span>
+            </button>
+            <span v-if="!filteredGroups.length" class="section-note">{{ t("exportPrefixNoMatch") }}</span>
+          </div>
+          <p v-if="noneSelected" class="section-note export-prefix-empty">{{ t("exportPrefixEmpty") }}</p>
+        </div>
+
         <div class="seg-tabs" style="max-width: 460px; margin-bottom: 12px">
           <button class="seg-tab" :class="{ active: track === 'human' }" @click="track = 'human'">{{ t("exportHuman") }}</button>
           <button class="seg-tab" :class="{ active: track === 'ai' }" @click="track = 'ai'">{{ t("exportAi") }}</button>
@@ -139,7 +250,7 @@ onMounted(() => {
             <div class="code-well-head">
               <span class="mono" style="font-weight: 600">{{ current?.relative ?? t("exportSelect") }}</span>
               <div style="display: flex; gap: 6px">
-                <button class="btn btn-sm" :disabled="!current" @click="current && exportOne(current)">{{ t("exportOne") }}</button>
+                <button class="btn btn-sm" :disabled="!current || noneSelected" @click="current && exportOne(current)">{{ t("exportOne") }}</button>
                 <button class="btn btn-sm" :disabled="!current" @click="openDirectory()">{{ t("exportOpenDir") }}</button>
                 <button class="btn btn-sm" :disabled="!current?.preview" @click="copyCurrent()">{{ t("exportCopy") }}</button>
               </div>
@@ -160,7 +271,7 @@ onMounted(() => {
           <span class="mono section-note">{{ result?.directory ?? projectRoot }}</span>
           <div style="display: flex; gap: 8px">
             <button class="btn" :disabled="busy" @click="refresh()">{{ t("exportRefresh") }}</button>
-            <button class="btn btn-primary" :disabled="busy" @click="exportAll()">{{ t("exportAll") }}</button>
+            <button class="btn btn-primary" :disabled="busy || noneSelected" @click="exportAll()">{{ t("exportAll") }}</button>
           </div>
         </div>
       </div>

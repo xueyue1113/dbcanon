@@ -191,7 +191,25 @@ pub fn report_command(
     project: &str,
     lang: Option<String>,
     for_targets: Option<String>,
+    prefix: Option<&str>,
 ) -> CliResult {
+    let prefix_filter = match prefix {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err("--prefix needs at least one prefix, for example ods_,dwd_"
+                    .to_string()
+                    .into());
+            }
+            let list: Vec<String> = trimmed
+                .split(',')
+                .map(|item| item.trim().to_string())
+                .filter(|item| !item.is_empty())
+                .collect();
+            dbcanon_export::filter::parse_filter(Some(list))?
+        }
+        None => None,
+    };
     let export_lang = match lang.as_deref() {
         Some(value) => ExportLang::parse(value)?,
         None => ExportLang::En,
@@ -231,19 +249,34 @@ pub fn report_command(
         export_snapshot.catalog =
             dbcanon_core::annotations::apply_annotations(&export_snapshot.catalog, &entries);
     }
-    let downstream = dbcanon_export::impact::analyze_downstream(
+    let mut export_downstream = dbcanon_export::impact::analyze_downstream(
         &export_snapshot.catalog,
         &export_snapshot.routines,
         meta.dialect_name(),
         &documents.documents,
     )
     .ok();
+    let mut export_output = output.clone();
+    if let Some(filter) = prefix_filter.as_ref() {
+        let all_tables: Vec<String> = export_snapshot
+            .catalog
+            .tables
+            .iter()
+            .map(|table| table.name.clone())
+            .collect();
+        export_output.registry =
+            dbcanon_export::filter::filter_registry(&output.registry, filter, &all_tables);
+        export_snapshot = dbcanon_export::filter::filter_snapshot(&export_snapshot, filter);
+        export_downstream = export_downstream
+            .as_ref()
+            .map(|report| dbcanon_export::filter::filter_downstream(report, filter));
+    }
     let bundle = service
         .export_report_bundle(
             paths.report_dir(),
-            &output,
+            &export_output,
             Some(&export_snapshot),
-            downstream.as_ref(),
+            export_downstream.as_ref(),
             BundleOptions {
                 fix_dialect: FixDialect::for_driver(meta.db_type),
                 lang: export_lang,
@@ -257,10 +290,14 @@ pub fn report_command(
             )
         })?;
     if lang.is_some() || !agent_targets.is_empty() {
+        let (context_snapshot, context_registry) = match prefix_filter.as_ref() {
+            Some(_) => (&export_snapshot, &export_output.registry),
+            None => (&snapshot, &output.registry),
+        };
         maybe_export_project_context(
             &paths,
-            &snapshot,
-            &output.registry,
+            context_snapshot,
+            context_registry,
             &paths.snapshot_path().to_string_lossy(),
             export_lang,
             &agent_targets,
@@ -971,7 +1008,7 @@ mod tests {
     fn report_without_a_snapshot_points_at_the_scan_command() {
         let root = temp_dir("report-missing");
         fs::create_dir_all(&root).unwrap();
-        let error = report_command(&root.to_string_lossy(), None, None).unwrap_err();
+        let error = report_command(&root.to_string_lossy(), None, None, None).unwrap_err();
         let message = error.to_string();
         assert!(message.contains("no scan snapshot"), "{message}");
         assert!(message.contains("dbcanon scan"), "{message}");
@@ -1014,7 +1051,7 @@ mod tests {
             .save_scan_inputs(&meta, &snapshot, &documents)
             .unwrap();
 
-        report_command(&root.to_string_lossy(), None, None).unwrap();
+        report_command(&root.to_string_lossy(), None, None, None).unwrap();
 
         for name in [
             "registry.yaml",
@@ -1050,6 +1087,61 @@ mod tests {
             .failures
             .iter()
             .any(|failure| failure.subject == "broken_report"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn report_with_prefix_exports_only_the_selected_prefix() {
+        let root = temp_dir("report-prefix");
+        let paths = ProjectPaths::new(&root);
+        let column = |name: &str| dbcanon_types::ColumnMeta {
+            name: name.to_string(),
+            data_type: "DECIMAL".to_string(),
+            nullable: true,
+            comment: Some("金额".to_string()),
+            primary_key: false,
+            unique: false,
+            comment_source: None,
+        };
+        let snapshot = ScanSnapshot {
+            catalog: dbcanon_types::Catalog {
+                foreign_keys: Default::default(),
+                tables: vec![
+                    dbcanon_types::TableMeta {
+                        name: "ods_order".to_string(),
+                        kind: "table".to_string(),
+                        comment: Some("订单".to_string()),
+                        columns: vec![column("amount")],
+                    },
+                    dbcanon_types::TableMeta {
+                        name: "dwd_customer".to_string(),
+                        kind: "table".to_string(),
+                        comment: Some("客户".to_string()),
+                        columns: vec![column("name")],
+                    },
+                ],
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        let documents = StoredSqlDocuments {
+            documents: vec![sql_document(
+                "monthly_report",
+                "SELECT amount FROM ods_order;",
+            )],
+            failures: Vec::new(),
+        };
+        paths
+            .save_scan_inputs(&ProjectMeta::new(DriverKind::Sqlite), &snapshot, &documents)
+            .unwrap();
+        let error = report_command(&root.to_string_lossy(), None, None, Some("  ")).unwrap_err();
+        assert!(error.to_string().contains("--prefix"), "{error}");
+        report_command(&root.to_string_lossy(), None, None, Some("ods_")).unwrap();
+        let dict = fs::read_to_string(paths.report_dir().join("dict.html")).unwrap();
+        assert!(dict.contains("ods_order"));
+        assert!(!dict.contains("dwd_customer"));
+        let registry = fs::read_to_string(paths.report_dir().join("registry.yaml")).unwrap();
+        assert!(!registry.contains("dwd_customer"));
         fs::remove_dir_all(&root).unwrap();
     }
 

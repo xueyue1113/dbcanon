@@ -5,6 +5,7 @@ pub mod csv;
 pub mod dictionary;
 pub mod dictionary_script;
 pub mod dictionary_style;
+pub mod filter;
 pub mod fixes;
 pub mod html;
 pub mod impact;

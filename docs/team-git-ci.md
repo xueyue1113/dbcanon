@@ -34,7 +34,7 @@ Optional: `report/` (human deliverables such as `dictionary.html`) can be commit
 
 2. Review and confirm new issues in the desktop app (**Issue List**) or read them with `dbcanon issues ./data-dictionary/analytics` / `dbcanon concepts ./data-dictionary/analytics`.
 
-3. Rebuild the deliverables: **Export → Generate report / Publish knowledge** in the desktop app, or `dbcanon report ./data-dictionary/analytics --lang en --for claude,cursor,agents` for the `report/` bundle and `dbcanon assets generate ...` (or the desktop **Publish knowledge** button) for `knowledge/`. Both read the saved snapshot; `report` also rebuilds `report/dict.html`.
+3. Rebuild the deliverables: **Export → Generate report / Publish knowledge** in the desktop app (pick table-name prefix groups to export only those tables), or `dbcanon report ./data-dictionary/analytics --lang en --for claude,cursor,agents` (add `--prefix ods_,dwd_` to export only tables with those name prefixes) for the `report/` bundle and `dbcanon assets generate ...` (or the desktop **Publish knowledge** button) for `knowledge/`. Both read the saved snapshot; `report` also rebuilds `report/dict.html`.
 
 4. Snapshot the check in patrol history (optional):
 

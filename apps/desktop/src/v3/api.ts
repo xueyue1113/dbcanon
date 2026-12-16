@@ -141,23 +141,56 @@ export interface ExportInput {
   project_root: string;
   lang?: string;
   keys?: string[];
+  prefixes?: string[] | null;
+}
+
+export interface ExportPrefixGroup {
+  prefix: string;
+  tables: number;
+  fields: number;
+}
+
+export function exportPrefixGroups(projectRoot: string): Promise<ExportPrefixGroup[]> {
+  return invoke<ExportPrefixGroup[]>("export_prefix_groups", {
+    input: { project_root: projectRoot }
+  });
 }
 
 export function exportStatus(input: ExportInput): Promise<ExportBundleResult> {
   return invoke<ExportBundleResult>("export_status", {
-    input: { project_root: input.project_root, lang: input.lang ?? null, keys: input.keys ?? [] },
+    input: {
+      project_root: input.project_root,
+      lang: input.lang ?? null,
+      keys: input.keys ?? [],
+      prefixes: input.prefixes ?? null,
+    },
   });
 }
 
 export function exportBundle(input: ExportInput): Promise<ExportBundleResult> {
   return invoke<ExportBundleResult>("export_bundle", {
-    input: { project_root: input.project_root, lang: input.lang ?? null, keys: input.keys ?? [] },
+    input: {
+      project_root: input.project_root,
+      lang: input.lang ?? null,
+      keys: input.keys ?? [],
+      prefixes: input.prefixes ?? null,
+    },
   });
 }
 
-export function exportArtifact(input: { project_root: string; key: string; lang?: string }): Promise<ArtifactInfo> {
+export function exportArtifact(input: {
+  project_root: string;
+  key: string;
+  lang?: string;
+  prefixes?: string[] | null;
+}): Promise<ArtifactInfo> {
   return invoke<ArtifactInfo>("export_artifact", {
-    input: { project_root: input.project_root, key: input.key, lang: input.lang ?? null },
+    input: {
+      project_root: input.project_root,
+      key: input.key,
+      lang: input.lang ?? null,
+      prefixes: input.prefixes ?? null,
+    },
   });
 }
 

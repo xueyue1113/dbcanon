@@ -7,6 +7,9 @@ use dbcanon_export::context::{
     split_confirmed_schema, ContextExportInput, LlmsTxtOptions,
 };
 use dbcanon_export::dictionary::{render_dictionary_html, DictionaryOptions};
+use dbcanon_export::filter::{
+    filter_downstream, filter_snapshot, parse_filter, prefix_groups, ExportFilter, PrefixGroup,
+};
 use dbcanon_export::impact::{analyze_downstream, DownstreamReport};
 use dbcanon_export::registry::RegistryDocument;
 use dbcanon_export::relations::ForeignKey;
@@ -117,6 +120,8 @@ pub struct ExportInput {
     pub lang: Option<String>,
     #[serde(default)]
     pub keys: Vec<String>,
+    #[serde(default)]
+    pub prefixes: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -125,6 +130,8 @@ pub struct ArtifactInput {
     pub key: String,
     #[serde(default)]
     pub lang: Option<String>,
+    #[serde(default)]
+    pub prefixes: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -188,10 +195,16 @@ struct Workspace {
     dialect_name: String,
     lang: ExportLang,
     generated_at: String,
+    filter: Option<ExportFilter>,
 }
 
 impl Workspace {
-    fn load(root_text: &str, lang: Option<&str>) -> Result<Self, DbCanonError> {
+    fn load(
+        root_text: &str,
+        lang: Option<&str>,
+        prefixes: Option<Vec<String>>,
+    ) -> Result<Self, DbCanonError> {
+        let filter = parse_filter(prefixes)?;
         let text = root_text.trim();
         if text.is_empty() {
             return Err(DbCanonError::InvalidInput(
@@ -205,16 +218,26 @@ impl Workspace {
             ));
         }
         let raw = paths.load_snapshot()?;
-        let registry = paths
+        let mut registry = paths
             .load_registry()
             .unwrap_or_else(|_| RegistryDocument::new());
         let annotations = paths.load_project_annotations().unwrap_or_default();
         let catalog = dbcanon_core::annotations::apply_annotations(&raw.catalog, &annotations);
-        let snapshot = ScanSnapshot {
+        let mut snapshot = ScanSnapshot {
             catalog,
             routines: raw.routines,
             profiles: raw.profiles,
         };
+        if let Some(filter) = filter.as_ref() {
+            let all_tables: Vec<String> = snapshot
+                .catalog
+                .tables
+                .iter()
+                .map(|table| table.name.clone())
+                .collect();
+            registry = dbcanon_export::filter::filter_registry(&registry, filter, &all_tables);
+            snapshot = filter_snapshot(&snapshot, filter);
+        }
         let (dialect, dialect_name) = match paths.load_meta() {
             Ok(meta) => (meta.dialect(), meta.dialect_name().to_string()),
             Err(_) => (SqlDialect::Sqlite, "sqlite".to_string()),
@@ -223,13 +246,16 @@ impl Workspace {
             .load_sql_documents()
             .map(|stored| stored.documents)
             .unwrap_or_default();
-        let downstream = analyze_downstream(
+        let mut downstream = analyze_downstream(
             &snapshot.catalog,
             &snapshot.routines,
             &dialect_name,
             &documents,
         )
         .unwrap_or_default();
+        if let Some(filter) = filter.as_ref() {
+            downstream = filter_downstream(&downstream, filter);
+        }
         let lang = match lang.map(str::trim) {
             Some(value) if value.eq_ignore_ascii_case("en") => ExportLang::En,
             _ => ExportLang::Zh,
@@ -243,6 +269,7 @@ impl Workspace {
             dialect_name,
             lang,
             generated_at: dbcanon_types::time::now_iso8601(),
+            filter,
         })
     }
 
@@ -579,9 +606,33 @@ fn count_kind(rows: &[ReconciledItem], kind: &str) -> usize {
 }
 
 #[tauri::command]
+pub fn export_prefix_groups(input: ExportInput) -> Result<Vec<PrefixGroup>, String> {
+    command_result(|| {
+        let root_text = input.project_root.trim();
+        if root_text.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "project root is required".to_string(),
+            ));
+        }
+        let paths = ProjectPaths::new(root_text);
+        if !paths.has_snapshot() {
+            return Err(DbCanonError::Io(
+                "no scan snapshot in project; run a scan first".to_string(),
+            ));
+        }
+        let snapshot = paths.load_snapshot()?;
+        Ok(prefix_groups(&snapshot))
+    })
+}
+
+#[tauri::command]
 pub fn export_status(input: ExportInput) -> Result<ExportBundleResult, String> {
     command_result(|| {
-        let workspace = Workspace::load(&input.project_root, input.lang.as_deref())?;
+        let workspace = Workspace::load(
+            &input.project_root,
+            input.lang.as_deref(),
+            input.prefixes.clone(),
+        )?;
         let mut files = Vec::new();
         for descriptor in DESCRIPTORS.iter() {
             let group = descriptor.group;
@@ -606,7 +657,11 @@ pub fn export_status(input: ExportInput) -> Result<ExportBundleResult, String> {
 #[tauri::command]
 pub fn export_bundle(input: ExportInput) -> Result<ExportBundleResult, String> {
     command_result(|| {
-        let workspace = Workspace::load(&input.project_root, input.lang.as_deref())?;
+        let workspace = Workspace::load(
+            &input.project_root,
+            input.lang.as_deref(),
+            input.prefixes.clone(),
+        )?;
         let selected = if input.keys.is_empty() {
             None
         } else {
@@ -631,7 +686,11 @@ pub fn export_bundle(input: ExportInput) -> Result<ExportBundleResult, String> {
 #[tauri::command]
 pub fn export_artifact(input: ArtifactInput) -> Result<ArtifactInfo, String> {
     command_result(|| {
-        let workspace = Workspace::load(&input.project_root, input.lang.as_deref())?;
+        let workspace = Workspace::load(
+            &input.project_root,
+            input.lang.as_deref(),
+            input.prefixes.clone(),
+        )?;
         let keys = vec![input.key.trim().to_string()];
         let mut files = write_all(&workspace, Some(keys.as_slice()))?;
         files.pop().ok_or_else(|| {
@@ -643,7 +702,11 @@ pub fn export_artifact(input: ArtifactInput) -> Result<ArtifactInfo, String> {
 #[tauri::command]
 pub fn remediation_preview(input: ExportInput) -> Result<RemediationPreview, String> {
     command_result(|| {
-        let workspace = Workspace::load(&input.project_root, input.lang.as_deref())?;
+        let workspace = Workspace::load(
+            &input.project_root,
+            input.lang.as_deref(),
+            input.prefixes.clone(),
+        )?;
         let reconciled = workspace.reconciled_current();
         Ok(RemediationPreview {
             items: entries(&reconciled),
@@ -661,7 +724,11 @@ pub fn remediation_preview(input: ExportInput) -> Result<RemediationPreview, Str
 #[tauri::command]
 pub fn remediation_resolved_list(input: ExportInput) -> Result<RemediationResolved, String> {
     command_result(|| {
-        let workspace = Workspace::load(&input.project_root, input.lang.as_deref())?;
+        let workspace = Workspace::load(
+            &input.project_root,
+            input.lang.as_deref(),
+            input.prefixes.clone(),
+        )?;
         let previous = workspace.paths.load_previous_snapshot()?;
         let Some(previous) = previous else {
             return Ok(RemediationResolved {
@@ -672,11 +739,14 @@ pub fn remediation_resolved_list(input: ExportInput) -> Result<RemediationResolv
             });
         };
         let previous_catalog = dbcanon_core::annotations::apply_annotations(&previous.catalog, &[]);
-        let previous_snapshot = ScanSnapshot {
+        let mut previous_snapshot = ScanSnapshot {
             catalog: previous_catalog,
             routines: previous.routines,
             profiles: previous.profiles,
         };
+        if let Some(filter) = workspace.filter.as_ref() {
+            previous_snapshot = filter_snapshot(&previous_snapshot, filter);
+        }
         let items = build_remediations(&RemediationInput {
             snapshot: &previous_snapshot,
             registry: Some(&workspace.registry),
@@ -765,6 +835,7 @@ mod tests {
             project_root: dir.to_string_lossy().into_owned(),
             lang: Some("zh".to_string()),
             keys: Vec::new(),
+            prefixes: None,
         })
         .unwrap();
         assert_eq!(result.files.len(), DESCRIPTORS.len());
@@ -792,6 +863,7 @@ mod tests {
             project_root: dir.to_string_lossy().into_owned(),
             key: "inventory".to_string(),
             lang: None,
+            prefixes: None,
         })
         .unwrap();
         assert_eq!(info.key, "inventory");
@@ -807,6 +879,7 @@ mod tests {
             project_root: dir.to_string_lossy().into_owned(),
             lang: Some("zh".to_string()),
             keys: Vec::new(),
+            prefixes: None,
         })
         .unwrap();
         assert_eq!(preview.total, 1);
@@ -820,6 +893,7 @@ mod tests {
             project_root: dir.to_string_lossy().into_owned(),
             lang: None,
             keys: Vec::new(),
+            prefixes: None,
         })
         .unwrap();
         assert!(!resolved.has_previous);
@@ -836,6 +910,7 @@ mod tests {
             project_root: dir.to_string_lossy().into_owned(),
             lang: None,
             keys: Vec::new(),
+            prefixes: None,
         })
         .unwrap_err();
         assert!(error.contains("snapshot"));
@@ -857,12 +932,205 @@ mod tests {
             project_root: dir.to_string_lossy().into_owned(),
             lang: Some("zh".to_string()),
             keys: Vec::new(),
+            prefixes: None,
         })
         .unwrap();
         assert!(preview.sql_draft.contains("ALTER TABLE"));
         assert!(preview.sql_draft.contains("MODIFY COLUMN"));
         assert!(preview.sql_draft.contains("COMMENT '下单会员编号'"));
         assert!(preview.sql_draft.contains("varchar(32)"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn prefix_fixture(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dbcanon-export-prefix-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let paths = ProjectPaths::new(&dir);
+        let column = |name: &str| ColumnMeta {
+            name: name.to_string(),
+            data_type: "varchar(32)".to_string(),
+            nullable: true,
+            comment: None,
+            primary_key: false,
+            unique: false,
+            comment_source: None,
+        };
+        let snapshot = ScanSnapshot {
+            catalog: Catalog {
+                tables: vec![
+                    TableMeta {
+                        name: "ods_order".to_string(),
+                        kind: "table".to_string(),
+                        comment: Some("订单".to_string()),
+                        columns: vec![column("order_id"), column("amount")],
+                    },
+                    TableMeta {
+                        name: "dwd_customer".to_string(),
+                        kind: "table".to_string(),
+                        comment: Some("客户".to_string()),
+                        columns: vec![column("customer_id"), column("customer_name")],
+                    },
+                ],
+                foreign_keys: Default::default(),
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        let documents = StoredSqlDocuments {
+            documents: vec![SqlDocument {
+                source_kind: SourceKind::SqlFile,
+                source_name: "report.sql".to_string(),
+                relative_path: Some("queries/report.sql".to_string()),
+                dialect: "sqlite".to_string(),
+                text: "select o.amount from ods_order o join dwd_customer c on o.order_id = c.customer_id".to_string(),
+            }],
+            failures: Vec::new(),
+        };
+        paths
+            .save_scan_inputs(&ProjectMeta::new(DriverKind::Sqlite), &snapshot, &documents)
+            .unwrap();
+        dbcanon_core::annotations::set_human_annotation(
+            &paths.annotations_path(),
+            "ods_order",
+            "amount",
+            Some("订单金额"),
+        )
+        .unwrap();
+        dbcanon_core::annotations::set_human_annotation(
+            &paths.annotations_path(),
+            "dwd_customer",
+            "customer_id",
+            Some("客户编号"),
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn prefix_groups_summarize_the_project_snapshot() {
+        let dir = prefix_fixture("groups");
+        let groups = export_prefix_groups(ExportInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            lang: None,
+            keys: Vec::new(),
+            prefixes: None,
+        })
+        .unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].prefix, "dwd_");
+        assert_eq!(groups[0].tables, 1);
+        assert_eq!(groups[0].fields, 2);
+        assert_eq!(groups[1].prefix, "ods_");
+        assert_eq!(groups[1].tables, 1);
+        assert_eq!(groups[1].fields, 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filtered_bundle_only_contains_the_selected_prefix_in_every_artifact() {
+        let dir = prefix_fixture("filtered");
+        let result = export_bundle(ExportInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            lang: Some("zh".to_string()),
+            keys: Vec::new(),
+            prefixes: Some(vec!["ods_".to_string()]),
+        })
+        .unwrap();
+        assert_eq!(result.files.len(), DESCRIPTORS.len());
+        for file in &result.files {
+            let body = fs::read_to_string(&file.path).unwrap();
+            assert!(
+                !body.contains("dwd_customer") && !body.contains("customer_name"),
+                "{} leaks unselected table",
+                file.key
+            );
+            if [
+                "dictionary",
+                "remediation",
+                "inventory",
+                "downstream",
+                "llms",
+                "schema",
+            ]
+            .contains(&file.key.as_str())
+            {
+                assert!(
+                    body.contains("ods_order"),
+                    "{} misses selected table",
+                    file.key
+                );
+            }
+        }
+        let inventory =
+            fs::read_to_string(dir.join(HUMAN_DIR).join("field-inventory.csv")).unwrap();
+        assert!(inventory.contains("order_id"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filtered_single_artifact_and_preview_follow_the_same_selection() {
+        let dir = prefix_fixture("single-filtered");
+        let info = export_artifact(ArtifactInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            key: "inventory".to_string(),
+            lang: Some("zh".to_string()),
+            prefixes: Some(vec!["dwd_".to_string()]),
+        })
+        .unwrap();
+        let body = fs::read_to_string(&info.path).unwrap();
+        assert!(body.contains("dwd_customer"));
+        assert!(!body.contains("ods_order"));
+        let preview = remediation_preview(ExportInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            lang: Some("zh".to_string()),
+            keys: Vec::new(),
+            prefixes: Some(vec!["dwd_".to_string()]),
+        })
+        .unwrap();
+        assert!(preview.markdown.contains("dwd_customer"));
+        assert!(!preview.markdown.contains("ods_order"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_prefix_selection_is_rejected_and_all_prefixes_stay_full() {
+        let dir = prefix_fixture("selection");
+        let error = export_bundle(ExportInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            lang: Some("zh".to_string()),
+            keys: Vec::new(),
+            prefixes: Some(Vec::new()),
+        })
+        .unwrap_err();
+        assert!(error.contains("prefix"));
+        assert!(!dir.join(HUMAN_DIR).exists());
+        let full = export_bundle(ExportInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            lang: Some("zh".to_string()),
+            keys: Vec::new(),
+            prefixes: None,
+        })
+        .unwrap();
+        let full_inventory =
+            fs::read_to_string(dir.join(HUMAN_DIR).join("field-inventory.csv")).unwrap();
+        let all = export_bundle(ExportInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            lang: Some("zh".to_string()),
+            keys: Vec::new(),
+            prefixes: Some(vec!["dwd_".to_string(), "ods_".to_string()]),
+        })
+        .unwrap();
+        let all_inventory =
+            fs::read_to_string(dir.join(HUMAN_DIR).join("field-inventory.csv")).unwrap();
+        assert_eq!(full.files.len(), DESCRIPTORS.len());
+        assert_eq!(all.files.len(), DESCRIPTORS.len());
+        assert_eq!(full_inventory, all_inventory);
+        assert!(all_inventory.contains("ods_order"));
+        assert!(all_inventory.contains("dwd_customer"));
         let _ = fs::remove_dir_all(&dir);
     }
 
