@@ -66,23 +66,19 @@ AI 编程助手在知道表和字段真实含义时能高效地写出准确 SQL�
 
 ### 方式 A — 直接安装预编译产物（推荐）
 
-无需 Rust 工具链。产物由 [Release 工作流](.github/workflows/release.yml) 在 Windows、macOS、Linux 三端构建并附加到 [GitHub Releases](https://github.com/xueyue1113/dbcanon/releases)：
+无需 Rust 工具链。目前 [GitHub Releases](https://github.com/xueyue1113/dbcanon/releases) 提供 Windows x64 桌面安装包，同一发布页还提供 `SHA256SUMS.txt`、`latest.json`（应用内更新使用）与更新签名文件：
 
-| 平台 | 桌面端 | CLI |
-| --- | --- | --- |
-| Windows x64 | `dbcanon_<version>_x64-setup.exe` | `dbcanon-x86_64-pc-windows-msvc.zip` |
-| macOS（arm64 / x64） | `dbcanon_<version>_*.dmg` | `dbcanon-aarch64-apple-darwin.tar.gz`、`dbcanon-x86_64-apple-darwin.tar.gz` |
-| Linux x86_64 | `dbcanon_<version>_amd64.AppImage` / `.deb` | `dbcanon-x86_64-unknown-linux-gnu.tar.gz` |
+| 平台 | 桌面端 |
+| --- | --- |
+| Windows x64 | `dbcanon_<version>_x64-setup.exe` |
 
-安装桌面端，或解压 CLI 压缩包并把 `dbcanon` 放进 `PATH`。同一发布页还提供 `SHA256SUMS.txt`、`latest.json`（应用内更新使用）与更新签名文件。
+macOS 与 Linux 的桌面端和 CLI 暂未发布预编译产物，请按下文[从源码构建](#从源码构建与开发)。Release 工作流已包含桌面端与各平台 CLI 的构建矩阵，配置更新签名密钥后可由 tag 推送产出（见「更新」）。
 
-```bash
-dbcanon --help
-```
+下载后可用 `sha256sum -c SHA256SUMS.txt` 校验安装包。
 
 ### 方式 B — 30 秒体验内置 Demo
 
-仓库自带一个合成的小型「存量老库」，以 `fixtures/messy-demo/schema.sql` 和 `seed.sql` 形式提供（生成的 `demo.db` 不入库）。先生成它，再用预编译 CLI 扫描并生成离线字典，全程不需要连接真实服务器：
+仓库自带一个合成的小型「存量老库」，以 `fixtures/messy-demo/schema.sql` 和 `seed.sql` 形式提供（生成的 `demo.db` 不入库）。先生成它，再用 CLI（按下文[从源码构建](#从源码构建与开发)得到，或直接用 `cargo run -p dbcanon-cli --`）扫描并生成离线字典，全程不需要连接真实服务器：
 
 ```bash
 python -c "import sqlite3,pathlib; d=pathlib.Path('fixtures/messy-demo'); c=sqlite3.connect(d/'demo.db'); c.executescript((d/'schema.sql').read_text(encoding='utf-8')); c.executescript((d/'seed.sql').read_text(encoding='utf-8')); c.commit()"
@@ -184,7 +180,9 @@ npm --prefix apps/desktop test
 
 ## 更新
 
-GitHub Releases 是统一的更新来源。发布构建内置更新端点 `https://github.com/xueyue1113/dbcanon/releases/latest/download/latest.json`；桌面端在设置 → 更新管理中检查并原地安装已签名的更新。维护者可在本地打包前设置 `DBCANON_UPDATE_ENDPOINT`（或 `GOV_UPDATE_ENDPOINT`）指向镜像；仓库不包含任何服务器凭据。
+桌面端在设置 → 更新管理中检查并原地安装已签名的更新。出厂安装包内置更新端点 `https://xueyue.zckj.store/dl/dbcanon/latest.json`（由 `scripts/package-app.sh` 打包时写入，可用 `DBCANON_UPDATE_ENDPOINT` 或 `GOV_UPDATE_ENDPOINT` 覆盖）；仓库 `crates/dbcanon-desktop/tauri.conf.json` 里的端点 `https://github.com/xueyue1113/dbcanon/releases/latest/download/latest.json` 供 Release 工作流与直接 `tauri build` 的构建使用。两处端点的 `latest.json` 内容一致，指向同一个已签名安装包。
+
+发布时，`scripts/publish-release.sh` 会把安装包、`.sig`、`latest.json` 和 `SHA256SUMS.txt` 上传到自有更新服务器，并同步到 GitHub Release；`scripts/check-release-assets.mjs` 在发布前校验清单里的版本号、签名和校验和与产物目录一致。Release 工作流在 tag 推送时依次执行 preflight（校验版本号与更新签名密钥）、桌面端与 CLI 构建和发布；仓库需配置 `TAURI_SIGNING_PRIVATE_KEY`（更新签名私钥内容）和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（密钥有密码时）才能完成签名，缺少时 preflight 会直接报错退出，不会创建不完整的 Release。仓库不包含任何服务器凭据。
 
 ## 更多文档
 

@@ -66,23 +66,19 @@ AI coding assistants are good at writing SQL once they know what your tables act
 
 ### Option A — Install prebuilt binaries (recommended)
 
-No Rust toolchain needed. Artifacts are built on Windows, macOS and Linux by the [Release workflow](.github/workflows/release.yml) and attached to [GitHub Releases](https://github.com/xueyue1113/dbcanon/releases):
+No Rust toolchain needed. [GitHub Releases](https://github.com/xueyue1113/dbcanon/releases) currently ships the Windows x64 desktop installer, together with `SHA256SUMS.txt`, `latest.json` (used by in-app updates) and the updater signature:
 
-| Platform | Desktop app | CLI |
-| --- | --- | --- |
-| Windows x64 | `dbcanon_<version>_x64-setup.exe` | `dbcanon-x86_64-pc-windows-msvc.zip` |
-| macOS (arm64 / x64) | `dbcanon_<version>_*.dmg` | `dbcanon-aarch64-apple-darwin.tar.gz`, `dbcanon-x86_64-apple-darwin.tar.gz` |
-| Linux x86_64 | `dbcanon_<version>_amd64.AppImage` / `.deb` | `dbcanon-x86_64-unknown-linux-gnu.tar.gz` |
+| Platform | Desktop app |
+| --- | --- |
+| Windows x64 | `dbcanon_<version>_x64-setup.exe` |
 
-Install the desktop app, or extract the CLI archive and put `dbcanon` on your `PATH`. The same release page carries `SHA256SUMS.txt`, `latest.json` (used by in-app updates) and the updater signatures.
+The macOS and Linux desktop apps and the CLI are not published as prebuilt binaries yet; build them from source as described in [Build from Source & Development](#build-from-source--development). The Release workflow already carries the build matrix for the desktop apps and CLI on every platform and produces them from a tag push once the updater signing secrets are configured (see Updates).
 
-```bash
-dbcanon --help
-```
+Verify downloads with `sha256sum -c SHA256SUMS.txt`.
 
 ### Option B — 30-second demo with the bundled fixture
 
-A small synthetic legacy database ships in the repository as `fixtures/messy-demo/schema.sql` and `seed.sql` (the generated `demo.db` is not committed). Build it, point a prebuilt CLI at it, and render the offline dictionary; nothing connects to a real server:
+A small synthetic legacy database ships in the repository as `fixtures/messy-demo/schema.sql` and `seed.sql` (the generated `demo.db` is not committed). Build it, point the CLI (built from source as described in [Build from Source & Development](#build-from-source--development), or via `cargo run -p dbcanon-cli --`) at it, and render the offline dictionary; nothing connects to a real server:
 
 ```bash
 python -c "import sqlite3,pathlib; d=pathlib.Path('fixtures/messy-demo'); c=sqlite3.connect(d/'demo.db'); c.executescript((d/'schema.sql').read_text(encoding='utf-8')); c.executescript((d/'seed.sql').read_text(encoding='utf-8')); c.commit()"
@@ -184,7 +180,9 @@ npm --prefix apps/desktop test
 
 ## Updates
 
-GitHub Releases are the canonical update source. Release builds embed the updater endpoint `https://github.com/xueyue1113/dbcanon/releases/latest/download/latest.json`; the desktop app checks it from Settings → Updates and installs a signed update in place. Maintainers can point a local build at a mirror by setting `DBCANON_UPDATE_ENDPOINT` (or `GOV_UPDATE_ENDPOINT`) before running `scripts/package-app.sh`; repository files contain no server credentials.
+The desktop app checks for updates and installs signed updates in place from Settings → Updates. Installed builds embed the update endpoint `https://xueyue.zckj.store/dl/dbcanon/latest.json`, written by `scripts/package-app.sh` at package time and overridable with `DBCANON_UPDATE_ENDPOINT` or `GOV_UPDATE_ENDPOINT`; the endpoint in `crates/dbcanon-desktop/tauri.conf.json`, `https://github.com/xueyue1113/dbcanon/releases/latest/download/latest.json`, is used by the Release workflow and plain `tauri build` builds. Both endpoints serve the same `latest.json`, which points at the same signed installer.
+
+When publishing, `scripts/publish-release.sh` uploads the installer, its `.sig`, `latest.json` and `SHA256SUMS.txt` to the project update server and syncs them to the GitHub Release; `scripts/check-release-assets.mjs` verifies before upload that the manifest version, signature and checksums match the files in the output directory. On a tag push the Release workflow runs preflight (version coherence and updater signing secret), builds the desktop apps and CLI, and publishes the release. Signing requires the repository secrets `TAURI_SIGNING_PRIVATE_KEY` (the updater private key content) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (when the key has a password); without them preflight fails immediately and no partial release is created. Repository files contain no server credentials.
 
 ## Documentation
 
