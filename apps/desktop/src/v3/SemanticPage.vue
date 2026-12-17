@@ -836,18 +836,37 @@ const estimateLabel = computed(() => {
 });
 const rowQuery = ref("");
 const rowSort = ref<"default" | "table" | "field">("default");
+const rowTable = ref("all");
+const rowResolved = ref<"all" | "open" | "done">("all");
+const rowTableOptions = computed(() =>
+  [...new Set(rows.value.map((row) => row.table))].sort((left, right) => left.localeCompare(right)),
+);
+const rowFiltersActive = computed(
+  () =>
+    rowQuery.value.trim().length > 0 ||
+    rowTable.value !== "all" ||
+    rowResolved.value !== "all" ||
+    filter.value !== "all",
+);
 const filteredRows = computed<SemanticCheckRow[]>(() => {
   let list = rows.value;
   if (filter.value === "other") {
     list = list.filter((row) => !["mismatch", "partial", "ok", "info"].includes(row.status));
-    list = list.filter((row) => !["mismatch", "ok", "info"].includes(row.status));
   } else if (filter.value !== "all") {
     list = list.filter((row) => row.status === filter.value);
+  }
+  if (rowTable.value !== "all") {
+    list = list.filter((row) => row.table === rowTable.value);
+  }
+  if (rowResolved.value === "open") {
+    list = list.filter((row) => !row.resolved);
+  } else if (rowResolved.value === "done") {
+    list = list.filter((row) => Boolean(row.resolved));
   }
   const query = rowQuery.value.trim().toLowerCase();
   if (query) {
     list = list.filter((row) =>
-      `${row.table}.${row.column} ${row.comment} ${observedText(row)} ${(row.rule_issues ?? []).join(" ")}`
+      `${row.table}.${row.column} ${row.data_type} ${row.comment} ${observedText(row)} ${mappingText(row)} ${ruleLabels(row.rules ?? [])} ${(row.rule_issues ?? []).join(" ")} ${row.note ?? ""} ${statusLabel(row.status)}`
         .toLowerCase()
         .includes(query),
     );
@@ -860,12 +879,19 @@ const filteredRows = computed<SemanticCheckRow[]>(() => {
   }
   return list;
 });
-watch(rowQuery, () => {
+watch([rowQuery, rowSort, rowTable, rowResolved], () => {
   visibleCount.value = PAGE_SIZE;
 });
-watch(rowSort, () => {
-  visibleCount.value = PAGE_SIZE;
+watch(rowTableOptions, (options) => {
+  if (rowTable.value !== "all" && !options.includes(rowTable.value)) rowTable.value = "all";
 });
+
+function resetRowFilters(): void {
+  rowQuery.value = "";
+  rowTable.value = "all";
+  rowResolved.value = "all";
+  filter.value = "all";
+}
 const pagedRows = computed(() => filteredRows.value.slice(0, visibleCount.value));
 const otherCount = computed(
   () =>
@@ -1604,16 +1630,44 @@ onMounted(() => {
       <div class="semantic-result-tools">
         <input
           v-model="rowQuery"
-          class="tree-search-input"
+          class="tree-search-input semantic-row-search"
           type="text"
           :placeholder="t('semanticRowSearch')"
           :aria-label="t('semanticRowSearch')"
         />
+        <select
+          v-model="rowTable"
+          class="input semantic-row-filter"
+          :aria-label="t('semanticRowTableFilter')"
+        >
+          <option value="all">{{ t("semanticRowTableAll", rowTableOptions.length) }}</option>
+          <option v-for="name in rowTableOptions" :key="name" :value="name">{{ name }}</option>
+        </select>
+        <select
+          v-model="rowResolved"
+          class="input semantic-row-filter"
+          :aria-label="t('semanticRowResolvedFilter')"
+        >
+          <option value="all">{{ t("semanticRowResolvedAll") }}</option>
+          <option value="open">{{ t("semanticRowResolvedOpen") }}</option>
+          <option value="done">{{ t("semanticRowResolvedDone") }}</option>
+        </select>
         <select v-model="rowSort" class="input semantic-row-sort" :aria-label="t('semanticRowSort')">
           <option value="default">{{ t("semanticSortDefault") }}</option>
           <option value="table">{{ t("semanticSortTable") }}</option>
           <option value="field">{{ t("semanticSortField") }}</option>
         </select>
+        <button
+          v-if="rowFiltersActive"
+          type="button"
+          class="btn btn-sm btn-quiet"
+          @click="resetRowFilters()"
+        >
+          {{ t("semanticRowReset") }}
+        </button>
+        <span class="semantic-row-count mono tabular">
+          {{ t("semanticRowCount", filteredRows.length, rows.length) }}
+        </span>
       </div>
 
       <p class="section-note semantic-meta">
@@ -1676,106 +1730,114 @@ onMounted(() => {
         <p v-if="!filteredRows.length" class="section-note semantic-empty">
           {{ t("semanticNoRowsFiltered") }}
         </p>
-        <div v-else class="semantic-rows">
-          <div
-            v-for="row in pagedRows"
-            :key="`${row.table}.${row.column}`"
-            class="well semantic-row"
-            :class="[`status-${row.status}`, { 'is-resolved': Boolean(row.resolved) }]"
-          >
-            <div class="semantic-row-head">
-              <span class="mono" style="font-weight: 600">{{ row.table }}.{{ row.column }}</span>
-              <span class="section-note mono">{{ row.data_type }}</span>
-              <span class="status-mark" :class="markClass(row.status)">{{ statusLabel(row.status) }}</span>
-              <span v-if="row.resolved" class="badge">
-                {{ row.resolved === "confirmed" ? t("semanticResolvedConfirmed") : t("semanticResolvedIgnored") }}
-              </span>
-              <span class="semantic-row-actions">
-                <button
-                  type="button"
-                  class="btn btn-sm btn-quiet"
-                  :title="t('semanticOpenTable')"
-                  :aria-label="`${t('semanticOpenTable')} ${row.table}`"
-                  @click="openRowTable(row)"
-                >
-                  <Icon name="table" :size="12" />
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-sm btn-quiet"
-                  :title="t('semanticCopyRow')"
-                  :aria-label="`${t('semanticCopyRow')} ${row.table}.${row.column}`"
-                  @click="copyRow(row)"
-                >
-                  <Icon name="copy" :size="12" />
-                </button>
-              </span>
-            </div>
-            <div class="semantic-row-line">
-              <span class="semantic-label">{{ t("semanticComment") }}</span>
-              <span>{{ row.comment }}</span>
-            </div>
-            <div v-if="row.rules?.length" class="semantic-row-line">
-              <span class="semantic-label">{{ t("semanticRulesLabel") }}</span>
-              <span class="semantic-rules">{{ ruleLabels(row.rules) }}</span>
-            </div>
-            <div v-if="row.declared.length" class="semantic-row-line">
-              <span class="semantic-label">{{ t("semanticDeclared") }}</span>
-              <span class="mono">{{ mappingText(row) }}</span>
-            </div>
-            <div class="semantic-row-line">
-              <span class="semantic-label">{{ t("semanticObserved") }}</span>
-              <span class="mono">{{ observedText(row) }}</span>
-            </div>
-            <div v-if="row.stats" class="semantic-row-line">
-              <span class="semantic-label">{{ t("semanticStatsLabel") }}</span>
-              <span class="section-note">{{ statsText(row.stats) }}</span>
-            </div>
-            <div
-              v-if="row.unexpected.length || row.missing.length || row.rule_issues?.length || row.note"
-              class="semantic-row-foot"
-            >
-              <span v-for="issue in row.rule_issues ?? []" :key="issue" class="badge issue">
-                {{ issue }}
-              </span>
-              <span v-if="row.unexpected.length" class="badge issue">
-                {{ t("semanticUnexpected", row.unexpected.join("、")) }}
-              </span>
-              <span v-if="row.missing.length" class="badge">
-                {{ t("semanticMissing", row.missing.join("、")) }}
-              </span>
-              <span v-if="row.note" class="section-note">{{ row.note }}</span>
-            </div>
-            <div v-if="row.status === 'mismatch'" class="semantic-row-resolve">
-              <template v-if="!row.resolved">
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  :disabled="busy"
-                  @click="resolveRow(row, 'confirmed')"
-                >
-                  {{ t("semanticMarkConfirmed") }}
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  :disabled="busy"
-                  @click="resolveRow(row, 'ignored')"
-                >
-                  {{ t("semanticMarkIgnored") }}
-                </button>
-              </template>
-              <button
-                v-else
-                type="button"
-                class="btn btn-sm"
-                :disabled="busy"
-                @click="reopenRow(row)"
+        <div v-else class="table-wrap semantic-table-wrap">
+          <table class="precision-table semantic-table">
+            <thead>
+              <tr>
+                <th>{{ t("semanticColField") }}</th>
+                <th>{{ t("colType") }}</th>
+                <th>{{ t("semanticComment") }}</th>
+                <th>{{ t("semanticHintRulesLabel") }}</th>
+                <th>{{ t("semanticDeclared") }}</th>
+                <th>{{ t("semanticObserved") }}</th>
+                <th>{{ t("semanticStatsLabel") }}</th>
+                <th>{{ t("colStatus") }}</th>
+                <th>{{ t("semanticRowActions") }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="row in pagedRows"
+                :key="`${row.table}.${row.column}`"
+                class="semantic-row"
+                :class="[`status-${row.status}`, { 'is-resolved': Boolean(row.resolved) }]"
               >
-                {{ t("semanticReopen") }}
-              </button>
-            </div>
-          </div>
+                <td class="semantic-cell-field">
+                  <span class="mono semantic-field-name">{{ row.table }}.{{ row.column }}</span>
+                  <span v-if="row.resolved" class="badge semantic-resolved-badge">
+                    {{ row.resolved === "confirmed" ? t("semanticResolvedConfirmed") : t("semanticResolvedIgnored") }}
+                  </span>
+                </td>
+                <td class="mono semantic-cell-type">{{ row.data_type }}</td>
+                <td class="semantic-cell-comment">{{ row.comment }}</td>
+                <td class="semantic-cell-rules">{{ row.rules?.length ? ruleLabels(row.rules) : "—" }}</td>
+                <td class="mono semantic-cell-declared">{{ row.declared.length ? mappingText(row) : "—" }}</td>
+                <td class="mono semantic-cell-observed">
+                  <span>{{ observedText(row) }}</span>
+                  <div
+                    v-if="row.unexpected.length || row.missing.length || row.rule_issues?.length || row.note"
+                    class="semantic-row-foot"
+                  >
+                    <span v-for="issue in row.rule_issues ?? []" :key="issue" class="badge issue">
+                      {{ issue }}
+                    </span>
+                    <span v-if="row.unexpected.length" class="badge issue">
+                      {{ t("semanticUnexpected", row.unexpected.join("、")) }}
+                    </span>
+                    <span v-if="row.missing.length" class="badge">
+                      {{ t("semanticMissing", row.missing.join("、")) }}
+                    </span>
+                    <span v-if="row.note" class="section-note">{{ row.note }}</span>
+                  </div>
+                </td>
+                <td class="section-note semantic-cell-stats">{{ row.stats ? statsText(row.stats) : "—" }}</td>
+                <td class="semantic-cell-status">
+                  <span class="status-mark" :class="markClass(row.status)">{{ statusLabel(row.status) }}</span>
+                </td>
+                <td class="semantic-cell-actions">
+                  <div class="semantic-row-actions">
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-quiet"
+                      :title="t('semanticOpenTable')"
+                      :aria-label="`${t('semanticOpenTable')} ${row.table}`"
+                      @click="openRowTable(row)"
+                    >
+                      <Icon name="table" :size="12" />
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-quiet"
+                      :title="t('semanticCopyRow')"
+                      :aria-label="`${t('semanticCopyRow')} ${row.table}.${row.column}`"
+                      @click="copyRow(row)"
+                    >
+                      <Icon name="copy" :size="12" />
+                    </button>
+                  </div>
+                  <div v-if="row.status === 'mismatch'" class="semantic-row-resolve">
+                    <template v-if="!row.resolved">
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        :disabled="busy"
+                        @click="resolveRow(row, 'confirmed')"
+                      >
+                        {{ t("semanticMarkConfirmed") }}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        :disabled="busy"
+                        @click="resolveRow(row, 'ignored')"
+                      >
+                        {{ t("semanticMarkIgnored") }}
+                      </button>
+                    </template>
+                    <button
+                      v-else
+                      type="button"
+                      class="btn btn-sm"
+                      :disabled="busy"
+                      @click="reopenRow(row)"
+                    >
+                      {{ t("semanticReopen") }}
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
         </div>
         <div v-if="filteredRows.length > visibleCount" class="semantic-more">
           <span class="section-note">{{ t("semanticShowing", visibleCount, filteredRows.length) }}</span>

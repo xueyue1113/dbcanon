@@ -564,9 +564,9 @@ test("semantic check tab configures sampling, shows checklist rows and copy acti
     assert.ok(mismatch.textContent.includes("注释未列出的值：2"));
     assert.ok(mismatch.textContent.includes("样本未出现：1"));
     assert.ok(mismatch.textContent.includes("样本出现注释未列出的值"));
-    assert.ok(mismatch.textContent.includes("提示规则"));
+    assert.ok(ui.text().includes("提示规则"));
     assert.ok(mismatch.textContent.includes("枚举映射"));
-    assert.ok(mismatch.textContent.includes("样本概况"));
+    assert.ok(ui.text().includes("样本概况"));
     assert.ok(mismatch.textContent.includes("样本 12 行"));
     assert.ok(rows[1].textContent.includes("orders.channel"));
     assert.ok(rows[1].textContent.includes("样本值均在注释范围内"));
@@ -1308,11 +1308,11 @@ test("semantic field picker skips primary key and uuid fields by default", { tim
     await waitFor(() => ui.text().includes("已选 0 / 200 张表"));
     ui.host.querySelector(".semantic-prefix-groups .semantic-prefix-select").click();
     await waitFor(() => ui.text().includes("已选 1 / 3 个字段"));
-    assert.ok(ui.text().includes("已默认跳过 2 个标识字段"));
+    assert.ok(ui.text().includes("已默认跳过 2 个标识 / 时间字段"));
     await ui.clickLabel("开始核对");
     await waitFor(() => auditInputs.length === 1);
     assert.deepEqual(auditInputs[0].fields, [{ table: "orders", column: "status" }]);
-    await waitFor(() => ui.text().includes("已默认跳过 2 个主键 / UUID 等标识字段"));
+    await waitFor(() => ui.text().includes("已默认跳过 2 个主键 / UUID / 时间类型字段"));
 
     const expand = [...ui.host.querySelectorAll(".semantic-field-section button")].find((node) =>
       node.textContent.includes("展开全部"),

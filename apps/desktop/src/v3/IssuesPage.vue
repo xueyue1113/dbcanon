@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import VimViewer from "./VimViewer.vue";
 import {
@@ -286,6 +286,10 @@ async function select(row: RegistryRow): Promise<void> {
   choice.value = null;
   customMeaning.value = "";
   expandedTables.value = {};
+  expandedBusinessGroups.value = {};
+  void nextTick(() => {
+    if (detailEl.value) detailEl.value.scrollTop = 0;
+  });
   const root = projectRoot.value;
   if (!root) {
     membersBusy.value = false;
@@ -320,9 +324,58 @@ async function select(row: RegistryRow): Promise<void> {
 
 const businessSaving = ref<Record<string, boolean>>({});
 const businessError = ref("");
+const expandedBusinessGroups = ref<Record<string, boolean>>({});
+const detailEl = ref<HTMLElement | null>(null);
 
 function memberKey(member: Member): string {
   return `${member.table}.${member.column}`;
+}
+
+function memberTexts(member: Member): string[] {
+  const list: string[] = [];
+  const draft = member.comment.trim();
+  if (draft) list.push(draft);
+  for (const entry of member.evidence) {
+    const kind = entry.kind.toLowerCase();
+    if (kind.includes("comment") || entry.kind.includes("注释")) {
+      const summary = entry.summary.trim();
+      if (summary) list.push(summary);
+    }
+  }
+  return list;
+}
+
+function memberComment(member: Member): string {
+  return memberTexts(member)[0] ?? "";
+}
+
+const businessGroups = computed(() => {
+  const map = new Map<string, Member[]>();
+  for (const member of members.value) {
+    const key = memberComment(member) || "—";
+    map.set(key, [...(map.get(key) ?? []), member]);
+  }
+  return [...map.entries()]
+    .map(([comment, list]) => ({
+      key: comment,
+      comment,
+      members: list,
+      tables: uniqueTables(list),
+    }))
+    .sort((left, right) => right.members.length - left.members.length || left.key.localeCompare(right.key));
+});
+
+function businessGroupOpen(group: { key: string; members: Member[] }): boolean {
+  const explicit = expandedBusinessGroups.value[group.key];
+  if (explicit !== undefined) return explicit;
+  return group.members.length <= 3;
+}
+
+function toggleBusinessGroup(group: { key: string }): void {
+  const current = businessGroupOpen(
+    businessGroups.value.find((item) => item.key === group.key) ?? { key: group.key, members: [] },
+  );
+  expandedBusinessGroups.value = { ...expandedBusinessGroups.value, [group.key]: !current };
 }
 
 async function saveBusinessNote(member: Member): Promise<void> {
@@ -384,17 +437,21 @@ const meaningOptions = computed(() => {
   if (!options.length) {
     const grouped = new Map<string, Member[]>();
     for (const member of members.value) {
-      const key = member.comment || member.evidence.find((entry) => entry.kind === "comment")?.summary || t("statusNone");
+      const key = memberComment(member) || t("statusNone");
       grouped.set(key, [...(grouped.get(key) ?? []), member]);
     }
     return [...grouped.entries()].map(([key, list]) => ({ forms: [key], fields: list.length, members: list }));
   }
-  return options.map((option) => ({
-    ...option,
-    members: members.value.filter((member) =>
-      option.forms.some((form) => form === member.comment || form === member.evidence.find((entry) => entry.kind.includes("comment"))?.summary),
-    ),
-  }));
+  return options.map((option) => {
+    const matched = members.value.filter((member) =>
+      option.forms.some((form) => memberTexts(member).includes(form.trim())),
+    );
+    return {
+      ...option,
+      fields: option.fields || matched.length,
+      members: matched,
+    };
+  });
 });
 
 const isConfirmedGroup = computed(
@@ -753,7 +810,7 @@ onMounted(() => {
           <p v-if="error" class="section-note" style="color: var(--issue)">{{ error }}</p>
         </div>
 
-        <div class="triage-detail">
+        <div class="triage-detail" ref="detailEl">
           <h2 class="section-title" style="margin-bottom: 8px">{{ t("evidenceTitle") }}</h2>
           <template v-if="selected">
             <div class="section-note" style="margin-bottom: 10px">
@@ -771,27 +828,48 @@ onMounted(() => {
                 <strong>{{ t("businessSectionTitle") }}</strong>
                 <span class="section-note">{{ t("businessSectionHint") }}</span>
               </div>
-              <div
-                v-for="member in members"
-                :key="`${member.table}.${member.column}`"
-                class="business-note-row"
-              >
-                <span class="mono business-note-field">{{ member.table }}.{{ member.column }}</span>
-                <span class="business-note-comment">{{ member.comment || "—" }}</span>
-                <input
-                  v-model="member.businessNote"
-                  class="input business-note-input"
-                  type="text"
-                  :placeholder="t('businessPlaceholder')"
-                  :aria-label="`${t('colMeaning')} ${member.table}.${member.column}`"
-                />
-                <button
-                  class="btn btn-sm btn-teal"
-                  :disabled="businessSaving[`${member.table}.${member.column}`]"
-                  @click="saveBusinessNote(member)"
-                >
-                  {{ t("businessSave") }}
-                </button>
+              <div class="business-group-list">
+                <div v-for="group in businessGroups" :key="group.key" class="business-group">
+                  <button
+                    type="button"
+                    class="business-group-head"
+                    :aria-expanded="businessGroupOpen(group)"
+                    @click="toggleBusinessGroup(group)"
+                  >
+                    <span class="business-group-title">
+                      <span class="business-group-comment">{{ group.comment }}</span>
+                      <span class="section-note">
+                        {{ t("businessGroupMeta", group.members.length, group.tables.length) }}
+                      </span>
+                    </span>
+                    <span class="business-group-toggle">
+                      {{ businessGroupOpen(group) ? t("businessCollapse") : t("businessExpand") }}
+                    </span>
+                  </button>
+                  <div v-if="businessGroupOpen(group)" class="business-note-rows">
+                    <div
+                      v-for="member in group.members"
+                      :key="memberKey(member)"
+                      class="business-note-row"
+                    >
+                      <span class="mono business-note-field">{{ member.table }}.{{ member.column }}</span>
+                      <input
+                        v-model="member.businessNote"
+                        class="input business-note-input"
+                        type="text"
+                        :placeholder="t('businessPlaceholder')"
+                        :aria-label="`${t('colMeaning')} ${member.table}.${member.column}`"
+                      />
+                      <button
+                        class="btn btn-sm btn-teal"
+                        :disabled="businessSaving[memberKey(member)]"
+                        @click="saveBusinessNote(member)"
+                      >
+                        {{ t("businessSave") }}
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
               <p v-if="businessError" class="section-note business-note-error">{{ businessError }}</p>
             </div>

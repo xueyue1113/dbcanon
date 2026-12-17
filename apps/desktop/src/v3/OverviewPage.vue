@@ -345,67 +345,83 @@ function meaningLabel(row: CatalogColumn): string {
 
     <template v-if="overview && overview.ready">
       <section class="overview-summary">
-        <p class="summary-line">
-          {{ t("summaryScope", (counts?.tables ?? 0) + (counts?.views ?? 0), counts?.tables ?? 0, counts?.views ?? 0, counts?.fields ?? 0) }}
-          <span class="summary-sep">·</span>
-          {{ t("summaryDescribed", counts?.covered_fields ?? 0) }}
-          <span class="summary-sep">·</span>
-          <strong class="issue tabular">{{ counts?.issues ?? 0 }}</strong> {{ t("summaryIssuesTail") }}
-        </p>
-        <div class="summary-coverage">
-          <div class="coverage-track big">
-            <span class="coverage-fill" :style="{ width: `${counts?.coverage_pct ?? 0}%` }"></span>
+        <div class="overview-summary-main">
+          <div class="overview-summary-copy">
+            <p class="summary-line">
+              {{ t("summaryScope", (counts?.tables ?? 0) + (counts?.views ?? 0), counts?.tables ?? 0, counts?.views ?? 0, counts?.fields ?? 0) }}
+              <span class="summary-sep">·</span>
+              {{ t("summaryDescribed", counts?.covered_fields ?? 0) }}
+              <span class="summary-sep">·</span>
+              <strong class="issue tabular">{{ counts?.issues ?? 0 }}</strong> {{ t("summaryIssuesTail") }}
+            </p>
+            <div class="summary-coverage">
+              <div class="overview-coverage-block">
+                <div class="overview-coverage-top">
+                  <span class="overview-kpi-label">{{ t("ledgerCoverageLabel") }}</span>
+                  <strong class="mono tabular summary-coverage-value">{{ counts?.coverage_pct ?? 0 }}%</strong>
+                </div>
+                <div class="coverage-track big">
+                  <span class="coverage-fill" :style="{ width: `${counts?.coverage_pct ?? 0}%` }"></span>
+                </div>
+              </div>
+              <template v-if="ledgerLatest">
+                <div class="overview-ledger-block">
+                  <div class="overview-ledger-line">
+                    <span class="overview-kpi-label">{{ t("ledgerTitle") }}</span>
+                    <span class="mono tabular">{{ ledgerLatest.comment_coverage_pct.toFixed(1) }}%</span>
+                    <span v-if="ledgerDelta !== null" :class="ledgerDelta >= 0 ? 'ledger-up' : 'ledger-down'">
+                      {{ t("ledgerDelta", ledgerDelta >= 0 ? `+${ledgerDelta}` : `${ledgerDelta}`) }}
+                    </span>
+                    <svg
+                      v-if="ledgerSpark"
+                      class="ledger-spark"
+                      viewBox="0 0 132 30"
+                      role="img"
+                      :aria-label="t('ledgerTitle')"
+                    >
+                      <polyline :points="ledgerSpark" fill="none" stroke="currentColor" stroke-width="1.8" />
+                    </svg>
+                  </div>
+                  <div class="overview-ledger-meta">
+                    <span class="section-note">{{ t("ledgerMissing", ledgerLatest.missing_columns) }}</span>
+                    <span v-if="ledgerLatest.open_issues !== null" class="section-note">
+                      {{ t("ledgerOpenIssues", ledgerLatest.open_issues) }}
+                    </span>
+                    <span class="section-note">{{ t("ledgerPoints", ledger.length) }}</span>
+                  </div>
+                </div>
+                <button class="btn btn-sm btn-quiet overview-ledger-btn" @click="go('patrol')">
+                  {{ t("ledgerGoPatrol") }}
+                </button>
+              </template>
+            </div>
           </div>
-          <span class="mono tabular summary-coverage-value">{{ counts?.coverage_pct ?? 0 }}%</span>
-          <span class="section-note">{{ t("ledgerCoverageLabel") }}</span>
-          <template v-if="ledgerLatest">
-            <span class="summary-sep">·</span>
-            <span class="section-note">{{ t("ledgerTitle") }} {{ ledgerLatest.comment_coverage_pct.toFixed(1) }}%</span>
-            <span v-if="ledgerDelta !== null" :class="ledgerDelta >= 0 ? 'ledger-up' : 'ledger-down'">
-              {{ t("ledgerDelta", ledgerDelta >= 0 ? `+${ledgerDelta}` : `${ledgerDelta}`) }}
-            </span>
-            <span class="section-note">{{ t("ledgerMissing", ledgerLatest.missing_columns) }}</span>
-            <span v-if="ledgerLatest.open_issues !== null" class="section-note">
-              {{ t("ledgerOpenIssues", ledgerLatest.open_issues) }}
-            </span>
-            <span class="section-note">{{ t("ledgerPoints", ledger.length) }}</span>
-            <svg
-              v-if="ledgerSpark"
-              class="ledger-spark"
-              viewBox="0 0 132 30"
-              role="img"
-              :aria-label="t('ledgerTitle')"
+          <div class="summary-actions">
+            <button class="btn btn-teal" :aria-label="t(nextTask.key, nextTask.value)" @click="nextTask.action()">
+              {{ t("workbenchContinue") }}
+            </button>
+            <span class="summary-next">{{ t(nextTask.key, nextTask.value) }}</span>
+            <button
+              v-if="(counts?.drafts_pending ?? 0) > 0"
+              class="btn btn-sm btn-teal-soft"
+              :disabled="acceptingDrafts"
+              @click="acceptAllProjectDrafts()"
             >
-              <polyline :points="ledgerSpark" fill="none" stroke="currentColor" stroke-width="1.8" />
-            </svg>
-          </template>
-          <button class="btn btn-sm btn-quiet" @click="go('patrol')">{{ t("ledgerGoPatrol") }}</button>
+              {{ t("aiDraftAcceptAll", counts?.drafts_pending ?? 0) }}
+            </button>
+            <button
+              class="btn btn-sm btn-quiet"
+              :disabled="draftingProject"
+              :title="t('aiDraftProjectHint')"
+              @click="draftForProject()"
+            >
+              {{ draftingProject ? t("aiDrafting") : t("aiDraftProjectButton") }}
+            </button>
+          </div>
         </div>
         <div v-if="workload" class="summary-workrow">
           <span class="workload-line">{{ t("workloadLine", workload.decide, workload.prefill, workload.none) }}</span>
           <span class="section-note" :title="t('workloadHint')">{{ t("workloadHintShort") }}</span>
-        </div>
-        <div class="summary-actions">
-          <button class="btn btn-teal" :aria-label="t(nextTask.key, nextTask.value)" @click="nextTask.action()">
-            {{ t("workbenchContinue") }}
-          </button>
-          <span class="summary-next">{{ t(nextTask.key, nextTask.value) }}</span>
-          <button
-            v-if="(counts?.drafts_pending ?? 0) > 0"
-            class="btn btn-sm btn-teal-soft"
-            :disabled="acceptingDrafts"
-            @click="acceptAllProjectDrafts()"
-          >
-            {{ t("aiDraftAcceptAll", counts?.drafts_pending ?? 0) }}
-          </button>
-          <button
-            class="btn btn-sm btn-quiet"
-            :disabled="draftingProject"
-            :title="t('aiDraftProjectHint')"
-            @click="draftForProject()"
-          >
-            {{ draftingProject ? t("aiDrafting") : t("aiDraftProjectButton") }}
-          </button>
         </div>
       </section>
       <div
@@ -457,7 +473,7 @@ function meaningLabel(row: CatalogColumn): string {
           <span class="section-note">{{ activeConnection?.project_root }}</span>
         </div>
 
-        <div class="query-toolbar" style="margin-bottom: 12px">
+        <div class="query-toolbar overview-toolbar">
           <div class="filter-row">
             <button class="filter-pill" :class="{ active: prefixFilter === 'all' }" @click="prefixFilter = 'all'">
               {{ t("filterAll") }} <span class="tabular">{{ tables.length }}</span>
@@ -472,9 +488,9 @@ function meaningLabel(row: CatalogColumn): string {
               {{ prefix }}*
             </button>
           </div>
-          <div style="display: flex; align-items: center; gap: 8px">
-            <input v-model="tableQuery" class="input" style="width: 220px" type="text" :placeholder="t('searchTables')" />
-            <span class="mono tabular" style="font-size: 12px; color: var(--ink-3)">{{ filteredTables.length }} / {{ tables.length }}</span>
+          <div class="overview-toolbar-search">
+            <input v-model="tableQuery" class="input overview-table-search" type="text" :placeholder="t('searchTables')" />
+            <span class="mono tabular overview-table-count">{{ filteredTables.length }} / {{ tables.length }}</span>
           </div>
         </div>
 
@@ -493,10 +509,9 @@ function meaningLabel(row: CatalogColumn): string {
               <template v-for="table in pagedTables" :key="table.name">
                 <tr class="clickable-row" @click="openTable(table.name)">
                   <td>
-                    <div style="display: inline-flex; align-items: center; gap: 4px">
+                    <div class="overview-object-name">
                       <button
-                        class="btn btn-sm btn-quiet"
-                        style="padding: 2px 5px; font-family: var(--font-mono)"
+                        class="btn btn-sm btn-quiet overview-expand-btn"
                         :aria-expanded="Boolean(expanded[table.name])"
                         :aria-label="table.name"
                         @click.stop="expanded[table.name] = !expanded[table.name]"
@@ -511,7 +526,7 @@ function meaningLabel(row: CatalogColumn): string {
                     <span class="summary-sep">·</span>
                     <span>{{ table.kind }}</span>
                   </td>
-                  <td class="mono tabular" style="color: var(--ink-2)">{{ table.column_count }}</td>
+                  <td class="mono tabular overview-cell-muted">{{ table.column_count }}</td>
                   <td>
                     <span class="coverage-bar-inline">
                       <span class="coverage-track">
@@ -520,18 +535,18 @@ function meaningLabel(row: CatalogColumn): string {
                           :style="{ width: `${table.column_count ? Math.round(((table.column_count - table.missing_count) / table.column_count) * 100) : 0}%` }"
                         ></span>
                       </span>
-                      <span>{{ table.column_count ? Math.round(((table.column_count - table.missing_count) / table.column_count) * 100) : 0 }}%</span>
+                      <span class="tabular">{{ table.column_count ? Math.round(((table.column_count - table.missing_count) / table.column_count) * 100) : 0 }}%</span>
                     </span>
                   </td>
-                  <td style="color: var(--ink-2)">{{ table.comment ?? "—" }}</td>
+                  <td class="overview-cell-comment">{{ table.comment ?? "—" }}</td>
                 </tr>
                 <tr v-if="expanded[table.name]" class="dossier-expand-row">
-                  <td colspan="5" style="padding: 0 12px 14px 36px; background: var(--bg-well)">
-                    <div style="padding-top: 10px; font-size: 12px; color: var(--ink-2)">
+                  <td colspan="5" class="overview-expand-cell">
+                    <div class="overview-expand-meta">
                       {{ table.column_count }} {{ t("tablePart") }} · {{ table.missing_count }} {{ t("tableMissing") }} ·
                       {{ table.confirmed_count }} {{ t("statusConfirmed") }}
                     </div>
-                    <button class="btn btn-sm" style="margin-top: 8px" @click.stop="openTable(table.name)">{{ t("openTable") }}</button>
+                    <button class="btn btn-sm overview-expand-open" @click.stop="openTable(table.name)">{{ t("openTable") }}</button>
                   </td>
                 </tr>
               </template>

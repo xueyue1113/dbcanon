@@ -1413,9 +1413,24 @@ fn default_skip_reason(column: &ColumnMeta) -> Option<&'static str> {
         Some("uuid")
     } else if name == "id" {
         Some("identifier")
+    } else if is_time_type(&type_tokens) {
+        Some("time")
     } else {
         None
     }
+}
+
+fn is_time_type(tokens: &[&str]) -> bool {
+    tokens.iter().any(|token| {
+        matches!(
+            *token,
+            "date" | "time" | "datetime" | "timestamp" | "timestamptz" | "year"
+        ) || token.starts_with("date")
+            || token.starts_with("datetime")
+            || token.starts_with("timestamp")
+            || token.starts_with("time")
+            || token.contains("datetime")
+    })
 }
 
 fn candidate_for(table: &TableMeta, column: &ColumnMeta, text: &FieldText) -> Candidate {
@@ -4600,6 +4615,7 @@ mod tests {
                     columns: vec![
                         column("id", "bigint", "主键", true),
                         column("order_uuid", "varchar", "订单UUID", false),
+                        column("create_time", "datetime", "创建时间", false),
                         column("status", "int", "0:待支付 1:已支付", false),
                     ],
                 }],
@@ -4619,12 +4635,13 @@ mod tests {
         assert_eq!(find("id").skip_reason.as_deref(), Some("primary_key"));
         assert!(find("id").primary_key);
         assert_eq!(find("order_uuid").skip_reason.as_deref(), Some("uuid"));
+        assert_eq!(find("create_time").skip_reason.as_deref(), Some("time"));
         assert_eq!(find("status").skip_reason, None);
         let texts = field_texts(&snapshot, &paths);
         let (candidates, total, auto_skipped) =
             collect_candidates(&snapshot, &texts, 30, None, None);
-        assert_eq!(total, 3);
-        assert_eq!(auto_skipped, 2);
+        assert_eq!(total, 4);
+        assert_eq!(auto_skipped, 3);
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].column, "status");
         let explicit = vec![
