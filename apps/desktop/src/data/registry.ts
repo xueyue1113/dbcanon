@@ -111,6 +111,14 @@ export interface RegistrySimilarCluster {
   groups: RegistryClusterGroup[];
 }
 
+export interface RegistrySimilarReference {
+  name: string;
+  status: string;
+  meaning: string;
+  field_count: number;
+  table_count: number;
+}
+
 export interface RegistryEvidence {
   kind: string;
   summary: string;
@@ -255,6 +263,15 @@ export function registrySimilarClusters(
 ): Promise<RegistrySimilarCluster[]> {
   return invoke<RegistrySimilarCluster[]>("registry_similar_clusters", {
     input: { project_root: projectRoot, facet },
+  });
+}
+
+export function registrySimilarRefs(
+  projectRoot: string,
+  column: string,
+): Promise<RegistrySimilarReference[]> {
+  return invoke<RegistrySimilarReference[]>("registry_similar_refs", {
+    input: { project_root: projectRoot, column },
   });
 }
 

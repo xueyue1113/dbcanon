@@ -3227,6 +3227,130 @@ pub fn reopen_finding(
     Ok(view)
 }
 
+pub fn resolve_findings_batch(
+    root: &Path,
+    items: &[(String, String)],
+    action: &str,
+    note: Option<&str>,
+    actor: &str,
+) -> Result<SemanticAuditView, DbCanonError> {
+    let normalized = match action.trim() {
+        RESOLUTION_CONFIRMED => RESOLUTION_CONFIRMED,
+        RESOLUTION_IGNORED => RESOLUTION_IGNORED,
+        other => {
+            return Err(DbCanonError::InvalidInput(format!(
+                "unsupported resolution action: {other}"
+            )))
+        }
+    };
+    if items.is_empty() {
+        return Err(DbCanonError::InvalidInput(
+            "at least one semantic finding is required".to_string(),
+        ));
+    }
+    let _ = actor;
+    let mut state = require_state(root)?;
+    let note = note
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let paths = ProjectPaths::new(root);
+    let mut registry = load_registry_or_new(&paths)?;
+    let mut changed = false;
+    for (table, column) in items {
+        let key = format!("{}.{}", table.trim(), column.trim());
+        let Some(row) = state
+            .report
+            .rows
+            .iter()
+            .find(|row| row.status == "mismatch" && semantic_row_key(row) == key)
+            .cloned()
+        else {
+            continue;
+        };
+        let issue = build_semantic_issue(
+            &row,
+            &key,
+            &row.signature,
+            Some((normalized.to_string(), note.clone())),
+        );
+        match semantic_issue_index(&registry, &key) {
+            Some(index) => {
+                if registry.issues[index] != issue {
+                    registry.issues[index] = issue;
+                    changed = true;
+                }
+            }
+            None => {
+                registry.issues.push(issue);
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        paths.save_registry_replace(&registry)?;
+    }
+    let resolutions = resolutions_from_registry(&registry);
+    apply_resolutions(&mut state.report, &resolutions);
+    let view = SemanticAuditView {
+        report: state.report.clone(),
+        changes: state.changes.clone(),
+    };
+    save_state_file(root, &state)?;
+    Ok(view)
+}
+
+pub fn reopen_findings_batch(
+    root: &Path,
+    items: &[(String, String)],
+) -> Result<SemanticAuditView, DbCanonError> {
+    if items.is_empty() {
+        return Err(DbCanonError::InvalidInput(
+            "at least one semantic finding is required".to_string(),
+        ));
+    }
+    let mut state = require_state(root)?;
+    let paths = ProjectPaths::new(root);
+    let mut registry = load_registry_or_new(&paths)?;
+    let mut changed = false;
+    for (table, column) in items {
+        let key = format!("{}.{}", table.trim(), column.trim());
+        let Some(row) = state
+            .report
+            .rows
+            .iter()
+            .find(|row| row.status == "mismatch" && semantic_row_key(row) == key)
+            .cloned()
+        else {
+            continue;
+        };
+        let issue = build_semantic_issue(&row, &key, &row.signature, None);
+        match semantic_issue_index(&registry, &key) {
+            Some(index) => {
+                if registry.issues[index] != issue {
+                    registry.issues[index] = issue;
+                    changed = true;
+                }
+            }
+            None => {
+                registry.issues.push(issue);
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        paths.save_registry_replace(&registry)?;
+    }
+    let resolutions = resolutions_from_registry(&registry);
+    apply_resolutions(&mut state.report, &resolutions);
+    let view = SemanticAuditView {
+        report: state.report.clone(),
+        changes: state.changes.clone(),
+    };
+    save_state_file(root, &state)?;
+    Ok(view)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4728,5 +4852,55 @@ mod tests {
             .iter()
             .any(|item| item.value == "VIP" && item.count == 2));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_resolution_and_reopen_update_every_selected_finding() {
+        let root =
+            std::env::temp_dir().join(format!("dbcanon-semantic-batch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = ProjectPaths::new(&root);
+        paths
+            .save_registry_replace(&RegistryDocument::new())
+            .unwrap();
+        let mut report = audit_report(vec![
+            audit_row("orders", "status", "mismatch", "sig-a"),
+            audit_row("orders", "channel", "mismatch", "sig-b"),
+        ]);
+        record_audit(&root, &mut report).unwrap();
+        let items = vec![
+            ("orders".to_string(), "status".to_string()),
+            ("orders".to_string(), "channel".to_string()),
+        ];
+        let view = resolve_findings_batch(&root, &items, "ignored", None, "tester").unwrap();
+        assert_eq!(view.report.resolved_fields, 2);
+        assert!(view
+            .report
+            .rows
+            .iter()
+            .all(|row| row.resolved.as_deref() == Some("ignored")));
+        let registry = paths.load_registry().unwrap();
+        assert_eq!(
+            registry
+                .issues
+                .iter()
+                .filter(|issue| issue.kind == dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH)
+                .filter(|issue| issue.status == dbcanon_types::AssetStatus::Confirmed)
+                .count(),
+            2
+        );
+        let reopened = reopen_findings_batch(&root, &items).unwrap();
+        assert_eq!(reopened.report.resolved_fields, 0);
+        assert!(reopened
+            .report
+            .rows
+            .iter()
+            .all(|row| row.resolved.is_none()));
+        let bad = resolve_findings_batch(&root, &[], "confirmed", None, "").unwrap_err();
+        assert!(matches!(bad, DbCanonError::InvalidInput(_)));
+        let unknown = resolve_findings_batch(&root, &items, "delete", None, "").unwrap_err();
+        assert!(matches!(unknown, DbCanonError::InvalidInput(_)));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -71,6 +71,8 @@ test("command names match the rust handlers", () => {
     semanticChecklistText: "semantic_checklist_text",
     semanticResolve: "semantic_resolve",
     semanticReopen: "semantic_reopen",
+    semanticResolveBatch: "semantic_resolve_batch",
+    semanticReopenBatch: "semantic_reopen_batch",
     appRestart: "app_restart",
     loadRegistry: "load_registry",
     confirmConcept: "confirm_concept",

@@ -245,6 +245,7 @@ function makeInvoke() {
       }
       return [];
     }
+    if (command === "registry_similar_refs") return [];
     if (command === "registry_group_members" || command === "registry_group_member") return { rows: [] };
     if (command === "semantic_report") {
       return {
@@ -473,6 +474,67 @@ test("layout splitters support keyboard resize and double-click reset on issues,
     drawerResizer.dispatchEvent(new ui.window.MouseEvent("dblclick", { bubbles: true }));
     await delay(40);
     assert.ok(drawer.style.width.includes("540px"));
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("similar field references fill the custom meaning input before confirmation", { timeout: 30000 }, async () => {
+  clearStorage();
+  const base = makeInvoke();
+  const refs = [
+    {
+      name: "pay_amount_30d",
+      status: "prefill",
+      meaning: "近30天支付金额",
+      field_count: 1,
+      table_count: 1,
+    },
+  ];
+  const confirmCalls = [];
+  const invoke = async (command, args) => {
+    if (command === "registry_similar_refs") return refs;
+    if (command === "confirm_group") {
+      confirmCalls.push(args.input);
+      return null;
+    }
+    return base(command, args);
+  };
+  const ui = await mountApp(invoke);
+  try {
+    await openIssues(ui, "缺注释");
+    await waitFor(() => ui.host.querySelectorAll(".triage-item").length === 3);
+    const targetRow = [...ui.host.querySelectorAll(".triage-item")].find((node) =>
+      node.textContent.includes("pay_amount_60d"),
+    );
+    assert.ok(targetRow);
+    targetRow.click();
+    await waitFor(() => {
+      const detail = ui.host.querySelector(".triage-detail");
+      return Boolean(
+        detail &&
+          detail.textContent.includes("pay_amount_60d") &&
+          ui.host.querySelector(".similar-refs .similar-ref"),
+      );
+    }, 2000);
+    const chip = ui.host.querySelector(".similar-ref-meaning");
+    assert.ok(chip);
+    assert.equal(chip.textContent.trim(), "近30天支付金额");
+    const refButton = ui.host.querySelector(".similar-refs .similar-ref");
+    assert.ok(refButton.textContent.includes("pay_amount_30d"));
+    refButton.click();
+    await waitFor(() => {
+      const input = ui.host.querySelector(".meaning-custom input.input");
+      return input && input.value === "近30天支付金额";
+    });
+    const radio = ui.host.querySelector(".meaning-custom .meaning-radio");
+    assert.equal(radio.checked, true);
+    const confirm = ui.host.querySelector(".meaning-confirm-bar .btn");
+    assert.equal(confirm.disabled, false);
+    confirm.click();
+    await waitFor(() => confirmCalls.length === 1);
+    assert.equal(confirmCalls[0].column, "pay_amount_60d");
+    assert.equal(confirmCalls[0].meaning, "近30天支付金额");
   } finally {
     await ui.cleanup();
   }

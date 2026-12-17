@@ -9,11 +9,13 @@ import {
   registryIgnore,
   registryPage,
   registrySimilarClusters,
+  registrySimilarRefs,
   registrySummary,
   registryUndo,
   undoBatch,
   type RegistryRow,
   type RegistrySimilarCluster,
+  type RegistrySimilarReference,
   type RegistrySummary,
 } from "../data/registry";
 import {
@@ -195,6 +197,7 @@ const clustersMode = ref(false);
 const clustersLoading = ref(false);
 const clustersError = ref("");
 const clusters = ref<RegistrySimilarCluster[]>([]);
+const similarRefs = ref<RegistrySimilarReference[]>([]);
 const search = ref("");
 const remediation = ref<RemediationPreview | null>(null);
 const remediationBusy = ref(false);
@@ -373,6 +376,7 @@ async function select(row: RegistryRow): Promise<void> {
   sampleBusy.value = false;
   sampleError.value = "";
   memberQuery.value = "";
+  similarRefs.value = [];
   membersBusy.value = true;
   choice.value = null;
   customMeaning.value = "";
@@ -411,6 +415,24 @@ async function select(row: RegistryRow): Promise<void> {
     if (seq === groupSeq) membersBusy.value = false;
   }
   if (seq === groupSeq && loaded.length) void loadGroupSamples(loaded, seq);
+  if (seq === groupSeq && row.name) void loadSimilarRefs(row.name, seq);
+}
+
+async function loadSimilarRefs(column: string, seq: number): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || !column) return;
+  try {
+    const refs = await registrySimilarRefs(root, column);
+    if (seq === groupSeq) similarRefs.value = refs ?? [];
+  } catch {
+    if (seq === groupSeq) similarRefs.value = [];
+  }
+}
+
+function useSimilarRef(ref: RegistrySimilarReference): void {
+  customMeaning.value = ref.meaning;
+  choice.value = "custom";
+  toast(t("similarRefApplied", ref.name));
 }
 
 async function loadGroupSamples(list: Member[], seq: number): Promise<void> {
@@ -1235,6 +1257,29 @@ onMounted(() => {
                 </table>
               </div>
               <p v-else-if="!membersBusy" class="section-note">{{ t("evidenceEmpty") }}</p>
+            </div>
+            <div
+              v-if="!isIgnoredGroup && !isConfirmedGroup && similarRefs.length"
+              class="well similar-refs"
+            >
+              <div class="similar-refs-head">
+                <strong>{{ t("similarRefsTitle") }}</strong>
+                <span class="section-note">{{ t("similarRefsHint") }}</span>
+              </div>
+              <div class="similar-refs-list">
+                <button
+                  v-for="item in similarRefs"
+                  :key="item.name"
+                  type="button"
+                  class="table-chip mono similar-ref"
+                  :title="t('similarRefUse', item.name)"
+                  @click="useSimilarRef(item)"
+                >
+                  <span class="similar-ref-name">{{ item.name }}</span>
+                  <span class="similar-ref-status">{{ statusLabel(item.status) }}</span>
+                  <span class="similar-ref-meaning">{{ item.meaning }}</span>
+                </button>
+              </div>
             </div>
             <div v-if="manualNote" class="well" style="padding: 10px; margin-bottom: 8px">
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">

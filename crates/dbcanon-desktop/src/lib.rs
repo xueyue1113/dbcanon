@@ -66,7 +66,9 @@ use crate::patrol::{
 use crate::query::{
     query_cancel, query_execute, query_history_list, saved_sql_list, saved_sql_open, saved_sql_save,
 };
-use crate::registry_query::{RegistryIndex, RegistryPage, RegistrySummary, SimilarCluster};
+use crate::registry_query::{
+    RegistryIndex, RegistryPage, RegistrySummary, SimilarCluster, SimilarReference,
+};
 use crate::remediation::{
     export_artifact, export_bundle, export_prefix_groups, export_status, remediation_preview,
     remediation_resolved_list,
@@ -322,6 +324,12 @@ pub struct SimilarClustersInput {
     pub project_root: String,
     #[serde(default)]
     pub facet: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SimilarRefsInput {
+    pub project_root: String,
+    pub column: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1087,6 +1095,67 @@ fn semantic_reopen(
     })
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct SemanticFieldKeyInput {
+    pub table: String,
+    pub column: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SemanticResolveBatchInput {
+    pub project_root: String,
+    #[serde(default)]
+    pub items: Vec<SemanticFieldKeyInput>,
+    pub action: String,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub actor: Option<String>,
+}
+
+#[tauri::command]
+fn semantic_resolve_batch(
+    input: SemanticResolveBatchInput,
+) -> Result<dbcanon_core::semantic_check::SemanticAuditView, String> {
+    command_result(|| {
+        let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
+        let items: Vec<(String, String)> = input
+            .items
+            .iter()
+            .map(|item| (item.table.clone(), item.column.clone()))
+            .collect();
+        dbcanon_core::semantic_check::resolve_findings_batch(
+            &root,
+            &items,
+            &input.action,
+            input.note.as_deref(),
+            input.actor.as_deref().unwrap_or(""),
+        )
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SemanticReopenBatchInput {
+    pub project_root: String,
+    #[serde(default)]
+    pub items: Vec<SemanticFieldKeyInput>,
+}
+
+#[tauri::command]
+fn semantic_reopen_batch(
+    input: SemanticReopenBatchInput,
+) -> Result<dbcanon_core::semantic_check::SemanticAuditView, String> {
+    command_result(|| {
+        let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
+        let items: Vec<(String, String)> = input
+            .items
+            .iter()
+            .map(|item| (item.table.clone(), item.column.clone()))
+            .collect();
+        dbcanon_core::semantic_check::reopen_findings_batch(&root, &items)
+    })
+}
+
 fn scan_impl(input: ConnectionInput, state: &DesktopState) -> Result<ScanResult, String> {
     append_run_log(&format!(
         "scan start project={} driver={} with_profile={}",
@@ -1555,6 +1624,27 @@ fn registry_similar_clusters(
             ));
         }
         Ok(active.index.similar_clusters(input.facet.trim()))
+    })
+}
+
+#[tauri::command]
+fn registry_similar_refs(
+    input: SimilarRefsInput,
+    state: State<'_, DesktopState>,
+) -> Result<Vec<SimilarReference>, String> {
+    command_result(|| {
+        let active = state.active.lock().map_err(lock_error)?;
+        let active = active.as_ref().ok_or_else(|| {
+            DbCanonError::InvalidInput(
+                "scan or load a project before reading similar meanings".to_string(),
+            )
+        })?;
+        if active.root != Path::new(&require_text(Some(&input.project_root), "project root")?) {
+            return Err(DbCanonError::InvalidInput(
+                "project root does not match the active workspace".to_string(),
+            ));
+        }
+        Ok(active.index.similar_references(&input.column))
     })
 }
 
@@ -3119,6 +3209,8 @@ pub fn run() {
             semantic_checklist_text,
             semantic_resolve,
             semantic_reopen,
+            semantic_resolve_batch,
+            semantic_reopen_batch,
             app_restart,
             load_registry,
             confirm_concept,
@@ -3153,6 +3245,7 @@ pub fn run() {
             registry_page,
             registry_ignore,
             registry_similar_clusters,
+            registry_similar_refs,
             confirm_group,
             confirm_prefill_batch,
             undo_batch,

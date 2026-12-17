@@ -516,3 +516,27 @@ export async function semanticReopen(input: {
 }): Promise<SemanticAuditView> {
   return invoke<SemanticAuditView>(commands.semanticReopen, { input });
 }
+
+export interface SemanticFieldKey {
+  table: string;
+  column: string;
+}
+
+export async function semanticResolveBatch(input: {
+  project_root: string;
+  items: SemanticFieldKey[];
+  action: "confirmed" | "ignored";
+  note?: string | null;
+  actor?: string | null;
+}): Promise<SemanticAuditView> {
+  return invoke<SemanticAuditView>(commands.semanticResolveBatch, {
+    input: { note: null, actor: null, ...input },
+  });
+}
+
+export async function semanticReopenBatch(input: {
+  project_root: string;
+  items: SemanticFieldKey[];
+}): Promise<SemanticAuditView> {
+  return invoke<SemanticAuditView>(commands.semanticReopenBatch, { input });
+}

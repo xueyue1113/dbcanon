@@ -274,6 +274,15 @@ pub struct SimilarCluster {
     pub groups: Vec<ClusterGroup>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct SimilarReference {
+    pub name: String,
+    pub status: String,
+    pub meaning: String,
+    pub field_count: usize,
+    pub table_count: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct RegistryIndex {
     registry: Arc<RegistryDocument>,
@@ -320,6 +329,53 @@ fn name_skeleton(name: &str) -> String {
         .filter(|ch| !ch.is_ascii_digit() && *ch != '_' && *ch != '-' && *ch != ' ' && *ch != '.')
         .flat_map(|ch| ch.to_lowercase())
         .collect()
+}
+
+fn reference_rank(status: &str) -> u8 {
+    match status {
+        "confirmed" => 0,
+        "prefill" => 1,
+        "suggest" => 2,
+        _ => 3,
+    }
+}
+
+fn meaning_for_members(members: &[&FieldMapping]) -> String {
+    for mapping in members {
+        if let Some(text) = mapping
+            .evidence
+            .iter()
+            .find(|entry| entry.kind == "manual_confirmation")
+            .map(|entry| entry.summary.trim())
+            .filter(|text| !text.is_empty())
+        {
+            return text.to_string();
+        }
+    }
+    for mapping in members {
+        let text = group_comment(mapping);
+        if !text.is_empty() {
+            return text;
+        }
+    }
+    for mapping in members {
+        if let Some(text) = mapping
+            .draft
+            .as_ref()
+            .and_then(|draft| draft.comment.as_deref())
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            return text.to_string();
+        }
+    }
+    for mapping in members {
+        let text = source_comment_wording(mapping);
+        if !text.is_empty() {
+            return text;
+        }
+    }
+    String::new()
 }
 
 fn kind_text(kind: &str, zh: bool) -> String {
@@ -1466,6 +1522,52 @@ impl RegistryIndex {
         clusters
     }
 
+    pub fn similar_references(&self, column: &str) -> Vec<SimilarReference> {
+        let skeleton = name_skeleton(column);
+        if skeleton.chars().count() < 3 {
+            return Vec::new();
+        }
+        let own = column.trim().to_lowercase();
+        let mut refs: Vec<SimilarReference> = Vec::new();
+        for group in &self.groups {
+            if group.name.trim().to_lowercase() == own {
+                continue;
+            }
+            if !matches!(group.status.as_str(), "confirmed" | "prefill" | "suggest") {
+                continue;
+            }
+            if name_skeleton(&group.name) != skeleton {
+                continue;
+            }
+            let Some(indexes) = self.columns.get(group.name.trim()) else {
+                continue;
+            };
+            let members: Vec<&FieldMapping> = indexes
+                .iter()
+                .filter_map(|index| self.registry.field_mappings.get(*index))
+                .collect();
+            let meaning = meaning_for_members(&members);
+            if meaning.is_empty() {
+                continue;
+            }
+            refs.push(SimilarReference {
+                name: group.name.clone(),
+                status: group.status.clone(),
+                meaning,
+                field_count: group.field_count,
+                table_count: group.table_count,
+            });
+        }
+        refs.sort_by(|left, right| {
+            reference_rank(&left.status)
+                .cmp(&reference_rank(&right.status))
+                .then(right.field_count.cmp(&left.field_count))
+                .then(left.name.cmp(&right.name))
+        });
+        refs.truncate(8);
+        refs
+    }
+
     pub fn page(
         &self,
         view: &str,
@@ -2603,5 +2705,65 @@ mod tests {
         assert_eq!(clusters[0].key, "payamountd");
         assert_eq!(clusters[0].groups.len(), 2);
         assert!(index.similar_clusters("ignored").is_empty());
+    }
+
+    #[test]
+    fn similar_references_collect_meaning_from_sibling_groups() {
+        let mut doc = RegistryDocument::new();
+        doc.field_mappings.push(FieldMapping {
+            field: ColumnRef {
+                table: "ads_a".to_string(),
+                column: "pay_amount_30d".to_string(),
+            },
+            concept_id: None,
+            status: AssetStatus::Inferred,
+            confidence: None,
+            evidence: Vec::new(),
+            draft: Some(FieldDraftState {
+                state: "prefill".to_string(),
+                rule: "source_comment".to_string(),
+                comment: Some("近30天支付金额".to_string()),
+                prefill: true,
+                needs_translation: false,
+            }),
+        });
+        doc.field_mappings.push(FieldMapping {
+            field: ColumnRef {
+                table: "ads_b".to_string(),
+                column: "pay_amount_60d".to_string(),
+            },
+            concept_id: None,
+            status: AssetStatus::Inferred,
+            confidence: None,
+            evidence: Vec::new(),
+            draft: None,
+        });
+        doc.field_mappings.push(FieldMapping {
+            field: ColumnRef {
+                table: "ads_c".to_string(),
+                column: "pay_amount_365d".to_string(),
+            },
+            concept_id: Some("c_pay".to_string()),
+            status: AssetStatus::Confirmed,
+            confidence: None,
+            evidence: vec![Evidence {
+                kind: "manual_confirmation".to_string(),
+                summary: "近一年支付金额".to_string(),
+                source: Some("manual".to_string()),
+                score: None,
+                data_verified: false,
+            }],
+            draft: None,
+        });
+        let index = RegistryIndex::build(Arc::new(doc));
+        let refs = index.similar_references("pay_amount_60d");
+        assert_eq!(refs.len(), 2);
+        assert_eq!(refs[0].name, "pay_amount_365d");
+        assert_eq!(refs[0].status, "confirmed");
+        assert_eq!(refs[0].meaning, "近一年支付金额");
+        assert_eq!(refs[1].name, "pay_amount_30d");
+        assert_eq!(refs[1].meaning, "近30天支付金额");
+        assert!(index.similar_references("note").is_empty());
+        assert!(index.similar_references("id").is_empty());
     }
 }

@@ -11,8 +11,10 @@ import {
   semanticChecklistText,
   semanticFields,
   semanticReopen,
+  semanticReopenBatch,
   semanticReport,
   semanticResolve,
+  semanticResolveBatch,
   type ConnectionForm,
   type SemanticAuditProgress,
   type SemanticAuditResult,
@@ -854,6 +856,7 @@ async function resolveRow(row: SemanticCheckRow, action: "confirmed" | "ignored"
       action,
     });
     applyView(view);
+    unselectRow(row);
   } catch (reason) {
     error.value = String(reason);
   }
@@ -869,6 +872,7 @@ async function reopenRow(row: SemanticCheckRow): Promise<void> {
       column: row.column,
     });
     applyView(view);
+    unselectRow(row);
   } catch (reason) {
     error.value = String(reason);
   }
@@ -984,6 +988,129 @@ function resetRowFilters(): void {
   filter.value = "all";
 }
 const pagedRows = computed(() => filteredRows.value.slice(0, visibleCount.value));
+const batchBusy = ref(false);
+const selectedMap = ref<Record<string, boolean>>({});
+
+function rowKey(row: SemanticCheckRow): string {
+  return `${row.table}.${row.column}`;
+}
+
+function isRowSelected(row: SemanticCheckRow): boolean {
+  return selectedMap.value[rowKey(row)] === true;
+}
+
+function toggleRow(row: SemanticCheckRow): void {
+  const key = rowKey(row);
+  const next = { ...selectedMap.value };
+  if (next[key]) delete next[key];
+  else next[key] = true;
+  selectedMap.value = next;
+}
+
+function unselectRow(row: SemanticCheckRow): void {
+  const key = rowKey(row);
+  if (!selectedMap.value[key]) return;
+  const next = { ...selectedMap.value };
+  delete next[key];
+  selectedMap.value = next;
+}
+
+function clearSelection(): void {
+  selectedMap.value = {};
+}
+
+const filteredMismatchRows = computed(() =>
+  filteredRows.value.filter((row) => row.status === "mismatch"),
+);
+const selectedMismatchRows = computed(() =>
+  rows.value.filter((row) => row.status === "mismatch" && isRowSelected(row)),
+);
+const selectedOpenRows = computed(() =>
+  selectedMismatchRows.value.filter((row) => !row.resolved),
+);
+const selectedResolvedRows = computed(() =>
+  selectedMismatchRows.value.filter((row) => Boolean(row.resolved)),
+);
+const selectedFilteredCount = computed(
+  () => filteredMismatchRows.value.filter(isRowSelected).length,
+);
+const allFilteredSelected = computed(
+  () =>
+    filteredMismatchRows.value.length > 0 &&
+    selectedFilteredCount.value === filteredMismatchRows.value.length,
+);
+
+function toggleAllFiltered(): void {
+  const next = { ...selectedMap.value };
+  if (allFilteredSelected.value) {
+    for (const row of filteredMismatchRows.value) delete next[rowKey(row)];
+  } else {
+    for (const row of filteredMismatchRows.value) next[rowKey(row)] = true;
+  }
+  selectedMap.value = next;
+}
+
+function selectionItems(list: SemanticCheckRow[]): { table: string; column: string }[] {
+  return list.map((row) => ({ table: row.table, column: row.column }));
+}
+
+async function resolveSelected(action: "confirmed" | "ignored"): Promise<void> {
+  const connection = activeConnection.value;
+  const list = selectedOpenRows.value;
+  if (!connection || busy.value || batchBusy.value || !list.length) return;
+  batchBusy.value = true;
+  try {
+    const view = await semanticResolveBatch({
+      project_root: connection.project_root,
+      items: selectionItems(list),
+      action,
+    });
+    applyView(view);
+    clearSelection();
+    toast(
+      t(
+        action === "confirmed"
+          ? "semanticBatchDoneConfirm"
+          : "semanticBatchDoneIgnore",
+        list.length,
+      ),
+    );
+  } catch (reason) {
+    error.value = String(reason);
+  } finally {
+    batchBusy.value = false;
+  }
+}
+
+async function reopenSelected(): Promise<void> {
+  const connection = activeConnection.value;
+  const list = selectedResolvedRows.value;
+  if (!connection || busy.value || batchBusy.value || !list.length) return;
+  batchBusy.value = true;
+  try {
+    const view = await semanticReopenBatch({
+      project_root: connection.project_root,
+      items: selectionItems(list),
+    });
+    applyView(view);
+    clearSelection();
+    toast(t("semanticBatchDoneReopen", list.length));
+  } catch (reason) {
+    error.value = String(reason);
+  } finally {
+    batchBusy.value = false;
+  }
+}
+
+watch([filter, rowQuery, rowTable, rowResolved], () => {
+  clearSelection();
+});
+watch(
+  () => result.value?.report.generated_at,
+  () => {
+    clearSelection();
+  },
+);
 const otherCount = computed(
   () =>
     rows.value.filter((row) => !["mismatch", "partial", "ok", "info"].includes(row.status)).length,
@@ -1778,6 +1905,54 @@ onMounted(() => {
         </span>
       </div>
 
+      <div v-if="filteredMismatchRows.length" class="well semantic-batch-bar">
+        <label class="semantic-batch-check">
+          <input
+            type="checkbox"
+            :checked="allFilteredSelected"
+            :indeterminate.prop="selectedFilteredCount > 0 && !allFilteredSelected"
+            :aria-label="t('semanticBatchSelectFiltered', filteredMismatchRows.length)"
+            @change="toggleAllFiltered()"
+          />
+          <span>{{ t("semanticBatchSelectFiltered", filteredMismatchRows.length) }}</span>
+        </label>
+        <span class="section-note">{{ t("semanticBatchSelected", selectedMismatchRows.length) }}</span>
+        <button
+          v-if="selectedMismatchRows.length"
+          type="button"
+          class="btn btn-sm btn-quiet"
+          :disabled="batchBusy"
+          @click="clearSelection()"
+        >
+          {{ t("semanticBatchClear") }}
+        </button>
+        <span class="semantic-batch-spacer"></span>
+        <button
+          type="button"
+          class="btn btn-sm"
+          :disabled="batchBusy || busy || !selectedOpenRows.length"
+          @click="resolveSelected('confirmed')"
+        >
+          {{ t("semanticBatchConfirm", selectedOpenRows.length) }}
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm"
+          :disabled="batchBusy || busy || !selectedOpenRows.length"
+          @click="resolveSelected('ignored')"
+        >
+          {{ t("semanticBatchIgnore", selectedOpenRows.length) }}
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm"
+          :disabled="batchBusy || busy || !selectedResolvedRows.length"
+          @click="reopenSelected()"
+        >
+          {{ t("semanticBatchReopen", selectedResolvedRows.length) }}
+        </button>
+      </div>
+
       <p class="section-note semantic-meta">
         {{ t("semanticChecked", result.report.checked_fields) }} ·
         {{
@@ -1861,6 +2036,14 @@ onMounted(() => {
                 :class="[`status-${row.status}`, { 'is-resolved': Boolean(row.resolved) }]"
               >
                 <td class="semantic-cell-field">
+                  <label v-if="row.status === 'mismatch'" class="semantic-row-check">
+                    <input
+                      type="checkbox"
+                      :checked="isRowSelected(row)"
+                      :aria-label="t('semanticBatchRow', row.table, row.column)"
+                      @change="toggleRow(row)"
+                    />
+                  </label>
                   <span class="mono semantic-field-name">{{ row.table }}.{{ row.column }}</span>
                   <span v-if="row.resolved" class="badge semantic-resolved-badge">
                     {{ row.resolved === "confirmed" ? t("semanticResolvedConfirmed") : t("semanticResolvedIgnored") }}
