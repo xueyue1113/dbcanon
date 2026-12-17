@@ -17,6 +17,7 @@ import { ensureRegistry, go, loadOverview, openTable, projectRoot, state, t, toa
 import { formatStamp } from "./time";
 import { copyText } from "./clipboard";
 import {
+  annotationSave,
   aiExplainIssue,
   exportArtifact,
   remediationPreview,
@@ -43,6 +44,7 @@ interface Member {
   state: string;
   status: string;
   prefill: boolean;
+  businessNote: string;
   evidence: { kind: string; summary: string }[];
 }
 
@@ -291,20 +293,69 @@ async function select(row: RegistryRow): Promise<void> {
   }
   try {
     const page = await registryGroupMembers(root, row.name ?? "");
-    members.value = page.rows.map((item) => ({
-      table: item.table ?? "",
-      column: item.column ?? "",
-      conceptId: item.concept_id ?? null,
-      comment: item.draft?.comment ?? "",
-      state: item.draft?.state ?? "none",
-      status: item.status ?? "",
-      prefill: Boolean(item.draft?.prefill),
-      evidence: (item.evidence ?? []).map((entry) => ({ kind: entry.kind, summary: entry.summary })),
-    }));
+    members.value = page.rows.map((item) => {
+      const evidence = (item.evidence ?? []).map((entry) => ({
+        kind: entry.kind,
+        summary: entry.summary,
+      }));
+      const note = evidence.find((entry) => entry.kind === "manual_confirmation");
+      return {
+        table: item.table ?? "",
+        column: item.column ?? "",
+        conceptId: item.concept_id ?? null,
+        comment: item.draft?.comment ?? "",
+        state: item.draft?.state ?? "none",
+        status: item.status ?? "",
+        prefill: Boolean(item.draft?.prefill),
+        businessNote: (note?.summary ?? "").trim(),
+        evidence,
+      };
+    });
   } catch (reason) {
     error.value = String(reason);
   } finally {
     membersBusy.value = false;
+  }
+}
+
+const businessSaving = ref<Record<string, boolean>>({});
+const businessError = ref("");
+
+function memberKey(member: Member): string {
+  return `${member.table}.${member.column}`;
+}
+
+async function saveBusinessNote(member: Member): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || businessSaving.value[memberKey(member)]) return;
+  const key = memberKey(member);
+  businessSaving.value = { ...businessSaving.value, [key]: true };
+  businessError.value = "";
+  try {
+    const text = member.businessNote.trim();
+    const saved = await annotationSave({
+      project_root: root,
+      table: member.table,
+      column: member.column,
+      note: text ? text : null,
+    });
+    member.businessNote = (saved.note ?? "").trim();
+    member.evidence = member.evidence.filter(
+      (entry) => entry.kind !== "manual_confirmation",
+    );
+    if (member.businessNote) {
+      member.evidence.push({ kind: "manual_confirmation", summary: member.businessNote });
+      member.status = "Confirmed";
+    } else if (member.status.toLowerCase() === "confirmed") {
+      member.status = "Inferred";
+    }
+    toast(t("businessSaved", member.column));
+    void loadSummary();
+    void loadPage(true);
+  } catch (reason) {
+    businessError.value = String(reason);
+  } finally {
+    businessSaving.value = { ...businessSaving.value, [key]: false };
   }
 }
 
@@ -714,6 +765,35 @@ onMounted(() => {
                 <span class="section-note">{{ manualStamp }}</span>
               </div>
               <div style="font-size: 12.5px; margin-top: 4px">{{ manualNote }}</div>
+            </div>
+            <div class="well business-note-panel">
+              <div class="business-note-head">
+                <strong>{{ t("businessSectionTitle") }}</strong>
+                <span class="section-note">{{ t("businessSectionHint") }}</span>
+              </div>
+              <div
+                v-for="member in members"
+                :key="`${member.table}.${member.column}`"
+                class="business-note-row"
+              >
+                <span class="mono business-note-field">{{ member.table }}.{{ member.column }}</span>
+                <span class="business-note-comment">{{ member.comment || "—" }}</span>
+                <input
+                  v-model="member.businessNote"
+                  class="input business-note-input"
+                  type="text"
+                  :placeholder="t('businessPlaceholder')"
+                  :aria-label="`${t('colMeaning')} ${member.table}.${member.column}`"
+                />
+                <button
+                  class="btn btn-sm btn-teal"
+                  :disabled="businessSaving[`${member.table}.${member.column}`]"
+                  @click="saveBusinessNote(member)"
+                >
+                  {{ t("businessSave") }}
+                </button>
+              </div>
+              <p v-if="businessError" class="section-note business-note-error">{{ businessError }}</p>
             </div>
             <p class="section-note" style="margin: 0 0 8px">{{ t("meaningChoiceHint") }}</p>
             <div v-if="membersBusy" class="section-note">{{ t("loading") }}</div>

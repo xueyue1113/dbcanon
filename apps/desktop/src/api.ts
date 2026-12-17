@@ -440,6 +440,21 @@ export async function semanticAudit(
   });
 }
 
+export interface SemanticChecklistText {
+  markdown: string;
+  csv: string;
+  ai_prompt: string;
+  directory: string;
+  markdown_path: string;
+  csv_path: string;
+}
+
+export async function semanticChecklistText(projectRoot: string): Promise<SemanticChecklistText> {
+  return invoke<SemanticChecklistText>(commands.semanticChecklistText, {
+    input: { project_root: projectRoot },
+  });
+}
+
 export async function semanticReport(projectRoot: string): Promise<SemanticAuditView | null> {
   return invoke<SemanticAuditView | null>(commands.semanticReport, {
     input: { project_root: projectRoot },

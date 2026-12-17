@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mountApp } from "./support/browser.mjs";
+import { makeRegistryPageMock } from "./support/registry-mock.mjs";
 import "./support/ts-loader.mjs";
 
 const summary = {
@@ -144,9 +145,18 @@ const driverCatalog = [
   },
 ];
 
-function makeInvoke() {
+function makeInvoke(options = {}) {
   const calls = [];
   const args = [];
+  const registry = options.registry ?? {
+    schema_version: "1",
+    concepts: [],
+    field_mappings: [],
+    metrics: [],
+    issues: [],
+    sources: [],
+    coverage: { covered_tables: [], uncovered: [], failures: [] },
+  };
   const invoke = async (command, payload) => {
     calls.push(command);
     args.push(payload);
@@ -187,6 +197,7 @@ function makeInvoke() {
     if (command === "catalog_fields") return { total: 2, matched: 2, offset: 0, limit: 60, rows: columns };
     if (command === "table_detail") return tableDetail;
     if (command === "registry_summary") return summary;
+    if (command === "registry_page") return makeRegistryPageMock(registry)(command, payload);
     if (command === "app_version") return { version: "0.0.4", identifier: "app.dbcanon.desktop", target: "windows" };
     if (command === "update_check") return { current: "0.0.4", latest: null, notes: null, published: null, available: false };
     if (command === "export_inventory") return { ready: false, message: "none", files: [] };
@@ -286,37 +297,66 @@ test("conn wizard probes the draft without saving or closing the sheet", { timeo
   }
 });
 
-test("table page saves a manual note for a field without a concept", { timeout: 20000 }, async () => {
-  const invoke = makeInvoke();
+test("issue list saves a business note for a field", { timeout: 20000 }, async () => {
+  const registry = {
+    schema_version: "1",
+    concepts: [],
+    field_mappings: [
+      {
+        field: { table: "orders", column: "member_code" },
+        concept_id: null,
+        status: "Inferred",
+        confidence: null,
+        evidence: [],
+        draft: {
+          state: "prefill",
+          rule: "source_comment",
+          comment: "会员编码",
+          prefill: true,
+          needs_translation: false,
+        },
+      },
+    ],
+    metrics: [],
+    issues: [
+      {
+        id: "issue_member_code",
+        kind: "same_name_different_meaning",
+        severity: "medium",
+        status: "Pending",
+        source: null,
+        evidence: [
+          {
+            kind: "same_name_different_meaning",
+            summary: "字段名 member_code 在多张表中含义不一致",
+            source: null,
+            score: null,
+            data_verified: false,
+          },
+        ],
+      },
+    ],
+    sources: [],
+    coverage: { covered_tables: [], uncovered: [], failures: [] },
+  };
+  const invoke = makeInvoke({ registry });
   const ui = await mountApp(invoke);
   try {
-    await waitFor(() => ui.host.querySelectorAll(".domain-group-btn").length > 0);
-    for (const group of ui.host.querySelectorAll(".domain-group-btn")) {
-      group.click();
-    }
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    await waitFor(() => ui.host.querySelectorAll(".tree-item").length > 0);
-    const treeItem = [...ui.host.querySelectorAll(".tree-item")].find((item) =>
-      item.textContent.includes("orders"),
-    );
-    treeItem.click();
-    await waitFor(() => ui.text().includes("member_code"));
+    await waitFor(() => ui.host.querySelectorAll(".rail-nav .nav-item").length >= 4);
+    await ui.clickLabel("问题清单");
+    await waitFor(() => ui.host.querySelectorAll(".triage-item").length > 0);
+    ui.host.querySelector(".triage-item").click();
+    await waitFor(() => ui.host.querySelector(".business-note-input") !== null);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    await waitFor(() => ui.host.querySelector(".business-note-input") !== null);
 
-    const toggle = ui.host.querySelector(".gov-switch");
-    toggle.click();
-    await waitFor(() => ui.host.querySelector(".gov-inline-bar") !== null);
-
-    const row = [...ui.host.querySelectorAll("tr")].find((item) => item.textContent.includes("member_code"));
-    const noteButton = [...row.querySelectorAll("button")].find((item) =>
-      item.textContent.includes("记录处理说明"),
-    );
-    noteButton.click();
-    await waitFor(() => row.querySelector("input") !== null);
-    setInput(ui.window, row.querySelector("input"), "下单会员编号");
+    const input = ui.host.querySelector(".business-note-input");
+    assert.ok(input.getAttribute("aria-label").includes("orders.member_code"));
+    setInput(ui.window, input, "下单会员编号");
     await new Promise((resolve) => setTimeout(resolve, 40));
 
-    const saveButton = [...row.querySelectorAll("button")].find((item) =>
-      item.textContent.includes("保存说明"),
+    const saveButton = [...ui.host.querySelectorAll(".business-note-row button")].find((item) =>
+      item.textContent.includes("保存"),
     );
     saveButton.click();
     await waitFor(() => invoke.count("annotation_save") === 1);
@@ -326,7 +366,7 @@ test("table page saves a manual note for a field without a concept", { timeout: 
     assert.equal(saved.input.column, "member_code");
     assert.equal(saved.input.note, "下单会员编号");
     assert.equal(saved.input.project_root, "E:/work/demo");
-    await waitFor(() => ui.text().includes("备注已保存"));
+    await waitFor(() => ui.text().includes("已保存 member_code 的业务说明"));
   } finally {
     await ui.cleanup();
   }

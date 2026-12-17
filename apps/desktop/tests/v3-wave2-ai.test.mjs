@@ -251,26 +251,24 @@ test("settings ai pane loads config, saves without leaking the key, and probes",
   }
 });
 
-test("table page drafts with ai and accepts the pending draft as a note", { timeout: 20000 }, async () => {
+test("table page shows comment and business note columns read-only", { timeout: 20000 }, async () => {
   const invoke = makeInvoke();
   const ui = await mountApp(invoke);
   try {
     await waitFor(() => ui.host.querySelectorAll(".domain-group-btn").length > 0);
     await openTree(ui, "orders");
-    await waitFor(() => buttonByText(ui, "AI 起草缺失注释") !== undefined);
+    await waitFor(() => ui.text().includes("id"));
 
-    buttonByText(ui, "AI 起草缺失注释").click();
-    await waitFor(() => invoke.count("ai_draft_comments") === 1);
-    assert.equal(invoke.last("ai_draft_comments").input.table, "orders");
-    await waitFor(() => ui.text().includes("AI 草稿·待确认"));
-    assert.ok(ui.text().includes("订单主键标识"));
-
-    buttonByText(ui, "采纳为备注").click();
-    await waitFor(() => invoke.count("ai_draft_accept") === 1);
-    const accepted = invoke.last("ai_draft_accept");
-    assert.equal(accepted.input.table, "orders");
-    assert.equal(accepted.input.column, "id");
-    await waitFor(() => ui.text().includes("已采纳为人工备注"));
+    const headers = [...ui.host.querySelectorAll(".precision-table thead th")].map((node) =>
+      (node.textContent ?? "").trim(),
+    );
+    assert.ok(headers.includes("注释"));
+    assert.ok(headers.includes("业务说明"));
+    assert.equal(ui.host.querySelector(".gov-switch"), null);
+    assert.ok(!ui.text().includes("AI 起草缺失注释"));
+    assert.ok(!ui.text().includes("编辑字典"));
+    assert.ok(!ui.text().includes("AI 草稿"));
+    assert.ok(!ui.text().includes("AI 草稿·待确认"));
   } finally {
     await ui.cleanup();
   }
@@ -293,26 +291,6 @@ test("issues page explains a selected problem through ai", { timeout: 20000 }, a
     assert.equal(payload.input.severity, "high");
     await waitFor(() => ui.text().includes("同名字段在不同表承担了不同含义"));
     assert.ok(ui.text().includes("建议动作"));
-  } finally {
-    await ui.cleanup();
-  }
-});
-
-test("table page accepts every pending draft at once", { timeout: 20000 }, async () => {
-  const invoke = makeInvoke();
-  const ui = await mountApp(invoke);
-  try {
-    await waitFor(() => ui.host.querySelectorAll(".domain-group-btn").length > 0);
-    await openTree(ui, "orders");
-    await waitFor(() => buttonByText(ui, "AI 起草缺失注释") !== undefined);
-    buttonByText(ui, "AI 起草缺失注释").click();
-    await waitFor(() => ui.text().includes("AI 草稿·待确认"));
-
-    await waitFor(() => buttonByText(ui, "全部采纳（1）") !== undefined);
-    buttonByText(ui, "全部采纳（1）").click();
-    await waitFor(() => invoke.count("ai_draft_accept_batch") === 1);
-    assert.equal(invoke.last("ai_draft_accept_batch").input.table, "orders");
-    await waitFor(() => ui.text().includes("已采纳 1 条 AI 草稿"));
   } finally {
     await ui.cleanup();
   }

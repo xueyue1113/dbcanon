@@ -14,6 +14,7 @@ mod secrets;
 mod shell;
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -72,6 +73,25 @@ use crate::remediation::{
 use crate::secrets::{KeyringKeyProvider, SecretCodec};
 
 const DEFAULT_CONNECTION_NAME: &str = "desktop-scan";
+
+fn run_log_path() -> PathBuf {
+    app_data_dir().join("logs").join("app.log")
+}
+
+pub(crate) fn append_run_log(line: &str) {
+    let path = run_log_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let stamp = dbcanon_types::time::now_iso8601();
+        let _ = writeln!(file, "{stamp} {line}");
+    }
+}
+
+fn log_text(value: &str) -> String {
+    value.replace(['\r', '\n'], " ")
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ConnectionInput {
@@ -634,6 +654,19 @@ async fn semantic_audit(
         *guard = Some(Arc::clone(&control));
     }
     let cleanup = Arc::clone(&control);
+    let log_project = input.project_root.clone();
+    let log_tables = input.tables.as_ref().map(|items| items.len()).unwrap_or(0);
+    let log_fields = input.fields.as_ref().map(|items| items.len()).unwrap_or(0);
+    append_run_log(&format!(
+        "semantic start project={} tables={} fields={} sample_rows={:?} max_tables={:?} concurrency={:?}",
+        log_project,
+        log_tables,
+        log_fields,
+        input.sample_rows,
+        input.max_tables,
+        input.concurrency
+    ));
+    let started = std::time::Instant::now();
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         command_result(|| {
             let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
@@ -718,6 +751,34 @@ async fn semantic_audit(
         })
     })
     .await;
+    let elapsed_ms = started.elapsed().as_millis();
+    match &outcome {
+        Ok(Ok(result)) => append_run_log(&format!(
+            "semantic done project={} fields={} mismatch={} partial={} ok={} info={} unknown={} tables={} queries={} elapsed_ms={}",
+            log_project,
+            result.report.checked_fields,
+            result.report.mismatch_fields,
+            result.report.partial_fields,
+            result.report.ok_fields,
+            result.report.info_fields,
+            result.report.unknown_fields,
+            result.report.sampled_tables,
+            result.report.queries,
+            elapsed_ms
+        )),
+        Ok(Err(error)) => append_run_log(&format!(
+            "semantic failed project={} elapsed_ms={} error={}",
+            log_project,
+            elapsed_ms,
+            log_text(error)
+        )),
+        Err(error) => append_run_log(&format!(
+            "semantic failed project={} elapsed_ms={} error={}",
+            log_project,
+            elapsed_ms,
+            log_text(&error.to_string())
+        )),
+    }
     if let Ok(mut guard) = runtime.active.lock() {
         if guard
             .as_ref()
@@ -758,6 +819,38 @@ fn semantic_report(
     command_result(|| {
         let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
         Ok(dbcanon_core::semantic_check::load_audit_view(&root))
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SemanticChecklistText {
+    pub markdown: String,
+    pub csv: String,
+    pub ai_prompt: String,
+    pub directory: String,
+    pub markdown_path: String,
+    pub csv_path: String,
+}
+
+#[tauri::command]
+fn semantic_checklist_text(input: SemanticReportInput) -> Result<SemanticChecklistText, String> {
+    command_result(|| {
+        let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
+        let view = dbcanon_core::semantic_check::load_audit_view(&root).ok_or_else(|| {
+            DbCanonError::InvalidInput("尚未生成语义核对清单，请先开始核对".to_string())
+        })?;
+        let report = &view.report;
+        let directory = root.join("semantic-check");
+        let markdown_path = directory.join("semantic-checklist.md");
+        let csv_path = directory.join("semantic-checklist.csv");
+        Ok(SemanticChecklistText {
+            markdown: dbcanon_core::semantic_check::render_checklist_markdown(report),
+            csv: dbcanon_core::semantic_check::render_checklist_csv(report),
+            ai_prompt: dbcanon_core::semantic_check::render_ai_prompt(report),
+            directory: directory.to_string_lossy().into_owned(),
+            markdown_path: markdown_path.to_string_lossy().into_owned(),
+            csv_path: csv_path.to_string_lossy().into_owned(),
+        })
     })
 }
 
@@ -808,6 +901,11 @@ fn semantic_reopen(
 }
 
 fn scan_impl(input: ConnectionInput, state: &DesktopState) -> Result<ScanResult, String> {
+    append_run_log(&format!(
+        "scan start project={} driver={} with_profile={}",
+        input.project_root, input.driver, input.with_profile
+    ));
+    let started = std::time::Instant::now();
     let result = command_result(|| {
         let sink = DesktopScanSink { state };
         sink.progress("connect", 0, 1, None);
@@ -915,6 +1013,25 @@ fn scan_impl(input: ConnectionInput, state: &DesktopState) -> Result<ScanResult,
             },
         })
     });
+    let elapsed_ms = started.elapsed().as_millis();
+    match &result {
+        Ok(outcome) => append_run_log(&format!(
+            "scan done project={} tables={} views={} routines={} profiles={} sql_files={} elapsed_ms={}",
+            input.project_root,
+            outcome.snapshot.tables,
+            outcome.snapshot.views,
+            outcome.snapshot.routines,
+            outcome.snapshot.profiles,
+            outcome.snapshot.sql_files,
+            elapsed_ms
+        )),
+        Err(error) => append_run_log(&format!(
+            "scan failed project={} elapsed_ms={} error={}",
+            input.project_root,
+            elapsed_ms,
+            log_text(error)
+        )),
+    }
     if let Ok(mut guard) = state.scan_progress.lock() {
         *guard = None;
     }
@@ -2749,6 +2866,7 @@ pub fn run() {
             semantic_audit_progress,
             semantic_audit_cancel,
             semantic_report,
+            semantic_checklist_text,
             semantic_resolve,
             semantic_reopen,
             app_restart,

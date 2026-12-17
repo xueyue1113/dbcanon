@@ -6,6 +6,7 @@ export const commands = {
   semanticAuditProgress: "semantic_audit_progress",
   semanticAuditCancel: "semantic_audit_cancel",
   semanticReport: "semantic_report",
+  semanticChecklistText: "semantic_checklist_text",
   semanticResolve: "semantic_resolve",
   semanticReopen: "semantic_reopen",
   appRestart: "app_restart",

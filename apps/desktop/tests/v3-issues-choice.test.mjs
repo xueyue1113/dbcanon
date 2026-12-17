@@ -573,7 +573,9 @@ test("semantic check tab configures sampling, shows checklist rows and copy acti
     assert.ok(rows[2].textContent.includes("orders.name"));
     assert.ok(rows[2].textContent.includes("仅采样，注释无明确规则"));
     assert.ok(rows[2].textContent.includes("长度 3~3"));
-    assert.ok(rows[2].textContent.includes("AI 草稿（未确认）"));
+    assert.ok(!rows[2].textContent.includes("AI 草稿"));
+    assert.ok(!rows[2].textContent.includes("未确认"));
+    assert.ok(ui.text().includes("最近完成"));
     assert.ok(ui.text().includes("清单交给 AI 判断"));
 
     const filterButtons = [...ui.host.querySelectorAll(".semantic-filter-tabs button")];

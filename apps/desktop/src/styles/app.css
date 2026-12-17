@@ -6385,3 +6385,98 @@ html, body {
 .about-meta p {
   margin: 0;
 }
+
+.business-note-panel {
+  padding: 12px;
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.business-note-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.business-note-row {
+  display: grid;
+  grid-template-columns: minmax(150px, 1.1fr) minmax(110px, 0.9fr) minmax(170px, 1.4fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.business-note-field {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.business-note-comment {
+  font-size: 12px;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+.business-note-input {
+  width: 100%;
+}
+
+.business-note-error {
+  color: var(--issue);
+}
+
+.semantic-export-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  margin: 10px 0 4px;
+}
+
+.semantic-export-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.5px;
+}
+
+.semantic-export-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.semantic-scan-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  border-color: var(--teal);
+}
+
+.semantic-scan-notice.stale {
+  border-color: var(--warn);
+  background: var(--warn-wash, rgba(196, 132, 22, 0.08));
+}
+
+.semantic-scan-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.5px;
+}
+
+.semantic-scan-copy p {
+  margin: 0;
+}

@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import { copyText } from "./clipboard";
+import { formatStamp } from "./time";
 import {
   openPath,
   semanticAudit,
   semanticAuditCancel,
   semanticAuditProgress,
+  semanticChecklistText,
   semanticFields,
   semanticReopen,
   semanticReport,
@@ -25,9 +27,13 @@ import type { CatalogTable } from "./api";
 import {
   activeConnection,
   loadOverview,
+  loadProjectStatus,
   openTable,
   overview,
   overviewLoading,
+  projectRoot,
+  projectStatus,
+  runScan,
   state,
   t,
   toast,
@@ -68,6 +74,7 @@ const fieldRuleFilter = ref("all");
 const busy = computed(() => state.busy !== "");
 const auditing = computed(() => state.busy === "semantic");
 const auditProgress = ref<SemanticAuditProgress | null>(null);
+const progressEl = ref<HTMLElement | null>(null);
 const canceling = ref(false);
 const error = ref("");
 const result = ref<SemanticAuditResult | null>(null);
@@ -77,6 +84,32 @@ const visibleCount = ref(PAGE_SIZE);
 const tables = computed<CatalogTable[]>(() =>
   (overview.value?.tables ?? []).filter((item) => item.kind === "table"),
 );
+
+const snapshotStamp = computed(() => projectStatus.value?.scanned_at ?? null);
+const snapshotTime = computed(() => formatStamp(snapshotStamp.value, state.lang));
+const snapshotStale = computed(() => {
+  const stamp = snapshotStamp.value;
+  if (!stamp) return true;
+  const time = new Date(stamp).getTime();
+  if (Number.isNaN(time)) return true;
+  return Date.now() - time > 24 * 60 * 60 * 1000;
+});
+const rescanning = ref(false);
+
+async function rescanFromSemantic(): Promise<void> {
+  if (busy.value || rescanning.value || !activeConnection.value) return;
+  rescanning.value = true;
+  error.value = "";
+  try {
+    await runScan();
+    await loadProjectStatus();
+    await loadFields();
+  } catch (reason) {
+    error.value = String(reason);
+  } finally {
+    rescanning.value = false;
+  }
+}
 
 const tableTokens = computed(() =>
   tableQuery.value
@@ -653,6 +686,7 @@ async function run(): Promise<void> {
   canceling.value = false;
   error.value = "";
   auditProgress.value = { phase: "prepare", current: 0, total: 0, percent: 1, detail: null };
+  void nextTick(() => progressEl.value?.scrollIntoView({ block: "nearest" }));
   let polling = true;
   const poll = async (): Promise<void> => {
     try {
@@ -689,6 +723,8 @@ async function run(): Promise<void> {
     filter.value = "all";
     visibleCount.value = PAGE_SIZE;
     saveScope();
+    toast(t("semanticDoneToast", next.report.checked_fields));
+    void loadOverview();
   } catch (reason) {
     const text = String(reason);
     error.value = text.includes("canceled") ? t("semanticCanceled") : text;
@@ -733,6 +769,21 @@ async function loadPersisted(): Promise<void> {
     };
     filter.value = "all";
     visibleCount.value = PAGE_SIZE;
+    try {
+      const text = await semanticChecklistText(connection.project_root);
+      if (result.value && !result.value.markdown) {
+        result.value = {
+          ...result.value,
+          markdown: text.markdown,
+          ai_prompt: text.ai_prompt,
+          directory: text.directory,
+          markdown_path: text.markdown_path,
+          csv_path: text.csv_path,
+        };
+      }
+    } catch {
+      undefined;
+    }
   } catch {
     undefined;
   }
@@ -896,22 +947,67 @@ function markClass(status: string): string {
   return "missing";
 }
 
+async function ensureChecklistText(): Promise<{
+  markdown: string;
+  csv: string;
+  ai_prompt: string;
+} | null> {
+  if (!result.value) return null;
+  if (result.value.markdown && result.value.ai_prompt) {
+    return { markdown: result.value.markdown, csv: "", ai_prompt: result.value.ai_prompt };
+  }
+  const root = projectRoot.value;
+  if (!root) return null;
+  try {
+    const text = await semanticChecklistText(root);
+    result.value = {
+      ...result.value,
+      markdown: text.markdown,
+      ai_prompt: text.ai_prompt,
+      directory: text.directory,
+      markdown_path: text.markdown_path,
+      csv_path: text.csv_path,
+    };
+    return { markdown: text.markdown, csv: text.csv, ai_prompt: text.ai_prompt };
+  } catch (reason) {
+    toast(String(reason));
+    return null;
+  }
+}
+
 async function copyList(): Promise<void> {
   if (!result.value) return;
-  await copyText(result.value.markdown);
+  const text = await ensureChecklistText();
+  if (!text) return;
+  await copyText(text.markdown);
   toast(t("toastCopied"));
+}
+
+async function copyCsv(): Promise<void> {
+  if (!result.value) return;
+  const root = projectRoot.value;
+  if (!root) return;
+  try {
+    const text = await semanticChecklistText(root);
+    await copyText(text.csv);
+    toast(t("toastCopied"));
+  } catch (reason) {
+    toast(String(reason));
+  }
 }
 
 async function copyPrompt(): Promise<void> {
   if (!result.value) return;
-  await copyText(result.value.ai_prompt);
+  const text = await ensureChecklistText();
+  if (!text) return;
+  await copyText(text.ai_prompt);
   toast(t("toastCopied"));
 }
 
 async function copyRow(row: SemanticCheckRow): Promise<void> {
   const lines = [
     `${row.table}.${row.column} · ${statusLabel(row.status)} · ${t("semanticAiTitle")}`,
-    `${t("semanticComment")}：${row.comment}${row.source === "draft" ? `（${t("semanticDraftSource")}）` : ""}`,
+    `${t("semanticComment")}：${row.comment}`,
     `${t("semanticHintRulesLabel")}：${ruleLabels(row.rules ?? []) || "—"}`,
     `${t("semanticDeclared")}：${mappingText(row) || "—"}`,
     `${t("semanticObserved")}：${observedText(row)}`,
@@ -1016,7 +1112,10 @@ onMounted(() => {
   if (overview.value && tables.value.length) restoreScope();
   else if (activeConnection.value) pendingScopeRestore = true;
   if (!overview.value && !overviewLoading.value && activeConnection.value) void loadOverview();
-  if (activeConnection.value) void loadPersisted();
+  if (activeConnection.value) {
+    void loadPersisted();
+    void loadProjectStatus();
+  }
 });
 </script>
 
@@ -1027,6 +1126,27 @@ onMounted(() => {
         <h1 class="page-h1">{{ t("semanticTitle") }}</h1>
         <p class="page-subtitle">{{ t("semanticDesc") }}</p>
       </div>
+    </div>
+
+    <div
+      v-if="activeConnection"
+      class="well semantic-scan-notice"
+      :class="{ stale: snapshotStale }"
+    >
+      <div class="semantic-scan-copy">
+        <strong>{{ snapshotStale ? t("semanticScanStaleTitle") : t("semanticScanFreshTitle") }}</strong>
+        <p class="section-note">
+          {{ snapshotStamp ? t("semanticScanNotice", snapshotTime) : t("semanticScanMissing") }}
+        </p>
+      </div>
+      <button
+        class="btn btn-sm"
+        :class="{ 'btn-teal': snapshotStale }"
+        :disabled="busy"
+        @click="rescanFromSemantic()"
+      >
+        {{ state.busy === "scan" ? t("semanticRescanning") : t("semanticRescan") }}
+      </button>
     </div>
 
     <section class="well semantic-config-card">
@@ -1436,11 +1556,14 @@ onMounted(() => {
       <p v-if="error" class="section-note semantic-error">{{ error }}</p>
     </section>
 
-    <section v-if="auditing" class="well semantic-loading">
+    <section v-if="auditing" ref="progressEl" class="well semantic-loading">
       <span class="semantic-spinner"></span>
       <span>{{ auditProgress ? t(`semanticPhase_${auditProgress.phase}`) : t("semanticLoading") }}</span>
       <span v-if="auditProgress?.detail" class="mono">{{ auditProgress.detail }}</span>
-      <span class="mono">{{ auditProgress?.percent ?? 0 }}%</span>
+      <span v-if="auditProgress && auditProgress.total" class="mono tabular">
+        {{ auditProgress.current }}/{{ auditProgress.total }}
+      </span>
+      <span class="mono tabular">{{ auditProgress ? `${auditProgress.percent}%` : "…" }}</span>
       <button class="btn btn-sm" :disabled="canceling" @click="cancelAudit()">
         {{ canceling ? t("semanticStopping") : t("semanticStop") }}
       </button>
@@ -1460,7 +1583,7 @@ onMounted(() => {
       <span :style="{ width: `${auditProgress.percent}%` }"></span>
     </div>
 
-    <template v-else-if="result">
+    <template v-if="result && !auditing">
       <div class="semantic-result-head">
         <h2 class="semantic-result-title">{{ t("semanticResultTitle") }}</h2>
         <div class="tabs-line semantic-filter-tabs" role="tablist" :aria-label="t('semanticResultTitle')">
@@ -1500,6 +1623,9 @@ onMounted(() => {
             ? t("semanticMetaFullTable", result.report.sampled_tables, result.report.queries)
             : t("semanticMeta", result.report.sample_rows, result.report.sampled_tables, result.report.queries)
         }}
+        <template v-if="result.report.generated_at">
+          · {{ t("semanticGeneratedAt", formatStamp(result.report.generated_at, state.lang)) }}
+        </template>
       </p>
       <p class="section-note semantic-tuning-summary">
         {{
@@ -1532,6 +1658,18 @@ onMounted(() => {
         {{ t("semanticAutoSkipped", result.report.auto_skipped_fields) }}
       </p>
       <p v-if="result.directory" class="section-note mono semantic-path">{{ t("semanticSaved", result.directory) }}</p>
+      <div v-if="result.directory" class="well semantic-export-bar">
+        <div class="semantic-export-copy">
+          <strong>{{ t("semanticExportTitle") }}</strong>
+          <span class="section-note">{{ t("semanticExportHint") }}</span>
+        </div>
+        <div class="semantic-export-actions">
+          <button class="btn btn-sm btn-teal" @click="copyList()">{{ t("copyMarkdown") }}</button>
+          <button class="btn btn-sm" @click="copyCsv()">{{ t("semanticCopyCsv") }}</button>
+          <button class="btn btn-sm" @click="copyPrompt()">{{ t("semanticCopyAi") }}</button>
+          <button class="btn btn-sm" @click="openFolder()">{{ t("semanticOpenFolder") }}</button>
+        </div>
+      </div>
 
       <p v-if="!rows.length" class="section-note semantic-empty">{{ t("semanticEmpty") }}</p>
       <template v-else>
@@ -1576,11 +1714,6 @@ onMounted(() => {
             <div class="semantic-row-line">
               <span class="semantic-label">{{ t("semanticComment") }}</span>
               <span>{{ row.comment }}</span>
-              <span
-                v-if="row.source === 'draft'"
-                class="badge warn"
-                :title="t('semanticDraftSourceHint')"
-              >{{ t("semanticDraftSource") }}</span>
             </div>
             <div v-if="row.rules?.length" class="semantic-row-line">
               <span class="semantic-label">{{ t("semanticRulesLabel") }}</span>

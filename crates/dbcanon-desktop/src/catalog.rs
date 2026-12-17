@@ -531,7 +531,7 @@ fn build_index(data: &ProjectData) -> CatalogIndex {
         ((covered as f64 / fields as f64) * 100.0).round() as u32
     };
     let counts = CatalogCounts {
-        tables: tables.iter().filter(|item| item.kind != "view").count(),
+        tables: tables.iter().filter(|item| item.kind == "table").count(),
         views: tables.iter().filter(|item| item.kind == "view").count(),
         fields,
         confirmed_fields: confirmed,

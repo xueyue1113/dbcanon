@@ -7,27 +7,15 @@ import {
   detailError,
   detailLoading,
   go,
-  loadOverview,
   loadTable,
   openTable,
-  projectRoot,
   state,
   t,
   toast,
 } from "./state";
-import {
-  aiDraftAccept,
-  aiDraftAcceptBatch,
-  aiDraftComments,
-  aiDraftReject,
-  annotationSave,
-} from "./api";
 import type { CatalogColumn } from "./api";
 import { useQueryPreset } from "./queryBus";
 
-const editing = ref(false);
-const noteTarget = ref<string | null>(null);
-const noteDraft = ref("");
 const hop = ref<1 | 2>(1);
 const drawer = ref<CatalogColumn | null>(null);
 
@@ -79,116 +67,12 @@ function keysOf(row: CatalogColumn): string[] {
   return keys;
 }
 
-function meaningOf(row: CatalogColumn): string {
-  if (row.meaning) return row.meaning;
-  if (row.draft_state === "translation_pending" && row.source_comment) return row.source_comment;
-  return t("statusMissing");
+function commentOf(row: CatalogColumn): string {
+  return (row.source_comment ?? "").trim() || (row.draft_comment ?? "").trim();
 }
 
-function provenanceOf(row: CatalogColumn): string {
-  if (row.confirmed_note) return t("sourceManual");
-  if (row.draft_comment) return t("sourceDraft");
-  if (row.source_comment) return t("sourceDatabase");
-  return "—";
-}
-
-function startNote(row: CatalogColumn): void {
-  noteTarget.value = row.name;
-  noteDraft.value = row.confirmed_note ?? row.draft_comment ?? row.source_comment ?? "";
-}
-
-async function saveNote(row: CatalogColumn): Promise<void> {
-  const root = projectRoot.value;
-  const current = table.value;
-  if (!root || !current) return;
-  const note = noteDraft.value.trim();
-  try {
-    const saved = await annotationSave({
-      project_root: root,
-      table: current.name,
-      column: row.name,
-      note: note ? note : null,
-    });
-    noteTarget.value = null;
-    await loadTable(current.name);
-    void loadOverview();
-    toast(note ? t("noteSaved", saved.counts.coverage_pct) : t("noteCleared"));
-  } catch (reason) {
-    toast(String(reason));
-  }
-}
-
-const drafting = ref(false);
-
-function hasDraft(row: CatalogColumn): boolean {
-  return row.draft_state === "suggestion" || row.draft_state === "prefill";
-}
-
-const acceptingAll = ref(false);
-const draftCount = computed(() => columns.value.filter(hasDraft).length);
-
-async function acceptAllDrafts(): Promise<void> {
-  const root = projectRoot.value;
-  const current = table.value;
-  if (!root || !current || acceptingAll.value) return;
-  acceptingAll.value = true;
-  try {
-    const result = await aiDraftAcceptBatch({ project_root: root, table: current.name });
-    await loadTable(current.name);
-    toast(t("aiDraftAcceptedAll", result.accepted));
-  } catch (reason) {
-    toast(String(reason));
-  } finally {
-    acceptingAll.value = false;
-  }
-}
-
-async function draftWithAi(): Promise<void> {
-  const root = projectRoot.value;
-  const current = table.value;
-  if (!root || !current || drafting.value) return;
-  drafting.value = true;
-  try {
-    const result = await aiDraftComments({ project_root: root, table: current.name, limit: 20 });
-    await loadTable(current.name);
-    toast(t("aiDraftDone", result.drafts.length));
-  } catch (reason) {
-    toast(String(reason));
-  } finally {
-    drafting.value = false;
-  }
-}
-
-async function acceptDraft(row: CatalogColumn): Promise<void> {
-  const root = projectRoot.value;
-  const current = table.value;
-  if (!root || !current) return;
-  try {
-    await aiDraftAccept({ project_root: root, table: current.name, column: row.name });
-    await loadTable(current.name);
-    toast(t("aiDraftAccepted"));
-  } catch (reason) {
-    toast(String(reason));
-  }
-}
-
-async function rejectDraft(row: CatalogColumn): Promise<void> {
-  const root = projectRoot.value;
-  const current = table.value;
-  if (!root || !current) return;
-  try {
-    await aiDraftReject({ project_root: root, table: current.name, column: row.name });
-    await loadTable(current.name);
-    toast(t("aiDraftRejected"));
-  } catch (reason) {
-    toast(String(reason));
-  }
-}
-
-async function clearNote(row: CatalogColumn): Promise<void> {
-  noteTarget.value = row.name;
-  noteDraft.value = "";
-  await saveNote(row);
+function businessOf(row: CatalogColumn): string {
+  return (row.confirmed_note ?? "").trim();
 }
 
 async function copyForAi(): Promise<void> {
@@ -198,7 +82,12 @@ async function copyForAi(): Promise<void> {
     `${current.schema}.${current.name} (${current.kind})`,
     current.comment ?? "",
     "",
-    ...columns.value.map((row) => `- ${row.name} ${row.data_type} — ${meaningOf(row)}`),
+    ...columns.value.map(
+      (row) =>
+        `- ${row.name} ${row.data_type} — ${commentOf(row) || "—"}${
+          businessOf(row) ? `；业务说明：${businessOf(row)}` : ""
+        }`,
+    ),
   ];
   await copyText(lines.join("\n"));
   toast(t("toastCopied"));
@@ -230,25 +119,9 @@ function verifySql(): void {
           <p class="page-subtitle">{{ table.comment ?? t("tableMissing") }}</p>
         </div>
         <div class="title-actions">
-          <button class="btn" :disabled="drafting" @click="draftWithAi()">
-            <span>{{ drafting ? t("aiDrafting") : t("aiDraftButton") }}</span>
-          </button>
-          <button
-            v-if="draftCount > 0"
-            class="btn btn-teal"
-            :disabled="acceptingAll"
-            @click="acceptAllDrafts()"
-          >
-            <Icon name="check" :size="14" />
-            <span>{{ t("aiDraftAcceptAll", draftCount) }}</span>
-          </button>
           <button class="btn" @click="copyForAi()">
             <Icon name="copy" :size="13" />
             <span>{{ t("copyForAi") }}</span>
-          </button>
-          <button class="gov-switch" :class="{ active: editing }" :aria-pressed="editing" @click="editing = !editing">
-            <span class="switch-track" :class="{ on: editing }"><span class="switch-thumb"></span></span>
-            <span>{{ editing ? t("editOn") : t("editDictionary") }}</span>
           </button>
         </div>
       </div>
@@ -262,7 +135,6 @@ function verifySql(): void {
             </div>
           </div>
           <div class="issue-actions">
-            <button class="btn btn-sm" @click="startNote(columns[0])">{{ t("recordNote") }}</button>
             <button class="btn btn-sm" @click="verifySql()">
               <Icon name="terminal" :size="13" />
               <span>{{ t("verifySql") }}</span>
@@ -357,6 +229,7 @@ function verifySql(): void {
             <tr>
               <th>{{ t("colName") }}</th>
               <th>{{ t("colType") }}</th>
+              <th>{{ t("colComment") }}</th>
               <th>{{ t("colMeaning") }}</th>
             </tr>
           </thead>
@@ -377,33 +250,24 @@ function verifySql(): void {
               <td>
                 <div class="meaning-cell">
                   <div class="meaning-top">
-                    <span class="meaning-text" :class="{ missing: row.missing }">{{ meaningOf(row) }}</span>
+                    <span class="meaning-text" :class="{ missing: !commentOf(row) }">
+                      {{ commentOf(row) || t("statusMissing") }}
+                    </span>
+                  </div>
+                </div>
+              </td>
+              <td>
+                <div class="meaning-cell">
+                  <div class="meaning-top">
+                    <span class="meaning-text" :class="{ missing: !businessOf(row) }">
+                      {{ businessOf(row) || "—" }}
+                    </span>
                   </div>
                   <div class="provenance-row">
                     <span class="status-mark" :class="statusClass(row)">
                       <Icon v-if="row.status === 'confirmed'" name="check" :size="11" />
                       <span>{{ statusLabel(row) }}</span>
                     </span>
-                    <span style="font-size: 11.5px; color: var(--ink-3)">{{ provenanceOf(row) }}</span>
-                  </div>
-                  <div v-if="hasDraft(row)" class="gov-inline-bar" @click.stop>
-                    <span class="status-mark pending">
-                      <span>{{ t("aiDraftBadge") }}</span>
-                    </span>
-                    <span style="font-size: 12.5px">{{ row.draft_comment }}</span>
-                    <button class="btn btn-sm btn-teal" @click="acceptDraft(row)">{{ t("aiDraftAccept") }}</button>
-                    <button class="btn btn-sm" @click="rejectDraft(row)">{{ t("aiDraftReject") }}</button>
-                  </div>
-                  <div v-if="editing" class="gov-inline-bar" @click.stop>
-                    <template v-if="noteTarget === row.name">
-                      <input v-model="noteDraft" class="input" style="flex: 1; min-width: 190px" type="text" :placeholder="t('notePlaceholder')" />
-                      <button class="btn btn-sm btn-teal" @click="saveNote(row)">{{ t("noteSave") }}</button>
-                      <button v-if="row.confirmed_note" class="btn btn-sm" @click="clearNote(row)">{{ t("noteClear") }}</button>
-                      <button class="btn btn-sm" @click="noteTarget = null">{{ t("cancel") }}</button>
-                    </template>
-                    <template v-else>
-                      <button class="btn btn-sm btn-quiet" @click="startNote(row)">{{ t("recordNote") }}</button>
-                    </template>
                   </div>
                 </div>
               </td>
@@ -429,10 +293,11 @@ function verifySql(): void {
         <button class="btn btn-sm" @click="drawer = null"><Icon name="close" :size="14" /></button>
       </div>
       <div class="modal-body">
-        <div class="section-head"><h2 class="section-title">{{ t("colSourceComment") }}</h2></div>
-        <p style="font-size: 13px">{{ drawer.source_comment ?? "—" }}</p>
-        <div class="section-head"><h2 class="section-title">{{ t("colNote") }}</h2></div>
-        <p style="font-size: 13px">{{ meaningOf(drawer) }}</p>
+        <div class="section-head"><h2 class="section-title">{{ t("colComment") }}</h2></div>
+        <p style="font-size: 13px">{{ commentOf(drawer) || "—" }}</p>
+        <div class="section-head"><h2 class="section-title">{{ t("colMeaning") }}</h2></div>
+        <p style="font-size: 13px">{{ businessOf(drawer) || "—" }}</p>
+        <p class="section-note">{{ t("businessEditHint") }}</p>
         <div class="section-head"><h2 class="section-title">{{ t("colStatus") }}</h2></div>
         <span class="status-mark" :class="statusClass(drawer)">{{ statusLabel(drawer) }}</span>
         <p v-if="drawer.concept_name" class="section-note" style="margin-top: 8px">{{ drawer.concept_name }}</p>

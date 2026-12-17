@@ -346,7 +346,7 @@ function meaningLabel(row: CatalogColumn): string {
     <template v-if="overview && overview.ready">
       <section class="overview-summary">
         <p class="summary-line">
-          {{ t("summaryScope", counts?.tables ?? 0, counts?.views ?? 0, counts?.fields ?? 0) }}
+          {{ t("summaryScope", (counts?.tables ?? 0) + (counts?.views ?? 0), counts?.tables ?? 0, counts?.views ?? 0, counts?.fields ?? 0) }}
           <span class="summary-sep">·</span>
           {{ t("summaryDescribed", counts?.covered_fields ?? 0) }}
           <span class="summary-sep">·</span>

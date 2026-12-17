@@ -1061,20 +1061,6 @@ fn status_label(status: &str, lang: &str) -> &'static str {
     }
 }
 
-fn source_label(source: &str, lang: &str) -> String {
-    match (source, lang) {
-        ("confirmed", "en") => "manual confirmation".to_string(),
-        ("confirmed", _) => "人工确认".to_string(),
-        ("annotation", "en") => "human annotation".to_string(),
-        ("annotation", _) => "人工注释".to_string(),
-        ("schema", "en") => "schema comment".to_string(),
-        ("schema", _) => "源库注释".to_string(),
-        ("draft", "en") => "AI draft (unconfirmed)".to_string(),
-        ("draft", _) => "AI 草稿（未确认）".to_string(),
-        (other, _) => other.to_string(),
-    }
-}
-
 fn mapping_text(declared: &[EnumDeclaration]) -> String {
     declared
         .iter()
@@ -1190,16 +1176,15 @@ pub fn render_checklist_markdown(report: &SemanticCheckReport) -> String {
     }
 
     out.push_str("## 逐字段清单\n\n");
-    out.push_str("| 表 | 字段 | 类型 | 字段注释（来源） | 提示规则 | 注释声明 | 样本实际值（次数） | 样本概况 | 采样观察（供 AI 判断） | 规则提示/备注 | 确认后的口径 / 备注 |\n");
+    out.push_str("| 表 | 字段 | 类型 | 字段注释 | 提示规则 | 注释声明 | 样本实际值（次数） | 样本概况 | 采样观察（供 AI 判断） | 规则提示/备注 | 确认后的口径 / 备注 |\n");
     out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
     for row in &report.rows {
         out.push_str(&format!(
-            "| {} | {} | {} | {}（{}） | {} | {} | {} | {} | {} | {} |  |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |  |\n",
             markdown_escape(&row.table),
             markdown_escape(&row.column),
             markdown_escape(&row.data_type),
             markdown_escape(&row.comment),
-            source_label(&row.source, "zh"),
             markdown_escape(&rules_text(&row.rules)),
             markdown_escape(&mapping_text(&row.declared)),
             markdown_escape(&observed_text(&row.observed)),
@@ -1285,7 +1270,6 @@ pub fn render_checklist_csv(report: &SemanticCheckReport) -> String {
         "字段",
         "类型",
         "字段注释",
-        "注释来源",
         "提示规则",
         "注释声明",
         "样本实际值(次数)",
@@ -1306,7 +1290,6 @@ pub fn render_checklist_csv(report: &SemanticCheckReport) -> String {
                 row.column.clone(),
                 row.data_type.clone(),
                 row.comment.clone(),
-                source_label(&row.source, "zh"),
                 rules_text(&row.rules),
                 mapping_text(&row.declared),
                 observed_text(&row.observed),
@@ -1396,9 +1379,7 @@ fn field_texts(
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
             {
-                let current = texts.get(&key);
-                if current.is_none() || current.map(|item| item.source == "schema").unwrap_or(false)
-                {
+                if texts.get(&key).is_none() {
                     texts.insert(
                         key,
                         FieldText {
@@ -3412,12 +3393,16 @@ mod tests {
         assert!(markdown.contains("字段语义 AI 核对清单"));
         assert!(markdown.contains("`orders.status`"));
         assert!(markdown.contains("确认后的口径 / 备注"));
+        assert!(markdown.contains("| 字段注释 |"));
+        assert!(!markdown.contains("AI 草稿"));
         let prompt = render_ai_prompt(&report);
         assert!(prompt.contains("需查库确认"));
         assert!(prompt.contains("[重点] orders.status"));
         let csv = render_checklist_csv(&report);
         assert!(csv.contains("\"确认后的口径/备注\""));
         assert!(csv.contains("\"orders\""));
+        assert!(!csv.contains("注释来源"));
+        assert!(!csv.contains("AI 草稿"));
     }
 
     struct FakeDriver {
