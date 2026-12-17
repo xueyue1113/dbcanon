@@ -490,7 +490,7 @@ test("semantic check tab configures sampling, shows checklist rows and copy acti
           column: "name",
           data_type: "varchar",
           comment: "店铺名称",
-          source: "schema",
+          source: "draft",
           declared: [],
           observed: [
             { value: "店铺A", count: 7 },
@@ -549,9 +549,9 @@ test("semantic check tab configures sampling, shows checklist rows and copy acti
     assert.equal(auditInputs[0].max_tables, 30);
     assert.equal(auditInputs[0].tables, undefined);
 
-    assert.ok(ui.text().includes("疑点 1"));
-    assert.ok(ui.text().includes("相符 1"));
-    assert.ok(ui.text().includes("待判断 1"));
+    assert.ok(ui.text().includes("注释外值 1"));
+    assert.ok(ui.text().includes("范围内 1"));
+    assert.ok(ui.text().includes("仅采样 1"));
     assert.ok(ui.text().includes("每表最多采样 200 行"));
     const rows = [...ui.host.querySelectorAll(".semantic-row")];
     assert.equal(rows.length, 3);
@@ -561,34 +561,36 @@ test("semantic check tab configures sampling, shows checklist rows and copy acti
     assert.ok(mismatch.textContent.includes("orders.status"));
     assert.ok(mismatch.textContent.includes("0=待支付 · 1=已支付"));
     assert.ok(mismatch.textContent.includes("0 (10) · 2 (2)"));
-    assert.ok(mismatch.textContent.includes("未声明值：2"));
+    assert.ok(mismatch.textContent.includes("注释未列出的值：2"));
     assert.ok(mismatch.textContent.includes("样本未出现：1"));
-    assert.ok(mismatch.textContent.includes("疑点：出现未声明值或规则冲突"));
-    assert.ok(mismatch.textContent.includes("校验项"));
+    assert.ok(mismatch.textContent.includes("样本出现注释未列出的值"));
+    assert.ok(mismatch.textContent.includes("提示规则"));
     assert.ok(mismatch.textContent.includes("枚举映射"));
     assert.ok(mismatch.textContent.includes("样本概况"));
     assert.ok(mismatch.textContent.includes("样本 12 行"));
     assert.ok(rows[1].textContent.includes("orders.channel"));
-    assert.ok(rows[1].textContent.includes("相符"));
+    assert.ok(rows[1].textContent.includes("样本值均在注释范围内"));
     assert.ok(rows[2].textContent.includes("orders.name"));
-    assert.ok(rows[2].textContent.includes("待判断：仅采样，无明确校验规则"));
+    assert.ok(rows[2].textContent.includes("仅采样，注释无明确规则"));
     assert.ok(rows[2].textContent.includes("长度 3~3"));
+    assert.ok(rows[2].textContent.includes("AI 草稿（未确认）"));
+    assert.ok(ui.text().includes("清单交给 AI 判断"));
 
     const filterButtons = [...ui.host.querySelectorAll(".semantic-filter-tabs button")];
-    filterButtons.find((node) => node.textContent.includes("相符")).click();
+    filterButtons.find((node) => node.textContent.includes("范围内")).click();
     await waitFor(() => ui.host.querySelectorAll(".semantic-row").length === 1);
     assert.ok(ui.host.querySelector(".semantic-row").textContent.includes("orders.channel"));
-    filterButtons.find((node) => node.textContent.includes("待判断")).click();
+    filterButtons.find((node) => node.textContent.includes("仅采样")).click();
     await waitFor(() => ui.host.querySelectorAll(".semantic-row").length === 1);
     assert.ok(ui.host.querySelector(".semantic-row").textContent.includes("orders.name"));
-    filterButtons.find((node) => node.textContent.includes("疑点")).click();
+    filterButtons.find((node) => node.textContent.includes("注释外值")).click();
     await waitFor(() => ui.host.querySelectorAll(".semantic-row").length === 1);
     assert.ok(ui.host.querySelector(".semantic-row").textContent.includes("orders.status"));
 
     const buttons = [...ui.host.querySelectorAll(".semantic-actions button")].map((node) =>
       node.textContent.trim(),
     );
-    assert.deepEqual(buttons, ["复制 Markdown", "复制给 AI", "打开清单目录"]);
+    assert.deepEqual(buttons, ["复制 Markdown", "复制给 AI 判断", "打开清单目录"]);
   } finally {
     await ui.cleanup();
   }
@@ -1058,11 +1060,11 @@ test("semantic findings restore from project state and resolve into handled", { 
     await waitFor(() => ui.text().includes("数据资产总览"));
     await ui.clickLabel("语义核对");
     await waitFor(() => ui.host.querySelectorAll(".semantic-row").length === 2);
-    assert.ok(ui.text().includes("较上次：新增 0 个疑点、已消除 1 个"));
+    assert.ok(ui.text().includes("较上次：新增 0 个注释外值、已消除 1 个"));
     const first = ui.host.querySelectorAll(".semantic-row")[0];
     assert.ok(first.textContent.includes("orders.status"));
     const confirmButton = [...first.querySelectorAll(".semantic-row-resolve button")].find((node) =>
-      node.textContent.includes("已核对，无问题"),
+      node.textContent.includes("人工核对，无问题"),
     );
     assert.ok(confirmButton);
     confirmButton.click();
@@ -1070,11 +1072,224 @@ test("semantic findings restore from project state and resolve into handled", { 
     assert.equal(resolvedInputs[0].action, "confirmed");
     await waitFor(() => ui.host.querySelectorAll(".semantic-row.is-resolved").length === 1);
     const reopenButton = [...ui.host.querySelectorAll(".semantic-row.is-resolved .semantic-row-resolve button")].find((node) =>
-      node.textContent.includes("恢复为疑点"),
+      node.textContent.includes("恢复为待核对"),
     );
     assert.ok(reopenButton);
     reopenButton.click();
     await waitFor(() => ui.host.querySelectorAll(".semantic-row.is-resolved").length === 0);
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+
+test("semantic table search accepts comma separated tables and selects matches", { timeout: 20000 }, async () => {
+  const base = makeInvoke();
+  const catalogWithTables = {
+    ...catalog,
+    tables: [
+      { name: "ods_orders", schema: "main", kind: "table", comment: null, prefix: "ods_", column_count: 1, confirmed_count: 0, missing_count: 0, issue_count: 0 },
+      { name: "ods_users", schema: "main", kind: "table", comment: null, prefix: "ods_", column_count: 1, confirmed_count: 0, missing_count: 0, issue_count: 0 },
+      { name: "dwd_pay", schema: "main", kind: "table", comment: null, prefix: "dwd_", column_count: 1, confirmed_count: 0, missing_count: 0, issue_count: 0 },
+      { name: "events", schema: "main", kind: "table", comment: null, prefix: "", column_count: 1, confirmed_count: 0, missing_count: 0, issue_count: 0 },
+    ],
+  };
+  const invoke = async (command, args) => {
+    if (command === "catalog_overview") return catalogWithTables;
+    return base(command, args);
+  };
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.text().includes("数据资产总览"));
+    await ui.clickLabel("语义核对");
+    await waitFor(() => ui.text().includes("共 4 张表"));
+    await ui.clickLabel("选择表 / 前缀");
+    await waitFor(() => ui.text().includes("已选 0 / 200 张表"));
+    const input = ui.host.querySelector(".semantic-table-search");
+    assert.ok(input);
+    input.value = "ods_orders, dwd_pay";
+    input.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
+    await waitFor(() => ui.host.querySelectorAll(".semantic-table-chip").length === 2);
+    await ui.clickLabel("选中匹配（2）");
+    await waitFor(() => ui.text().includes("已选 2 / 200 张表"));
+    input.value = "ods_users，events";
+    input.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
+    await waitFor(() => ui.host.querySelectorAll(".semantic-table-chip").length === 2);
+    input.dispatchEvent(new ui.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await waitFor(() => ui.text().includes("已选 4 / 200 张表"));
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("semantic check lets users pick full-table mode and performance settings", { timeout: 20000 }, async () => {
+  const base = makeInvoke();
+  const catalogWithTables = {
+    ...catalog,
+    tables: [
+      { name: "orders", schema: "main", kind: "table", comment: null, prefix: "", column_count: 1, confirmed_count: 0, missing_count: 0, issue_count: 0 },
+    ],
+  };
+  const auditInputs = [];
+  const audit = {
+    report: {
+      project_root: "E:/work/demo",
+      generated_at: "2026-12-17T10:00:00Z",
+      sample_rows: 0,
+      full_table: true,
+      concurrency: 2,
+      timeout_seconds: 60,
+      batch_columns: 40,
+      pause_ms: 100,
+      max_tables: 30,
+      queries: 2,
+      sampled_tables: 1,
+      checked_fields: 1,
+      skipped_fields: 0,
+      mismatch_fields: 0,
+      partial_fields: 0,
+      ok_fields: 0,
+      info_fields: 0,
+      unknown_fields: 0,
+      rows: [],
+    },
+    markdown: "# 清单",
+    ai_prompt: "prompt",
+    directory: "E:/work/demo/semantic-check",
+    markdown_path: "E:/work/demo/semantic-check/semantic-checklist.md",
+    csv_path: "E:/work/demo/semantic-check/semantic-checklist.csv",
+  };
+  const invoke = async (command, args) => {
+    if (command === "catalog_overview") return catalogWithTables;
+    if (command === "semantic_audit") {
+      auditInputs.push(args.input);
+      return audit;
+    }
+    return base(command, args);
+  };
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.text().includes("数据资产总览"));
+    await ui.clickLabel("语义核对");
+    await waitFor(() => ui.text().includes("设置检查范围后开始核对"));
+    await ui.clickLabel("全表去重");
+    await ui.clickLabel("2 · 均衡");
+    await ui.clickLabel("60 秒");
+    await ui.clickLabel("40 个/查询");
+    await ui.clickLabel("100 毫秒");
+    await ui.clickLabel("开始核对");
+    await waitFor(() => auditInputs.length === 1);
+    assert.equal(auditInputs[0].sample_rows, 0);
+    assert.equal(auditInputs[0].concurrency, 2);
+    assert.equal(auditInputs[0].timeout_seconds, 60);
+    assert.equal(auditInputs[0].batch_columns, 40);
+    assert.equal(auditInputs[0].pause_ms, 100);
+    await waitFor(() => ui.text().includes("全表去重统计"));
+    assert.ok(ui.text().includes("并发 2 · 超时 60 秒 · 每批 40 字段 · 间隔 100 毫秒"));
+    await ui.clickLabel("数据资产总览");
+    await ui.clickLabel("语义核对");
+    await waitFor(() =>
+      [...ui.host.querySelectorAll(".semantic-rows-tabs .seg-tab.active")].some(
+        (node) => node.textContent.trim() === "全表去重",
+      ),
+    );
+    assert.ok(
+      [...ui.host.querySelectorAll(".semantic-tuning .seg-tab.active")].some((node) =>
+        node.textContent.includes("2 · 均衡"),
+      ),
+    );
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("semantic field picker skips primary key and uuid fields by default", { timeout: 20000 }, async () => {
+  const base = makeInvoke();
+  const catalogWithTables = {
+    ...catalog,
+    tables: [
+      { name: "orders", schema: "main", kind: "table", comment: null, prefix: "", column_count: 3, confirmed_count: 0, missing_count: 0, issue_count: 0 },
+    ],
+  };
+  const fieldPreviews = [
+    { table: "orders", column: "id", data_type: "bigint", comment: "主键", source: "schema", rules: [], primary_key: true, skip_reason: "primary_key" },
+    { table: "orders", column: "order_uuid", data_type: "varchar", comment: "订单UUID", source: "schema", rules: [], primary_key: false, skip_reason: "uuid" },
+    { table: "orders", column: "status", data_type: "int", comment: "0:待支付 1:已支付", source: "schema", rules: ["enum"], primary_key: false, skip_reason: null },
+  ];
+  const auditInputs = [];
+  const audit = {
+    report: {
+      project_root: "E:/work/demo",
+      generated_at: "2026-12-17T10:00:00Z",
+      sample_rows: 200,
+      full_table: false,
+      max_tables: 30,
+      queries: 1,
+      sampled_tables: 1,
+      checked_fields: 1,
+      skipped_fields: 0,
+      auto_skipped_fields: 2,
+      mismatch_fields: 0,
+      partial_fields: 0,
+      ok_fields: 0,
+      info_fields: 0,
+      unknown_fields: 0,
+      rows: [],
+    },
+    markdown: "# 清单",
+    ai_prompt: "prompt",
+    directory: "E:/work/demo/semantic-check",
+    markdown_path: "E:/work/demo/semantic-check/semantic-checklist.md",
+    csv_path: "E:/work/demo/semantic-check/semantic-checklist.csv",
+  };
+  const invoke = async (command, args) => {
+    if (command === "catalog_overview") return catalogWithTables;
+    if (command === "semantic_fields") return fieldPreviews;
+    if (command === "semantic_audit") {
+      auditInputs.push(args.input);
+      return audit;
+    }
+    return base(command, args);
+  };
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.text().includes("数据资产总览"));
+    await ui.clickLabel("语义核对");
+    await waitFor(() => ui.text().includes("共 1 张表"));
+    await ui.clickLabel("选择表 / 前缀");
+    await waitFor(() => ui.text().includes("已选 0 / 200 张表"));
+    ui.host.querySelector(".semantic-prefix-groups .semantic-prefix-select").click();
+    await waitFor(() => ui.text().includes("已选 1 / 3 个字段"));
+    assert.ok(ui.text().includes("已默认跳过 2 个标识字段"));
+    await ui.clickLabel("开始核对");
+    await waitFor(() => auditInputs.length === 1);
+    assert.deepEqual(auditInputs[0].fields, [{ table: "orders", column: "status" }]);
+    await waitFor(() => ui.text().includes("已默认跳过 2 个主键 / UUID 等标识字段"));
+
+    const expand = [...ui.host.querySelectorAll(".semantic-field-section button")].find((node) =>
+      node.textContent.includes("展开全部"),
+    );
+    expand.click();
+    await waitFor(() => ui.host.querySelectorAll(".semantic-field-groups .semantic-table-chip").length === 3);
+    const chips = [...ui.host.querySelectorAll(".semantic-field-groups .semantic-table-chip")];
+    const idChip = chips.find((node) => node.querySelector(".mono")?.textContent === "id");
+    const uuidChip = chips.find((node) => node.querySelector(".mono")?.textContent === "order_uuid");
+    const statusChip = chips.find((node) => node.querySelector(".mono")?.textContent === "status");
+    assert.ok(idChip.textContent.includes("主键"));
+    assert.ok(uuidChip.textContent.includes("UUID"));
+    assert.equal(idChip.getAttribute("aria-pressed"), "false");
+    assert.equal(uuidChip.getAttribute("aria-pressed"), "false");
+    assert.equal(statusChip.getAttribute("aria-pressed"), "true");
+
+    idChip.click();
+    await waitFor(() => ui.text().includes("已选 2 / 3 个字段"));
+    assert.equal(idChip.getAttribute("aria-pressed"), "true");
+    await ui.clickLabel("重新核对");
+    await waitFor(() => auditInputs.length === 2);
+    assert.deepEqual(auditInputs[1].fields, [
+      { table: "orders", column: "id" },
+      { table: "orders", column: "status" },
+    ]);
   } finally {
     await ui.cleanup();
   }

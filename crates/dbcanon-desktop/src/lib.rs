@@ -98,6 +98,14 @@ pub struct ConnectionInput {
     #[serde(default)]
     pub sample_rows: Option<u32>,
     #[serde(default)]
+    pub concurrency: Option<u32>,
+    #[serde(default)]
+    pub timeout_seconds: Option<u64>,
+    #[serde(default)]
+    pub batch_columns: Option<u32>,
+    #[serde(default)]
+    pub pause_ms: Option<u64>,
+    #[serde(default)]
     pub max_tables: Option<u32>,
     #[serde(default)]
     pub tables: Option<Vec<String>>,
@@ -647,14 +655,30 @@ async fn semantic_audit(
                     .map(|item| (item.table.clone(), item.column.clone()))
                     .collect()
             });
+            let tuning = dbcanon_core::semantic_check::SemanticCheckTuning {
+                concurrency: input
+                    .concurrency
+                    .map(|value| value as usize)
+                    .unwrap_or(dbcanon_core::semantic_check::DEFAULT_CONCURRENCY),
+                timeout_seconds: input
+                    .timeout_seconds
+                    .unwrap_or(dbcanon_core::semantic_check::DEFAULT_TIMEOUT_SECONDS),
+                batch_columns: input
+                    .batch_columns
+                    .map(|value| value as usize)
+                    .unwrap_or(dbcanon_core::semantic_check::DEFAULT_BATCH_COLUMNS),
+                pause_ms: input.pause_ms.unwrap_or(0),
+            }
+            .normalized();
             let mut report = tauri::async_runtime::block_on(
-                dbcanon_core::semantic_check::run_semantic_check_observed(
+                dbcanon_core::semantic_check::run_semantic_check_observed_with_tuning(
                     driver.as_ref(),
                     &root,
                     sample_rows,
                     max_tables,
                     input.tables.as_deref(),
                     fields.as_deref(),
+                    tuning,
                     Some(&*control),
                 ),
             )?;
@@ -1621,6 +1645,10 @@ fn assets_generate(input: AssetsGenerateInput) -> Result<AssetsGenerateResult, S
                         connection_id: input.connection_id.clone(),
                         with_profile: input.with_profile,
                         sample_rows: None,
+                        concurrency: None,
+                        timeout_seconds: None,
+                        batch_columns: None,
+                        pause_ms: None,
                         max_tables: None,
                         tables: None,
                         fields: None,
@@ -2584,6 +2612,10 @@ fn bootstrap_demo(
             connection_id: None,
             with_profile: true,
             sample_rows: None,
+            concurrency: None,
+            timeout_seconds: None,
+            batch_columns: None,
+            pause_ms: None,
             max_tables: None,
             tables: None,
             fields: None,
@@ -2767,6 +2799,10 @@ mod tests {
             connection_id: None,
             with_profile: false,
             sample_rows: None,
+            concurrency: None,
+            timeout_seconds: None,
+            batch_columns: None,
+            pause_ms: None,
             max_tables: None,
             tables: None,
             fields: None,

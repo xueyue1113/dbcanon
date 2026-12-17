@@ -6236,3 +6236,83 @@ html, body {
   margin: 0;
   color: var(--issue);
 }
+
+.semantic-ai-callout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 10px 0 12px;
+  padding: 12px 14px;
+  border-left: 3px solid var(--teal);
+  background: var(--teal-wash);
+}
+
+.semantic-ai-copy {
+  min-width: 0;
+  flex: 1 1 320px;
+}
+
+.semantic-ai-copy p {
+  margin: 2px 0 0;
+}
+
+.semantic-draft-badge {
+  display: inline-flex;
+  align-items: center;
+}
+
+.semantic-rows-tabs {
+  flex-wrap: wrap;
+}
+
+.semantic-tuning {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-hair);
+}
+
+.semantic-tuning-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.semantic-tuning-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 8px 18px;
+}
+
+.semantic-tuning-grid .semantic-config-row {
+  margin: 0;
+}
+
+.semantic-tuning-label {
+  min-width: 76px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.semantic-tuning-summary {
+  margin-top: -6px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.semantic-key-skip-note {
+  color: var(--ink-3);
+}
+
+.semantic-field-skip {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-active);
+  color: var(--ink-3);
+  font-size: 10px;
+  line-height: 1.4;
+}

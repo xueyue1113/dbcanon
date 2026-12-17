@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use dbcanon_driver::{Driver, QueryExecutionContext};
@@ -8,6 +8,7 @@ use dbcanon_types::{
     CellValue, ColumnMeta, DbCanonError, DriverKind, Evidence, Issue, QueryLimits, QueryResultView,
     ScanSnapshot, TableMeta,
 };
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -16,7 +17,15 @@ use crate::project::ProjectPaths;
 
 pub const DEFAULT_SAMPLE_ROWS: usize = 200;
 pub const DEFAULT_MAX_TABLES: usize = 30;
-const MAX_SAMPLE_ROWS: usize = 5000;
+pub const MAX_SAMPLE_ROWS: usize = 10000;
+pub const DEFAULT_CONCURRENCY: usize = 1;
+pub const MAX_CONCURRENCY: usize = 4;
+pub const DEFAULT_TIMEOUT_SECONDS: u64 = 30;
+pub const MAX_TIMEOUT_SECONDS: u64 = 120;
+pub const DEFAULT_BATCH_COLUMNS: usize = 60;
+pub const MAX_PAUSE_MS: u64 = 2000;
+const FULL_TABLE_SAMPLE_ROWS: usize = 0;
+const FULL_TABLE_DISTINCT_LIMIT: usize = 2000;
 const MAX_OBSERVED_VALUES: usize = 8;
 const MAX_VALUE_CHARS: usize = 80;
 const MAX_COLUMNS_PER_QUERY: usize = 60;
@@ -28,6 +37,52 @@ const MISMATCH_MIN_VIOLATIONS: u64 = 3;
 const MISMATCH_MIN_RATIO: f64 = 0.01;
 const MISMATCH_STRONG_RATIO: f64 = 0.05;
 const MANUAL_CONFIRMATION_KIND: &str = "manual_confirmation";
+
+fn default_concurrency() -> usize {
+    DEFAULT_CONCURRENCY
+}
+
+fn default_timeout_seconds() -> u64 {
+    DEFAULT_TIMEOUT_SECONDS
+}
+
+fn default_batch_columns() -> usize {
+    DEFAULT_BATCH_COLUMNS
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SemanticCheckTuning {
+    #[serde(default = "default_concurrency")]
+    pub concurrency: usize,
+    #[serde(default = "default_timeout_seconds")]
+    pub timeout_seconds: u64,
+    #[serde(default = "default_batch_columns")]
+    pub batch_columns: usize,
+    #[serde(default)]
+    pub pause_ms: u64,
+}
+
+impl Default for SemanticCheckTuning {
+    fn default() -> Self {
+        Self {
+            concurrency: DEFAULT_CONCURRENCY,
+            timeout_seconds: DEFAULT_TIMEOUT_SECONDS,
+            batch_columns: DEFAULT_BATCH_COLUMNS,
+            pause_ms: 0,
+        }
+    }
+}
+
+impl SemanticCheckTuning {
+    pub fn normalized(self) -> Self {
+        Self {
+            concurrency: self.concurrency.clamp(1, MAX_CONCURRENCY),
+            timeout_seconds: self.timeout_seconds.clamp(1, MAX_TIMEOUT_SECONDS),
+            batch_columns: self.batch_columns.clamp(1, MAX_COLUMNS_PER_QUERY),
+            pause_ms: self.pause_ms.min(MAX_PAUSE_MS),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnumDeclaration {
@@ -63,6 +118,10 @@ pub struct SemanticFieldPreview {
     pub comment: String,
     pub source: String,
     pub rules: Vec<String>,
+    #[serde(default)]
+    pub primary_key: bool,
+    #[serde(default)]
+    pub skip_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,11 +157,23 @@ pub struct SemanticCheckReport {
     pub project_root: String,
     pub generated_at: String,
     pub sample_rows: usize,
+    #[serde(default)]
+    pub full_table: bool,
+    #[serde(default = "default_concurrency")]
+    pub concurrency: usize,
+    #[serde(default = "default_timeout_seconds")]
+    pub timeout_seconds: u64,
+    #[serde(default = "default_batch_columns")]
+    pub batch_columns: usize,
+    #[serde(default)]
+    pub pause_ms: u64,
     pub max_tables: usize,
     pub queries: usize,
     pub sampled_tables: usize,
     pub checked_fields: usize,
     pub skipped_fields: usize,
+    #[serde(default)]
+    pub auto_skipped_fields: usize,
     pub mismatch_fields: usize,
     #[serde(default)]
     pub partial_fields: usize,
@@ -971,18 +1042,18 @@ fn normalize_value_key(value: &str) -> String {
 
 fn status_label(status: &str, lang: &str) -> &'static str {
     match (status, lang) {
-        ("mismatch", "en") => "Mismatch: undeclared value observed",
-        ("mismatch", _) => "疑点：出现未声明值",
-        ("partial", "en") => "Minor anomaly: a few sampled values differ",
-        ("partial", _) => "个别样本异常：少量取值与注释不符",
+        ("mismatch", "en") => "Sampled values outside the comment",
+        ("mismatch", _) => "样本出现注释未列出的值",
+        ("partial", "en") => "A few sampled values outside the comment",
+        ("partial", _) => "少量样本值不在注释范围内",
         ("empty", "en") => "No non-null values in sample",
         ("empty", _) => "样本全为空值",
         ("no_sample", "en") => "No rows sampled",
         ("no_sample", _) => "未取到样本",
-        ("ok", "en") => "Matches declared values",
-        ("ok", _) => "相符",
-        ("info", "en") => "Review: sampled, no explicit rule",
-        ("info", _) => "待判断：仅采样，无明确校验规则",
+        ("ok", "en") => "Sampled values within the comment",
+        ("ok", _) => "样本值均在注释范围内",
+        ("info", "en") => "Sampled only; no explicit rule",
+        ("info", _) => "仅采样，注释无明确规则",
         ("error", "en") => "Sample query failed",
         ("error", _) => "采样失败",
         (_, "en") => "Unknown",
@@ -998,8 +1069,8 @@ fn source_label(source: &str, lang: &str) -> String {
         ("annotation", _) => "人工注释".to_string(),
         ("schema", "en") => "schema comment".to_string(),
         ("schema", _) => "源库注释".to_string(),
-        ("draft", "en") => "AI/rule draft".to_string(),
-        ("draft", _) => "草稿注释".to_string(),
+        ("draft", "en") => "AI draft (unconfirmed)".to_string(),
+        ("draft", _) => "AI 草稿（未确认）".to_string(),
         (other, _) => other.to_string(),
     }
 }
@@ -1037,9 +1108,20 @@ fn row_findings(row: &SemanticCheckRow) -> String {
 
 pub fn render_checklist_markdown(report: &SemanticCheckReport) -> String {
     let mut out = String::new();
-    out.push_str("# 字段取值语义核对清单\n\n");
+    out.push_str("# 字段语义 AI 核对清单（采样证据）\n\n");
+    let sampling_note = if report.full_table {
+        format!(
+            "全表去重统计：对每个字段执行只读 `GROUP BY` 统计全表全部取值（不写库、不排序）；每字段最多保留 {} 个不同取值；最多检查 {} 张表（本次 {} 张表、{} 条查询）",
+            FULL_TABLE_DISTINCT_LIMIT, report.max_tables, report.sampled_tables, report.queries
+        )
+    } else {
+        format!(
+            "只读轻量采样，按列分批执行 `SELECT ... LIMIT ...`（不排序、不 COUNT、不写库）；小表整表覆盖，大表按存储顺序分段偏移补采。样本非严格随机、存在顺序偏置；每表最多采样 {} 行，最多检查 {} 张表（本次 {} 张表、{} 条查询）",
+            report.sample_rows, report.max_tables, report.sampled_tables, report.queries
+        )
+    };
     out.push_str(&format!(
-"- 生成时间：{}\n- 核对范围：有注释字段 {} 个，其中发现疑点 {} 个（已处理 {} 个）、个别样本异常 {} 个、相符 {} 个、待判断 {} 个、无法判断 {} 个\n- 采样方式：只读轻量采样，按列分批执行 `SELECT ... LIMIT ...`（不排序、不 COUNT、不写库）；小表整表覆盖，大表按存储顺序分段偏移补采。样本非严格随机、存在顺序偏置；每表最多采样 {} 行，最多检查 {} 张表（本次 {} 张表、{} 条查询）\n- 说明：只读取样本值，不修改数据库；样本少于 10 行不作疑点结论；异常样本占比超过 5%，或达到 3 行且占比超过 1% 才计为疑点，其余只作个别样本异常提示；未命中自动规则的字段只提供样本概况；注释声明的枚举值未在样本中出现不再计为疑点，仅供人工/AI 核对参考\n\n",
+"- 生成时间：{}\n- 清单范围：有注释字段 {} 个；其中样本出现注释未列出的值 {} 个（已人工处理 {} 个）、少量超出 {} 个、样本值在注释范围内 {} 个、仅采样 {} 个、无法判断 {} 个\n- 采样方式：{}\n- 性能设置：并发查询 {}，单次超时 {} 秒，每批 {} 个字段，查询间隔 {} 毫秒\n- 清单性质：只陈述注释与采样事实，不做语义对错判定；提示规则只帮助发现可疑取值，是否与业务语义一致请把本清单交给 AI 或人工判断。样本少于 10 行仅作提示；超出样本占比超过 5%，或达到 3 行且占比超过 1% 才列为优先核对；注释声明的枚举值未在样本中出现仅供人工/AI 参考\n\n",
         report.generated_at,
         report.checked_fields,
         report.mismatch_fields,
@@ -1048,25 +1130,32 @@ pub fn render_checklist_markdown(report: &SemanticCheckReport) -> String {
         report.ok_fields,
         report.info_fields,
         report.unknown_fields,
-        report.sample_rows,
-        report.max_tables,
-        report.sampled_tables,
-        report.queries
+        sampling_note,
+        report.concurrency,
+        report.timeout_seconds,
+        report.batch_columns,
+        report.pause_ms
     ));
     if report.skipped_fields > 0 {
         out.push_str(&format!(
-            "- 注意：超过 {} 张表上限，另有 {} 个有注释字段未采样；可分批调整范围后再核对\n",
+            "- 注意：超过 {} 张表上限，另有 {} 个有注释字段未采样；可分批调整范围后再生成清单\n",
             report.max_tables, report.skipped_fields
         ));
     }
-    out.push_str("\n## 疑点\n\n");
+    if report.auto_skipped_fields > 0 {
+        out.push_str(&format!(
+            "- 默认跳过：{} 个主键 / UUID 等标识字段未参与核对；如需核对请在字段选择中手动勾选\n",
+            report.auto_skipped_fields
+        ));
+    }
+    out.push_str("\n## 优先交给 AI 核对：样本中出现注释未列出的值\n\n");
     let suspicious: Vec<&SemanticCheckRow> = report
         .rows
         .iter()
         .filter(|row| row.status == "mismatch" && row.resolved.is_none())
         .collect();
     if suspicious.is_empty() {
-        out.push_str("本次样本中未发现与注释声明明显冲突的字段。\n\n");
+        out.push_str("本次样本中未发现注释未列出的值；这不代表语义一定正确，仍建议把完整清单交给 AI 判断。\n\n");
     } else {
         for row in &suspicious {
             out.push_str(&format!(
@@ -1076,9 +1165,9 @@ pub fn render_checklist_markdown(report: &SemanticCheckReport) -> String {
                 status_label(&row.status, "zh"),
                 row.comment,
                 if row.rules.is_empty() {
-                    "校验项：无".to_string()
+                    "提示规则：无".to_string()
                 } else {
-                    format!("校验项：{}", rules_text(&row.rules))
+                    format!("提示规则：{}", rules_text(&row.rules))
                 },
                 observed_text(&row.observed)
             ));
@@ -1086,22 +1175,22 @@ pub fn render_checklist_markdown(report: &SemanticCheckReport) -> String {
                 out.push_str(&format!("；注释声明：{}", mapping_text(&row.declared)));
             }
             if !row.unexpected.is_empty() {
-                out.push_str(&format!("；未声明值：{}", row.unexpected.join("、")));
+                out.push_str(&format!("；注释未列出的值：{}", row.unexpected.join("、")));
             }
             if !row.missing.is_empty() {
                 out.push_str(&format!("；样本未出现：{}", row.missing.join("、")));
             }
             let findings = row_findings(row);
             if !findings.is_empty() {
-                out.push_str(&format!("；规则异常/备注：{}", findings));
+                out.push_str(&format!("；规则提示/备注：{}", findings));
             }
             out.push('\n');
         }
         out.push('\n');
     }
 
-    out.push_str("## 完整核对清单\n\n");
-    out.push_str("| 表 | 字段 | 类型 | 当前注释（来源） | 校验项 | 注释声明 | 样本实际值（次数） | 样本概况 | 核对结论 | 规则异常/备注 | 确认后的口径 / 备注 |\n");
+    out.push_str("## 逐字段清单\n\n");
+    out.push_str("| 表 | 字段 | 类型 | 字段注释（来源） | 提示规则 | 注释声明 | 样本实际值（次数） | 样本概况 | 采样观察（供 AI 判断） | 规则提示/备注 | 确认后的口径 / 备注 |\n");
     out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
     for row in &report.rows {
         out.push_str(&format!(
@@ -1124,8 +1213,8 @@ pub fn render_checklist_markdown(report: &SemanticCheckReport) -> String {
 
 pub fn render_ai_prompt(report: &SemanticCheckReport) -> String {
     let mut out = String::new();
-    out.push_str("请帮我核对下面这些数据库字段的语义与取值情况。字段注释可能包含枚举映射、是否/布尔、手机号/邮箱/身份证、日期格式、长度范围、百分比、唯一/主键、非空等声明，但实际采样值可能不一致或无明确规则。\n");
-    out.push_str("请逐条判断：1) 注释声明是否与样本实际值冲突；2) 哪些值缺少解释或可能被误用；3) 建议的修正注释/口径是什么。\n");
+    out.push_str("请基于下面的字段注释与采样样本清单，帮我判断这些数据库字段的语义口径是否与取值一致。清单只陈述注释、样本值与提示规则，不包含语义对错结论；提示规则只帮助发现可疑取值，不是最终判定。\n");
+    out.push_str("请逐条给出：1) 注释与样本值是否一致、哪里可能有问题；2) 哪些值缺少解释或可能被误用；3) 建议的修正注释/口径是什么。\n");
     out.push_str("约束：只能依据给出的注释和样本值判断，样本有限，不确定的地方请明确标注「需查库确认」，不要编造业务规则。\n\n");
     out.push_str(&format!(
         "背景：每表最多采样 {} 行、最多 {} 张表（本次实际 {} 张表、{} 个有注释字段）；样本按存储顺序分段偏移抽取，非严格随机，存在顺序偏置，少量异常只作提示。\n\n",
@@ -1141,7 +1230,7 @@ pub fn render_ai_prompt(report: &SemanticCheckReport) -> String {
     let shown = total_rows.min(AI_PROMPT_MAX_ROWS);
     if total_rows > shown {
         out.push_str(&format!(
-            "注意：清单共 {} 条，以下按疑点/待确认优先仅列出前 {} 条；完整内容请查看 semantic-checklist.md / csv。\n",
+            "注意：清单共 {} 条，以下按优先核对顺序仅列出前 {} 条；完整内容请查看 semantic-checklist.md / csv。\n",
             total_rows, shown
         ));
     }
@@ -1149,7 +1238,7 @@ pub fn render_ai_prompt(report: &SemanticCheckReport) -> String {
     for row in report.rows.iter().take(shown) {
         let filtered = row.status == "mismatch" || row.status == "partial";
         out.push_str(&format!(
-            "- {}{}.{}（{}）：注释「{}」→ 校验 {}；声明 {}；样本值 {}；{} [{}]",
+            "- {}{}.{}（{}）：注释「{}」→ 提示规则 {}；声明 {}；样本值 {}；{} [{}]",
             if filtered { "[重点] " } else { "" },
             row.table,
             row.column,
@@ -1170,14 +1259,14 @@ pub fn render_ai_prompt(report: &SemanticCheckReport) -> String {
             status_label(&row.status, "zh")
         ));
         if !row.unexpected.is_empty() {
-            out.push_str(&format!("；未声明值：{}", row.unexpected.join("、")));
+            out.push_str(&format!("；注释未列出的值：{}", row.unexpected.join("、")));
         }
         if !row.missing.is_empty() {
             out.push_str(&format!("；样本未出现：{}", row.missing.join("、")));
         }
         let findings = row_findings(row);
         if !findings.is_empty() {
-            out.push_str(&format!("；规则异常/备注：{}", findings));
+            out.push_str(&format!("；规则提示/备注：{}", findings));
         }
         out.push('\n');
     }
@@ -1195,17 +1284,17 @@ pub fn render_checklist_csv(report: &SemanticCheckReport) -> String {
         "表",
         "字段",
         "类型",
-        "当前注释",
+        "字段注释",
         "注释来源",
-        "校验项",
+        "提示规则",
         "注释声明",
         "样本实际值(次数)",
         "样本概况",
         "空值样本数",
-        "未声明值",
+        "注释未列出的值",
         "未出现声明值",
-        "规则异常/备注",
-        "核对结论",
+        "规则提示/备注",
+        "采样观察（供 AI 判断）",
         "确认后的口径/备注",
     ];
     let rows: Vec<Vec<String>> = report
@@ -1324,6 +1413,30 @@ fn field_texts(
     texts
 }
 
+fn default_skip_reason(column: &ColumnMeta) -> Option<&'static str> {
+    let name = column.name.to_ascii_lowercase();
+    let data_type = column.data_type.to_ascii_lowercase();
+    let type_tokens: Vec<&str> = data_type
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .collect();
+    if column.primary_key {
+        Some("primary_key")
+    } else if name == "uuid"
+        || name.ends_with("_uuid")
+        || name == "guid"
+        || name.ends_with("_guid")
+        || type_tokens.contains(&"uuid")
+        || type_tokens.contains(&"uniqueidentifier")
+    {
+        Some("uuid")
+    } else if name == "id" {
+        Some("identifier")
+    } else {
+        None
+    }
+}
+
 fn candidate_for(table: &TableMeta, column: &ColumnMeta, text: &FieldText) -> Candidate {
     let declared = parse_enum_declaration(&text.text);
     let claims = claims_for(
@@ -1380,6 +1493,8 @@ pub fn list_semantic_fields(
                 comment: candidate.comment,
                 source: candidate.source,
                 rules: candidate.claims.rules,
+                primary_key: column.primary_key,
+                skip_reason: default_skip_reason(column).map(str::to_string),
             });
         }
     }
@@ -1397,7 +1512,7 @@ fn collect_candidates(
     max_tables: usize,
     tables: Option<&[String]>,
     fields: Option<&[(String, String)]>,
-) -> (Vec<Candidate>, usize) {
+) -> (Vec<Candidate>, usize, usize) {
     let table_filter: Option<HashSet<&str>> = tables
         .map(|names| names.iter().map(String::as_str).collect())
         .filter(|set: &HashSet<&str>| !set.is_empty());
@@ -1411,6 +1526,7 @@ fn collect_candidates(
         .filter(|set: &HashSet<(&str, &str)>| !set.is_empty());
     let mut candidates = Vec::new();
     let mut total_commented_fields = 0usize;
+    let mut auto_skipped_fields = 0usize;
     let mut used_tables: BTreeMap<String, usize> = BTreeMap::new();
     for table in &snapshot.catalog.tables {
         if table.kind != "table" {
@@ -1430,6 +1546,10 @@ fn collect_candidates(
                 }
             }
             total_commented_fields += 1;
+            if field_filter.is_none() && default_skip_reason(column).is_some() {
+                auto_skipped_fields += 1;
+                continue;
+            }
             if !used_tables.contains_key(&table.name) && used_tables.len() >= max_tables {
                 continue;
             }
@@ -1437,7 +1557,7 @@ fn collect_candidates(
             candidates.push(candidate_for(table, column, text));
         }
     }
-    (candidates, total_commented_fields)
+    (candidates, total_commented_fields, auto_skipped_fields)
 }
 
 fn quote_identifier(kind: DriverKind, identifier: &str) -> String {
@@ -1481,6 +1601,62 @@ fn observe_cell(
             *counts.entry(display_value(trimmed)).or_insert(0) += 1;
         }
     }
+}
+
+fn count_cell(value: &CellValue) -> u64 {
+    match value {
+        CellValue::Null => 0,
+        CellValue::Boolean { value } => u64::from(*value),
+        CellValue::Number { value } | CellValue::Text { value } | CellValue::Binary { value } => {
+            value.trim().parse::<u64>().unwrap_or(1)
+        }
+    }
+}
+
+fn observe_weighted(
+    value: &CellValue,
+    weight: u64,
+    counts: &mut BTreeMap<String, u64>,
+    nulls: &mut u64,
+    empties: &mut u64,
+) {
+    if weight == 0 {
+        return;
+    }
+    match value {
+        CellValue::Null => *nulls += weight,
+        CellValue::Boolean { value } => {
+            let text = if *value { "1" } else { "0" };
+            *counts.entry(text.to_string()).or_insert(0) += weight;
+        }
+        CellValue::Text { value } | CellValue::Number { value } | CellValue::Binary { value } => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                *empties += weight;
+                return;
+            }
+            *counts.entry(display_value(trimmed)).or_insert(0) += weight;
+        }
+    }
+}
+
+fn top_observed(counts: &BTreeMap<String, u64>) -> (Vec<ObservedValue>, usize) {
+    let mut entries: Vec<ObservedValue> = counts
+        .iter()
+        .map(|(value, count)| ObservedValue {
+            value: value.clone(),
+            count: *count,
+        })
+        .collect();
+    entries.sort_by(|left, right| {
+        right
+            .count
+            .cmp(&left.count)
+            .then_with(|| left.value.cmp(&right.value))
+    });
+    let overflow = entries.len().saturating_sub(MAX_OBSERVED_VALUES);
+    entries.truncate(MAX_OBSERVED_VALUES);
+    (entries, overflow)
 }
 
 fn is_numeric_type(data_type: &str) -> bool {
@@ -1711,7 +1887,7 @@ fn classify_row(row: &mut SemanticCheckRow, claims: &Claims, counts: &BTreeMap<S
             let invalid = count_where(counts, |value| {
                 !declared_keys.contains(&normalize_value_key(value))
             });
-            let message = format!("未声明值：{}", summarize_values(&row.unexpected));
+            let message = format!("注释未列出的值：{}", summarize_values(&row.unexpected));
             match violation_severity(invalid, total_values) {
                 ViolationSeverity::Mismatch => tally.mismatch = true,
                 ViolationSeverity::None => {}
@@ -1997,6 +2173,7 @@ async fn collect_sample_rows(
     columns: &[String],
     sample_rows: usize,
     limits: QueryLimits,
+    pause_ms: u64,
     primary: QueryResultView,
     queries: &mut usize,
 ) -> Result<(Vec<Vec<CellValue>>, bool), DbCanonError> {
@@ -2019,10 +2196,13 @@ async fn collect_sample_rows(
             max_rows: window as u32,
             ..limits
         };
-        match driver
+        let outcome = driver
             .execute_readonly_with(&sql, window_limits, &QueryExecutionContext::new())
-            .await
-        {
+            .await;
+        if pause_ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(pause_ms)).await;
+        }
+        match outcome {
             Ok(extra) => {
                 rows.extend(extra.rows.into_iter().take(window));
             }
@@ -2041,6 +2221,286 @@ async fn collect_sample_rows(
     }
     rows.truncate(sample_rows);
     Ok((rows, false))
+}
+
+enum SemanticJob {
+    Distinct {
+        table: String,
+        index: usize,
+        column: String,
+    },
+    Chunk {
+        table: String,
+        indexes: Vec<usize>,
+        columns: Vec<String>,
+    },
+}
+
+struct SemanticJobOutcome {
+    table: String,
+    detail: String,
+    queries: usize,
+    sampled: bool,
+    findings: Vec<SemanticFinding>,
+}
+
+struct SemanticFinding {
+    index: usize,
+    result: SemanticFindingResult,
+}
+
+enum SemanticFindingResult {
+    Observed {
+        counts: BTreeMap<String, u64>,
+        null_samples: u64,
+        empties: u64,
+        sampled: u64,
+        fallback: bool,
+        truncated: bool,
+    },
+    Failed(String),
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_semantic_job(
+    driver: &dyn Driver,
+    sink: Option<&dyn SemanticCheckSink>,
+    kind: DriverKind,
+    sample_rows: usize,
+    limits: QueryLimits,
+    tuning: SemanticCheckTuning,
+    job: SemanticJob,
+) -> Result<SemanticJobOutcome, DbCanonError> {
+    if semantic_check_canceled(sink) {
+        return Err(canceled_error());
+    }
+    match job {
+        SemanticJob::Distinct {
+            table,
+            index,
+            column,
+        } => {
+            let column_sql = quote_identifier(kind, &column);
+            let table_sql = quote_identifier(kind, &table);
+            let sql = format!(
+                "SELECT {column_sql} AS value, COUNT(*) AS cnt FROM {table_sql} GROUP BY {column_sql} LIMIT {}",
+                FULL_TABLE_DISTINCT_LIMIT + 1
+            );
+            let full_limits = QueryLimits {
+                max_rows: (FULL_TABLE_DISTINCT_LIMIT + 1) as u32,
+                timeout_seconds: tuning.timeout_seconds as u32,
+                max_result_bytes: 8 * 1024 * 1024,
+            };
+            let result = driver
+                .execute_readonly_with(&sql, full_limits, &QueryExecutionContext::new())
+                .await;
+            if tuning.pause_ms > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(tuning.pause_ms)).await;
+            }
+            let detail = format!("{table}.{column}");
+            match result {
+                Ok(result) => {
+                    let truncated = result.rows.len() > FULL_TABLE_DISTINCT_LIMIT;
+                    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+                    let mut nulls = 0u64;
+                    let mut empties = 0u64;
+                    let mut total = 0u64;
+                    for row in result.rows.iter().take(FULL_TABLE_DISTINCT_LIMIT) {
+                        let Some(value) = row.first() else {
+                            continue;
+                        };
+                        let weight = row.get(1).map(count_cell).unwrap_or(1);
+                        if weight == 0 {
+                            continue;
+                        }
+                        total = total.saturating_add(weight);
+                        observe_weighted(value, weight, &mut counts, &mut nulls, &mut empties);
+                    }
+                    Ok(SemanticJobOutcome {
+                        table,
+                        detail,
+                        queries: 1,
+                        sampled: true,
+                        findings: vec![SemanticFinding {
+                            index,
+                            result: SemanticFindingResult::Observed {
+                                counts,
+                                null_samples: nulls,
+                                empties,
+                                sampled: total,
+                                fallback: false,
+                                truncated,
+                            },
+                        }],
+                    })
+                }
+                Err(error) => Ok(SemanticJobOutcome {
+                    table,
+                    detail,
+                    queries: 1,
+                    sampled: false,
+                    findings: vec![SemanticFinding {
+                        index,
+                        result: SemanticFindingResult::Failed(format!(
+                            "full-table distinct query failed: {error}"
+                        )),
+                    }],
+                }),
+            }
+        }
+        SemanticJob::Chunk {
+            table,
+            indexes,
+            columns,
+        } => {
+            let sql = sample_sql(kind, &table, &columns, sample_rows, None);
+            let outcome = driver
+                .execute_readonly_with(&sql, limits, &QueryExecutionContext::new())
+                .await;
+            if tuning.pause_ms > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(tuning.pause_ms)).await;
+            }
+            let primary = match outcome {
+                Ok(result) => result,
+                Err(error) => {
+                    let message = format!("sample query failed: {error}");
+                    return Ok(SemanticJobOutcome {
+                        detail: table.clone(),
+                        table,
+                        queries: 1,
+                        sampled: false,
+                        findings: indexes
+                            .into_iter()
+                            .map(|index| SemanticFinding {
+                                index,
+                                result: SemanticFindingResult::Failed(message.clone()),
+                            })
+                            .collect(),
+                    });
+                }
+            };
+            let mut local_queries = 1usize;
+            let (sampled_rows, sampling_fallback) = collect_sample_rows(
+                driver,
+                sink,
+                kind,
+                &table,
+                &columns,
+                sample_rows,
+                limits,
+                tuning.pause_ms,
+                primary,
+                &mut local_queries,
+            )
+            .await?;
+            let mut observed: Vec<BTreeMap<String, u64>> = vec![BTreeMap::new(); indexes.len()];
+            let mut nulls: Vec<u64> = vec![0; indexes.len()];
+            let mut empties: Vec<u64> = vec![0; indexes.len()];
+            for row in &sampled_rows {
+                for (position, _index) in indexes.iter().enumerate() {
+                    match row.get(position) {
+                        Some(value) => observe_cell(
+                            value,
+                            &mut observed[position],
+                            &mut nulls[position],
+                            &mut empties[position],
+                        ),
+                        None => nulls[position] += 1,
+                    }
+                }
+            }
+            let sampled = sampled_rows.len() as u64;
+            let findings = indexes
+                .into_iter()
+                .zip(observed)
+                .enumerate()
+                .map(|(position, (index, counts))| SemanticFinding {
+                    index,
+                    result: SemanticFindingResult::Observed {
+                        counts,
+                        null_samples: nulls[position],
+                        empties: empties[position],
+                        sampled,
+                        fallback: sampling_fallback,
+                        truncated: false,
+                    },
+                })
+                .collect();
+            Ok(SemanticJobOutcome {
+                detail: table.clone(),
+                table,
+                queries: local_queries,
+                sampled: true,
+                findings,
+            })
+        }
+    }
+}
+
+fn apply_semantic_finding(
+    rows: &mut [SemanticCheckRow],
+    candidates: &[Candidate],
+    finding: SemanticFinding,
+    full_table: bool,
+    sample_rows: usize,
+) {
+    let Some(row) = rows.get_mut(finding.index) else {
+        return;
+    };
+    match finding.result {
+        SemanticFindingResult::Failed(message) => {
+            row.status = "error".to_string();
+            row.note = Some(message);
+        }
+        SemanticFindingResult::Observed {
+            counts,
+            null_samples,
+            empties,
+            sampled,
+            fallback,
+            truncated,
+        } => {
+            let candidate = &candidates[finding.index];
+            let (entries, overflow) = top_observed(&counts);
+            row.observed = entries;
+            row.null_samples = null_samples;
+            row.stats = build_stats(
+                &candidate.data_type,
+                sampled,
+                null_samples,
+                empties,
+                &counts,
+            );
+            if truncated {
+                row.note = Some(format!(
+                    "全表去重值超过 {} 个，仅统计前 {} 个不同取值，请结合完整数据确认",
+                    FULL_TABLE_DISTINCT_LIMIT, FULL_TABLE_DISTINCT_LIMIT
+                ));
+            } else if overflow > 0 {
+                row.note = Some(if full_table {
+                    format!(
+                        "全表另有 {} 个取值未在清单展开，请结合完整数据确认",
+                        overflow
+                    )
+                } else {
+                    format!(
+                        "样本中另有 {} 个取值未在清单展开，请结合完整数据确认",
+                        overflow
+                    )
+                });
+            }
+            if fallback {
+                push_finding_note(
+                    row,
+                    format!(
+                        "偏移补充采样失败，本次退回前 {} 行顺序样本（存在顺序偏置）",
+                        sample_rows
+                    ),
+                );
+            }
+            classify_row(row, &candidate.claims, &counts);
+        }
+    }
 }
 
 pub async fn run_semantic_check(
@@ -2073,7 +2533,6 @@ pub async fn run_semantic_check_scoped(
     run_semantic_check_observed(driver, root, sample_rows, max_tables, tables, fields, None).await
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn run_semantic_check_observed(
     driver: &dyn Driver,
     root: &Path,
@@ -2083,6 +2542,31 @@ pub async fn run_semantic_check_observed(
     fields: Option<&[(String, String)]>,
     sink: Option<&dyn SemanticCheckSink>,
 ) -> Result<SemanticCheckReport, DbCanonError> {
+    run_semantic_check_observed_with_tuning(
+        driver,
+        root,
+        sample_rows,
+        max_tables,
+        tables,
+        fields,
+        SemanticCheckTuning::default(),
+        sink,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_semantic_check_observed_with_tuning(
+    driver: &dyn Driver,
+    root: &Path,
+    sample_rows: usize,
+    max_tables: usize,
+    tables: Option<&[String]>,
+    fields: Option<&[(String, String)]>,
+    tuning: SemanticCheckTuning,
+    sink: Option<&dyn SemanticCheckSink>,
+) -> Result<SemanticCheckReport, DbCanonError> {
+    let tuning = tuning.normalized();
     let paths = ProjectPaths::new(root);
     if !paths.has_snapshot() {
         return Err(DbCanonError::Io(
@@ -2090,10 +2574,15 @@ pub async fn run_semantic_check_observed(
         ));
     }
     let snapshot = paths.load_snapshot()?;
-    let sample_rows = sample_rows.clamp(1, MAX_SAMPLE_ROWS);
+    let full_table = sample_rows == FULL_TABLE_SAMPLE_ROWS;
+    let sample_rows = if full_table {
+        FULL_TABLE_SAMPLE_ROWS
+    } else {
+        sample_rows.clamp(1, MAX_SAMPLE_ROWS)
+    };
     let max_tables = max_tables.clamp(1, 200);
     let texts = field_texts(&snapshot, &paths);
-    let (candidates, total_commented_fields) =
+    let (candidates, total_commented_fields, auto_skipped_fields) =
         collect_candidates(&snapshot, &texts, max_tables, tables, fields);
     let mut by_table: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (index, candidate) in candidates.iter().enumerate() {
@@ -2127,130 +2616,70 @@ pub async fn run_semantic_check_observed(
         .collect();
     let kind = driver.kind();
     let limits = QueryLimits {
-        max_rows: sample_rows as u32,
-        timeout_seconds: 10,
+        max_rows: sample_rows.max(1) as u32,
+        timeout_seconds: tuning.timeout_seconds as u32,
         max_result_bytes: 2 * 1024 * 1024,
     };
     let mut queries = 0usize;
-    let mut sampled_tables = 0usize;
+    let total_fields = candidates.len();
+    let mut jobs: Vec<SemanticJob> = Vec::new();
+    for (table, indexes) in &by_table {
+        if full_table {
+            for index in indexes {
+                jobs.push(SemanticJob::Distinct {
+                    table: table.clone(),
+                    index: *index,
+                    column: candidates[*index].column.clone(),
+                });
+            }
+        } else {
+            for chunk in indexes.chunks(tuning.batch_columns) {
+                let columns = chunk
+                    .iter()
+                    .map(|index| quote_identifier(kind, &candidates[*index].column))
+                    .collect();
+                jobs.push(SemanticJob::Chunk {
+                    table: table.clone(),
+                    indexes: chunk.to_vec(),
+                    columns,
+                });
+            }
+        }
+    }
+    let mut sampled_table_names: BTreeSet<String> = BTreeSet::new();
+    let mut done_fields = 0usize;
     report_semantic_progress(sink, "prepare", 0, by_table.len(), None);
     if semantic_check_canceled(sink) {
         return Err(canceled_error());
     }
-    for (table_position, (table, indexes)) in by_table.iter().enumerate() {
+    report_semantic_progress(sink, "sample", 0, total_fields, None);
+    let mut stream = futures_util::stream::iter(jobs.into_iter().map(|job| async move {
+        execute_semantic_job(driver, sink, kind, sample_rows, limits, tuning, job).await
+    }))
+    .buffer_unordered(tuning.concurrency.max(1));
+    while let Some(outcome) = stream.next().await {
+        let outcome = outcome?;
+        queries += outcome.queries;
+        if outcome.sampled {
+            sampled_table_names.insert(outcome.table.clone());
+        }
+        for finding in outcome.findings {
+            apply_semantic_finding(&mut rows, &candidates, finding, full_table, sample_rows);
+            done_fields += 1;
+        }
         report_semantic_progress(
             sink,
             "sample",
-            table_position + 1,
-            by_table.len(),
-            Some(table),
+            done_fields,
+            total_fields,
+            Some(&outcome.detail),
         );
         if semantic_check_canceled(sink) {
             return Err(canceled_error());
         }
-        let mut table_sampled = false;
-        for chunk in indexes.chunks(MAX_COLUMNS_PER_QUERY) {
-            if semantic_check_canceled(sink) {
-                return Err(canceled_error());
-            }
-            let columns: Vec<String> = chunk
-                .iter()
-                .map(|index| quote_identifier(kind, &candidates[*index].column))
-                .collect();
-            let primary_sql = sample_sql(kind, table, &columns, sample_rows, None);
-            queries += 1;
-            let outcome = driver
-                .execute_readonly_with(&primary_sql, limits, &QueryExecutionContext::new())
-                .await;
-            let primary = match outcome {
-                Ok(result) => result,
-                Err(error) => {
-                    for index in chunk {
-                        rows[*index].status = "error".to_string();
-                        rows[*index].note = Some(format!("sample query failed: {error}"));
-                    }
-                    continue;
-                }
-            };
-            table_sampled = true;
-            let (sampled_rows, sampling_fallback) = collect_sample_rows(
-                driver,
-                sink,
-                kind,
-                table,
-                &columns,
-                sample_rows,
-                limits,
-                primary,
-                &mut queries,
-            )
-            .await?;
-            let mut observed: Vec<BTreeMap<String, u64>> = vec![BTreeMap::new(); chunk.len()];
-            let mut nulls: Vec<u64> = vec![0; chunk.len()];
-            let mut empties: Vec<u64> = vec![0; chunk.len()];
-            for row in &sampled_rows {
-                for (position, _index) in chunk.iter().enumerate() {
-                    match row.get(position) {
-                        Some(value) => observe_cell(
-                            value,
-                            &mut observed[position],
-                            &mut nulls[position],
-                            &mut empties[position],
-                        ),
-                        None => nulls[position] += 1,
-                    }
-                }
-            }
-            for (position, index) in chunk.iter().enumerate() {
-                let counts = &observed[position];
-                let stats = build_stats(
-                    &candidates[*index].data_type,
-                    sampled_rows.len() as u64,
-                    nulls[position],
-                    empties[position],
-                    counts,
-                );
-                let mut entries: Vec<ObservedValue> = counts
-                    .iter()
-                    .map(|(value, count)| ObservedValue {
-                        value: value.clone(),
-                        count: *count,
-                    })
-                    .collect();
-                entries.sort_by(|left, right| {
-                    right
-                        .count
-                        .cmp(&left.count)
-                        .then_with(|| left.value.cmp(&right.value))
-                });
-                let overflow = entries.len().saturating_sub(MAX_OBSERVED_VALUES);
-                entries.truncate(MAX_OBSERVED_VALUES);
-                rows[*index].observed = entries;
-                rows[*index].null_samples = nulls[position];
-                rows[*index].stats = stats;
-                if overflow > 0 {
-                    rows[*index].note = Some(format!(
-                        "样本中另有 {} 个取值未在清单展开，请结合完整数据确认",
-                        overflow
-                    ));
-                }
-                if sampling_fallback {
-                    push_finding_note(
-                        &mut rows[*index],
-                        format!(
-                            "偏移补充采样失败，本次退回前 {} 行顺序样本（存在顺序偏置）",
-                            sample_rows
-                        ),
-                    );
-                }
-                classify_row(&mut rows[*index], &candidates[*index].claims, counts);
-            }
-        }
-        if table_sampled {
-            sampled_tables += 1;
-        }
     }
-    report_semantic_progress(sink, "render", by_table.len(), by_table.len(), None);
+    let sampled_tables = sampled_table_names.len();
+    report_semantic_progress(sink, "render", total_fields, total_fields, None);
     if semantic_check_canceled(sink) {
         return Err(canceled_error());
     }
@@ -2272,11 +2701,19 @@ pub async fn run_semantic_check_observed(
         project_root: root.to_string_lossy().into_owned(),
         generated_at: dbcanon_types::time::now_iso8601(),
         sample_rows,
+        full_table,
+        concurrency: tuning.concurrency,
+        timeout_seconds: tuning.timeout_seconds,
+        batch_columns: tuning.batch_columns,
+        pause_ms: tuning.pause_ms,
         max_tables,
         queries,
         sampled_tables,
         checked_fields,
-        skipped_fields: total_commented_fields.saturating_sub(checked_fields),
+        skipped_fields: total_commented_fields
+            .saturating_sub(checked_fields)
+            .saturating_sub(auto_skipped_fields),
+        auto_skipped_fields,
         mismatch_fields,
         partial_fields,
         resolved_fields,
@@ -2348,7 +2785,7 @@ fn semantic_issue_summary(row: &SemanticCheckRow) -> String {
         parts.push(format!("样本 {}", observed_text(&row.observed)));
     }
     if !row.unexpected.is_empty() {
-        parts.push(format!("未声明值 {}", row.unexpected.join("、")));
+        parts.push(format!("注释未列出的值 {}", row.unexpected.join("、")));
     }
     if !row.missing.is_empty() {
         parts.push(format!("样本未出现 {}", row.missing.join("、")));
@@ -2930,11 +3367,17 @@ mod tests {
             project_root: "E:/demo".into(),
             generated_at: "2026-12-15T10:00:00Z".into(),
             sample_rows: 200,
+            full_table: false,
+            concurrency: 1,
+            timeout_seconds: 30,
+            batch_columns: 60,
+            pause_ms: 0,
             max_tables: 30,
             queries: 1,
             sampled_tables: 1,
             checked_fields: 1,
             skipped_fields: 0,
+            auto_skipped_fields: 0,
             mismatch_fields: 1,
             partial_fields: 0,
             resolved_fields: 0,
@@ -2966,7 +3409,7 @@ mod tests {
             }],
         };
         let markdown = render_checklist_markdown(&report);
-        assert!(markdown.contains("字段取值语义核对清单"));
+        assert!(markdown.contains("字段语义 AI 核对清单"));
         assert!(markdown.contains("`orders.status`"));
         assert!(markdown.contains("确认后的口径 / 备注"));
         let prompt = render_ai_prompt(&report);
@@ -3193,10 +3636,12 @@ mod tests {
         )
         .unwrap();
         let report = run_semantic_check(&driver, &dir, 100, 10).await.unwrap();
-        assert_eq!(report.checked_fields, 2);
+        assert_eq!(report.checked_fields, 1);
+        assert_eq!(report.auto_skipped_fields, 1);
+        assert_eq!(report.skipped_fields, 0);
         assert_eq!(report.queries, 1);
         assert_eq!(report.mismatch_fields, 1);
-        assert_eq!(report.ok_fields, 1);
+        assert_eq!(report.ok_fields, 0);
         let row = &report.rows[0];
         assert_eq!(row.table, "orders");
         assert_eq!(row.column, "status");
@@ -3207,9 +3652,7 @@ mod tests {
         assert_eq!(row.stats.sampled, 12);
         assert_eq!(row.stats.non_null, 11);
         assert_eq!(row.stats.nulls, 1);
-        let id_row = report.rows.iter().find(|item| item.column == "id").unwrap();
-        assert_eq!(id_row.status, "ok");
-        assert!(id_row.rules.contains(&"unique".to_string()));
+        assert!(report.rows.iter().all(|item| item.column != "id"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3281,7 +3724,22 @@ mod tests {
             ]);
         }
         let driver = FakeDriver { rows };
-        let report = run_semantic_check(&driver, &dir, 200, 30).await.unwrap();
+        let fields: Vec<(String, String)> = [
+            "id",
+            "status",
+            "is_active",
+            "mobile",
+            "name",
+            "code",
+            "ratio",
+        ]
+        .iter()
+        .map(|name| ("orders".to_string(), name.to_string()))
+        .collect();
+        let report =
+            run_semantic_check_scoped(&driver, &dir, 200, 30, None, Some(fields.as_slice()))
+                .await
+                .unwrap();
         assert_eq!(report.checked_fields, 7);
         assert_eq!(report.queries, 1);
         assert_eq!(report.mismatch_fields, 4);
@@ -3374,10 +3832,11 @@ mod tests {
         assert!(orders_only.iter().all(|item| item.table == "orders"));
 
         let texts = field_texts(&snapshot, &paths);
-        let (all, total) = collect_candidates(&snapshot, &texts, 30, None, None);
+        let (all, total, auto_skipped) = collect_candidates(&snapshot, &texts, 30, None, None);
         assert_eq!(all.len(), 3);
         assert_eq!(total, 3);
-        let (scoped, scoped_total) = collect_candidates(
+        assert_eq!(auto_skipped, 0);
+        let (scoped, scoped_total, _) = collect_candidates(
             &snapshot,
             &texts,
             30,
@@ -3388,7 +3847,7 @@ mod tests {
         assert_eq!(scoped_total, 1);
         assert_eq!(scoped[0].column, "status");
         assert_eq!(scoped[0].declared.len(), 2);
-        let (unfiltered_fields, _) = collect_candidates(
+        let (unfiltered_fields, _, _) = collect_candidates(
             &snapshot,
             &texts,
             30,
@@ -3795,11 +4254,17 @@ mod tests {
             project_root: String::new(),
             generated_at: "2026-12-16T00:00:00Z".into(),
             sample_rows: 200,
+            full_table: false,
+            concurrency: 1,
+            timeout_seconds: 30,
+            batch_columns: 60,
+            pause_ms: 0,
             max_tables: 30,
             queries: 1,
             sampled_tables: 1,
             checked_fields,
             skipped_fields: 0,
+            auto_skipped_fields: 0,
             mismatch_fields,
             partial_fields,
             resolved_fields: 0,
@@ -3998,5 +4463,193 @@ mod tests {
         let state_text = std::fs::read_to_string(state_path(&root)).unwrap();
         assert!(!state_text.contains("\"resolutions\""));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn write_single_table_snapshot(
+        dir: &std::path::Path,
+        table: &str,
+        column: &str,
+        data_type: &str,
+        comment: &str,
+    ) {
+        let snapshot = ScanSnapshot {
+            catalog: dbcanon_types::Catalog {
+                tables: vec![TableMeta {
+                    name: table.into(),
+                    kind: "table".into(),
+                    comment: None,
+                    columns: vec![ColumnMeta {
+                        name: column.into(),
+                        data_type: data_type.into(),
+                        nullable: true,
+                        comment: Some(comment.into()),
+                        primary_key: false,
+                        unique: false,
+                        comment_source: None,
+                    }],
+                }],
+                foreign_keys: Default::default(),
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        let paths = ProjectPaths::new(dir);
+        std::fs::write(
+            paths.snapshot_path(),
+            serde_json::to_string(&snapshot).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn semantic_tuning_is_clamped_and_reported() {
+        let dir =
+            std::env::temp_dir().join(format!("dbcanon-semantic-tuning-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        write_single_table_snapshot(&dir, "orders", "status", "int", "0:待支付 1:已支付");
+        let rows = vec![
+            vec![CellValue::Number { value: "0".into() }],
+            vec![CellValue::Number { value: "0".into() }],
+            vec![CellValue::Number { value: "1".into() }],
+        ];
+        let driver = FakeDriver { rows };
+        let tuning = SemanticCheckTuning {
+            concurrency: 99,
+            timeout_seconds: 999,
+            batch_columns: 999,
+            pause_ms: 99999,
+        };
+        let report = run_semantic_check_observed_with_tuning(
+            &driver, &dir, 100, 30, None, None, tuning, None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.concurrency, 4);
+        assert_eq!(report.timeout_seconds, 120);
+        assert_eq!(report.batch_columns, 60);
+        assert_eq!(report.pause_ms, 2000);
+        assert!(!report.full_table);
+        assert_eq!(report.checked_fields, 1);
+        assert_eq!(report.queries, 1);
+        assert_eq!(report.rows[0].observed.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn full_table_mode_counts_all_distinct_values() {
+        let dir =
+            std::env::temp_dir().join(format!("dbcanon-semantic-full-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        write_single_table_snapshot(&dir, "orders", "status", "int", "0:待支付 1:已支付");
+        let rows = vec![
+            vec![
+                CellValue::Number { value: "0".into() },
+                CellValue::Number { value: "70".into() },
+            ],
+            vec![
+                CellValue::Number { value: "1".into() },
+                CellValue::Number { value: "20".into() },
+            ],
+            vec![
+                CellValue::Number { value: "2".into() },
+                CellValue::Number { value: "5".into() },
+            ],
+        ];
+        let driver = FakeDriver { rows };
+        let report = run_semantic_check_observed_with_tuning(
+            &driver,
+            &dir,
+            FULL_TABLE_SAMPLE_ROWS,
+            30,
+            None,
+            None,
+            SemanticCheckTuning {
+                concurrency: 2,
+                timeout_seconds: 60,
+                batch_columns: 40,
+                pause_ms: 0,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(report.full_table);
+        assert_eq!(report.sample_rows, 0);
+        assert_eq!(report.queries, 1);
+        assert_eq!(report.concurrency, 2);
+        let row = &report.rows[0];
+        assert_eq!(row.stats.sampled, 95);
+        assert_eq!(row.observed[0].value, "0");
+        assert_eq!(row.observed[0].count, 70);
+        assert!(row.unexpected.contains(&"2".to_string()));
+        assert_eq!(row.status, "mismatch");
+        let markdown = render_checklist_markdown(&report);
+        assert!(markdown.contains("全表去重统计"));
+        assert!(markdown.contains("并发查询 2"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_excludes_primary_key_and_uuid_fields_unless_requested() {
+        let dir =
+            std::env::temp_dir().join(format!("dbcanon-semantic-skip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let column = |name: &str, data_type: &str, comment: &str, primary_key: bool| ColumnMeta {
+            name: name.into(),
+            data_type: data_type.into(),
+            nullable: true,
+            comment: Some(comment.into()),
+            primary_key,
+            unique: false,
+            comment_source: None,
+        };
+        let snapshot = ScanSnapshot {
+            catalog: dbcanon_types::Catalog {
+                tables: vec![TableMeta {
+                    name: "orders".into(),
+                    kind: "table".into(),
+                    comment: None,
+                    columns: vec![
+                        column("id", "bigint", "主键", true),
+                        column("order_uuid", "varchar", "订单UUID", false),
+                        column("status", "int", "0:待支付 1:已支付", false),
+                    ],
+                }],
+                foreign_keys: Default::default(),
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        let paths = ProjectPaths::new(&dir);
+        std::fs::write(
+            paths.snapshot_path(),
+            serde_json::to_string(&snapshot).unwrap(),
+        )
+        .unwrap();
+        let previews = list_semantic_fields(&dir, None).unwrap();
+        let find = |name: &str| previews.iter().find(|item| item.column == name).unwrap();
+        assert_eq!(find("id").skip_reason.as_deref(), Some("primary_key"));
+        assert!(find("id").primary_key);
+        assert_eq!(find("order_uuid").skip_reason.as_deref(), Some("uuid"));
+        assert_eq!(find("status").skip_reason, None);
+        let texts = field_texts(&snapshot, &paths);
+        let (candidates, total, auto_skipped) =
+            collect_candidates(&snapshot, &texts, 30, None, None);
+        assert_eq!(total, 3);
+        assert_eq!(auto_skipped, 2);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].column, "status");
+        let explicit = vec![
+            ("orders".to_string(), "id".to_string()),
+            ("orders".to_string(), "status".to_string()),
+        ];
+        let (chosen, _, auto_skipped_explicit) =
+            collect_candidates(&snapshot, &texts, 30, None, Some(explicit.as_slice()));
+        assert_eq!(auto_skipped_explicit, 0);
+        assert_eq!(chosen.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

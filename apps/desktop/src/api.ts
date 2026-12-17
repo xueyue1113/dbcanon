@@ -315,11 +315,17 @@ export interface SemanticCheckReport {
   project_root: string;
   generated_at: string;
   sample_rows: number;
+  full_table?: boolean;
+  concurrency?: number;
+  timeout_seconds?: number;
+  batch_columns?: number;
+  pause_ms?: number;
   max_tables: number;
   queries: number;
   sampled_tables: number;
   checked_fields: number;
   skipped_fields?: number;
+  auto_skipped_fields?: number;
   mismatch_fields: number;
   partial_fields?: number;
   resolved_fields?: number;
@@ -352,6 +358,10 @@ export interface SemanticAuditView {
 export interface SemanticAuditOptions {
   sampleRows?: number;
   maxTables?: number;
+  concurrency?: number;
+  timeoutSeconds?: number;
+  batchColumns?: number;
+  pauseMs?: number;
   tables?: string[] | null;
   fields?: SemanticFieldRef[] | null;
 }
@@ -368,6 +378,8 @@ export interface SemanticFieldPreview {
   comment: string;
   source: string;
   rules: string[];
+  primary_key?: boolean;
+  skip_reason?: string | null;
 }
 
 export interface SemanticAuditProgress {
@@ -414,6 +426,10 @@ export async function semanticAudit(
       ...args.input,
       sample_rows: options.sampleRows ?? 200,
       max_tables: options.maxTables ?? 30,
+      concurrency: options.concurrency ?? 1,
+      timeout_seconds: options.timeoutSeconds ?? 30,
+      batch_columns: options.batchColumns ?? 60,
+      pause_ms: options.pauseMs ?? 0,
       ...(tables ? { tables } : {}),
       ...(fields ? { fields } : {}),
     },

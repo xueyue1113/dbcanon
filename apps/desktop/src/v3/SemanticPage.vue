@@ -36,14 +36,22 @@ import {
 type ScopeMode = "all" | "pick";
 type ResultFilter = "all" | "mismatch" | "partial" | "ok" | "info" | "other";
 
-const SAMPLE_OPTIONS = [200, 500, 1000, 2000, 5000];
+const SAMPLE_OPTIONS = [200, 500, 1000, 2000, 5000, 10000];
+const FULL_TABLE_SAMPLE = 0;
+const CONCURRENCY_OPTIONS = [1, 2, 4];
+const TIMEOUT_OPTIONS = [10, 30, 60, 120];
+const BATCH_OPTIONS = [20, 40, 60];
+const PAUSE_OPTIONS = [0, 100, 300];
 const RESULT_FILTERS: ResultFilter[] = ["all", "mismatch", "partial", "ok", "info", "other"];
 const ALL_TABLES_CAP = 30;
 const MAX_SELECTED_TABLES = 200;
 const PAGE_SIZE = 50;
-const MAX_COLUMNS_PER_QUERY = 60;
 
 const sampleRows = ref(200);
+const concurrency = ref(1);
+const timeoutSeconds = ref(30);
+const batchColumns = ref(60);
+const pauseMs = ref(0);
 const scopeMode = ref<ScopeMode>("all");
 const selected = ref<Record<string, boolean>>({});
 const expandedPrefixes = ref<Record<string, boolean>>({});
@@ -52,6 +60,7 @@ const allFields = ref<SemanticFieldPreview[]>([]);
 const fieldsLoading = ref(false);
 const fieldsError = ref("");
 const excludedFields = ref<Record<string, boolean>>({});
+const touchedFields = ref<Record<string, boolean>>({});
 const expandedFieldTables = ref<Record<string, boolean>>({});
 const fieldQuery = ref("");
 const fieldTypeFilter = ref("all");
@@ -69,11 +78,25 @@ const tables = computed<CatalogTable[]>(() =>
   (overview.value?.tables ?? []).filter((item) => item.kind === "table"),
 );
 
+const tableTokens = computed(() =>
+  tableQuery.value
+    .split(/[,，;；\n]+/)
+    .map((token) => token.trim().toLowerCase())
+    .filter(Boolean),
+);
+
+const matchedTables = computed(() => {
+  const tokens = tableTokens.value;
+  if (!tokens.length) return tables.value;
+  return tables.value.filter((table) => {
+    const haystack = `${table.name} ${table.prefix}`.toLowerCase();
+    return tokens.some((token) => haystack.includes(token));
+  });
+});
+
 const groups = computed(() => {
-  const query = tableQuery.value.trim().toLowerCase();
   const map = new Map<string, CatalogTable[]>();
-  for (const table of tables.value) {
-    if (query && !`${table.name} ${table.prefix}`.toLowerCase().includes(query)) continue;
+  for (const table of matchedTables.value) {
     const key = table.prefix || "";
     const list = map.get(key) ?? [];
     list.push(table);
@@ -114,6 +137,19 @@ function isFieldExcluded(table: string, column: string): boolean {
   return excludedFields.value[fieldKey(table, column)] === true;
 }
 
+function fieldSkipReason(field: SemanticFieldPreview): string {
+  return field.skip_reason ? t(`semanticSkip_${field.skip_reason}`) : "";
+}
+
+function applyDefaultSkips(): void {
+  for (const field of allFields.value) {
+    if (!field.skip_reason) continue;
+    const key = fieldKey(field.table, field.column);
+    if (touchedFields.value[key]) continue;
+    excludedFields.value[key] = true;
+  }
+}
+
 const selectedFieldTotal = computed(() =>
   selectedNames.value.reduce(
     (sum, name) => sum + (fieldsByTable.value.get(name)?.length ?? 0),
@@ -132,6 +168,13 @@ const activeFieldKeys = computed<SemanticFieldRef[]>(() => {
   return list;
 });
 const activeFieldCount = computed(() => activeFieldKeys.value.length);
+const defaultSkippedCount = computed(() => {
+  let count = 0;
+  for (const field of selectedFieldsAll.value) {
+    if (field.skip_reason && isFieldExcluded(field.table, field.column)) count += 1;
+  }
+  return count;
+});
 const selectedFieldsKnown = computed(() => selectedFieldTotal.value > 0);
 
 const activeTableCount = computed(() => {
@@ -150,7 +193,11 @@ const queriesEstimate = computed(() => {
   for (const name of selectedNames.value) {
     const fields = fieldsByTable.value.get(name) ?? [];
     const active = fields.filter((field) => !isFieldExcluded(field.table, field.column)).length;
-    if (active > 0) queries += Math.ceil(active / MAX_COLUMNS_PER_QUERY) * 4;
+    if (active <= 0) continue;
+    queries +=
+      sampleRows.value === FULL_TABLE_SAMPLE
+        ? active
+        : Math.ceil(active / batchColumns.value) * 4;
   }
   return queries;
 });
@@ -162,8 +209,13 @@ const connectionKey = computed(
 interface SemanticScopeState {
   scopeMode: ScopeMode;
   sampleRows: number;
+  concurrency: number;
+  timeoutSeconds: number;
+  batchColumns: number;
+  pauseMs: number;
   selectedTables: string[];
   excludedFields: Record<string, boolean>;
+  touchedFields: Record<string, boolean>;
   fieldTypeFilter: string;
   fieldRuleFilter: string;
   fieldQuery: string;
@@ -182,8 +234,13 @@ function saveScope(): void {
   const snapshot: SemanticScopeState = {
     scopeMode: scopeMode.value,
     sampleRows: sampleRows.value,
+    concurrency: concurrency.value,
+    timeoutSeconds: timeoutSeconds.value,
+    batchColumns: batchColumns.value,
+    pauseMs: pauseMs.value,
     selectedTables: selectedNames.value,
     excludedFields: { ...excludedFields.value },
+    touchedFields: { ...touchedFields.value },
     fieldTypeFilter: fieldTypeFilter.value,
     fieldRuleFilter: fieldRuleFilter.value,
     fieldQuery: fieldQuery.value,
@@ -206,8 +263,29 @@ function restoreScope(): void {
       if (saved.scopeMode === "all" || saved.scopeMode === "pick") {
         scopeMode.value = saved.scopeMode;
       }
-      if (typeof saved.sampleRows === "number" && SAMPLE_OPTIONS.includes(saved.sampleRows)) {
+      if (
+        typeof saved.sampleRows === "number" &&
+        (saved.sampleRows === FULL_TABLE_SAMPLE || SAMPLE_OPTIONS.includes(saved.sampleRows))
+      ) {
         sampleRows.value = saved.sampleRows;
+      }
+      if (
+        typeof saved.concurrency === "number" &&
+        CONCURRENCY_OPTIONS.includes(saved.concurrency)
+      ) {
+        concurrency.value = saved.concurrency;
+      }
+      if (
+        typeof saved.timeoutSeconds === "number" &&
+        TIMEOUT_OPTIONS.includes(saved.timeoutSeconds)
+      ) {
+        timeoutSeconds.value = saved.timeoutSeconds;
+      }
+      if (typeof saved.batchColumns === "number" && BATCH_OPTIONS.includes(saved.batchColumns)) {
+        batchColumns.value = saved.batchColumns;
+      }
+      if (typeof saved.pauseMs === "number" && PAUSE_OPTIONS.includes(saved.pauseMs)) {
+        pauseMs.value = saved.pauseMs;
       }
       const known = new Set(tables.value.map((table) => table.name));
       selected.value = {};
@@ -215,6 +293,7 @@ function restoreScope(): void {
         if (known.has(name)) selected.value[name] = true;
       }
       excludedFields.value = saved.excludedFields ?? {};
+      touchedFields.value = saved.touchedFields ?? {};
       fieldTypeFilter.value = saved.fieldTypeFilter ?? "all";
       fieldRuleFilter.value = saved.fieldRuleFilter ?? "all";
       fieldQuery.value = saved.fieldQuery ?? "";
@@ -236,7 +315,9 @@ function setTables(names: string[], value: boolean): void {
     if (!value) {
       delete selected.value[name];
       for (const field of fieldsByTable.value.get(name) ?? []) {
-        delete excludedFields.value[fieldKey(field.table, field.column)];
+        const key = fieldKey(field.table, field.column);
+        delete excludedFields.value[key];
+        delete touchedFields.value[key];
       }
       continue;
     }
@@ -248,6 +329,7 @@ function setTables(names: string[], value: boolean): void {
     selected.value[name] = true;
   }
   if (hitLimit) toast(t("semanticTableLimit", MAX_SELECTED_TABLES));
+  if (value) applyDefaultSkips();
 }
 
 function toggleTable(name: string): void {
@@ -296,8 +378,9 @@ function toggleAllGroups(): void {
 }
 
 function selectShown(): void {
+  if (busy.value || !matchedTables.value.length) return;
   setTables(
-    groups.value.flatMap((group) => group.items.map((item) => item.name)),
+    matchedTables.value.map((item) => item.name),
     true,
   );
 }
@@ -305,6 +388,7 @@ function selectShown(): void {
 function clearAll(): void {
   selected.value = {};
   excludedFields.value = {};
+  touchedFields.value = {};
 }
 
 const searchingFields = computed(() => fieldQuery.value.trim().length > 0);
@@ -425,6 +509,7 @@ function activeInGroup(fields: SemanticFieldPreview[]): number {
 function setFieldSelection(fields: SemanticFieldPreview[], active: boolean): void {
   for (const field of fields) {
     const key = fieldKey(field.table, field.column);
+    touchedFields.value[key] = true;
     if (active) delete excludedFields.value[key];
     else excludedFields.value[key] = true;
   }
@@ -433,6 +518,7 @@ function setFieldSelection(fields: SemanticFieldPreview[], active: boolean): voi
 function toggleField(field: SemanticFieldPreview): void {
   if (busy.value) return;
   const key = fieldKey(field.table, field.column);
+  touchedFields.value[key] = true;
   if (excludedFields.value[key]) delete excludedFields.value[key];
   else excludedFields.value[key] = true;
 }
@@ -443,6 +529,9 @@ function toggleFieldGroup(fields: SemanticFieldPreview[]): void {
 }
 
 function selectAllFields(): void {
+  for (const field of selectedFieldsAll.value) {
+    touchedFields.value[fieldKey(field.table, field.column)] = true;
+  }
   excludedFields.value = {};
 }
 
@@ -463,6 +552,7 @@ function selectRuleFields(): void {
   for (const name of selectedNames.value) {
     for (const field of fieldsByTable.value.get(name) ?? []) {
       const key = fieldKey(field.table, field.column);
+      touchedFields.value[key] = true;
       if (field.rules.length > 0) delete excludedFields.value[key];
       else excludedFields.value[key] = true;
     }
@@ -484,6 +574,7 @@ async function loadFields(): Promise<void> {
     const list = await semanticFields(connection.project_root, connection.id);
     if (ticket !== fieldRequest) return;
     allFields.value = Array.isArray(list) ? list : [];
+    applyDefaultSkips();
   } catch (reason) {
     if (ticket !== fieldRequest) return;
     fieldsError.value = String(reason);
@@ -548,19 +639,23 @@ async function run(): Promise<void> {
   };
   const timer = window.setInterval(() => void poll(), 120);
   try {
+    const tuning = {
+      sampleRows: sampleRows.value,
+      concurrency: concurrency.value,
+      timeoutSeconds: timeoutSeconds.value,
+      batchColumns: batchColumns.value,
+      pauseMs: pauseMs.value,
+    };
     const options =
       scopeMode.value === "pick"
         ? {
-            sampleRows: sampleRows.value,
+            ...tuning,
             maxTables: selectedCount.value,
             tables: selectedNames.value,
-            fields:
-              selectedFieldsKnown.value && activeFieldCount.value < selectedFieldTotal.value
-                ? activeFieldKeys.value
-                : null,
+            fields: selectedFieldsKnown.value ? activeFieldKeys.value : null,
           }
         : {
-            sampleRows: sampleRows.value,
+            ...tuning,
             maxTables: ALL_TABLES_CAP,
             tables: null,
           };
@@ -790,8 +885,9 @@ async function copyPrompt(): Promise<void> {
 
 async function copyRow(row: SemanticCheckRow): Promise<void> {
   const lines = [
-    `${row.table}.${row.column} · ${statusLabel(row.status)}`,
-    `${t("semanticComment")}：${row.comment}`,
+    `${row.table}.${row.column} · ${statusLabel(row.status)} · ${t("semanticAiTitle")}`,
+    `${t("semanticComment")}：${row.comment}${row.source === "draft" ? `（${t("semanticDraftSource")}）` : ""}`,
+    `${t("semanticHintRulesLabel")}：${ruleLabels(row.rules ?? []) || "—"}`,
     `${t("semanticDeclared")}：${mappingText(row) || "—"}`,
     `${t("semanticObserved")}：${observedText(row)}`,
   ];
@@ -846,7 +942,19 @@ watch(overview, () => {
 });
 
 watch(
-  [scopeMode, sampleRows, selected, excludedFields, fieldTypeFilter, fieldRuleFilter, fieldQuery],
+  [
+    scopeMode,
+    sampleRows,
+    concurrency,
+    timeoutSeconds,
+    batchColumns,
+    pauseMs,
+    selected,
+    excludedFields,
+    fieldTypeFilter,
+    fieldRuleFilter,
+    fieldQuery,
+  ],
   () => {
     if (restoringScope) return;
     error.value = "";
@@ -863,6 +971,7 @@ watch(connectionKey, () => {
   tableQuery.value = "";
   allFields.value = [];
   excludedFields.value = {};
+  touchedFields.value = {};
   expandedFieldTables.value = {};
   fieldQuery.value = "";
   fieldTypeFilter.value = "all";
@@ -898,7 +1007,7 @@ onMounted(() => {
     <section class="well semantic-config-card">
       <div class="semantic-config-row">
         <span class="semantic-config-label">{{ t("semanticRowsLabel") }}</span>
-        <div class="seg-tabs" role="group" :aria-label="t('semanticRowsLabel')">
+        <div class="seg-tabs semantic-rows-tabs" role="group" :aria-label="t('semanticRowsLabel')">
           <button
             v-for="option in SAMPLE_OPTIONS"
             :key="option"
@@ -909,9 +1018,19 @@ onMounted(() => {
           >
             {{ option }}
           </button>
+          <button
+            class="seg-tab"
+            :class="{ active: sampleRows === FULL_TABLE_SAMPLE }"
+            :disabled="busy"
+            @click="sampleRows = FULL_TABLE_SAMPLE"
+          >
+            {{ t("semanticFullTable") }}
+          </button>
         </div>
       </div>
-      <p class="section-note semantic-config-note">{{ t("semanticRowsNote") }}</p>
+      <p class="section-note semantic-config-note">
+        {{ sampleRows === FULL_TABLE_SAMPLE ? t("semanticFullTableNote") : t("semanticRowsNote") }}
+      </p>
 
       <div class="semantic-config-row">
         <span class="semantic-config-label">{{ t("semanticScopeLabel") }}</span>
@@ -953,9 +1072,15 @@ onMounted(() => {
             type="text"
             :placeholder="t('semanticTableSearch')"
             :aria-label="t('semanticTableSearch')"
+            @keydown.enter.prevent="selectShown()"
           />
-          <button class="btn btn-sm" :disabled="busy || !groups.length" @click="selectShown()">
-            {{ t("semanticSelectAll") }}
+          <button
+            class="btn btn-sm"
+            :disabled="busy || !matchedTables.length"
+            :title="t('semanticSelectMatched', matchedTables.length)"
+            @click="selectShown()"
+          >
+            {{ t("semanticSelectMatched", matchedTables.length) }}
           </button>
           <button class="btn btn-sm" :disabled="busy || !selectedCount" @click="clearAll()">
             {{ t("semanticClearAll") }}
@@ -1031,6 +1156,9 @@ onMounted(() => {
         <div class="semantic-field-bar">
           <span class="semantic-config-label">{{ t("semanticFieldsLabel") }}</span>
           <span class="section-note">{{ t("semanticFieldsCount", activeFieldCount, selectedFieldTotal) }}</span>
+          <span v-if="defaultSkippedCount" class="section-note semantic-key-skip-note">
+            {{ t("semanticKeyFieldsDefault", defaultSkippedCount) }}
+          </span>
           <span v-if="fieldsLoading" class="section-note">{{ t("semanticFieldsLoading") }}</span>
         </div>
         <p v-if="fieldsError" class="section-note semantic-error">{{ fieldsError }}</p>
@@ -1160,6 +1288,9 @@ onMounted(() => {
                 >
                   <span class="semantic-check" aria-hidden="true"></span>
                   <span class="mono">{{ field.column }}</span>
+                  <span v-if="field.skip_reason" class="semantic-field-skip">
+                    {{ fieldSkipReason(field) }}
+                  </span>
                   <span v-if="field.rules.length" class="semantic-field-rule">
                     {{ ruleLabels(field.rules) }}
                   </span>
@@ -1172,6 +1303,82 @@ onMounted(() => {
           </div>
         </template>
         <p v-else-if="!fieldsLoading" class="section-note">{{ t("semanticFieldsEmpty") }}</p>
+      </div>
+
+      <div class="semantic-tuning">
+        <div class="semantic-tuning-head">
+          <span class="semantic-config-label">{{ t("semanticTuningLabel") }}</span>
+          <span class="section-note">{{ t("semanticTuningNote") }}</span>
+        </div>
+        <div class="semantic-tuning-grid">
+          <div class="semantic-config-row">
+            <span class="semantic-tuning-label">{{ t("semanticConcurrencyLabel") }}</span>
+            <div class="seg-tabs" role="group" :aria-label="t('semanticConcurrencyLabel')">
+              <button
+                v-for="option in CONCURRENCY_OPTIONS"
+                :key="option"
+                class="seg-tab"
+                :class="{ active: concurrency === option }"
+                :disabled="busy"
+                :aria-label="`${t('semanticConcurrencyLabel')} ${option}`"
+                @click="concurrency = option"
+              >
+                {{
+                  option === 1
+                    ? t("semanticConcurrencySafe")
+                    : option === 2
+                      ? t("semanticConcurrencyBalanced")
+                      : t("semanticConcurrencyFast")
+                }}
+              </button>
+            </div>
+          </div>
+          <div class="semantic-config-row">
+            <span class="semantic-tuning-label">{{ t("semanticTimeoutLabel") }}</span>
+            <div class="seg-tabs" role="group" :aria-label="t('semanticTimeoutLabel')">
+              <button
+                v-for="option in TIMEOUT_OPTIONS"
+                :key="option"
+                class="seg-tab"
+                :class="{ active: timeoutSeconds === option }"
+                :disabled="busy"
+                @click="timeoutSeconds = option"
+              >
+                {{ t("semanticTimeoutOption", option) }}
+              </button>
+            </div>
+          </div>
+          <div class="semantic-config-row">
+            <span class="semantic-tuning-label">{{ t("semanticBatchLabel") }}</span>
+            <div class="seg-tabs" role="group" :aria-label="t('semanticBatchLabel')">
+              <button
+                v-for="option in BATCH_OPTIONS"
+                :key="option"
+                class="seg-tab"
+                :class="{ active: batchColumns === option }"
+                :disabled="busy"
+                @click="batchColumns = option"
+              >
+                {{ t("semanticBatchOption", option) }}
+              </button>
+            </div>
+          </div>
+          <div class="semantic-config-row">
+            <span class="semantic-tuning-label">{{ t("semanticPauseLabel") }}</span>
+            <div class="seg-tabs" role="group" :aria-label="t('semanticPauseLabel')">
+              <button
+                v-for="option in PAUSE_OPTIONS"
+                :key="option"
+                class="seg-tab"
+                :class="{ active: pauseMs === option }"
+                :disabled="busy"
+                @click="pauseMs = option"
+              >
+                {{ option === 0 ? t("semanticPauseNone") : t("semanticPauseOption", option) }}
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div class="semantic-run-bar">
@@ -1262,8 +1469,31 @@ onMounted(() => {
       </div>
 
       <p class="section-note semantic-meta">
-        {{ t("semanticChecked", result.report.checked_fields) }} · {{ t("semanticMeta", result.report.sample_rows, result.report.sampled_tables, result.report.queries) }}
+        {{ t("semanticChecked", result.report.checked_fields) }} ·
+        {{
+          result.report.full_table
+            ? t("semanticMetaFullTable", result.report.sampled_tables, result.report.queries)
+            : t("semanticMeta", result.report.sample_rows, result.report.sampled_tables, result.report.queries)
+        }}
       </p>
+      <p class="section-note semantic-tuning-summary">
+        {{
+          t(
+            "semanticTuningSummary",
+            result.report.concurrency ?? 1,
+            result.report.timeout_seconds ?? 30,
+            result.report.batch_columns ?? 60,
+            result.report.pause_ms ?? 0,
+          )
+        }}
+      </p>
+      <div class="well semantic-ai-callout">
+        <div class="semantic-ai-copy">
+          <strong>{{ t("semanticAiTitle") }}</strong>
+          <p class="section-note">{{ t("semanticAiHint") }}</p>
+        </div>
+        <button class="btn btn-sm btn-teal" @click="copyPrompt()">{{ t("semanticCopyAi") }}</button>
+      </div>
       <p
         v-if="result.changes && (result.changes.new_keys.length || result.changes.gone_keys.length)"
         class="section-note"
@@ -1272,6 +1502,9 @@ onMounted(() => {
       </p>
       <p v-if="result.report.skipped_fields" class="section-note semantic-warning">
         {{ t("semanticSkipped", result.report.max_tables, result.report.skipped_fields) }}
+      </p>
+      <p v-if="result.report.auto_skipped_fields" class="section-note">
+        {{ t("semanticAutoSkipped", result.report.auto_skipped_fields) }}
       </p>
       <p v-if="result.directory" class="section-note mono semantic-path">{{ t("semanticSaved", result.directory) }}</p>
 
@@ -1318,6 +1551,11 @@ onMounted(() => {
             <div class="semantic-row-line">
               <span class="semantic-label">{{ t("semanticComment") }}</span>
               <span>{{ row.comment }}</span>
+              <span
+                v-if="row.source === 'draft'"
+                class="badge warn"
+                :title="t('semanticDraftSourceHint')"
+              >{{ t("semanticDraftSource") }}</span>
             </div>
             <div v-if="row.rules?.length" class="semantic-row-line">
               <span class="semantic-label">{{ t("semanticRulesLabel") }}</span>
