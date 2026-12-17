@@ -345,56 +345,64 @@ function meaningLabel(row: CatalogColumn): string {
 
     <template v-if="overview && overview.ready">
       <section class="overview-summary">
-        <div class="overview-summary-main">
-          <div class="overview-summary-copy">
-            <p class="summary-line">
-              {{ t("summaryScope", (counts?.tables ?? 0) + (counts?.views ?? 0), counts?.tables ?? 0, counts?.views ?? 0, counts?.fields ?? 0) }}
-              <span class="summary-sep">·</span>
-              {{ t("summaryDescribed", counts?.covered_fields ?? 0) }}
-              <span class="summary-sep">·</span>
-              <strong class="issue tabular">{{ counts?.issues ?? 0 }}</strong> {{ t("summaryIssuesTail") }}
-            </p>
-            <div class="summary-coverage">
-              <div class="overview-coverage-block">
-                <div class="overview-coverage-top">
-                  <span class="overview-kpi-label">{{ t("ledgerCoverageLabel") }}</span>
-                  <strong class="mono tabular summary-coverage-value">{{ counts?.coverage_pct ?? 0 }}%</strong>
-                </div>
-                <div class="coverage-track big">
-                  <span class="coverage-fill" :style="{ width: `${counts?.coverage_pct ?? 0}%` }"></span>
-                </div>
-              </div>
-              <template v-if="ledgerLatest">
-                <div class="overview-ledger-block">
-                  <div class="overview-ledger-line">
-                    <span class="overview-kpi-label">{{ t("ledgerTitle") }}</span>
-                    <span class="mono tabular">{{ ledgerLatest.comment_coverage_pct.toFixed(1) }}%</span>
-                    <span v-if="ledgerDelta !== null" :class="ledgerDelta >= 0 ? 'ledger-up' : 'ledger-down'">
-                      {{ t("ledgerDelta", ledgerDelta >= 0 ? `+${ledgerDelta}` : `${ledgerDelta}`) }}
-                    </span>
-                    <svg
-                      v-if="ledgerSpark"
-                      class="ledger-spark"
-                      viewBox="0 0 132 30"
-                      role="img"
-                      :aria-label="t('ledgerTitle')"
-                    >
-                      <polyline :points="ledgerSpark" fill="none" stroke="currentColor" stroke-width="1.8" />
-                    </svg>
-                  </div>
-                  <div class="overview-ledger-meta">
-                    <span class="section-note">{{ t("ledgerMissing", ledgerLatest.missing_columns) }}</span>
-                    <span v-if="ledgerLatest.open_issues !== null" class="section-note">
-                      {{ t("ledgerOpenIssues", ledgerLatest.open_issues) }}
-                    </span>
-                    <span class="section-note">{{ t("ledgerPoints", ledger.length) }}</span>
-                  </div>
-                </div>
-                <button class="btn btn-sm btn-quiet overview-ledger-btn" @click="go('patrol')">
-                  {{ t("ledgerGoPatrol") }}
-                </button>
-              </template>
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">{{ t("kpiObjects") }}</span>
+            <strong class="kpi-value tabular">{{ (counts?.tables ?? 0) + (counts?.views ?? 0) }}</strong>
+            <div class="kpi-breakdown">
+              <span>{{ t("kpiTables", counts?.tables ?? 0) }}</span>
+              <span>{{ t("kpiViews", counts?.views ?? 0) }}</span>
+              <span>{{ t("kpiFields", counts?.fields ?? 0) }}</span>
             </div>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">{{ t("ledgerCoverageLabel") }}</span>
+            <strong class="kpi-value kpi-teal tabular">{{ counts?.coverage_pct ?? 0 }}%</strong>
+            <div class="coverage-track big kpi-track">
+              <span class="coverage-fill" :style="{ width: `${counts?.coverage_pct ?? 0}%` }"></span>
+            </div>
+            <span class="kpi-sub">{{ t("summaryDescribed", counts?.covered_fields ?? 0) }}</span>
+          </div>
+          <div class="kpi-card kpi-card-issue">
+            <span class="kpi-label">{{ t("kpiIssues") }}</span>
+            <strong class="kpi-value kpi-issue-value tabular">{{ counts?.issues ?? 0 }}</strong>
+            <span class="kpi-sub">{{ t("summaryIssuesTail") }}</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">{{ t("ledgerTitle") }}</span>
+            <div class="kpi-ledger-head">
+              <strong class="kpi-value tabular">
+                {{ ledgerLatest ? `${ledgerLatest.comment_coverage_pct.toFixed(1)}%` : "—" }}
+              </strong>
+              <span v-if="ledgerDelta !== null" :class="ledgerDelta >= 0 ? 'ledger-up' : 'ledger-down'">
+                {{ t("ledgerDelta", ledgerDelta >= 0 ? `+${ledgerDelta}` : `${ledgerDelta}`) }}
+              </span>
+            </div>
+            <svg
+              v-if="ledgerSpark"
+              class="ledger-spark"
+              viewBox="0 0 132 30"
+              role="img"
+              :aria-label="t('ledgerTitle')"
+            >
+              <polyline :points="ledgerSpark" fill="none" stroke="currentColor" stroke-width="1.8" />
+            </svg>
+            <div class="kpi-meta">
+              <span v-if="ledgerLatest" class="section-note">{{ t("ledgerMissing", ledgerLatest.missing_columns) }}</span>
+              <span v-if="ledgerLatest && ledgerLatest.open_issues !== null" class="section-note">
+                {{ t("ledgerOpenIssues", ledgerLatest.open_issues) }}
+              </span>
+              <span class="section-note">{{ t("ledgerPoints", ledger.length) }}</span>
+            </div>
+            <button v-if="ledgerLatest" class="btn btn-sm btn-quiet kpi-link" @click="go('patrol')">
+              {{ t("ledgerGoPatrol") }}
+            </button>
+          </div>
+        </div>
+        <div class="overview-summary-row">
+          <div v-if="workload" class="summary-workrow">
+            <span class="workload-line">{{ t("workloadLine", workload.decide, workload.prefill, workload.none) }}</span>
+            <span class="section-note" :title="t('workloadHint')">{{ t("workloadHintShort") }}</span>
           </div>
           <div class="summary-actions">
             <button class="btn btn-teal" :aria-label="t(nextTask.key, nextTask.value)" @click="nextTask.action()">
@@ -418,10 +426,6 @@ function meaningLabel(row: CatalogColumn): string {
               {{ draftingProject ? t("aiDrafting") : t("aiDraftProjectButton") }}
             </button>
           </div>
-        </div>
-        <div v-if="workload" class="summary-workrow">
-          <span class="workload-line">{{ t("workloadLine", workload.decide, workload.prefill, workload.none) }}</span>
-          <span class="section-note" :title="t('workloadHint')">{{ t("workloadHintShort") }}</span>
         </div>
       </section>
       <div

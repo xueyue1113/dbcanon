@@ -297,7 +297,7 @@ test("conn wizard probes the draft without saving or closing the sheet", { timeo
   }
 });
 
-test("issue list saves a business note for a field", { timeout: 20000 }, async () => {
+test("issue detail writes business notes through the chosen meaning only", { timeout: 20000 }, async () => {
   const registry = {
     schema_version: "1",
     concepts: [],
@@ -346,27 +346,9 @@ test("issue list saves a business note for a field", { timeout: 20000 }, async (
     await ui.clickLabel("问题清单");
     await waitFor(() => ui.host.querySelectorAll(".triage-item").length > 0);
     ui.host.querySelector(".triage-item").click();
-    await waitFor(() => ui.host.querySelector(".business-note-input") !== null);
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    await waitFor(() => ui.host.querySelector(".business-note-input") !== null);
-
-    const input = ui.host.querySelector(".business-note-input");
-    assert.ok(input.getAttribute("aria-label").includes("orders.member_code"));
-    setInput(ui.window, input, "下单会员编号");
-    await new Promise((resolve) => setTimeout(resolve, 40));
-
-    const saveButton = [...ui.host.querySelectorAll(".business-note-row button")].find((item) =>
-      item.textContent.includes("保存"),
-    );
-    saveButton.click();
-    await waitFor(() => invoke.count("annotation_save") === 1);
-
-    const saved = invoke.last("annotation_save");
-    assert.equal(saved.input.table, "orders");
-    assert.equal(saved.input.column, "member_code");
-    assert.equal(saved.input.note, "下单会员编号");
-    assert.equal(saved.input.project_root, "E:/work/demo");
-    await waitFor(() => ui.text().includes("已保存 member_code 的业务说明"));
+    await waitFor(() => ui.host.querySelectorAll(".meaning-option").length >= 2);
+    assert.equal(ui.host.querySelector(".business-note-input"), null);
+    assert.ok(ui.text().includes("写入组内所有字段的业务说明"));
   } finally {
     await ui.cleanup();
   }

@@ -306,7 +306,7 @@ test("v3 shell writes a custom meaning through the single-select confirm bar", a
     const first = ui.host.querySelector(".triage-item");
     assert.ok(first);
     first.click();
-    await waitFor(ui, "单选；选中一项后其余选项置灰");
+    await waitFor(ui, "单选；确认后会写入组内所有字段的业务说明，其余选项置灰");
     await waitUntil(() => ui.host.querySelectorAll(".meaning-option:not(.meaning-custom)").length >= 1);
     const custom = ui.host.querySelector(".meaning-custom");
     const input = custom.querySelector("input.input");
@@ -351,7 +351,7 @@ test("v3 shell issue meanings are single-select and lock the other options", asy
     const first = ui.host.querySelector(".triage-item");
     assert.ok(first);
     first.click();
-    await waitFor(ui, "单选；选中一项后其余选项置灰");
+    await waitFor(ui, "单选；确认后会写入组内所有字段的业务说明，其余选项置灰");
     await waitUntil(() => ui.host.querySelectorAll(".meaning-option:not(.meaning-custom)").length >= 1);
     const options = [...ui.host.querySelectorAll(".meaning-option")];
     const presets = options.filter((node) => !node.classList.contains("meaning-custom"));

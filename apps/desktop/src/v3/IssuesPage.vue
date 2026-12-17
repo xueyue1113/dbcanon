@@ -13,11 +13,11 @@ import {
   type RegistryRow,
   type RegistrySummary,
 } from "../data/registry";
-import { ensureRegistry, go, loadOverview, openTable, projectRoot, state, t, toast } from "./state";
+import { ensureRegistry, go, loadOverview, openTable, prefs, projectRoot, savePrefs, state, t, toast } from "./state";
 import { formatStamp } from "./time";
+import { startHorizontalResize } from "./resize";
 import { copyText } from "./clipboard";
 import {
-  annotationSave,
   aiExplainIssue,
   exportArtifact,
   remediationPreview,
@@ -32,6 +32,7 @@ import {
   semanticResolve,
   type SemanticAuditView,
   type SemanticCheckRow,
+  type SemanticFieldStats,
 } from "../api";
 
 type Facet = "all" | "conflict" | "prefill" | "suggest" | "none" | "confirmed";
@@ -44,7 +45,6 @@ interface Member {
   state: string;
   status: string;
   prefill: boolean;
-  businessNote: string;
   evidence: { kind: string; summary: string }[];
 }
 
@@ -97,6 +97,54 @@ async function reopenSemantic(row: SemanticCheckRow): Promise<void> {
 }
 
 const semanticFindings = computed(() => (semanticView.value?.report.rows ?? []).filter((row) => row.status === "mismatch"));
+
+function semanticMappingText(row: SemanticCheckRow): string {
+  return row.declared.map((item) => `${item.value}=${item.label}`).join(" · ");
+}
+
+function semanticObservedText(row: SemanticCheckRow): string {
+  if (!row.observed.length) return "—";
+  return row.observed.map((item) => `${item.value} (${item.count})`).join(" · ");
+}
+
+function semanticRuleLabels(rules: string[]): string {
+  return rules
+    .map((rule) => {
+      const key = `semanticRule_${rule}`;
+      const label = t(key);
+      return label === key ? rule.replace(/_/g, " ") : label;
+    })
+    .join(" · ");
+}
+
+function semanticStatsText(stats?: SemanticFieldStats): string {
+  if (!stats) return "";
+  const parts = [
+    t("semanticStatRows", stats.sampled),
+    t("semanticStatNulls", stats.nulls),
+  ];
+  if (stats.empty > 0) parts.push(t("semanticStatEmpty", stats.empty));
+  parts.push(t("semanticStatDistinct", stats.distinct));
+  if (stats.min_length !== null && stats.max_length !== null) {
+    parts.push(t("semanticStatLength", stats.min_length, stats.max_length));
+  }
+  if (stats.min_value !== null && stats.max_value !== null) {
+    parts.push(t("semanticStatRange", stats.min_value, stats.max_value));
+  }
+  return parts.join(" · ");
+}
+
+function semanticStatusLabel(status: string): string {
+  return t(`semanticStatus_${status}`);
+}
+
+function semanticMarkClass(status: string): string {
+  if (status === "mismatch" || status === "error") return "issue";
+  if (status === "empty" || status === "partial") return "pending";
+  if (status === "ok") return "confirmed";
+  if (status === "info") return "source";
+  return "missing";
+}
 
 const facet = ref<Facet>("conflict");
 const facetGuideOpen = ref(false);
@@ -286,7 +334,6 @@ async function select(row: RegistryRow): Promise<void> {
   choice.value = null;
   customMeaning.value = "";
   expandedTables.value = {};
-  expandedBusinessGroups.value = {};
   void nextTick(() => {
     if (detailEl.value) detailEl.value.scrollTop = 0;
   });
@@ -302,7 +349,6 @@ async function select(row: RegistryRow): Promise<void> {
         kind: entry.kind,
         summary: entry.summary,
       }));
-      const note = evidence.find((entry) => entry.kind === "manual_confirmation");
       return {
         table: item.table ?? "",
         column: item.column ?? "",
@@ -311,7 +357,6 @@ async function select(row: RegistryRow): Promise<void> {
         state: item.draft?.state ?? "none",
         status: item.status ?? "",
         prefill: Boolean(item.draft?.prefill),
-        businessNote: (note?.summary ?? "").trim(),
         evidence,
       };
     });
@@ -322,13 +367,23 @@ async function select(row: RegistryRow): Promise<void> {
   }
 }
 
-const businessSaving = ref<Record<string, boolean>>({});
-const businessError = ref("");
-const expandedBusinessGroups = ref<Record<string, boolean>>({});
 const detailEl = ref<HTMLElement | null>(null);
+const triageLeft = ref(prefs.triageLeft);
 
-function memberKey(member: Member): string {
-  return `${member.table}.${member.column}`;
+function beginTriageResize(event: PointerEvent): void {
+  const max = Math.max(320, Math.min(900, Math.round(window.innerWidth * 0.6)));
+  startHorizontalResize(event, {
+    start: triageLeft.value,
+    min: 260,
+    max,
+    onMove: (value) => {
+      triageLeft.value = value;
+    },
+    onEnd: (value) => {
+      triageLeft.value = value;
+      savePrefs({ triageLeft: value });
+    },
+  });
 }
 
 function memberTexts(member: Member): string[] {
@@ -347,69 +402,6 @@ function memberTexts(member: Member): string[] {
 
 function memberComment(member: Member): string {
   return memberTexts(member)[0] ?? "";
-}
-
-const businessGroups = computed(() => {
-  const map = new Map<string, Member[]>();
-  for (const member of members.value) {
-    const key = memberComment(member) || "—";
-    map.set(key, [...(map.get(key) ?? []), member]);
-  }
-  return [...map.entries()]
-    .map(([comment, list]) => ({
-      key: comment,
-      comment,
-      members: list,
-      tables: uniqueTables(list),
-    }))
-    .sort((left, right) => right.members.length - left.members.length || left.key.localeCompare(right.key));
-});
-
-function businessGroupOpen(group: { key: string; members: Member[] }): boolean {
-  const explicit = expandedBusinessGroups.value[group.key];
-  if (explicit !== undefined) return explicit;
-  return group.members.length <= 3;
-}
-
-function toggleBusinessGroup(group: { key: string }): void {
-  const current = businessGroupOpen(
-    businessGroups.value.find((item) => item.key === group.key) ?? { key: group.key, members: [] },
-  );
-  expandedBusinessGroups.value = { ...expandedBusinessGroups.value, [group.key]: !current };
-}
-
-async function saveBusinessNote(member: Member): Promise<void> {
-  const root = projectRoot.value;
-  if (!root || businessSaving.value[memberKey(member)]) return;
-  const key = memberKey(member);
-  businessSaving.value = { ...businessSaving.value, [key]: true };
-  businessError.value = "";
-  try {
-    const text = member.businessNote.trim();
-    const saved = await annotationSave({
-      project_root: root,
-      table: member.table,
-      column: member.column,
-      note: text ? text : null,
-    });
-    member.businessNote = (saved.note ?? "").trim();
-    member.evidence = member.evidence.filter(
-      (entry) => entry.kind !== "manual_confirmation",
-    );
-    if (member.businessNote) {
-      member.evidence.push({ kind: "manual_confirmation", summary: member.businessNote });
-      member.status = "Confirmed";
-    } else if (member.status.toLowerCase() === "confirmed") {
-      member.status = "Inferred";
-    }
-    toast(t("businessSaved", member.column));
-    void loadSummary();
-    void loadPage(true);
-  } catch (reason) {
-    businessError.value = String(reason);
-  } finally {
-    businessSaving.value = { ...businessSaving.value, [key]: false };
-  }
 }
 
 const manualNote = computed(() => {
@@ -784,7 +776,10 @@ onMounted(() => {
         </div>
       </div>
 
-      <div class="triage-split" style="grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr)">
+      <div
+        class="triage-split"
+        :style="{ gridTemplateColumns: `${triageLeft}px 8px minmax(0, 1fr)` }"
+      >
         <div class="triage-list">
           <button
             v-for="row in rows"
@@ -810,6 +805,14 @@ onMounted(() => {
           <p v-if="error" class="section-note" style="color: var(--issue)">{{ error }}</p>
         </div>
 
+        <div
+          class="split-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          :aria-label="t('layoutResizeSplit')"
+          @pointerdown="beginTriageResize"
+        ></div>
+
         <div class="triage-detail" ref="detailEl">
           <h2 class="section-title" style="margin-bottom: 8px">{{ t("evidenceTitle") }}</h2>
           <template v-if="selected">
@@ -822,56 +825,6 @@ onMounted(() => {
                 <span class="section-note">{{ manualStamp }}</span>
               </div>
               <div style="font-size: 12.5px; margin-top: 4px">{{ manualNote }}</div>
-            </div>
-            <div class="well business-note-panel">
-              <div class="business-note-head">
-                <strong>{{ t("businessSectionTitle") }}</strong>
-                <span class="section-note">{{ t("businessSectionHint") }}</span>
-              </div>
-              <div class="business-group-list">
-                <div v-for="group in businessGroups" :key="group.key" class="business-group">
-                  <button
-                    type="button"
-                    class="business-group-head"
-                    :aria-expanded="businessGroupOpen(group)"
-                    @click="toggleBusinessGroup(group)"
-                  >
-                    <span class="business-group-title">
-                      <span class="business-group-comment">{{ group.comment }}</span>
-                      <span class="section-note">
-                        {{ t("businessGroupMeta", group.members.length, group.tables.length) }}
-                      </span>
-                    </span>
-                    <span class="business-group-toggle">
-                      {{ businessGroupOpen(group) ? t("businessCollapse") : t("businessExpand") }}
-                    </span>
-                  </button>
-                  <div v-if="businessGroupOpen(group)" class="business-note-rows">
-                    <div
-                      v-for="member in group.members"
-                      :key="memberKey(member)"
-                      class="business-note-row"
-                    >
-                      <span class="mono business-note-field">{{ member.table }}.{{ member.column }}</span>
-                      <input
-                        v-model="member.businessNote"
-                        class="input business-note-input"
-                        type="text"
-                        :placeholder="t('businessPlaceholder')"
-                        :aria-label="`${t('colMeaning')} ${member.table}.${member.column}`"
-                      />
-                      <button
-                        class="btn btn-sm btn-teal"
-                        :disabled="businessSaving[memberKey(member)]"
-                        @click="saveBusinessNote(member)"
-                      >
-                        {{ t("businessSave") }}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <p v-if="businessError" class="section-note business-note-error">{{ businessError }}</p>
             </div>
             <p class="section-note" style="margin: 0 0 8px">{{ t("meaningChoiceHint") }}</p>
             <div v-if="membersBusy" class="section-note">{{ t("loading") }}</div>
@@ -1026,55 +979,89 @@ onMounted(() => {
       </div>
       <p v-if="semanticError" class="section-note" style="color: var(--issue)">{{ semanticError }}</p>
       <p v-else-if="!semanticFindings.length" class="section-note">{{ t("issueSemanticEmpty") }}</p>
-      <div v-else class="semantic-rows" style="margin-top: 12px">
-        <div
-          v-for="row in semanticFindings"
-          :key="`${row.table}.${row.column}`"
-          class="well semantic-row"
-          :class="[`status-${row.status}`, { 'is-resolved': row.resolved }]"
-        >
-          <div class="semantic-row-head">
-            <span class="mono" style="font-weight: 600">{{ row.table }}.{{ row.column }}</span>
-            <span class="section-note">{{ row.comment }}</span>
-            <span v-if="row.resolved" class="badge">
-              {{ row.resolved === "confirmed" ? t("semanticResolvedConfirmed") : t("semanticResolvedIgnored") }}
-            </span>
-            <span class="semantic-row-actions">
-              <button
-                type="button"
-                class="btn btn-sm btn-quiet"
-                :title="t('issueSemanticOpenTable')"
-                :aria-label="`${t('issueSemanticOpenTable')} ${row.table}`"
-                @click="openTable(row.table)"
-              >
-                <Icon name="table" :size="12" />
-              </button>
-            </span>
-          </div>
-          <div v-for="issue in row.rule_issues ?? []" :key="issue" class="semantic-row-line">
-            <span class="badge issue">{{ issue }}</span>
-          </div>
-          <div v-if="(row.unexpected ?? []).length" class="semantic-row-line">
-            <span class="badge issue">{{ t("semanticUnexpected", (row.unexpected ?? []).join("、")) }}</span>
-          </div>
-          <div v-if="(row.unexpected ?? []).length" class="semantic-row-line">
-            <span class="semantic-label">{{ t("semanticObserved") }}</span>
-            <span class="mono">{{ (row.observed ?? []).map((item) => `${item.value} (${item.count})`).join(" · ") }}</span>
-          </div>
-          <div v-if="row.status === 'mismatch'" class="semantic-row-resolve">
-            <template v-if="!row.resolved">
-              <button type="button" class="btn btn-sm" :disabled="semanticBusy" @click="resolveSemantic(row, 'confirmed')">
-                {{ t("semanticMarkConfirmed") }}
-              </button>
-              <button type="button" class="btn btn-sm" :disabled="semanticBusy" @click="resolveSemantic(row, 'ignored')">
-                {{ t("semanticMarkIgnored") }}
-              </button>
-            </template>
-            <button v-else type="button" class="btn btn-sm" :disabled="semanticBusy" @click="reopenSemantic(row)">
-              {{ t("semanticReopen") }}
-            </button>
-          </div>
-        </div>
+      <div v-else class="table-wrap semantic-table-wrap">
+        <table class="precision-table semantic-table">
+          <thead>
+            <tr>
+              <th>{{ t("semanticColField") }}</th>
+              <th>{{ t("colType") }}</th>
+              <th>{{ t("semanticComment") }}</th>
+              <th>{{ t("semanticHintRulesLabel") }}</th>
+              <th>{{ t("semanticDeclared") }}</th>
+              <th>{{ t("semanticObserved") }}</th>
+              <th>{{ t("semanticStatsLabel") }}</th>
+              <th>{{ t("colStatus") }}</th>
+              <th>{{ t("semanticRowActions") }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="row in semanticFindings"
+              :key="`${row.table}.${row.column}`"
+              class="semantic-row"
+              :class="[`status-${row.status}`, { 'is-resolved': Boolean(row.resolved) }]"
+            >
+              <td class="semantic-cell-field">
+                <span class="mono semantic-field-name">{{ row.table }}.{{ row.column }}</span>
+                <span v-if="row.resolved" class="badge semantic-resolved-badge">
+                  {{ row.resolved === "confirmed" ? t("semanticResolvedConfirmed") : t("semanticResolvedIgnored") }}
+                </span>
+              </td>
+              <td class="mono semantic-cell-type">{{ row.data_type }}</td>
+              <td class="semantic-cell-comment">{{ row.comment }}</td>
+              <td class="semantic-cell-rules">{{ row.rules?.length ? semanticRuleLabels(row.rules) : "—" }}</td>
+              <td class="mono semantic-cell-declared">{{ row.declared.length ? semanticMappingText(row) : "—" }}</td>
+              <td class="mono semantic-cell-observed">
+                <span>{{ semanticObservedText(row) }}</span>
+                <div
+                  v-if="row.unexpected.length || row.missing.length || row.rule_issues?.length || row.note"
+                  class="semantic-row-foot"
+                >
+                  <span v-for="issue in row.rule_issues ?? []" :key="issue" class="badge issue">
+                    {{ issue }}
+                  </span>
+                  <span v-if="row.unexpected.length" class="badge issue">
+                    {{ t("semanticUnexpected", row.unexpected.join("、")) }}
+                  </span>
+                  <span v-if="row.missing.length" class="badge">
+                    {{ t("semanticMissing", row.missing.join("、")) }}
+                  </span>
+                  <span v-if="row.note" class="section-note">{{ row.note }}</span>
+                </div>
+              </td>
+              <td class="section-note semantic-cell-stats">{{ row.stats ? semanticStatsText(row.stats) : "—" }}</td>
+              <td class="semantic-cell-status">
+                <span class="status-mark" :class="semanticMarkClass(row.status)">{{ semanticStatusLabel(row.status) }}</span>
+              </td>
+              <td class="semantic-cell-actions">
+                <div class="semantic-row-actions">
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-quiet"
+                    :title="t('issueSemanticOpenTable')"
+                    :aria-label="`${t('issueSemanticOpenTable')} ${row.table}`"
+                    @click="openTable(row.table)"
+                  >
+                    <Icon name="table" :size="12" />
+                  </button>
+                </div>
+                <div v-if="row.status === 'mismatch'" class="semantic-row-resolve">
+                  <template v-if="!row.resolved">
+                    <button type="button" class="btn btn-sm" :disabled="semanticBusy" @click="resolveSemantic(row, 'confirmed')">
+                      {{ t("semanticMarkConfirmed") }}
+                    </button>
+                    <button type="button" class="btn btn-sm" :disabled="semanticBusy" @click="resolveSemantic(row, 'ignored')">
+                      {{ t("semanticMarkIgnored") }}
+                    </button>
+                  </template>
+                  <button v-else type="button" class="btn btn-sm" :disabled="semanticBusy" @click="reopenSemantic(row)">
+                    {{ t("semanticReopen") }}
+                  </button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </div>
 

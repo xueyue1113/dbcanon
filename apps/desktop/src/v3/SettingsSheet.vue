@@ -11,6 +11,7 @@ import {
   type UpdateCheck as UpdateCheckView,
 } from "../lib/update";
 import { copyText } from "./clipboard";
+import { connectionSave, openPath } from "../api";
 import { projectRoot as currentProjectRoot } from "./state";
 import {
   agentConfig,
@@ -19,6 +20,9 @@ import {
   aiConfigSave,
   aiProbe,
   notifyConfigGet,
+  patrolConfigGet,
+  patrolConfigSave,
+  type PatrolView,
   notifyConfigSave,
   notifySendTest,
   openUrl,
@@ -30,10 +34,14 @@ import {
   type NotifyView,
 } from "./api";
 import {
+  AUTO_SCAN_INTERVALS,
+  activeConnection,
   prefs,
   projectRoot,
+  refreshConnections,
   resolvedTheme,
   savePrefs,
+  selectConnection,
   setLang,
   setTheme,
   state,
@@ -357,6 +365,118 @@ async function copyAboutLink(url: string): Promise<void> {
   toast(t("toastCopied"));
 }
 
+const dataRootDraft = ref("");
+const dataPathBusy = ref(false);
+const dataPathError = ref("");
+const archiveDraft = ref("");
+const archivePathBusy = ref(false);
+const archivePathError = ref("");
+const patrolDraft = ref<PatrolView | null>(null);
+
+async function loadPathSettings(): Promise<void> {
+  dataPathError.value = "";
+  archivePathError.value = "";
+  dataRootDraft.value = projectRoot.value;
+  const root = projectRoot.value;
+  if (!root) {
+    patrolDraft.value = null;
+    archiveDraft.value = "";
+    return;
+  }
+  try {
+    const view = await patrolConfigGet(root);
+    patrolDraft.value = view;
+    archiveDraft.value = view.archive_dir;
+  } catch (reason) {
+    archivePathError.value = String(reason);
+  }
+}
+
+async function saveDataRoot(): Promise<void> {
+  const connection = activeConnection.value;
+  const next = dataRootDraft.value.trim();
+  if (!connection) {
+    dataPathError.value = t("settingPathNoConnection");
+    return;
+  }
+  if (!next) {
+    dataPathError.value = t("settingPathEmpty");
+    return;
+  }
+  if (next === connection.project_root) return;
+  dataPathBusy.value = true;
+  dataPathError.value = "";
+  try {
+    await connectionSave(
+      {
+        project_root: next,
+        driver: connection.type_key,
+        sqlite_path: connection.sqlite_path ?? "",
+        host: connection.host ?? "",
+        port: connection.port ?? "",
+        database: connection.database ?? "",
+        username: connection.username ?? "",
+        sql_directory: connection.sql_directory ?? "",
+        with_profile: false,
+      },
+      connection.name,
+      connection.id,
+      null,
+    );
+    await refreshConnections();
+    selectConnection(connection.id);
+    await loadPathSettings();
+    toast(t("settingPathSaved", next));
+  } catch (reason) {
+    dataPathError.value = String(reason);
+  } finally {
+    dataPathBusy.value = false;
+  }
+}
+
+async function openDataRoot(): Promise<void> {
+  const target = dataRootDraft.value.trim() || projectRoot.value;
+  if (!target) return;
+  try {
+    await openPath(target);
+  } catch (reason) {
+    dataPathError.value = String(reason);
+  }
+}
+
+async function saveArchiveDir(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) return;
+  archivePathBusy.value = true;
+  archivePathError.value = "";
+  try {
+    const current = patrolDraft.value ?? (await patrolConfigGet(root));
+    const saved = await patrolConfigSave({
+      project_root: root,
+      enabled: current.enabled,
+      interval_hours: current.interval_hours,
+      retain: current.retain,
+      archive_dir: archiveDraft.value.trim() || null,
+      git_commit: current.git_commit,
+      git_template: current.git_template,
+      policy: current.policy,
+    });
+    patrolDraft.value = saved;
+    archiveDraft.value = saved.archive_dir;
+    toast(t("settingArchivePathSaved"));
+  } catch (reason) {
+    archivePathError.value = String(reason);
+  } finally {
+    archivePathBusy.value = false;
+  }
+}
+
+function resetLayout(): void {
+  savePrefs({ railWidth: 236, triageLeft: 520 });
+  document.documentElement.style.setProperty("--rail-w", "236px");
+  toast(t("settingLayoutResetDone"));
+}
+
 function clearCache(): void {
   localStorage.removeItem("dbcanon.v3.cache");
   toast(t("settingCacheDone"));
@@ -371,6 +491,7 @@ onMounted(async () => {
   void loadAi();
   void loadNotify();
   void loadAgent();
+  void loadPathSettings();
   try {
     version.value = (await appVersion()).version;
   } catch {
@@ -443,6 +564,13 @@ onMounted(async () => {
                   <span class="switch-track" :class="{ on: prefs.confidence }"><span class="switch-thumb"></span></span>
                 </button>
               </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-label">{{ t("settingLayoutAdjust") }}</div>
+                  <div class="setting-help">{{ t("settingLayoutAdjustHint") }}</div>
+                </div>
+                <button class="btn btn-sm" @click="resetLayout()">{{ t("settingLayoutReset") }}</button>
+              </div>
             </template>
 
             <template v-else-if="active === 'editor'">
@@ -488,9 +616,73 @@ onMounted(async () => {
             </template>
 
             <template v-else-if="active === 'data'">
+              <div class="setting-row setting-row-path">
+                <div>
+                  <div class="setting-label">{{ t("settingDataDir") }}</div>
+                  <div class="setting-help">{{ t("settingPathHint") }}</div>
+                </div>
+                <div class="setting-path-edit">
+                  <input
+                    v-model="dataRootDraft"
+                    class="input mono"
+                    type="text"
+                    :placeholder="t('settingPathPlaceholder')"
+                    :disabled="!activeConnection"
+                  />
+                  <button class="btn btn-sm btn-teal" :disabled="dataPathBusy || !activeConnection" @click="saveDataRoot()">
+                    {{ t("settingPathSave") }}
+                  </button>
+                  <button class="btn btn-sm" :disabled="!projectRoot" @click="openDataRoot()">
+                    {{ t("settingPathOpen") }}
+                  </button>
+                </div>
+              </div>
+              <p v-if="dataPathError" class="section-note setting-path-error">{{ dataPathError }}</p>
+              <div class="setting-row setting-row-path">
+                <div>
+                  <div class="setting-label">{{ t("settingArchivePath") }}</div>
+                  <div class="setting-help">{{ t("settingArchivePathHint") }}</div>
+                </div>
+                <div class="setting-path-edit">
+                  <input v-model="archiveDraft" class="input mono" type="text" :disabled="!projectRoot" />
+                  <button class="btn btn-sm btn-teal" :disabled="archivePathBusy || !projectRoot" @click="saveArchiveDir()">
+                    {{ t("settingPathSave") }}
+                  </button>
+                </div>
+              </div>
+              <p v-if="archivePathError" class="section-note setting-path-error">{{ archivePathError }}</p>
               <div class="setting-row">
-                <span class="setting-label">{{ t("settingDataDir") }}</span>
-                <span class="mono section-note">{{ projectRoot || "—" }}</span>
+                <div>
+                  <div class="setting-label">{{ t("settingAutoScan") }}</div>
+                  <div class="setting-help">
+                    {{ prefs.autoScan ? t("settingAutoScanHint") : t("settingAutoScanOffHint") }}
+                  </div>
+                </div>
+                <button
+                  class="gov-switch"
+                  :class="{ active: prefs.autoScan }"
+                  :aria-pressed="prefs.autoScan"
+                  :aria-label="t('settingAutoScan')"
+                  @click="savePrefs({ autoScan: !prefs.autoScan })"
+                >
+                  <span class="switch-track" :class="{ on: prefs.autoScan }"><span class="switch-thumb"></span></span>
+                </button>
+              </div>
+              <div class="setting-row">
+                <span class="setting-label">{{ t("settingAutoScanInterval") }}</span>
+                <div class="seg-tabs setting-scan-intervals" style="padding: 2px; flex-wrap: wrap">
+                  <button
+                    v-for="item in AUTO_SCAN_INTERVALS"
+                    :key="item.value"
+                    class="seg-tab"
+                    :class="{ active: prefs.autoScanInterval === item.value }"
+                    :disabled="!prefs.autoScan"
+                    style="padding: 4px 9px; font-size: 11.5px"
+                    @click="savePrefs({ autoScanInterval: item.value })"
+                  >
+                    {{ t(item.labelKey) }}
+                  </button>
+                </div>
               </div>
               <div class="setting-row">
                 <span class="setting-label">{{ t("settingSecret") }}</span>

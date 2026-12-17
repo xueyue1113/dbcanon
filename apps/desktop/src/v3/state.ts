@@ -51,6 +51,25 @@ function readPreferences(): Partial<ShellState> {
 
 const saved = readPreferences();
 
+export type AutoScanInterval = "5m" | "15m" | "30m" | "1h" | "6h" | "1d";
+
+export const AUTO_SCAN_INTERVALS: {
+  value: AutoScanInterval;
+  labelKey: string;
+  ms: number;
+}[] = [
+  { value: "5m", labelKey: "scanInterval5m", ms: 5 * 60 * 1000 },
+  { value: "15m", labelKey: "scanInterval15m", ms: 15 * 60 * 1000 },
+  { value: "30m", labelKey: "scanInterval30m", ms: 30 * 60 * 1000 },
+  { value: "1h", labelKey: "scanInterval1h", ms: 60 * 60 * 1000 },
+  { value: "6h", labelKey: "scanInterval6h", ms: 6 * 60 * 60 * 1000 },
+  { value: "1d", labelKey: "scanInterval1d", ms: 24 * 60 * 60 * 1000 },
+];
+
+export function autoScanIntervalMs(value: AutoScanInterval): number {
+  return AUTO_SCAN_INTERVALS.find((item) => item.value === value)?.ms ?? AUTO_SCAN_INTERVALS[3].ms;
+}
+
 export interface Prefs {
   editorSize: number;
   defaultLimit: number;
@@ -62,6 +81,10 @@ export interface Prefs {
   confidence: boolean;
   autoUpdateCheck: boolean;
   autoUpdateInterval: AutoUpdateInterval;
+  autoScan: boolean;
+  autoScanInterval: AutoScanInterval;
+  railWidth: number;
+  triageLeft: number;
   dismissedUpdate: string;
   startSurface: Surface;
 }
@@ -79,6 +102,10 @@ export const prefs = reactive<Prefs>({
   confidence: true,
   autoUpdateCheck: true,
   autoUpdateInterval: "1d",
+  autoScan: false,
+  autoScanInterval: "1h",
+  railWidth: 236,
+  triageLeft: 520,
   dismissedUpdate: "",
   startSurface: "overview",
   ...(saved as { prefs?: Partial<Prefs> }).prefs,
@@ -86,6 +113,12 @@ export const prefs = reactive<Prefs>({
 
 if (!["30m", "1h", "1d"].includes(prefs.autoUpdateInterval)) prefs.autoUpdateInterval = "1d";
 if (typeof prefs.autoUpdateCheck !== "boolean") prefs.autoUpdateCheck = true;
+if (!AUTO_SCAN_INTERVALS.some((item) => item.value === prefs.autoScanInterval)) prefs.autoScanInterval = "1h";
+if (typeof prefs.autoScan !== "boolean") prefs.autoScan = false;
+if (typeof prefs.railWidth !== "number" || Number.isNaN(prefs.railWidth)) prefs.railWidth = 236;
+prefs.railWidth = Math.min(420, Math.max(180, prefs.railWidth));
+if (typeof prefs.triageLeft !== "number" || Number.isNaN(prefs.triageLeft)) prefs.triageLeft = 520;
+prefs.triageLeft = Math.min(900, Math.max(260, prefs.triageLeft));
 
 export function savePrefs(patch: Partial<Prefs>): void {
   Object.assign(prefs, patch);
@@ -95,6 +128,7 @@ export function savePrefs(patch: Partial<Prefs>): void {
 
 export function applyPrefs(): void {
   document.documentElement.style.setProperty("--editor-font-size", `${prefs.editorSize}px`);
+  document.documentElement.style.setProperty("--rail-w", `${prefs.railWidth}px`);
 }
 
 export const state = reactive<ShellState>({

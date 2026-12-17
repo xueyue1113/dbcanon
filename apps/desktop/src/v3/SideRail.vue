@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import Icon from "./Icon.vue";
 import { connectionDelete } from "../api";
 import { CONNECTION_COLOR_SWATCH } from "./connUrl";
+import { startHorizontalResize } from "./resize";
 import {
   activeConnection,
   activeConnectionId,
@@ -16,7 +17,9 @@ import {
   overview,
   recentRows,
   refreshConnections,
+  prefs,
   resolvedTheme,
+  savePrefs,
   selectConnection,
   setTheme,
   state,
@@ -135,6 +138,18 @@ async function confirmDelete(): Promise<void> {
 
 function toggleTheme(): void {
   setTheme(resolvedTheme.value === "dark" ? "light" : "dark");
+}
+
+function beginRailResize(event: PointerEvent): void {
+  startHorizontalResize(event, {
+    start: prefs.railWidth,
+    min: 180,
+    max: 420,
+    onMove: (value) => {
+      document.documentElement.style.setProperty("--rail-w", `${value}px`);
+    },
+    onEnd: (value) => savePrefs({ railWidth: value }),
+  });
 }
 
 function iconFor(kind: string): string {
@@ -322,6 +337,13 @@ function iconFor(kind: string): string {
         <Icon :name="resolvedTheme === 'dark' ? 'sun' : 'moon'" :size="13" />
       </button>
     </div>
+    <div
+      class="rail-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      :aria-label="t('layoutResizeRail')"
+      @pointerdown="beginRailResize"
+    ></div>
   </aside>
 
   <div v-if="pendingDelete" class="backdrop" @click.self="pendingDelete = null">
