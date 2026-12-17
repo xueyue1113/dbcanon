@@ -1380,15 +1380,10 @@ fn field_texts(
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
             {
-                if texts.get(&key).is_none() {
-                    texts.insert(
-                        key,
-                        FieldText {
-                            text: comment.to_string(),
-                            source: "draft".to_string(),
-                        },
-                    );
-                }
+                texts.entry(key).or_insert_with(|| FieldText {
+                    text: comment.to_string(),
+                    source: "draft".to_string(),
+                });
             }
         }
     }

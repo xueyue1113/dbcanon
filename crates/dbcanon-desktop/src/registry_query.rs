@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dbcanon_export::registry::{CoverageEntry, RegistryDocument};
@@ -69,6 +69,8 @@ pub struct RegistrySummary {
     pub hidden: HiddenCounts,
     pub coverage: CoverageSummary,
     pub sources: Vec<SourceSummary>,
+    pub ignored_groups: usize,
+    pub ignored_fields: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<SnapshotCount>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -251,8 +253,25 @@ pub struct GroupFacets {
     pub suggest_fields: usize,
     pub none_groups: usize,
     pub none_fields: usize,
+    pub ignored_groups: usize,
+    pub ignored_fields: usize,
     pub confirmed_groups: usize,
     pub confirmed_fields: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ClusterGroup {
+    pub name: String,
+    pub field_count: usize,
+    pub table_count: usize,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SimilarCluster {
+    pub key: String,
+    pub fields: usize,
+    pub groups: Vec<ClusterGroup>,
 }
 
 #[derive(Debug, Clone)]
@@ -267,6 +286,7 @@ pub struct RegistryIndex {
     actionable_total: usize,
     hidden: HiddenCounts,
     concept_groups: usize,
+    ignored_field_count: usize,
     groups: Vec<GroupRow>,
     columns: HashMap<String, Vec<usize>>,
 }
@@ -293,6 +313,13 @@ fn status_str(status: AssetStatus) -> &'static str {
 
 fn is_resolved(status: AssetStatus) -> bool {
     matches!(status, AssetStatus::Confirmed)
+}
+
+fn name_skeleton(name: &str) -> String {
+    name.chars()
+        .filter(|ch| !ch.is_ascii_digit() && *ch != '_' && *ch != '-' && *ch != ' ' && *ch != '.')
+        .flat_map(|ch| ch.to_lowercase())
+        .collect()
 }
 
 fn kind_text(kind: &str, zh: bool) -> String {
@@ -931,9 +958,13 @@ fn group_status(
     pending_translation: bool,
     suggestion: bool,
     conflict: bool,
+    ignored: bool,
 ) -> &'static str {
     if !members.is_empty() && members.iter().all(|m| m.status == AssetStatus::Confirmed) {
         return "confirmed";
+    }
+    if ignored {
+        return "ignored";
     }
     if conflict {
         return "conflict";
@@ -949,6 +980,10 @@ fn group_status(
 
 impl RegistryIndex {
     pub fn build(registry: Arc<RegistryDocument>) -> Self {
+        Self::build_with_ignored(registry, &BTreeSet::new())
+    }
+
+    pub fn build_with_ignored(registry: Arc<RegistryDocument>, ignored: &BTreeSet<String>) -> Self {
         let ml: Vec<MappingProj> = registry
             .field_mappings
             .iter()
@@ -1073,6 +1108,7 @@ impl RegistryIndex {
                 .or_insert_with(|| (name, Vec::new()));
             entry.1.push(mapping);
         }
+        let mut ignored_field_count = 0usize;
         let mut groups: Vec<GroupRow> = group_map
             .into_iter()
             .map(|(name, (display, members))| {
@@ -1142,8 +1178,15 @@ impl RegistryIndex {
                     translation_pending,
                     !suggestion.is_empty(),
                     conflict_names.contains(&name),
+                    ignored.contains(&name.trim().to_lowercase()),
                 )
                 .to_string();
+                if status == "ignored" {
+                    ignored_field_count += members
+                        .iter()
+                        .filter(|m| m.status != AssetStatus::Confirmed)
+                        .count();
+                }
                 let caliber = members
                     .iter()
                     .filter(|m| {
@@ -1212,6 +1255,7 @@ impl RegistryIndex {
                 resolved,
             },
             concept_groups,
+            ignored_field_count,
             groups,
             columns,
         }
@@ -1262,8 +1306,19 @@ impl RegistryIndex {
             .iter()
             .filter(|issue| !is_resolved(issue.status))
             .count();
-        let pending = unconfirmed + open_issues;
+        let pending = (unconfirmed.saturating_sub(self.ignored_field_count)) + open_issues;
         let must_decide = pending.saturating_sub(self.batchable);
+        let ignored_groups = self
+            .groups
+            .iter()
+            .filter(|group| group.status == "ignored")
+            .count();
+        let ignored_fields: usize = self
+            .groups
+            .iter()
+            .filter(|group| group.status == "ignored")
+            .map(|group| group.field_count)
+            .sum();
         let coverage = &self.registry.coverage;
         let sources = self
             .registry
@@ -1301,6 +1356,8 @@ impl RegistryIndex {
                 failures: coverage.failures.clone(),
             },
             sources,
+            ignored_groups,
+            ignored_fields,
             snapshot,
             group_facets: Some(self.group_facets()),
         }
@@ -1332,10 +1389,81 @@ impl RegistryIndex {
                     facets.none_groups += 1;
                     facets.none_fields += group.field_count;
                 }
+                "ignored" => {
+                    facets.ignored_groups += 1;
+                    facets.ignored_fields += group.field_count;
+                }
                 _ => {}
             }
         }
         facets
+    }
+
+    fn facet_matches(status: &str, facet: &str) -> bool {
+        if facet.is_empty() || facet == "all" {
+            return true;
+        }
+        status == facet || (facet == "prefill" && status == "conflict")
+    }
+
+    pub fn facet_group_names(&self, facet: &str) -> Vec<String> {
+        self.groups
+            .iter()
+            .filter(|group| Self::facet_matches(&group.status, facet))
+            .map(|group| group.name.clone())
+            .collect()
+    }
+
+    pub fn similar_clusters(&self, facet: &str) -> Vec<SimilarCluster> {
+        let mut buckets: HashMap<String, Vec<&GroupRow>> = HashMap::new();
+        for group in &self.groups {
+            if !Self::facet_matches(&group.status, facet) {
+                continue;
+            }
+            if group.status == "confirmed" || group.status == "ignored" {
+                continue;
+            }
+            let key = name_skeleton(&group.name);
+            if key.chars().count() < 3 {
+                continue;
+            }
+            buckets.entry(key).or_default().push(group);
+        }
+        let mut clusters: Vec<SimilarCluster> = buckets
+            .into_iter()
+            .filter(|(_, groups)| groups.len() > 1)
+            .map(|(key, mut groups)| {
+                groups.sort_by(|left, right| {
+                    right
+                        .field_count
+                        .cmp(&left.field_count)
+                        .then(left.name.cmp(&right.name))
+                });
+                let fields = groups.iter().map(|group| group.field_count).sum();
+                SimilarCluster {
+                    key,
+                    fields,
+                    groups: groups
+                        .into_iter()
+                        .map(|group| ClusterGroup {
+                            name: group.name.clone(),
+                            field_count: group.field_count,
+                            table_count: group.table_count,
+                            status: group.status.clone(),
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+        clusters.sort_by(|left, right| {
+            right
+                .groups
+                .len()
+                .cmp(&left.groups.len())
+                .then(right.fields.cmp(&left.fields))
+                .then(left.key.cmp(&right.key))
+        });
+        clusters
     }
 
     pub fn page(
@@ -2413,5 +2541,67 @@ mod tests {
         let second = index.page("groups", "", "", 2, 1, view_context());
         assert_eq!(second.rows.len(), 1);
         assert_eq!(second.rows.len(), 1);
+    }
+
+    #[test]
+    fn ignored_groups_leave_pending_facets_and_can_be_clustered() {
+        let mut doc = RegistryDocument::new();
+        let mut push = |table: &str, column: &str, comment: Option<&str>| {
+            doc.field_mappings.push(FieldMapping {
+                field: ColumnRef {
+                    table: table.to_string(),
+                    column: column.to_string(),
+                },
+                concept_id: None,
+                status: AssetStatus::Inferred,
+                confidence: None,
+                evidence: Vec::new(),
+                draft: comment.map(|text| FieldDraftState {
+                    state: "prefill".to_string(),
+                    rule: "source_comment".to_string(),
+                    comment: Some(text.to_string()),
+                    prefill: true,
+                    needs_translation: false,
+                }),
+            });
+        };
+        push("ods_member", "member_code", Some("会员编号"));
+        push("dwd_order", "member_code", Some("会员编号"));
+        push("ads_x", "pay_amount_30d", None);
+        push("ads_y", "pay_amount_60d", None);
+        push("dwd_z", "note", None);
+        let mut ignored = BTreeSet::new();
+        ignored.insert("member_code".to_string());
+        ignored.insert("note".to_string());
+        let index = RegistryIndex::build_with_ignored(Arc::new(doc), &ignored);
+        let ignored_page = index.page("groups", "", "ignored", 0, 50, view_context());
+        assert_eq!(ignored_page.matched, 2);
+        let names: HashSet<&str> = ignored_page
+            .rows
+            .iter()
+            .filter_map(|row| row.name.as_deref())
+            .collect();
+        assert!(names.contains("member_code"));
+        assert!(names.contains("note"));
+        let none_page = index.page("groups", "", "none", 0, 50, view_context());
+        assert_eq!(none_page.matched, 2);
+        let summary = index.summary("ready", "", "root", None, false, None);
+        let facets = summary.group_facets.expect("facets");
+        assert_eq!(facets.ignored_groups, 2);
+        assert_eq!(facets.ignored_fields, 3);
+        assert_eq!(facets.prefill_groups, 0);
+        assert_eq!(facets.none_groups, 2);
+        assert_eq!(summary.ignored_groups, 2);
+        assert_eq!(summary.ignored_fields, 3);
+        assert_eq!(summary.pending, 2);
+        assert_eq!(
+            index.facet_group_names("ignored"),
+            vec!["member_code".to_string(), "note".to_string()]
+        );
+        let clusters = index.similar_clusters("none");
+        assert_eq!(clusters.len(), 1);
+        assert_eq!(clusters[0].key, "payamountd");
+        assert_eq!(clusters[0].groups.len(), 2);
+        assert!(index.similar_clusters("ignored").is_empty());
     }
 }

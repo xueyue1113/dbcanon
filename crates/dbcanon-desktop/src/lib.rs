@@ -3,6 +3,7 @@ mod ai;
 mod catalog;
 mod confirm;
 mod connections;
+mod ignore;
 mod notify;
 mod patrol;
 mod query;
@@ -65,7 +66,7 @@ use crate::patrol::{
 use crate::query::{
     query_cancel, query_execute, query_history_list, saved_sql_list, saved_sql_open, saved_sql_save,
 };
-use crate::registry_query::{RegistryIndex, RegistryPage, RegistrySummary};
+use crate::registry_query::{RegistryIndex, RegistryPage, RegistrySummary, SimilarCluster};
 use crate::remediation::{
     export_artifact, export_bundle, export_prefix_groups, export_status, remediation_preview,
     remediation_resolved_list,
@@ -159,13 +160,13 @@ fn path_check(input: PathCheckInput) -> Result<PathCheckView, String> {
         } else if !exists {
             path.parent()
                 .filter(|parent| parent.exists() && parent.is_dir())
-                .and_then(|parent| {
+                .map(|parent| {
                     let probe = parent.join(format!(".dbcanon-write-check-{}", std::process::id()));
                     let ok = fs::File::create(&probe).is_ok();
                     if ok {
                         let _ = fs::remove_file(&probe);
                     }
-                    Some(ok)
+                    ok
                 })
                 .unwrap_or(false)
         } else {
@@ -304,6 +305,23 @@ pub struct ConfirmPrefillBatchInput {
     pub actor: String,
     #[serde(default)]
     pub limit: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct IgnoreGroupsInput {
+    pub project_root: String,
+    #[serde(default)]
+    pub columns: Vec<String>,
+    #[serde(default)]
+    pub facet: String,
+    pub ignored: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SimilarClustersInput {
+    pub project_root: String,
+    #[serde(default)]
+    pub facet: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -566,6 +584,11 @@ fn share_registry(active: &ActiveWorkspace) {
     );
 }
 
+fn build_index(root: &Path, registry: Arc<RegistryDocument>) -> RegistryIndex {
+    let ignored = ignore::load(root);
+    RegistryIndex::build_with_ignored(registry, &ignored)
+}
+
 #[cfg(feature = "ai")]
 pub(crate) fn store_registry(
     state: &DesktopState,
@@ -580,7 +603,7 @@ pub(crate) fn store_registry(
             if active.root == root {
                 push_undo(active);
                 active.registry = Arc::clone(&shared);
-                active.index = RegistryIndex::build(Arc::clone(&shared));
+                active.index = build_index(&active.root, Arc::clone(&shared));
             }
         }
     }
@@ -1145,7 +1168,7 @@ fn scan_impl(input: ConnectionInput, state: &DesktopState) -> Result<ScanResult,
             root: root.clone(),
             db_type,
             registry: Arc::clone(&shared),
-            index: RegistryIndex::build(Arc::clone(&shared)),
+            index: build_index(&root, Arc::clone(&shared)),
             undo: None,
             batch_undo: None,
         };
@@ -1263,7 +1286,7 @@ fn load_registry(
                     root: root.clone(),
                     db_type: DriverKind::parse(db_type)?,
                     registry: Arc::clone(&shared),
-                    index: RegistryIndex::build(shared),
+                    index: build_index(&root, shared),
                     undo: None,
                     batch_undo: None,
                 };
@@ -1327,7 +1350,7 @@ fn confirm_concept(
         ProjectPaths::new(&active.root).save_registry_replace(&registry)?;
         let shared = Arc::new(registry);
         active.registry = Arc::clone(&shared);
-        active.index = RegistryIndex::build(shared);
+        active.index = build_index(&active.root, shared);
         share_registry(active);
         Ok((*active.registry).clone())
     })
@@ -1345,7 +1368,7 @@ fn annotation_save(
                 if let Ok(registry) = ProjectPaths::new(&active.root).load_registry() {
                     let shared = Arc::new(registry);
                     active.registry = Arc::clone(&shared);
-                    active.index = RegistryIndex::build(shared);
+                    active.index = build_index(&active.root, shared);
                     share_registry(active);
                 }
             }
@@ -1380,10 +1403,11 @@ fn confirm_group(
             &input.actor,
             &now,
         )?;
+        ignore::remove(&active.root, std::slice::from_ref(&input.column))?;
         active.registry.validate()?;
         ProjectPaths::new(&active.root).save_registry_replace(&active.registry)?;
         let shared = Arc::clone(&active.registry);
-        active.index = RegistryIndex::build(shared);
+        active.index = build_index(&active.root, shared);
         share_registry(active);
         Ok(active_summary(active))
     })
@@ -1431,10 +1455,13 @@ fn confirm_prefill_batch(
         let now = dbcanon_types::time::now_iso8601();
         let registry = Arc::make_mut(&mut active.registry);
         let fields_done = confirm::confirm_groups(registry, &chunk, &input.actor, &now);
+        let confirmed_columns: Vec<String> =
+            chunk.iter().map(|(column, _)| column.clone()).collect();
+        ignore::remove(&active.root, &confirmed_columns)?;
         active.registry.validate()?;
         ProjectPaths::new(&active.root).save_registry_replace(&active.registry)?;
         let shared = Arc::clone(&active.registry);
-        active.index = RegistryIndex::build(shared);
+        active.index = build_index(&active.root, shared);
         share_registry(active);
         let remaining = active.index.count_facet(&facet);
         Ok(BatchOutcome {
@@ -1467,9 +1494,67 @@ fn undo_batch(
         active.registry.validate()?;
         ProjectPaths::new(&active.root).save_registry_replace(&previous)?;
         active.registry = Arc::clone(&previous);
-        active.index = RegistryIndex::build(previous);
+        active.index = build_index(&active.root, previous);
         share_registry(active);
         Ok(active_summary(active))
+    })
+}
+
+#[tauri::command]
+fn registry_ignore(
+    input: IgnoreGroupsInput,
+    state: State<'_, DesktopState>,
+) -> Result<RegistrySummary, String> {
+    command_result(|| {
+        let mut active = state.active.lock().map_err(lock_error)?;
+        let active = active.as_mut().ok_or_else(|| {
+            DbCanonError::InvalidInput("scan or load a project before ignoring groups".to_string())
+        })?;
+        if active.root != Path::new(&require_text(Some(&input.project_root), "project root")?) {
+            return Err(DbCanonError::InvalidInput(
+                "project root does not match the active workspace".to_string(),
+            ));
+        }
+        let mut columns = input.columns.clone();
+        let facet = input.facet.trim();
+        if !facet.is_empty() {
+            columns.extend(active.index.facet_group_names(facet));
+        }
+        columns.retain(|item| !item.trim().is_empty());
+        if columns.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "no groups to update".to_string(),
+            ));
+        }
+        if input.ignored {
+            ignore::add(&active.root, &columns)?;
+        } else {
+            ignore::remove(&active.root, &columns)?;
+        }
+        let shared = Arc::clone(&active.registry);
+        active.index = build_index(&active.root, shared);
+        Ok(active_summary(active))
+    })
+}
+
+#[tauri::command]
+fn registry_similar_clusters(
+    input: SimilarClustersInput,
+    state: State<'_, DesktopState>,
+) -> Result<Vec<SimilarCluster>, String> {
+    command_result(|| {
+        let active = state.active.lock().map_err(lock_error)?;
+        let active = active.as_ref().ok_or_else(|| {
+            DbCanonError::InvalidInput(
+                "scan or load a project before reading similar groups".to_string(),
+            )
+        })?;
+        if active.root != Path::new(&require_text(Some(&input.project_root), "project root")?) {
+            return Err(DbCanonError::InvalidInput(
+                "project root does not match the active workspace".to_string(),
+            ));
+        }
+        Ok(active.index.similar_clusters(input.facet.trim()))
     })
 }
 
@@ -1513,7 +1598,7 @@ fn confirm_mappings_batch(
         ProjectPaths::new(&active.root).save_registry_replace(&registry)?;
         let shared = Arc::new(registry);
         active.registry = Arc::clone(&shared);
-        active.index = RegistryIndex::build(shared);
+        active.index = build_index(&active.root, shared);
         share_registry(active);
         Ok((*active.registry).clone())
     })
@@ -1549,7 +1634,7 @@ fn resolve_issue(
         )?;
         active.registry.validate()?;
         let shared = Arc::clone(&active.registry);
-        active.index = RegistryIndex::build(shared);
+        active.index = build_index(&active.root, shared);
         share_registry(active);
         ProjectPaths::new(&active.root).save_registry_replace(&active.registry)?;
         Ok((*active.registry).clone())
@@ -1692,7 +1777,7 @@ fn registry_confirm(
         ProjectPaths::new(&active.root).save_registry_replace(&registry)?;
         let shared = Arc::new(registry);
         active.registry = Arc::clone(&shared);
-        active.index = RegistryIndex::build(shared);
+        active.index = build_index(&active.root, shared);
         share_registry(active);
         Ok(active_summary(active))
     })
@@ -1729,7 +1814,7 @@ fn registry_resolve(
         active.registry.validate()?;
         ProjectPaths::new(&active.root).save_registry_replace(&active.registry)?;
         let shared = Arc::clone(&active.registry);
-        active.index = RegistryIndex::build(shared);
+        active.index = build_index(&active.root, shared);
         share_registry(active);
         Ok(active_summary(active))
     })
@@ -1761,7 +1846,7 @@ fn registry_undo(
         }
         let shared = Arc::new(undo.registry);
         active.registry = Arc::clone(&shared);
-        active.index = RegistryIndex::build(shared);
+        active.index = build_index(&active.root, shared);
         share_registry(active);
         ProjectPaths::new(&active.root).save_registry_replace(&active.registry)?;
         Ok(active_summary(active))
@@ -3066,6 +3151,8 @@ pub fn run() {
             compare_changes,
             registry_summary,
             registry_page,
+            registry_ignore,
+            registry_similar_clusters,
             confirm_group,
             confirm_prefill_batch,
             undo_batch,

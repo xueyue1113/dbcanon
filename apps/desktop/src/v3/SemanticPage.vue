@@ -31,13 +31,16 @@ import {
   openTable,
   overview,
   overviewLoading,
+  prefs,
   projectRoot,
   projectStatus,
   runScan,
+  savePrefs,
   state,
   t,
   toast,
 } from "./state";
+import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
 
 type ScopeMode = "all" | "pick";
 type ResultFilter = "all" | "mismatch" | "partial" | "ok" | "info" | "other";
@@ -95,6 +98,57 @@ const snapshotStale = computed(() => {
   return Date.now() - time > 24 * 60 * 60 * 1000;
 });
 const rescanning = ref(false);
+const SEMANTIC_MIN = 320;
+const SEMANTIC_MAX_LIMIT = 760;
+const SEMANTIC_DEFAULT = 440;
+const semanticLeft = ref(prefs.semanticLeft);
+
+watch(
+  () => prefs.semanticLeft,
+  (value) => {
+    semanticLeft.value = value;
+  },
+);
+
+function semanticMax(): number {
+  return Math.max(SEMANTIC_MIN, Math.min(SEMANTIC_MAX_LIMIT, Math.round(window.innerWidth * 0.55)));
+}
+
+function beginSemanticResize(event: PointerEvent): void {
+  startHorizontalResize(event, {
+    start: semanticLeft.value,
+    min: SEMANTIC_MIN,
+    max: semanticMax(),
+    onMove: (value) => {
+      semanticLeft.value = value;
+    },
+    onEnd: (value) => {
+      semanticLeft.value = value;
+      savePrefs({ semanticLeft: value });
+    },
+  });
+}
+
+function keySemanticResize(event: KeyboardEvent): void {
+  handleHorizontalResizeKey(event, {
+    value: semanticLeft.value,
+    min: SEMANTIC_MIN,
+    max: semanticMax(),
+    reset: SEMANTIC_DEFAULT,
+    onMove: (value) => {
+      semanticLeft.value = value;
+    },
+    onCommit: (value) => {
+      semanticLeft.value = value;
+      savePrefs({ semanticLeft: value });
+    },
+  });
+}
+
+function resetSemanticResize(): void {
+  semanticLeft.value = SEMANTIC_DEFAULT;
+  savePrefs({ semanticLeft: SEMANTIC_DEFAULT });
+}
 
 async function rescanFromSemantic(): Promise<void> {
   if (busy.value || rescanning.value || !activeConnection.value) return;
@@ -1212,6 +1266,8 @@ onMounted(() => {
       </button>
     </div>
 
+    <div class="semantic-split" :style="{ gridTemplateColumns: `${semanticLeft}px 8px minmax(0, 1fr)` }">
+    <div class="semantic-pane-left">
     <section class="well semantic-config-card">
       <div class="semantic-config-row">
         <span class="semantic-config-label">{{ t("semanticRowsLabel") }}</span>
@@ -1618,7 +1674,22 @@ onMounted(() => {
       </div>
       <p v-if="error" class="section-note semantic-error">{{ error }}</p>
     </section>
-
+      </div>
+      <div
+        class="split-resizer semantic-split-resizer"
+        role="separator"
+        tabindex="0"
+        aria-orientation="vertical"
+        :aria-label="t('layoutResizeSemantic')"
+        :aria-valuenow="semanticLeft"
+        :aria-valuemin="SEMANTIC_MIN"
+        :aria-valuemax="semanticMax()"
+        :title="t('layoutResizeHint')"
+        @pointerdown="beginSemanticResize"
+        @keydown="keySemanticResize"
+        @dblclick="resetSemanticResize"
+      ></div>
+      <div class="semantic-pane-right">
     <section v-if="auditing" ref="progressEl" class="well semantic-loading">
       <span class="semantic-spinner"></span>
       <span>{{ auditProgress ? t(`semanticPhase_${auditProgress.phase}`) : t("semanticLoading") }}</span>
@@ -1893,5 +1964,7 @@ onMounted(() => {
       <div class="semantic-idle-title">{{ t("semanticIdleTitle") }}</div>
       <p class="section-note" style="margin: 0">{{ t("semanticIdleDesc") }}</p>
     </section>
+      </div>
+    </div>
   </div>
 </template>

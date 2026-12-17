@@ -3,7 +3,7 @@ import { computed, ref } from "vue";
 import Icon from "./Icon.vue";
 import { connectionDelete } from "../api";
 import { CONNECTION_COLOR_SWATCH } from "./connUrl";
-import { startHorizontalResize } from "./resize";
+import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
 import {
   activeConnection,
   activeConnectionId,
@@ -140,16 +140,42 @@ function toggleTheme(): void {
   setTheme(resolvedTheme.value === "dark" ? "light" : "dark");
 }
 
+const RAIL_MIN = 180;
+const RAIL_MAX = 420;
+const RAIL_DEFAULT = 236;
+
+function applyRailWidth(value: number): void {
+  document.documentElement.style.setProperty("--rail-w", `${value}px`);
+}
+
 function beginRailResize(event: PointerEvent): void {
   startHorizontalResize(event, {
     start: prefs.railWidth,
-    min: 180,
-    max: 420,
+    min: RAIL_MIN,
+    max: RAIL_MAX,
     onMove: (value) => {
-      document.documentElement.style.setProperty("--rail-w", `${value}px`);
+      applyRailWidth(value);
     },
     onEnd: (value) => savePrefs({ railWidth: value }),
   });
+}
+
+function keyRailResize(event: KeyboardEvent): void {
+  handleHorizontalResizeKey(event, {
+    value: prefs.railWidth,
+    min: RAIL_MIN,
+    max: RAIL_MAX,
+    reset: RAIL_DEFAULT,
+    onMove: (value) => {
+      applyRailWidth(value);
+    },
+    onCommit: (value) => savePrefs({ railWidth: value }),
+  });
+}
+
+function resetRailResize(): void {
+  applyRailWidth(RAIL_DEFAULT);
+  savePrefs({ railWidth: RAIL_DEFAULT });
 }
 
 function iconFor(kind: string): string {
@@ -340,9 +366,16 @@ function iconFor(kind: string): string {
     <div
       class="rail-resizer"
       role="separator"
+      tabindex="0"
       aria-orientation="vertical"
       :aria-label="t('layoutResizeRail')"
+      :aria-valuenow="prefs.railWidth"
+      :aria-valuemin="RAIL_MIN"
+      :aria-valuemax="RAIL_MAX"
+      :title="t('layoutResizeHint')"
       @pointerdown="beginRailResize"
+      @keydown="keyRailResize"
+      @dblclick="resetRailResize"
     ></div>
   </aside>
 

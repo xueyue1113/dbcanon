@@ -85,6 +85,8 @@ export interface Prefs {
   autoScanInterval: AutoScanInterval;
   railWidth: number;
   triageLeft: number;
+  drawerWidth: number;
+  semanticLeft: number;
   dismissedUpdate: string;
   startSurface: Surface;
 }
@@ -106,6 +108,8 @@ export const prefs = reactive<Prefs>({
   autoScanInterval: "1h",
   railWidth: 236,
   triageLeft: 520,
+  drawerWidth: 540,
+  semanticLeft: 440,
   dismissedUpdate: "",
   startSurface: "overview",
   ...(saved as { prefs?: Partial<Prefs> }).prefs,
@@ -119,6 +123,10 @@ if (typeof prefs.railWidth !== "number" || Number.isNaN(prefs.railWidth)) prefs.
 prefs.railWidth = Math.min(420, Math.max(180, prefs.railWidth));
 if (typeof prefs.triageLeft !== "number" || Number.isNaN(prefs.triageLeft)) prefs.triageLeft = 520;
 prefs.triageLeft = Math.min(900, Math.max(260, prefs.triageLeft));
+if (typeof prefs.drawerWidth !== "number" || Number.isNaN(prefs.drawerWidth)) prefs.drawerWidth = 540;
+prefs.drawerWidth = Math.min(900, Math.max(360, prefs.drawerWidth));
+if (typeof prefs.semanticLeft !== "number" || Number.isNaN(prefs.semanticLeft)) prefs.semanticLeft = 440;
+prefs.semanticLeft = Math.min(760, Math.max(320, prefs.semanticLeft));
 
 export interface ScanStatusState {
   lastScanAt: string;

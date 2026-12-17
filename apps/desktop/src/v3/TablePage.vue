@@ -9,15 +9,71 @@ import {
   go,
   loadTable,
   openTable,
+  prefs,
+  savePrefs,
   state,
   t,
   toast,
 } from "./state";
+import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
 import type { CatalogColumn } from "./api";
 import { useQueryPreset } from "./queryBus";
 
 const hop = ref<1 | 2>(1);
 const drawer = ref<CatalogColumn | null>(null);
+const DRAWER_MIN = 360;
+const DRAWER_MAX_LIMIT = 900;
+const DRAWER_DEFAULT = 540;
+const drawerWidth = ref(prefs.drawerWidth);
+
+watch(
+  () => prefs.drawerWidth,
+  (value) => {
+    drawerWidth.value = value;
+  },
+);
+
+function drawerMax(): number {
+  return Math.max(DRAWER_MIN, Math.min(DRAWER_MAX_LIMIT, Math.round(window.innerWidth - 80)));
+}
+
+function beginDrawerResize(event: PointerEvent): void {
+  startHorizontalResize(event, {
+    start: drawerWidth.value,
+    min: DRAWER_MIN,
+    max: drawerMax(),
+    invert: true,
+    onMove: (value) => {
+      drawerWidth.value = value;
+    },
+    onEnd: (value) => {
+      drawerWidth.value = value;
+      savePrefs({ drawerWidth: value });
+    },
+  });
+}
+
+function keyDrawerResize(event: KeyboardEvent): void {
+  handleHorizontalResizeKey(event, {
+    value: drawerWidth.value,
+    min: DRAWER_MIN,
+    max: drawerMax(),
+    invert: true,
+    reset: DRAWER_DEFAULT,
+    onMove: (value) => {
+      drawerWidth.value = value;
+    },
+    onCommit: (value) => {
+      drawerWidth.value = value;
+      savePrefs({ drawerWidth: value });
+    },
+  });
+}
+
+function resetDrawerResize(): void {
+  drawerWidth.value = DRAWER_DEFAULT;
+  savePrefs({ drawerWidth: DRAWER_DEFAULT });
+}
 
 const table = computed(() => detail.value?.table ?? null);
 
@@ -284,7 +340,21 @@ function verifySql(): void {
   </div>
 
   <div v-if="drawer" class="backdrop drawer-backdrop" @click.self="drawer = null">
-    <aside class="drawer-sheet">
+    <aside class="drawer-sheet table-drawer" :style="{ width: `${drawerWidth}px` }">
+      <div
+        class="drawer-resizer"
+        role="separator"
+        tabindex="0"
+        aria-orientation="vertical"
+        :aria-label="t('layoutResizeDrawer')"
+        :aria-valuenow="drawerWidth"
+        :aria-valuemin="DRAWER_MIN"
+        :aria-valuemax="drawerMax()"
+        :title="t('layoutResizeHint')"
+        @pointerdown="beginDrawerResize"
+        @keydown="keyDrawerResize"
+        @dblclick="resetDrawerResize"
+      ></div>
       <div class="modal-head">
         <div>
           <div class="modal-title mono">{{ drawer.table }}.{{ drawer.name }}</div>

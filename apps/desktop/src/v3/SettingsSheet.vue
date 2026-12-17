@@ -532,7 +532,7 @@ async function saveArchiveDir(): Promise<void> {
 }
 
 function resetLayout(): void {
-  savePrefs({ railWidth: 236, triageLeft: 520 });
+  savePrefs({ railWidth: 236, triageLeft: 520, drawerWidth: 540, semanticLeft: 440 });
   document.documentElement.style.setProperty("--rail-w", "236px");
   toast(t("settingLayoutResetDone"));
 }

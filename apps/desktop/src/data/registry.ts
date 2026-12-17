@@ -57,6 +57,8 @@ export interface RegistryGroupFacets {
   suggest_fields: number;
   none_groups: number;
   none_fields: number;
+  ignored_groups: number;
+  ignored_fields: number;
   confirmed_groups: number;
   confirmed_fields: number;
 }
@@ -83,8 +85,30 @@ export interface RegistrySummary {
   hidden: RegistryHiddenCounts;
   coverage: RegistryCoverage;
   sources: RegistrySourceSummary[];
+  ignored_groups?: number;
+  ignored_fields?: number;
   snapshot?: RegistrySnapshotCount | null;
   group_facets?: RegistryGroupFacets | null;
+}
+
+export interface RegistryIgnoreInput {
+  project_root: string;
+  columns?: string[];
+  facet?: string;
+  ignored: boolean;
+}
+
+export interface RegistryClusterGroup {
+  name: string;
+  field_count: number;
+  table_count: number;
+  status: string;
+}
+
+export interface RegistrySimilarCluster {
+  key: string;
+  fields: number;
+  groups: RegistryClusterGroup[];
 }
 
 export interface RegistryEvidence {
@@ -216,6 +240,21 @@ export function registryPage(input: RegistryPageInput): Promise<RegistryPage> {
       lang: "zh",
       ...input,
     },
+  });
+}
+
+export function registryIgnore(input: RegistryIgnoreInput): Promise<RegistrySummary> {
+  return invoke<RegistrySummary>("registry_ignore", {
+    input: { columns: [], facet: "", ...input },
+  });
+}
+
+export function registrySimilarClusters(
+  projectRoot: string,
+  facet: string,
+): Promise<RegistrySimilarCluster[]> {
+  return invoke<RegistrySimilarCluster[]>("registry_similar_clusters", {
+    input: { project_root: projectRoot, facet },
   });
 }
 

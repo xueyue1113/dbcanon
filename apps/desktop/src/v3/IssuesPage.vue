@@ -6,11 +6,14 @@ import {
   confirmGroup,
   confirmPrefillBatch,
   registryGroupMembers,
+  registryIgnore,
   registryPage,
+  registrySimilarClusters,
   registrySummary,
   registryUndo,
   undoBatch,
   type RegistryRow,
+  type RegistrySimilarCluster,
   type RegistrySummary,
 } from "../data/registry";
 import {
@@ -27,7 +30,7 @@ import {
   toast,
 } from "./state";
 import { formatStamp } from "./time";
-import { startHorizontalResize } from "./resize";
+import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
 import { copyText } from "./clipboard";
 import {
   aiExplainIssue,
@@ -48,7 +51,7 @@ import {
   type SemanticFieldStats,
 } from "../api";
 
-type Facet = "all" | "prefill" | "suggest" | "none" | "confirmed";
+type Facet = "all" | "prefill" | "suggest" | "none" | "ignored" | "confirmed";
 
 interface Member {
   table: string;
@@ -186,6 +189,12 @@ const batchRunning = ref(false);
 const batchDone = ref(0);
 const batchTotal = ref(0);
 const batchUndoable = ref(false);
+const ignoreBusy = ref(false);
+const ignoreConfirmOpen = ref(false);
+const clustersMode = ref(false);
+const clustersLoading = ref(false);
+const clustersError = ref("");
+const clusters = ref<RegistrySimilarCluster[]>([]);
 const search = ref("");
 const remediation = ref<RemediationPreview | null>(null);
 const remediationBusy = ref(false);
@@ -292,6 +301,7 @@ const FACETS: { key: Facet; label: string }[] = [
   { key: "prefill", label: "facetPrefill" },
   { key: "suggest", label: "facetSuggest" },
   { key: "none", label: "facetNone" },
+  { key: "ignored", label: "facetIgnored" },
   { key: "confirmed", label: "facetConfirmed" },
 ];
 
@@ -484,13 +494,26 @@ const visibleMembers = computed(() => {
 
 const detailEl = ref<HTMLElement | null>(null);
 const triageLeft = ref(prefs.triageLeft);
+const TRIAGE_MIN = 260;
+const TRIAGE_MAX_LIMIT = 900;
+const TRIAGE_DEFAULT = 520;
+
+watch(
+  () => prefs.triageLeft,
+  (value) => {
+    triageLeft.value = value;
+  },
+);
+
+function triageMax(): number {
+  return Math.max(TRIAGE_MIN, Math.min(TRIAGE_MAX_LIMIT, Math.round(window.innerWidth * 0.6)));
+}
 
 function beginTriageResize(event: PointerEvent): void {
-  const max = Math.max(320, Math.min(900, Math.round(window.innerWidth * 0.6)));
   startHorizontalResize(event, {
     start: triageLeft.value,
-    min: 260,
-    max,
+    min: TRIAGE_MIN,
+    max: triageMax(),
     onMove: (value) => {
       triageLeft.value = value;
     },
@@ -499,6 +522,27 @@ function beginTriageResize(event: PointerEvent): void {
       savePrefs({ triageLeft: value });
     },
   });
+}
+
+function keyTriageResize(event: KeyboardEvent): void {
+  handleHorizontalResizeKey(event, {
+    value: triageLeft.value,
+    min: TRIAGE_MIN,
+    max: triageMax(),
+    reset: TRIAGE_DEFAULT,
+    onMove: (value) => {
+      triageLeft.value = value;
+    },
+    onCommit: (value) => {
+      triageLeft.value = value;
+      savePrefs({ triageLeft: value });
+    },
+  });
+}
+
+function resetTriageResize(): void {
+  triageLeft.value = TRIAGE_DEFAULT;
+  savePrefs({ triageLeft: TRIAGE_DEFAULT });
 }
 
 function memberKey(member: Member): string {
@@ -568,6 +612,12 @@ const meaningOptions = computed(() => {
 
 const isConfirmedGroup = computed(
   () => members.value.length > 0 && members.value.every((member) => member.status.toLowerCase() === "confirmed"),
+);
+
+const isIgnoredGroup = computed(() => selected.value?.status === "ignored");
+
+const canIgnoreSelected = computed(
+  () => Boolean(selected.value) && !isConfirmedGroup.value && !isIgnoredGroup.value,
 );
 
 const confirmedChoice = computed<MeaningChoice>(() => {
@@ -741,16 +791,97 @@ async function undo(): Promise<void> {
   }
 }
 
+async function refreshAfterIgnore(): Promise<void> {
+  await loadSummary();
+  selected.value = null;
+  await loadPage(true);
+  void loadOverview();
+  if (clustersMode.value && facet.value === "none") void loadClusters();
+}
+
+async function ignoreGroups(payload: {
+  columns?: string[];
+  facet?: string;
+  ignored: boolean;
+}): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || ignoreBusy.value) return;
+  ignoreBusy.value = true;
+  error.value = "";
+  try {
+    summary.value = await registryIgnore({ project_root: root, ...payload });
+    await refreshAfterIgnore();
+  } catch (reason) {
+    error.value = String(reason);
+  } finally {
+    ignoreBusy.value = false;
+  }
+}
+
+async function ignoreSelectedGroup(ignored: boolean): Promise<void> {
+  const name = selected.value?.name;
+  if (!name) return;
+  await ignoreGroups({ columns: [name], ignored });
+  toast(t(ignored ? "ignoreGroupDone" : "ignoreGroupRestored", name));
+}
+
+async function confirmIgnoreMissing(): Promise<void> {
+  const groups = facetCount("none", "groups");
+  const fields = facetCount("none", "fields");
+  ignoreConfirmOpen.value = false;
+  await ignoreGroups({ facet: "none", ignored: true });
+  toast(t("ignoreMissingDone", groups, fields));
+}
+
+async function restoreAllIgnored(): Promise<void> {
+  const groups = facetCount("ignored", "groups");
+  await ignoreGroups({ facet: "ignored", ignored: false });
+  toast(t("ignoreRestoredAll", groups));
+}
+
+async function loadClusters(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || clustersLoading.value) return;
+  clustersLoading.value = true;
+  clustersError.value = "";
+  try {
+    clusters.value = await registrySimilarClusters(root, "none");
+  } catch (reason) {
+    clustersError.value = String(reason);
+  } finally {
+    clustersLoading.value = false;
+  }
+}
+
+function toggleClusters(): void {
+  clustersMode.value = !clustersMode.value;
+  if (clustersMode.value) void loadClusters();
+}
+
+async function ignoreCluster(cluster: RegistrySimilarCluster): Promise<void> {
+  const names = cluster.groups.map((group) => group.name);
+  const fields = cluster.fields;
+  await ignoreGroups({ columns: names, ignored: true });
+  toast(t("clusterIgnored", names.length, fields));
+}
+
+function openGroupFromCluster(name: string): void {
+  clustersMode.value = false;
+  search.value = name;
+}
+
 function statusKey(value: string): Facet {
   if (value === "conflict") return "prefill";
   if (value === "prefill") return "prefill";
   if (value === "suggest") return "suggest";
+  if (value === "ignored") return "ignored";
   if (value === "confirmed") return "confirmed";
   return "none";
 }
 
 function statusLabel(value: string): string {
   const key = statusKey(value);
+  if (key === "ignored") return t("statusIgnored");
   return t(key === "none" ? "statusNone" : key === "prefill" ? "statusPrefill" : key === "suggest" ? "statusSuggest" : "statusConfirmed");
 }
 
@@ -787,7 +918,9 @@ function onKey(event: KeyboardEvent): void {
 
 watch(facet, () => {
   selected.value = null;
+  if (facet.value !== "none") clustersMode.value = false;
   void loadPage(true);
+  if (clustersMode.value && facet.value === "none") void loadClusters();
 });
 
 let searchTimer: number | undefined;
@@ -852,7 +985,7 @@ onMounted(() => {
             <span class="mono tabular" style="color: var(--ink-3)">{{ facetCount(item.key, "groups") }}</span>
           </button>
         </div>
-        <div style="display: flex; align-items: center; gap: 8px">
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
           <button
             v-if="(facet === 'prefill' && batchFacetCount('groups') > 0) || facet === 'suggest'"
             class="btn btn-sm btn-teal"
@@ -860,6 +993,31 @@ onMounted(() => {
             @click="batchOpen = true"
           >
             {{ t("facetBatch") }} · {{ t("facetBatchHint", batchFacetCount("groups"), batchFacetCount("fields")) }}
+          </button>
+          <button
+            v-if="facet === 'none' && facetCount('none', 'groups') > 0"
+            class="btn btn-sm"
+            :disabled="ignoreBusy"
+            @click="ignoreConfirmOpen = true"
+          >
+            {{ t("facetIgnoreAll") }} · {{ t("facetBatchHint", facetCount("none", "groups"), facetCount("none", "fields")) }}
+          </button>
+          <button
+            v-if="facet === 'none'"
+            class="btn btn-sm"
+            :class="{ 'btn-teal': clustersMode }"
+            :aria-pressed="clustersMode"
+            @click="toggleClusters()"
+          >
+            {{ clustersMode ? t("clusterToggleOff") : t("clusterToggle") }}
+          </button>
+          <button
+            v-if="facet === 'ignored' && facetCount('ignored', 'groups') > 0"
+            class="btn btn-sm"
+            :disabled="ignoreBusy"
+            @click="restoreAllIgnored()"
+          >
+            {{ t("facetRestoreAll") }} · {{ t("facetBatchHint", facetCount("ignored", "groups"), facetCount("ignored", "fields")) }}
           </button>
           <input v-model="search" class="input" style="width: 180px" type="text" :placeholder="t('searchShortcut')" />
           <span class="mono tabular" style="font-size: 12px; color: var(--ink-3)">
@@ -887,6 +1045,10 @@ onMounted(() => {
             <span>{{ t("facetGuideNone") }}</span>
           </div>
           <div class="facet-guide-item">
+            <span class="status-mark ignored">{{ t("facetIgnored") }}</span>
+            <span>{{ t("facetGuideIgnored") }}</span>
+          </div>
+          <div class="facet-guide-item">
             <span class="status-mark confirmed">{{ t("facetConfirmed") }}</span>
             <span>{{ t("facetGuideConfirmed") }}</span>
           </div>
@@ -894,7 +1056,54 @@ onMounted(() => {
         </div>
       </div>
 
+      <div v-if="clustersMode && facet === 'none'" class="cluster-panel">
+        <div class="cluster-panel-head">
+          <div>
+            <strong>{{ t("clusterTitle") }}</strong>
+            <p class="section-note">{{ t("clusterHint") }}</p>
+          </div>
+          <button class="btn btn-sm" :disabled="clustersLoading" @click="loadClusters()">
+            {{ t("remedRefresh") }}
+          </button>
+        </div>
+        <p v-if="clustersLoading" class="section-note">{{ t("loading") }}</p>
+        <p v-else-if="clustersError" class="section-note" style="color: var(--issue)">{{ clustersError }}</p>
+        <p v-else-if="!clusters.length" class="section-note">{{ t("clusterEmpty") }}</p>
+        <div v-else class="cluster-list">
+          <div v-for="cluster in clusters" :key="cluster.key" class="well cluster-card">
+            <div class="cluster-card-head">
+              <div class="cluster-card-title">
+                <span class="mono cluster-key">{{ cluster.key }}</span>
+                <span class="section-note">{{ t("clusterMeta", cluster.groups.length, cluster.fields) }}</span>
+              </div>
+              <button
+                type="button"
+                class="btn btn-sm"
+                :disabled="ignoreBusy"
+                @click="ignoreCluster(cluster)"
+              >
+                {{ t("clusterIgnore") }}
+              </button>
+            </div>
+            <div class="cluster-members">
+              <button
+                v-for="member in cluster.groups"
+                :key="member.name"
+                type="button"
+                class="table-chip mono cluster-member"
+                :title="t('clusterOpenGroup', member.name)"
+                @click="openGroupFromCluster(member.name)"
+              >
+                <span>{{ member.name }}</span>
+                <span class="cluster-member-count">{{ member.field_count }}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div
+        v-else
         class="triage-split"
         :style="{ gridTemplateColumns: `${triageLeft}px 8px minmax(0, 1fr)` }"
       >
@@ -926,17 +1135,48 @@ onMounted(() => {
         <div
           class="split-resizer"
           role="separator"
+          tabindex="0"
           aria-orientation="vertical"
           :aria-label="t('layoutResizeSplit')"
+          :aria-valuenow="triageLeft"
+          :aria-valuemin="TRIAGE_MIN"
+          :aria-valuemax="triageMax()"
+          :title="t('layoutResizeHint')"
           @pointerdown="beginTriageResize"
+          @keydown="keyTriageResize"
+          @dblclick="resetTriageResize"
         ></div>
 
         <div class="triage-detail" ref="detailEl">
           <h2 class="section-title" style="margin-bottom: 8px">{{ t("evidenceTitle") }}</h2>
           <template v-if="selected">
-            <div class="section-note" style="margin-bottom: 10px">
-              <span class="mono">{{ selected.name }}</span> · {{ selected.caliber || t("statusNone") }}
+            <div class="group-detail-head">
+              <div class="section-note">
+                <span class="mono">{{ selected.name }}</span> ·
+                {{ selected.caliber || (isIgnoredGroup ? t("statusIgnored") : t("statusNone")) }}
+              </div>
+              <div class="group-detail-actions">
+                <button
+                  v-if="canIgnoreSelected"
+                  type="button"
+                  class="btn btn-sm"
+                  :disabled="ignoreBusy"
+                  @click="ignoreSelectedGroup(true)"
+                >
+                  {{ t("groupIgnore") }}
+                </button>
+                <button
+                  v-if="isIgnoredGroup"
+                  type="button"
+                  class="btn btn-sm btn-teal"
+                  :disabled="ignoreBusy"
+                  @click="ignoreSelectedGroup(false)"
+                >
+                  {{ t("groupRestore") }}
+                </button>
+              </div>
             </div>
+            <p v-if="isIgnoredGroup" class="section-note group-ignored-note">{{ t("ignoredNote") }}</p>
             <div class="well issue-evidence">
               <div class="issue-evidence-head">
                 <div>
@@ -1003,6 +1243,7 @@ onMounted(() => {
               </div>
               <div style="font-size: 12.5px; margin-top: 4px">{{ manualNote }}</div>
             </div>
+            <template v-if="!isIgnoredGroup">
             <p class="section-note" style="margin: 0 0 8px">{{ t("meaningChoiceHint") }}</p>
             <div v-if="membersBusy" class="section-note">{{ t("loading") }}</div>
             <div class="meaning-choice-list" role="radiogroup" :aria-label="t('meaningChoices')">
@@ -1120,6 +1361,7 @@ onMounted(() => {
                 {{ t("confirmChoice") }}
               </button>
             </div>
+            </template>
 
           </template>
           <p v-else class="section-note">{{ t("evidenceEmpty") }}</p>
@@ -1316,6 +1558,29 @@ onMounted(() => {
           <span class="mono" style="font-weight: 600">{{ t("remedMarkdown") }}</span>
         </div>
         <VimViewer :text="resolved.markdown" filename="resolved.md" max-height="260px" />
+      </div>
+    </div>
+
+    <div v-if="ignoreConfirmOpen" class="backdrop" @click.self="ignoreConfirmOpen = false">
+      <div class="modal-sheet ignore-sheet" role="dialog" aria-modal="true" aria-labelledby="ignore-confirm-title">
+        <div class="modal-head">
+          <div>
+            <h2 id="ignore-confirm-title" class="modal-title">{{ t("ignoreConfirmTitle") }}</h2>
+          </div>
+          <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="ignoreConfirmOpen = false">
+            <Icon name="close" :size="15" />
+          </button>
+        </div>
+        <div class="modal-body">
+          <p class="batch-lead">
+            {{ t("ignoreConfirmBody", facetCount("none", "groups"), facetCount("none", "fields")) }}
+          </p>
+          <p class="section-note">{{ t("ignoreConfirmHint") }}</p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" @click="ignoreConfirmOpen = false">{{ t("cancel") }}</button>
+          <button class="btn btn-teal" :disabled="ignoreBusy" @click="confirmIgnoreMissing()">{{ t("ignoreConfirmRun") }}</button>
+        </div>
       </div>
     </div>
 

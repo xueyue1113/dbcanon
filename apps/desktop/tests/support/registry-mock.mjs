@@ -1,6 +1,7 @@
 import { captureFieldName, groupComment, mergedMeaningGroups, sourceComment, sourceCommentWording } from "./meaning-merge.mjs";
 
-export function makeRegistryPageMock(registry, lang = "zh") {
+export function makeRegistryPageMock(registry, lang = "zh", options = {}) {
+  const ignored = options.ignored ?? new Set();
   return async function registryPageMock(command, args) {
     const input = args?.input ?? {};
     const view = input.view;
@@ -32,6 +33,7 @@ export function makeRegistryPageMock(registry, lang = "zh") {
         const judgedTables = new Set(merged.flatMap((group) => group.indices).map((index) => members[index].field.table));
         let status = "none";
         if (members.length && members.every((m) => m.status === "Confirmed")) status = "confirmed";
+        else if (ignored.has(entry.name.trim().toLowerCase())) status = "ignored";
         else if (issueNames.has(entry.name)) status = "conflict";
         else if (members.length && facts === members.length) status = "prefill";
         else if (facts > 0 || pending || suggestion) status = "suggest";
