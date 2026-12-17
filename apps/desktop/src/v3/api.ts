@@ -633,6 +633,10 @@ export function agentConfig(input: {
   });
 }
 
+export function openUrl(url: string): Promise<void> {
+  return invoke<void>("open_url", { input: { url } });
+}
+
 export interface ConnectionMetaView {
   connection_id: string;
   color: string;

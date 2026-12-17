@@ -392,3 +392,46 @@ test("startup skips a version already postponed in a previous session", { timeou
     await ui.cleanup();
   }
 });
+
+test("about page shows author, github and site links and opens them", { timeout: 20000 }, async () => {
+  const base = makeInvoke();
+  const opened = [];
+  const invoke = async (command, args) => {
+    if (command === "open_url") {
+      opened.push(args.input.url);
+      return null;
+    }
+    return base(command, args);
+  };
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.host.querySelector(".footer-action") !== null);
+    ui.host.querySelector(".footer-action").click();
+    await waitFor(() => ui.host.querySelectorAll(".settings-nav-btn").length > 0);
+    const nav = [...ui.host.querySelectorAll(".settings-nav-btn")].find(
+      (item) => item.textContent.trim() === "关于",
+    );
+    assert.ok(nav);
+    nav.click();
+    await waitFor(() => ui.text().includes("github.com/xueyue1113/dbcanon"));
+    assert.ok(ui.text().includes("薛岳"));
+    assert.ok(ui.text().includes("https://xueyue.zckj.store"));
+    assert.ok(ui.text().includes("v0.0.4"));
+    const rows = [...ui.host.querySelectorAll(".about-row")];
+    const rowOf = (url) =>
+      rows.find((row) => row.querySelector(".about-value")?.textContent.trim() === url);
+    const githubRow = rowOf("https://github.com/xueyue1113/dbcanon");
+    assert.ok(githubRow);
+    assert.ok(rowOf("https://xueyue.zckj.store"));
+    assert.ok(rowOf("https://github.com/xueyue1113/dbcanon/releases"));
+    const openButton = [...githubRow.querySelectorAll("button")].find(
+      (node) => node.textContent.trim() === "打开",
+    );
+    assert.ok(openButton);
+    openButton.click();
+    await waitFor(() => opened.length === 1);
+    assert.equal(opened[0], "https://github.com/xueyue1113/dbcanon");
+  } finally {
+    await ui.cleanup();
+  }
+});

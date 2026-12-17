@@ -28,6 +28,7 @@ export const commands = {
   gateStatus: "gate_status",
   patrolLedger: "patrol_ledger",
   openPath: "open_path",
+  openUrl: "open_url",
   connectionCatalog: "connection_catalog",
   connectionList: "connection_list",
   connectionSave: "connection_save",

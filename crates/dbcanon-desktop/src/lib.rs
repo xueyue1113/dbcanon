@@ -2372,6 +2372,11 @@ pub struct OpenPathInput {
     pub path: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct OpenUrlInput {
+    pub url: String,
+}
+
 #[tauri::command]
 fn open_path(input: OpenPathInput) -> Result<(), String> {
     command_result(|| {
@@ -2385,6 +2390,67 @@ fn open_path(input: OpenPathInput) -> Result<(), String> {
         spawn_open(&path)?;
         Ok(())
     })
+}
+
+#[tauri::command]
+fn open_url(input: OpenUrlInput) -> Result<(), String> {
+    command_result(|| {
+        let url = require_text(Some(&input.url), "url")?;
+        open_external(url.trim())
+    })
+}
+
+fn open_external(url: &str) -> Result<(), DbCanonError> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err(DbCanonError::InvalidInput(
+            "only http(s) urls can be opened".to_string(),
+        ));
+    }
+    if url.len() > 2048
+        || url
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control() || ch == '"')
+    {
+        return Err(DbCanonError::InvalidInput("invalid url".to_string()));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows::core::HSTRING;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let code = unsafe {
+            ShellExecuteW(
+                None,
+                &HSTRING::from("open"),
+                &HSTRING::from(url),
+                None,
+                None,
+                SW_SHOWNORMAL,
+            )
+        };
+        if code.0 as isize <= 32 {
+            return Err(DbCanonError::Io(
+                "failed to open the url in the default browser".to_string(),
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(url)
+            .spawn()
+            .map_err(|error| DbCanonError::Io(error.to_string()))?;
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .map_err(|error| DbCanonError::Io(error.to_string()))?;
+        Ok(())
+    }
 }
 
 fn spawn_open(path: &Path) -> Result<(), DbCanonError> {
@@ -2706,6 +2772,7 @@ pub fn run() {
             connection_import_legacy,
             assets_load,
             open_path,
+            open_url,
             app_version,
             update_check,
             update_install,
@@ -2807,6 +2874,14 @@ mod tests {
             tables: None,
             fields: None,
         }
+    }
+
+    #[test]
+    fn open_url_rejects_non_http_and_unsafe_urls() {
+        assert!(open_external("file:///C:/Windows/win.ini").is_err());
+        assert!(open_external("javascript:alert(1)").is_err());
+        assert!(open_external("https://github.com/xueyue1113/dbcanon \"x").is_err());
+        assert!(open_external("https://example.com/a b").is_err());
     }
 
     fn temp_dir(tag: &str) -> PathBuf {

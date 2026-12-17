@@ -230,6 +230,10 @@ export async function openPath(path: string): Promise<void> {
   return invoke<void>(commands.openPath, { input: { path } });
 }
 
+export async function openUrl(url: string): Promise<void> {
+  return invoke<void>(commands.openUrl, { input: { url } });
+}
+
 export async function connectionCatalog(): Promise<ConnectionTypeDescriptor[]> {
   return invoke<ConnectionTypeDescriptor[]>(commands.connectionCatalog);
 }

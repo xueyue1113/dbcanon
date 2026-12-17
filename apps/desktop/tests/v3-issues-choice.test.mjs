@@ -1116,7 +1116,53 @@ test("semantic table search accepts comma separated tables and selects matches",
     input.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
     await waitFor(() => ui.host.querySelectorAll(".semantic-table-chip").length === 2);
     input.dispatchEvent(new ui.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    await waitFor(() => ui.text().includes("已选 4 / 200 张表"));
+    await waitFor(() => ui.text().includes("已选 2 / 200 张表"));
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("semantic table search prefers exact table names over prefix lookalikes", { timeout: 20000 }, async () => {
+  const base = makeInvoke();
+  const catalogWithTables = {
+    ...catalog,
+    tables: [
+      { name: "orders", schema: "main", kind: "table", comment: null, prefix: "", column_count: 1, confirmed_count: 0, missing_count: 0, issue_count: 0 },
+      { name: "orders_archive", schema: "main", kind: "table", comment: null, prefix: "", column_count: 1, confirmed_count: 0, missing_count: 0, issue_count: 0 },
+      { name: "order_items", schema: "main", kind: "table", comment: null, prefix: "", column_count: 1, confirmed_count: 0, missing_count: 0, issue_count: 0 },
+    ],
+  };
+  const invoke = async (command, args) => {
+    if (command === "catalog_overview") return catalogWithTables;
+    return base(command, args);
+  };
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.text().includes("数据资产总览"));
+    await ui.clickLabel("语义核对");
+    await waitFor(() => ui.text().includes("共 3 张表"));
+    await ui.clickLabel("选择表 / 前缀");
+    await waitFor(() => ui.text().includes("已选 0 / 200 张表"));
+    const input = ui.host.querySelector(".semantic-table-search");
+    input.value = "orders";
+    input.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
+    await waitFor(() => ui.host.querySelectorAll(".semantic-table-chip").length === 1);
+    await ui.clickLabel("选中匹配（1）");
+    await waitFor(() => ui.text().includes("已选 1 / 200 张表"));
+    assert.ok(ui.host.querySelector(".semantic-table-chip").textContent.includes("orders"));
+    assert.ok(!ui.text().includes("orders_archive"));
+
+    input.value = "order";
+    input.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
+    await waitFor(() => ui.host.querySelectorAll(".semantic-table-chip").length === 3);
+    input.dispatchEvent(new ui.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await waitFor(() => ui.text().includes("已选 3 / 200 张表"));
+
+    input.value = "order_items";
+    input.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
+    await waitFor(() => ui.host.querySelectorAll(".semantic-table-chip").length === 1);
+    input.dispatchEvent(new ui.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await waitFor(() => ui.text().includes("已选 1 / 200 张表"));
   } finally {
     await ui.cleanup();
   }

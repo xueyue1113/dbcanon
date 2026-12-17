@@ -21,6 +21,7 @@ import {
   notifyConfigGet,
   notifyConfigSave,
   notifySendTest,
+  openUrl,
   type AgentConfigView,
   type AgentEnvView,
   type AiConfigView,
@@ -335,6 +336,25 @@ async function onInstallUpdate(): Promise<void> {
     updateState.value = "found";
     updateError.value = String(reason);
   }
+}
+
+const ABOUT_LINKS = [
+  { key: "github", label: "aboutGithub", url: "https://github.com/xueyue1113/dbcanon" },
+  { key: "site", label: "aboutSite", url: "https://xueyue.zckj.store" },
+  { key: "releases", label: "aboutReleases", url: "https://github.com/xueyue1113/dbcanon/releases" },
+];
+
+async function openAboutLink(url: string): Promise<void> {
+  try {
+    await openUrl(url);
+  } catch (reason) {
+    toast(String(reason));
+  }
+}
+
+async function copyAboutLink(url: string): Promise<void> {
+  await copyText(url);
+  toast(t("toastCopied"));
 }
 
 function clearCache(): void {
@@ -725,17 +745,38 @@ onMounted(async () => {
             </template>
 
             <template v-else>
-              <div class="page-title-row" style="margin-bottom: 8px">
-                <div>
+              <div class="about-head">
+                <div class="about-title-row">
                   <h2 class="section-title">{{ t("aboutTitle") }}</h2>
-                  <p class="section-note">{{ t("aboutPosition") }}</p>
+                  <span class="badge mono">v{{ version || "—" }}</span>
                 </div>
+                <p class="section-note">{{ t("aboutPosition") }}</p>
               </div>
               <p class="section-note">{{ t("aboutPromise") }}</p>
-              <p class="mono section-note">{{ t("aboutStack") }} · {{ t("aboutLicense") }}</p>
-              <button class="btn btn-sm" style="margin-top: 8px" @click="copyDiagnostics()">
-                {{ t("aboutCopyDiagnostics") }}
-              </button>
+              <div class="about-links">
+                <div class="about-row">
+                  <span class="about-label">{{ t("aboutAuthor") }}</span>
+                  <span class="about-value">{{ t("aboutAuthorName") }}</span>
+                </div>
+                <div v-for="link in ABOUT_LINKS" :key="link.key" class="about-row">
+                  <span class="about-label">{{ t(link.label) }}</span>
+                  <span class="about-value mono">{{ link.url }}</span>
+                  <span class="about-actions">
+                    <button class="btn btn-sm" @click="copyAboutLink(link.url)">
+                      {{ t("aboutCopyLink") }}
+                    </button>
+                    <button class="btn btn-sm btn-teal" @click="openAboutLink(link.url)">
+                      {{ t("aboutOpenLink") }}
+                    </button>
+                  </span>
+                </div>
+              </div>
+              <div class="about-meta">
+                <p class="mono section-note">{{ t("aboutStack") }} · {{ t("aboutLicense") }}</p>
+                <button class="btn btn-sm" @click="copyDiagnostics()">
+                  {{ t("aboutCopyDiagnostics") }}
+                </button>
+              </div>
             </template>
           </div>
         </div>

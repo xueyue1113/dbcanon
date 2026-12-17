@@ -88,10 +88,27 @@ const tableTokens = computed(() =>
 const matchedTables = computed(() => {
   const tokens = tableTokens.value;
   if (!tokens.length) return tables.value;
-  return tables.value.filter((table) => {
-    const haystack = `${table.name} ${table.prefix}`.toLowerCase();
-    return tokens.some((token) => haystack.includes(token));
-  });
+  const chosen = new Set<string>();
+  for (const token of tokens) {
+    const exact = tables.value.filter((table) => table.name.toLowerCase() === token);
+    if (exact.length) {
+      for (const table of exact) chosen.add(table.name);
+      continue;
+    }
+    const prefix = tables.value.filter((table) => {
+      const name = table.name.toLowerCase();
+      const groupPrefix = (table.prefix || "").toLowerCase();
+      return name.startsWith(token) || (groupPrefix !== "" && groupPrefix === token);
+    });
+    if (prefix.length) {
+      for (const table of prefix) chosen.add(table.name);
+      continue;
+    }
+    for (const table of tables.value) {
+      if (`${table.name} ${table.prefix}`.toLowerCase().includes(token)) chosen.add(table.name);
+    }
+  }
+  return tables.value.filter((table) => chosen.has(table.name));
 });
 
 const groups = computed(() => {
@@ -379,10 +396,18 @@ function toggleAllGroups(): void {
 
 function selectShown(): void {
   if (busy.value || !matchedTables.value.length) return;
-  setTables(
-    matchedTables.value.map((item) => item.name),
-    true,
-  );
+  const wanted = matchedTables.value.map((item) => item.name);
+  const keep = new Set(wanted);
+  for (const name of selectedNames.value) {
+    if (keep.has(name)) continue;
+    for (const field of fieldsByTable.value.get(name) ?? []) {
+      const key = fieldKey(field.table, field.column);
+      delete excludedFields.value[key];
+      delete touchedFields.value[key];
+    }
+  }
+  selected.value = {};
+  setTables(wanted, true);
 }
 
 function clearAll(): void {
