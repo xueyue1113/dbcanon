@@ -834,10 +834,34 @@ const estimateLabel = computed(() => {
   }
   return t("semanticQueriesEstimate", queriesEstimate.value);
 });
-const rowQuery = ref("");
-const rowSort = ref<"default" | "table" | "field">("default");
-const rowTable = ref("all");
-const rowResolved = ref<"all" | "open" | "done">("all");
+const ROW_FILTER_KEY = "dbcanon.v3.semanticRowFilters";
+interface StoredRowFilters {
+  query: string;
+  sort: "default" | "table" | "field";
+  table: string;
+  resolved: "all" | "open" | "done";
+}
+function readRowFilters(): Partial<StoredRowFilters> {
+  try {
+    const raw = localStorage.getItem(ROW_FILTER_KEY);
+    return raw ? (JSON.parse(raw) as Partial<StoredRowFilters>) : {};
+  } catch {
+    return {};
+  }
+}
+const savedRowFilters = readRowFilters();
+const rowQuery = ref(typeof savedRowFilters.query === "string" ? savedRowFilters.query : "");
+const rowSort = ref<"default" | "table" | "field">(
+  savedRowFilters.sort === "table" || savedRowFilters.sort === "field"
+    ? savedRowFilters.sort
+    : "default",
+);
+const rowTable = ref(typeof savedRowFilters.table === "string" ? savedRowFilters.table : "all");
+const rowResolved = ref<"all" | "open" | "done">(
+  savedRowFilters.resolved === "open" || savedRowFilters.resolved === "done"
+    ? savedRowFilters.resolved
+    : "all",
+);
 const rowTableOptions = computed(() =>
   [...new Set(rows.value.map((row) => row.table))].sort((left, right) => left.localeCompare(right)),
 );
@@ -881,6 +905,19 @@ const filteredRows = computed<SemanticCheckRow[]>(() => {
 });
 watch([rowQuery, rowSort, rowTable, rowResolved], () => {
   visibleCount.value = PAGE_SIZE;
+  try {
+    localStorage.setItem(
+      ROW_FILTER_KEY,
+      JSON.stringify({
+        query: rowQuery.value,
+        sort: rowSort.value,
+        table: rowTable.value,
+        resolved: rowResolved.value,
+      }),
+    );
+  } catch {
+    undefined;
+  }
 });
 watch(rowTableOptions, (options) => {
   if (rowTable.value !== "all" && !options.includes(rowTable.value)) rowTable.value = "all";

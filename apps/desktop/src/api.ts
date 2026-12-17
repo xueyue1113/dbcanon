@@ -455,6 +455,27 @@ export async function semanticChecklistText(projectRoot: string): Promise<Semant
   });
 }
 
+export interface RunLogView {
+  path: string;
+  dir: string;
+  text: string;
+  lines: number;
+}
+
+export async function runLogTail(limit = 300): Promise<RunLogView> {
+  return invoke<RunLogView>(commands.runLogTail, { input: { limit } });
+}
+
+export interface PathCheckView {
+  exists: boolean;
+  is_dir: boolean;
+  writable: boolean;
+}
+
+export async function pathCheck(path: string): Promise<PathCheckView> {
+  return invoke<PathCheckView>(commands.pathCheck, { input: { path } });
+}
+
 export async function semanticSampleFields(
   form: ConnectionForm,
   connectionId: string | null | undefined,

@@ -31,6 +31,8 @@ export const commands = {
   patrolLedger: "patrol_ledger",
   openPath: "open_path",
   openUrl: "open_url",
+  runLogTail: "run_log_tail",
+  pathCheck: "path_check",
   connectionCatalog: "connection_catalog",
   connectionList: "connection_list",
   connectionSave: "connection_save",

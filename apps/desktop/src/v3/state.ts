@@ -120,6 +120,43 @@ prefs.railWidth = Math.min(420, Math.max(180, prefs.railWidth));
 if (typeof prefs.triageLeft !== "number" || Number.isNaN(prefs.triageLeft)) prefs.triageLeft = 520;
 prefs.triageLeft = Math.min(900, Math.max(260, prefs.triageLeft));
 
+export interface ScanStatusState {
+  lastScanAt: string;
+  lastScanOk: boolean;
+  lastScanError: string;
+  lastScanTrigger: "manual" | "auto" | "";
+  nextAutoScanAt: string;
+}
+
+const SCAN_STATUS_KEY = "dbcanon.v3.scanStatus";
+
+function readScanStatus(): Partial<ScanStatusState> {
+  try {
+    const raw = localStorage.getItem(SCAN_STATUS_KEY);
+    return raw ? (JSON.parse(raw) as Partial<ScanStatusState>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export const scanStatus = reactive<ScanStatusState>({
+  lastScanAt: "",
+  lastScanOk: true,
+  lastScanError: "",
+  lastScanTrigger: "",
+  nextAutoScanAt: "",
+  ...readScanStatus(),
+});
+
+export function saveScanStatus(patch: Partial<ScanStatusState>): void {
+  Object.assign(scanStatus, patch);
+  try {
+    localStorage.setItem(SCAN_STATUS_KEY, JSON.stringify(scanStatus));
+  } catch {
+    undefined;
+  }
+}
+
 export function savePrefs(patch: Partial<Prefs>): void {
   Object.assign(prefs, patch);
   persistPreferences();
@@ -444,9 +481,9 @@ export async function loadInventory(): Promise<void> {
   }
 }
 
-export async function runScan(): Promise<void> {
+export async function runScan(trigger: "manual" | "auto" = "manual"): Promise<boolean> {
   const connection = activeConnection.value;
-  if (!connection || state.busy) return;
+  if (!connection || state.busy) return false;
   state.busy = "scan";
   scanProgress.value = { phase: "connect", current: 0, total: 1, percent: 1, detail: null };
   let polling = true;
@@ -479,9 +516,24 @@ export async function runScan(): Promise<void> {
     await loadProjectStatus();
     await loadOverview();
     if (state.surface === "table" && state.table) await loadTable(state.table);
-    toast(t("queueFresh"));
+    saveScanStatus({
+      lastScanAt: new Date().toISOString(),
+      lastScanOk: true,
+      lastScanError: "",
+      lastScanTrigger: trigger,
+    });
+    if (trigger === "manual") toast(t("queueFresh"));
+    return true;
   } catch (reason) {
-    state.error = describe(reason);
+    const message = describe(reason);
+    state.error = message;
+    saveScanStatus({
+      lastScanAt: new Date().toISOString(),
+      lastScanOk: false,
+      lastScanError: message,
+      lastScanTrigger: trigger,
+    });
+    return false;
   } finally {
     polling = false;
     window.clearInterval(timer);

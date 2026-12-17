@@ -93,6 +93,92 @@ fn log_text(value: &str) -> String {
     value.replace(['\r', '\n'], " ")
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct RunLogView {
+    pub path: String,
+    pub dir: String,
+    pub text: String,
+    pub lines: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RunLogInput {
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+#[tauri::command]
+fn run_log_tail(input: RunLogInput) -> Result<RunLogView, String> {
+    command_result(|| {
+        let path = run_log_path();
+        let dir = path
+            .parent()
+            .map(|item| item.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let content = fs::read_to_string(&path).unwrap_or_default();
+        let all: Vec<&str> = content.lines().collect();
+        let limit = input.limit.unwrap_or(300).clamp(1, 2000) as usize;
+        let start = all.len().saturating_sub(limit);
+        let text = all[start..].join("\n");
+        Ok(RunLogView {
+            path: path.to_string_lossy().into_owned(),
+            dir,
+            text,
+            lines: all.len(),
+        })
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PathCheckView {
+    pub exists: bool,
+    pub is_dir: bool,
+    pub writable: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PathCheckInput {
+    pub path: String,
+}
+
+#[tauri::command]
+fn path_check(input: PathCheckInput) -> Result<PathCheckView, String> {
+    command_result(|| {
+        let raw = require_text(Some(&input.path), "path")?;
+        let path = PathBuf::from(raw);
+        let metadata = fs::metadata(&path).ok();
+        let exists = metadata.is_some();
+        let is_dir = metadata.as_ref().map(|item| item.is_dir()).unwrap_or(false);
+        let writable = if exists && is_dir {
+            let probe = path.join(format!(".dbcanon-write-check-{}", std::process::id()));
+            let ok = fs::File::create(&probe).is_ok();
+            if ok {
+                let _ = fs::remove_file(&probe);
+            }
+            ok
+        } else if !exists {
+            path.parent()
+                .filter(|parent| parent.exists() && parent.is_dir())
+                .and_then(|parent| {
+                    let probe = parent.join(format!(".dbcanon-write-check-{}", std::process::id()));
+                    let ok = fs::File::create(&probe).is_ok();
+                    if ok {
+                        let _ = fs::remove_file(&probe);
+                    }
+                    Some(ok)
+                })
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        Ok(PathCheckView {
+            exists,
+            is_dir,
+            writable,
+        })
+    })
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ConnectionInput {
     pub project_root: String,
@@ -2970,6 +3056,8 @@ pub fn run() {
             assets_load,
             open_path,
             open_url,
+            run_log_tail,
+            path_check,
             app_version,
             update_check,
             update_install,

@@ -11,7 +11,7 @@ import {
   type UpdateCheck as UpdateCheckView,
 } from "../lib/update";
 import { copyText } from "./clipboard";
-import { connectionSave, openPath } from "../api";
+import { connectionSave, openPath, pathCheck, runLogTail, type PathCheckView, type RunLogView } from "../api";
 import { projectRoot as currentProjectRoot } from "./state";
 import {
   agentConfig,
@@ -41,6 +41,7 @@ import {
   refreshConnections,
   resolvedTheme,
   savePrefs,
+  scanStatus,
   selectConnection,
   setLang,
   setTheme,
@@ -48,7 +49,7 @@ import {
   t,
   toast,
 } from "./state";
-import { formatDate } from "./time";
+import { formatDate, formatStamp } from "./time";
 
 type Section =
   | "language"
@@ -372,6 +373,10 @@ const archiveDraft = ref("");
 const archivePathBusy = ref(false);
 const archivePathError = ref("");
 const patrolDraft = ref<PatrolView | null>(null);
+const pendingRoot = ref<{ from: string; to: string; info: PathCheckView } | null>(null);
+const logView = ref<RunLogView | null>(null);
+const logBusy = ref(false);
+const logError = ref("");
 
 async function loadPathSettings(): Promise<void> {
   dataPathError.value = "";
@@ -407,9 +412,33 @@ async function saveDataRoot(): Promise<void> {
   dataPathBusy.value = true;
   dataPathError.value = "";
   try {
+    const info = await pathCheck(next);
+    if (info.exists && !info.is_dir) {
+      dataPathError.value = t("settingPathNotDir");
+      return;
+    }
+    if (info.exists && !info.writable) {
+      dataPathError.value = t("settingPathNotWritable");
+      return;
+    }
+    pendingRoot.value = { from: connection.project_root, to: next, info };
+  } catch (reason) {
+    dataPathError.value = String(reason);
+  } finally {
+    dataPathBusy.value = false;
+  }
+}
+
+async function confirmDataRoot(): Promise<void> {
+  const pending = pendingRoot.value;
+  const connection = activeConnection.value;
+  if (!pending || !connection) return;
+  dataPathBusy.value = true;
+  dataPathError.value = "";
+  try {
     await connectionSave(
       {
-        project_root: next,
+        project_root: pending.to,
         driver: connection.type_key,
         sqlite_path: connection.sqlite_path ?? "",
         host: connection.host ?? "",
@@ -423,14 +452,45 @@ async function saveDataRoot(): Promise<void> {
       connection.id,
       null,
     );
+    pendingRoot.value = null;
     await refreshConnections();
     selectConnection(connection.id);
     await loadPathSettings();
-    toast(t("settingPathSaved", next));
+    toast(t("settingPathSaved", pending.to));
   } catch (reason) {
     dataPathError.value = String(reason);
   } finally {
     dataPathBusy.value = false;
+  }
+}
+
+async function loadLogs(): Promise<void> {
+  logBusy.value = true;
+  logError.value = "";
+  try {
+    logView.value = await runLogTail(300);
+  } catch (reason) {
+    logError.value = String(reason);
+  } finally {
+    logBusy.value = false;
+  }
+}
+
+function toggleLogs(): void {
+  if (logView.value) {
+    logView.value = null;
+    return;
+  }
+  void loadLogs();
+}
+
+async function openLogFolder(): Promise<void> {
+  try {
+    if (!logView.value) await loadLogs();
+    const dir = logView.value?.dir;
+    if (dir) await openPath(dir);
+  } catch (reason) {
+    logError.value = String(reason);
   }
 }
 
@@ -683,6 +743,57 @@ onMounted(async () => {
                     {{ t(item.labelKey) }}
                   </button>
                 </div>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-label">{{ t("settingLastScan") }}</div>
+                  <div class="setting-help">
+                    <template v-if="scanStatus.lastScanAt">
+                      {{ formatStamp(scanStatus.lastScanAt, state.lang) }} ·
+                      {{ scanStatus.lastScanTrigger === "auto" ? t("scanTriggerAuto") : t("scanTriggerManual") }}
+                    </template>
+                    <template v-else>{{ t("settingScanNever") }}</template>
+                  </div>
+                </div>
+                <span
+                  v-if="scanStatus.lastScanAt"
+                  class="status-mark"
+                  :class="scanStatus.lastScanOk ? 'confirmed' : 'issue'"
+                >
+                  {{ scanStatus.lastScanOk ? t("settingScanOk") : t("settingScanFailed") }}
+                </span>
+              </div>
+              <p v-if="scanStatus.lastScanAt && !scanStatus.lastScanOk && scanStatus.lastScanError" class="section-note setting-path-error">
+                {{ scanStatus.lastScanError }}
+              </p>
+              <div v-if="prefs.autoScan" class="setting-row">
+                <div>
+                  <div class="setting-label">{{ t("settingNextAutoScan") }}</div>
+                  <div class="setting-help">
+                    {{ scanStatus.nextAutoScanAt ? formatStamp(scanStatus.nextAutoScanAt, state.lang) : "—" }}
+                  </div>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-label">{{ t("settingRunLog") }}</div>
+                  <div class="setting-help">{{ t("settingRunLogHint") }}</div>
+                </div>
+                <div class="setting-log-actions">
+                  <button class="btn btn-sm" :disabled="logBusy" @click="toggleLogs()">
+                    {{ logView ? t("settingRunLogHide") : logBusy ? t("loading") : t("settingRunLogShow") }}
+                  </button>
+                  <button class="btn btn-sm" @click="openLogFolder()">{{ t("settingRunLogOpenDir") }}</button>
+                </div>
+              </div>
+              <p v-if="logError" class="section-note setting-path-error">{{ logError }}</p>
+              <div v-if="logView" class="well setting-log-view">
+                <div class="setting-log-head">
+                  <span class="mono section-note">{{ logView.path }}</span>
+                  <span class="section-note">{{ t("settingRunLogLines", logView.lines) }}</span>
+                </div>
+                <pre v-if="logView.text" class="setting-log-text">{{ logView.text }}</pre>
+                <p v-else class="section-note">{{ t("settingRunLogEmpty") }}</p>
               </div>
               <div class="setting-row">
                 <span class="setting-label">{{ t("settingSecret") }}</span>
@@ -971,6 +1082,29 @@ onMounted(async () => {
               </div>
             </template>
           </div>
+        </div>
+      </div>
+    </div>
+    <div v-if="pendingRoot" class="backdrop setting-confirm-backdrop" @click.self="pendingRoot = null">
+      <div class="modal-sheet setting-confirm-sheet" role="dialog" aria-modal="true">
+        <div class="modal-head">
+          <div class="modal-title">{{ t("settingPathConfirmTitle") }}</div>
+          <button class="btn btn-sm modal-close" :aria-label="t('cancel')" :disabled="dataPathBusy" @click="pendingRoot = null">
+            <Icon name="close" :size="15" />
+          </button>
+        </div>
+        <div class="modal-body">
+          <p style="font-size: 13px; margin: 0 0 8px">{{ t("settingPathConfirmBody", pendingRoot.from, pendingRoot.to) }}</p>
+          <p v-if="!pendingRoot.info.exists" class="section-note" style="color: var(--warn, var(--issue))">
+            {{ t("settingPathConfirmMissing") }}
+          </p>
+          <p v-if="dataPathError" class="section-note setting-path-error">{{ dataPathError }}</p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" :disabled="dataPathBusy" @click="pendingRoot = null">{{ t("cancel") }}</button>
+          <button class="btn btn-teal" :disabled="dataPathBusy" @click="confirmDataRoot()">
+            {{ t("settingPathConfirmApply") }}
+          </button>
         </div>
       </div>
     </div>
