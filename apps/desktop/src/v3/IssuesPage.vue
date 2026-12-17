@@ -13,7 +13,19 @@ import {
   type RegistryRow,
   type RegistrySummary,
 } from "../data/registry";
-import { ensureRegistry, go, loadOverview, openTable, prefs, projectRoot, savePrefs, state, t, toast } from "./state";
+import {
+  activeConnection,
+  ensureRegistry,
+  go,
+  loadOverview,
+  openTable,
+  prefs,
+  projectRoot,
+  savePrefs,
+  state,
+  t,
+  toast,
+} from "./state";
 import { formatStamp } from "./time";
 import { startHorizontalResize } from "./resize";
 import { copyText } from "./clipboard";
@@ -30,6 +42,7 @@ import {
   semanticReopen,
   semanticReport,
   semanticResolve,
+  semanticSampleFields,
   type SemanticAuditView,
   type SemanticCheckRow,
   type SemanticFieldStats,
@@ -158,6 +171,11 @@ const members = ref<Member[]>([]);
 const membersBusy = ref(false);
 const choice = ref<MeaningChoice>(null);
 const expandedTables = ref<Record<string, boolean>>({});
+const samples = ref<Record<string, SemanticCheckRow>>({});
+const sampleBusy = ref(false);
+const sampleError = ref("");
+const memberQuery = ref("");
+let groupSeq = 0;
 const TABLE_CHIP_LIMIT = 6;
 const undoTarget = ref(false);
 const undoTimer = ref<number | null>(null);
@@ -336,10 +354,15 @@ async function loadPage(reset: boolean): Promise<void> {
 }
 
 async function select(row: RegistryRow): Promise<void> {
+  const seq = ++groupSeq;
   selected.value = row;
   explainView.value = null;
   explainError.value = "";
   members.value = [];
+  samples.value = {};
+  sampleBusy.value = false;
+  sampleError.value = "";
+  memberQuery.value = "";
   membersBusy.value = true;
   choice.value = null;
   customMeaning.value = "";
@@ -352,9 +375,10 @@ async function select(row: RegistryRow): Promise<void> {
     membersBusy.value = false;
     return;
   }
+  let loaded: Member[] = [];
   try {
     const page = await registryGroupMembers(root, row.name ?? "");
-    members.value = page.rows.map((item) => {
+    loaded = page.rows.map((item) => {
       const evidence = (item.evidence ?? []).map((entry) => ({
         kind: entry.kind,
         summary: entry.summary,
@@ -370,12 +394,93 @@ async function select(row: RegistryRow): Promise<void> {
         evidence,
       };
     });
+    if (seq === groupSeq) members.value = loaded;
   } catch (reason) {
-    error.value = String(reason);
+    if (seq === groupSeq) error.value = String(reason);
   } finally {
-    membersBusy.value = false;
+    if (seq === groupSeq) membersBusy.value = false;
+  }
+  if (seq === groupSeq && loaded.length) void loadGroupSamples(loaded, seq);
+}
+
+async function loadGroupSamples(list: Member[], seq: number): Promise<void> {
+  const connection = activeConnection.value;
+  if (!connection || !list.length) return;
+  sampleBusy.value = true;
+  sampleError.value = "";
+  try {
+    const form = {
+      project_root: connection.project_root,
+      driver: connection.type_key,
+      sqlite_path: connection.sqlite_path ?? "",
+      host: connection.host ?? "",
+      port: connection.port ?? "",
+      database: connection.database ?? "",
+      username: connection.username ?? "",
+      sql_directory: connection.sql_directory ?? "",
+      with_profile: false,
+    };
+    const fields = list.slice(0, 160).map((member) => ({
+      table: member.table,
+      column: member.column,
+    }));
+    const rows = await semanticSampleFields(form, connection.id, fields, 200);
+    if (seq !== groupSeq) return;
+    const map: Record<string, SemanticCheckRow> = {};
+    for (const item of rows ?? []) map[`${item.table}.${item.column}`] = item;
+    samples.value = map;
+  } catch (reason) {
+    if (seq === groupSeq) sampleError.value = String(reason);
+  } finally {
+    if (seq === groupSeq) sampleBusy.value = false;
   }
 }
+
+function sampleOf(member: Member): SemanticCheckRow | null {
+  return samples.value[memberKey(member)] ?? null;
+}
+
+function sampleObserved(member: Member): string {
+  const row = sampleOf(member);
+  if (!row || !row.observed.length) return "";
+  return row.observed.map((item) => `${item.value} (${item.count})`).join(" · ");
+}
+
+function sampleStats(member: Member): string {
+  const row = sampleOf(member);
+  if (!row) return "";
+  const stats = row.stats;
+  if (!stats || stats.sampled === 0) return "—";
+  const parts = [
+    t("semanticStatRows", stats.sampled),
+    t("semanticStatNulls", stats.nulls),
+    t("semanticStatDistinct", stats.distinct),
+  ];
+  if (stats.min_length !== null && stats.max_length !== null) {
+    parts.push(t("semanticStatLength", stats.min_length, stats.max_length));
+  }
+  if (stats.min_value !== null && stats.max_value !== null) {
+    parts.push(t("semanticStatRange", stats.min_value, stats.max_value));
+  }
+  return parts.join(" · ");
+}
+
+function sampleNote(member: Member): string {
+  const row = sampleOf(member);
+  if (!row) return "";
+  if (row.status === "error" || row.status === "no_sample") {
+    return row.note ?? t(`semanticStatus_${row.status}`);
+  }
+  return "";
+}
+
+const visibleMembers = computed(() => {
+  const q = memberQuery.value.trim().toLowerCase();
+  if (!q) return members.value;
+  return members.value.filter((member) =>
+    `${member.table}.${member.column} ${memberComment(member)}`.toLowerCase().includes(q),
+  );
+});
 
 const detailEl = ref<HTMLElement | null>(null);
 const triageLeft = ref(prefs.triageLeft);
@@ -394,6 +499,10 @@ function beginTriageResize(event: PointerEvent): void {
       savePrefs({ triageLeft: value });
     },
   });
+}
+
+function memberKey(member: Member): string {
+  return `${member.table}.${member.column}`;
 }
 
 function memberTexts(member: Member): string[] {
@@ -827,6 +936,65 @@ onMounted(() => {
           <template v-if="selected">
             <div class="section-note" style="margin-bottom: 10px">
               <span class="mono">{{ selected.name }}</span> · {{ selected.caliber || t("statusNone") }}
+            </div>
+            <div class="well issue-evidence">
+              <div class="issue-evidence-head">
+                <div>
+                  <strong class="issue-evidence-title">
+                    {{ t("memberEvidenceTitle", visibleMembers.length, members.length) }}
+                  </strong>
+                  <div class="section-note">{{ t("memberEvidenceHint") }}</div>
+                </div>
+                <input
+                  v-if="members.length > 6"
+                  v-model="memberQuery"
+                  class="input issue-evidence-search"
+                  type="text"
+                  :placeholder="t('memberEvidenceSearch')"
+                  :aria-label="t('memberEvidenceSearch')"
+                />
+              </div>
+              <p v-if="sampleBusy" class="section-note">{{ t("memberEvidenceSampling") }}</p>
+              <p v-if="sampleError" class="section-note issue-evidence-error">
+                {{ t("memberEvidenceFailed", sampleError) }}
+              </p>
+              <p v-if="membersBusy" class="section-note">{{ t("loading") }}</p>
+              <div v-else-if="visibleMembers.length" class="table-wrap issue-evidence-wrap">
+                <table class="precision-table issue-evidence-table">
+                  <thead>
+                    <tr>
+                      <th>{{ t("semanticColField") }}</th>
+                      <th>{{ t("colType") }}</th>
+                      <th>{{ t("semanticComment") }}</th>
+                      <th>{{ t("semanticObserved") }}</th>
+                      <th>{{ t("semanticStatsLabel") }}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="member in visibleMembers" :key="memberKey(member)" class="issue-member-row">
+                      <td>
+                        <span class="mono issue-member-field">{{ member.table }}.{{ member.column }}</span>
+                      </td>
+                      <td class="mono issue-member-type">{{ sampleOf(member)?.data_type ?? "—" }}</td>
+                      <td>
+                        <span v-if="memberComment(member)">{{ memberComment(member) }}</span>
+                        <span v-else class="issue-member-missing">{{ t("statusNone") }}</span>
+                      </td>
+                      <td class="issue-member-samples">
+                        <template v-if="sampleOf(member)">
+                          <span v-if="sampleObserved(member)">{{ sampleObserved(member) }}</span>
+                          <span v-else class="section-note">{{ sampleNote(member) || "—" }}</span>
+                        </template>
+                        <span v-else class="section-note">
+                          {{ sampleBusy ? t("memberEvidenceSamplingShort") : "—" }}
+                        </span>
+                      </td>
+                      <td class="issue-member-stats">{{ sampleStats(member) || "—" }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <p v-else-if="!membersBusy" class="section-note">{{ t("evidenceEmpty") }}</p>
             </div>
             <div v-if="manualNote" class="well" style="padding: 10px; margin-bottom: 8px">
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">

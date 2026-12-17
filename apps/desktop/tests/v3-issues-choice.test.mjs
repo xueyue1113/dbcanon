@@ -1342,3 +1342,114 @@ test("semantic field picker skips primary key and uuid fields by default", { tim
     await ui.cleanup();
   }
 });
+
+test("issue detail samples missing-comment members and shows evidence", { timeout: 20000 }, async () => {
+  const mapping = (table) => ({
+    field: { table, column: "legacy_flag" },
+    concept_id: null,
+    status: "Inferred",
+    confidence: null,
+    evidence: [],
+    draft: { state: "none", rule: "none", comment: "", prefill: false, needs_translation: false },
+  });
+  const registry = {
+    schema_version: "1",
+    concepts: [],
+    field_mappings: [mapping("legacy_a"), mapping("legacy_b")],
+    metrics: [],
+    issues: [],
+    sources: [],
+    coverage: { covered_tables: [], uncovered: [], failures: [] },
+  };
+  const base = makeInvoke({ registry });
+  const noneSummary = {
+    ...summary,
+    total_fields: 2,
+    group_facets: {
+      all_groups: 1,
+      all_fields: 2,
+      conflict_groups: 0,
+      conflict_fields: 0,
+      prefill_groups: 0,
+      prefill_fields: 0,
+      suggest_groups: 0,
+      suggest_fields: 0,
+      none_groups: 1,
+      none_fields: 2,
+      confirmed_groups: 0,
+      confirmed_fields: 0,
+    },
+  };
+  const row = (table, value, count) => ({
+    table,
+    column: "legacy_flag",
+    data_type: "varchar",
+    comment: "",
+    source: "missing",
+    declared: [],
+    observed: [{ value, count }],
+    null_samples: 0,
+    unexpected: [],
+    missing: [],
+    status: "info",
+    note: null,
+    rules: [],
+    rule_issues: [],
+    stats: {
+      sampled: 20,
+      non_null: 20,
+      nulls: 0,
+      empty: 0,
+      distinct: 2,
+      duplicates: 0,
+      min_value: null,
+      max_value: null,
+      min_length: 2,
+      max_length: 4,
+    },
+    issue_key: `${table}.legacy_flag`,
+    signature: "",
+  });
+  const sampleInputs = [];
+  const invoke = async (command, args) => {
+    if (command === "registry_summary") return noneSummary;
+    if (command === "semantic_sample_fields") {
+      sampleInputs.push(args.input);
+      return [row("legacy_a", "VIP", 12), row("legacy_b", "NEW", 8)];
+    }
+    return base(command, args);
+  };
+  invoke.calls = base.calls;
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.text().includes("数据资产总览"));
+    await ui.clickLabel("问题清单");
+    await waitFor(() => ui.host.querySelectorAll(".query-toolbar .seg-tab").length >= 5);
+    const noneTab = [...ui.host.querySelectorAll(".query-toolbar .seg-tab")].find((node) =>
+      (node.textContent || "").includes("缺注释"),
+    );
+    assert.ok(noneTab);
+    noneTab.click();
+    await waitFor(() => ui.host.querySelectorAll(".triage-item").length === 1);
+    ui.host.querySelector(".triage-item").click();
+    await waitFor(() => ui.host.querySelectorAll(".issue-evidence-table tbody tr").length === 2);
+    await waitFor(() => ui.text().includes("VIP (12)"));
+    assert.ok(sampleInputs.length >= 1);
+    assert.deepEqual(sampleInputs[sampleInputs.length - 1].fields, [
+      { table: "legacy_a", column: "legacy_flag" },
+      { table: "legacy_b", column: "legacy_flag" },
+    ]);
+    const rows = [...ui.host.querySelectorAll(".issue-evidence-table tbody tr")].map(
+      (node) => node.textContent || "",
+    );
+    assert.ok(rows.some((text) => text.includes("legacy_a.legacy_flag") && text.includes("VIP (12)")));
+    assert.ok(rows.some((text) => text.includes("legacy_b.legacy_flag") && text.includes("NEW (8)")));
+    assert.equal(ui.host.querySelectorAll(".meaning-option:not(.meaning-custom)").length, 0);
+    const custom = ui.host.querySelector(".meaning-custom");
+    assert.ok(custom);
+    const input = custom.querySelector("input.input");
+    assert.equal(input.disabled, false);
+  } finally {
+    await ui.cleanup();
+  }
+});

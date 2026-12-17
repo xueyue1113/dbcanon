@@ -455,6 +455,22 @@ export async function semanticChecklistText(projectRoot: string): Promise<Semant
   });
 }
 
+export async function semanticSampleFields(
+  form: ConnectionForm,
+  connectionId: string | null | undefined,
+  fields: { table: string; column: string }[],
+  sampleRows = 200,
+): Promise<SemanticCheckRow[]> {
+  const args = scanArgs(form, connectionId);
+  return invoke<SemanticCheckRow[]>(commands.semanticSampleFields, {
+    input: {
+      ...args.input,
+      sample_rows: sampleRows,
+      fields,
+    },
+  });
+}
+
 export async function semanticReport(projectRoot: string): Promise<SemanticAuditView | null> {
   return invoke<SemanticAuditView | null>(commands.semanticReport, {
     input: { project_root: projectRoot },

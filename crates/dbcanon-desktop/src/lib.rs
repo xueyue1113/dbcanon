@@ -807,6 +807,84 @@ fn semantic_fields(
         dbcanon_core::semantic_check::list_semantic_fields(&root, None)
     })
 }
+#[tauri::command]
+async fn semantic_sample_fields(
+    input: ConnectionInput,
+) -> Result<Vec<dbcanon_core::semantic_check::SemanticCheckRow>, String> {
+    let log_project = input.project_root.clone();
+    let log_fields = input.fields.as_ref().map(|items| items.len()).unwrap_or(0);
+    append_run_log(&format!(
+        "sample start project={} fields={}",
+        log_project, log_fields
+    ));
+    let started = std::time::Instant::now();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        command_result(|| {
+            let root = PathBuf::from(require_text(Some(&input.project_root), "project root")?);
+            let refs = input.fields.as_ref().ok_or_else(|| {
+                DbCanonError::InvalidInput("fields are required for sampling".to_string())
+            })?;
+            let fields: Vec<(String, String)> = refs
+                .iter()
+                .map(|item| (item.table.clone(), item.column.clone()))
+                .collect();
+            if fields.is_empty() {
+                return Err(DbCanonError::InvalidInput(
+                    "at least one field is required for sampling".to_string(),
+                ));
+            }
+            ensure_snapshot_belongs_to_connection(&root, input.connection_id.as_deref())?;
+            let target = target_from(&input)?;
+            let password = resolve_password(&input)?;
+            let driver = connections::build_driver(&target.config, password.as_deref())?;
+            let sample_rows = input
+                .sample_rows
+                .map(|value| value as usize)
+                .unwrap_or(dbcanon_core::semantic_check::DEFAULT_SAMPLE_ROWS);
+            let tuning = dbcanon_core::semantic_check::SemanticCheckTuning {
+                concurrency: 2,
+                timeout_seconds: input
+                    .timeout_seconds
+                    .unwrap_or(dbcanon_core::semantic_check::DEFAULT_TIMEOUT_SECONDS),
+                batch_columns: dbcanon_core::semantic_check::DEFAULT_BATCH_COLUMNS,
+                pause_ms: 0,
+            }
+            .normalized();
+            tauri::async_runtime::block_on(dbcanon_core::semantic_check::sample_semantic_fields(
+                driver.as_ref(),
+                &root,
+                &fields,
+                sample_rows,
+                tuning,
+            ))
+        })
+    })
+    .await;
+    let elapsed_ms = started.elapsed().as_millis();
+    match &outcome {
+        Ok(Ok(rows)) => append_run_log(&format!(
+            "sample done project={} fields={} rows={} elapsed_ms={}",
+            log_project,
+            log_fields,
+            rows.len(),
+            elapsed_ms
+        )),
+        Ok(Err(error)) => append_run_log(&format!(
+            "sample failed project={} elapsed_ms={} error={}",
+            log_project,
+            elapsed_ms,
+            log_text(error)
+        )),
+        Err(error) => append_run_log(&format!(
+            "sample failed project={} elapsed_ms={} error={}",
+            log_project,
+            elapsed_ms,
+            log_text(&error.to_string())
+        )),
+    }
+    outcome.map_err(|error| format!("semantic sample task failed: {error}"))?
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct SemanticReportInput {
     pub project_root: String,
@@ -2863,6 +2941,7 @@ pub fn run() {
             scan_progress,
             semantic_audit,
             semantic_fields,
+            semantic_sample_fields,
             semantic_audit_progress,
             semantic_audit_cancel,
             semantic_report,

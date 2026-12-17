@@ -7121,3 +7121,99 @@ html, body {
     grid-template-columns: 1fr;
   }
 }
+
+.issue-evidence {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  margin-bottom: 8px;
+}
+.issue-evidence-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.issue-evidence-title {
+  font-size: 12.5px;
+  color: var(--ink-1);
+}
+.issue-evidence-search {
+  width: 200px;
+  max-width: 100%;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.issue-evidence-wrap {
+  max-height: 260px;
+  overflow: auto;
+  margin: 0;
+  border: 1px solid var(--line-hair);
+  border-radius: var(--r-sm);
+  background: var(--bg-sheet);
+}
+.issue-evidence-table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.issue-evidence-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 6px 8px;
+  background: var(--bg-well);
+  border-bottom: 1px solid var(--line-hair);
+  font-size: 11.5px;
+  white-space: nowrap;
+  text-align: left;
+}
+.issue-evidence-table tbody td {
+  padding: 7px 8px;
+  vertical-align: top;
+  font-size: 12px;
+  line-height: 1.5;
+  border-bottom: 1px solid var(--line-hair);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.issue-evidence-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.issue-evidence-table tbody tr:hover {
+  background: var(--bg-hover);
+}
+.issue-member-field {
+  font-weight: var(--fw-strong);
+  color: var(--ink-1);
+  overflow-wrap: anywhere;
+}
+.issue-member-type {
+  color: var(--ink-3);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.issue-member-samples {
+  color: var(--ink-1);
+  font-size: 11.5px;
+  min-width: 150px;
+}
+.issue-member-stats {
+  color: var(--ink-3);
+  font-size: 11px;
+  min-width: 130px;
+}
+.issue-member-missing {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+.issue-evidence-error {
+  margin: 0;
+  color: var(--issue);
+}
+@media (max-width: 760px) {
+  .issue-evidence-search {
+    width: 100%;
+  }
+}

@@ -333,6 +333,7 @@ struct Candidate {
     claims: Claims,
 }
 
+#[derive(Clone)]
 struct FieldText {
     text: String,
     source: String,
@@ -1534,13 +1535,21 @@ fn collect_candidates(
             }
         }
         for column in &table.columns {
-            let text = texts.get(&(table.name.clone(), column.name.clone()));
-            let Some(text) = text else { continue };
             if let Some(filter) = &field_filter {
                 if !filter.contains(&(table.name.as_str(), column.name.as_str())) {
                     continue;
                 }
             }
+            let key = (table.name.clone(), column.name.clone());
+            let explicit = field_filter.is_some();
+            let text = match texts.get(&key) {
+                Some(text) => text.clone(),
+                None if explicit => FieldText {
+                    text: String::new(),
+                    source: "missing".to_string(),
+                },
+                None => continue,
+            };
             total_commented_fields += 1;
             if field_filter.is_none() && default_skip_reason(column).is_some() {
                 auto_skipped_fields += 1;
@@ -1550,7 +1559,7 @@ fn collect_candidates(
                 continue;
             }
             *used_tables.entry(table.name.clone()).or_insert(0) += 1;
-            candidates.push(candidate_for(table, column, text));
+            candidates.push(candidate_for(table, column, &text));
         }
     }
     (candidates, total_commented_fields, auto_skipped_fields)
@@ -2497,6 +2506,30 @@ fn apply_semantic_finding(
             classify_row(row, &candidate.claims, &counts);
         }
     }
+}
+
+pub async fn sample_semantic_fields(
+    driver: &dyn Driver,
+    root: &Path,
+    fields: &[(String, String)],
+    sample_rows: usize,
+    tuning: SemanticCheckTuning,
+) -> Result<Vec<SemanticCheckRow>, DbCanonError> {
+    if fields.is_empty() {
+        return Ok(Vec::new());
+    }
+    let report = run_semantic_check_observed_with_tuning(
+        driver,
+        root,
+        sample_rows,
+        200,
+        None,
+        Some(fields),
+        tuning,
+        None,
+    )
+    .await?;
+    Ok(report.rows)
 }
 
 pub async fn run_semantic_check(
@@ -4652,6 +4685,53 @@ mod tests {
             collect_candidates(&snapshot, &texts, 30, None, Some(explicit.as_slice()));
         assert_eq!(auto_skipped_explicit, 0);
         assert_eq!(chosen.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn explicit_missing_comment_fields_are_sampled_without_rules() {
+        let dir =
+            std::env::temp_dir().join(format!("dbcanon-semantic-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        write_single_table_snapshot(&dir, "legacy", "flag", "varchar", "");
+        let rows = vec![
+            vec![CellValue::Text {
+                value: "VIP".into(),
+            }],
+            vec![CellValue::Text {
+                value: "NEW".into(),
+            }],
+            vec![CellValue::Text {
+                value: "VIP".into(),
+            }],
+        ];
+        let driver = FakeDriver { rows };
+        let fields = vec![("legacy".to_string(), "flag".to_string())];
+        let sampled = sample_semantic_fields(
+            &driver,
+            &dir,
+            &fields,
+            100,
+            SemanticCheckTuning {
+                concurrency: 1,
+                timeout_seconds: 60,
+                batch_columns: 40,
+                pause_ms: 0,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(sampled.len(), 1);
+        let row = &sampled[0];
+        assert_eq!(row.comment, "");
+        assert_eq!(row.source, "missing");
+        assert_eq!(row.status, "info");
+        assert_eq!(row.stats.sampled, 3);
+        assert!(row
+            .observed
+            .iter()
+            .any(|item| item.value == "VIP" && item.count == 2));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

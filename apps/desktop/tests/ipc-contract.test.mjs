@@ -64,6 +64,7 @@ test("command names match the rust handlers", () => {
     scanProgress: "scan_progress",
     semanticAudit: "semantic_audit",
     semanticFields: "semantic_fields",
+    semanticSampleFields: "semantic_sample_fields",
     semanticAuditProgress: "semantic_audit_progress",
     semanticAuditCancel: "semantic_audit_cancel",
     semanticReport: "semantic_report",
