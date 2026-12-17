@@ -1424,7 +1424,12 @@ impl RegistryIndex {
         let filtered: Vec<&GroupRow> = self
             .groups
             .iter()
-            .filter(|group| wanted.is_empty() || wanted == "all" || group.status == wanted)
+            .filter(|group| {
+                wanted.is_empty()
+                    || wanted == "all"
+                    || group.status == wanted
+                    || (wanted == "prefill" && group.status == "conflict")
+            })
             .filter(|group| {
                 if needle.is_empty() {
                     return true;

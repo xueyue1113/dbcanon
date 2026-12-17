@@ -123,7 +123,10 @@ function makeInvoke() {
         const q = String(input.q ?? "").trim().toLowerCase();
         const facet = String(input.facet ?? "").trim();
         await delay(q ? 15 : 700);
-        const byFacet = facet && facet !== "all" ? groups.filter((item) => item.status === facet) : groups;
+        const byFacet =
+          facet && facet !== "all"
+            ? groups.filter((item) => item.status === facet || (facet === "prefill" && item.status === "conflict"))
+            : groups;
         const filtered = q ? byFacet.filter((item) => item.name.toLowerCase().includes(q)) : byFacet;
         return { view: "groups", offset: 0, limit: input.limit ?? 60, matched: filtered.length, total: groups.length, rows: filtered };
       }
@@ -188,24 +191,24 @@ test("issue queue number stays equal to the rendered rows after switching facets
     }
     await ui.clickLabel("问题清单");
     await delay(1000);
-    assert.equal(queueNumber(ui), 3, "the default conflict facet holds every group in this fixture");
+    assert.equal(queueNumber(ui), 3, "the default commented facet holds every group in this fixture");
 
     const chips = [...ui.host.querySelectorAll(".query-toolbar .seg-tab")];
-    const prefill = chips.find((item) => item.textContent.includes("有证据"));
-    assert.ok(prefill, "the prefill facet chip must exist");
+    const prefill = chips.find((item) => item.textContent.includes("有注释待确认"));
+    assert.ok(prefill, "the commented facet chip must exist");
     prefill.click();
-    await delay(1000);
-
-    assert.equal(queueNumber(ui), 0);
-    assert.deepEqual(rowNames(ui), []);
-
-    const conflict = chips.find((item) => item.textContent.includes("说法不一致"));
-    assert.ok(conflict, "conflict facet chip must exist");
-    conflict.click();
     await delay(1000);
 
     assert.equal(queueNumber(ui), 3);
     assert.equal(rowNames(ui).length, 3);
+
+    const suggest = chips.find((item) => item.textContent.includes("建议"));
+    assert.ok(suggest, "suggestion facet chip must exist");
+    suggest.click();
+    await delay(1000);
+
+    assert.equal(queueNumber(ui), 0);
+    assert.deepEqual(rowNames(ui), []);
   } finally {
     await ui.cleanup();
   }

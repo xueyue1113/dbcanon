@@ -35,7 +35,7 @@ import {
   type SemanticFieldStats,
 } from "../api";
 
-type Facet = "all" | "conflict" | "prefill" | "suggest" | "none" | "confirmed";
+type Facet = "all" | "prefill" | "suggest" | "none" | "confirmed";
 
 interface Member {
   table: string;
@@ -146,7 +146,7 @@ function semanticMarkClass(status: string): string {
   return "missing";
 }
 
-const facet = ref<Facet>("conflict");
+const facet = ref<Facet>("prefill");
 const facetGuideOpen = ref(false);
 const summary = ref<RegistrySummary | null>(null);
 const rows = ref<RegistryRow[]>([]);
@@ -271,7 +271,6 @@ const facets = computed(() => summary.value?.group_facets ?? null);
 
 const FACETS: { key: Facet; label: string }[] = [
   { key: "all", label: "facetAll" },
-  { key: "conflict", label: "facetConflict" },
   { key: "prefill", label: "facetPrefill" },
   { key: "suggest", label: "facetSuggest" },
   { key: "none", label: "facetNone" },
@@ -283,7 +282,18 @@ function facetCount(key: Facet, kind: "groups" | "fields"): number {
   if (!value) return 0;
   if (key === "all") return kind === "groups" ? value.all_groups : value.all_fields;
   const record = value as unknown as Record<string, number>;
+  if (key === "prefill") {
+    return (record[`prefill_${kind}`] ?? 0) + (record[`conflict_${kind}`] ?? 0);
+  }
   return record[`${key}_${kind}`] ?? 0;
+}
+
+function batchFacetCount(kind: "groups" | "fields"): number {
+  const value = facets.value;
+  if (!value) return 0;
+  if (facet.value !== "prefill") return facetCount(facet.value, kind);
+  const record = value as unknown as Record<string, number>;
+  return record[`prefill_${kind}`] ?? 0;
 }
 
 async function loadSummary(): Promise<void> {
@@ -429,7 +439,8 @@ const meaningOptions = computed(() => {
   if (!options.length) {
     const grouped = new Map<string, Member[]>();
     for (const member of members.value) {
-      const key = memberComment(member) || t("statusNone");
+      const key = memberComment(member);
+      if (!key) continue;
       grouped.set(key, [...(grouped.get(key) ?? []), member]);
     }
     return [...grouped.entries()].map(([key, list]) => ({ forms: [key], fields: list.length, members: list }));
@@ -460,9 +471,11 @@ const confirmedChoice = computed<MeaningChoice>(() => {
   return index >= 0 ? index : "custom";
 });
 
-const activeChoice = computed<MeaningChoice>(() =>
-  isConfirmedGroup.value ? confirmedChoice.value : choice.value,
-);
+const activeChoice = computed<MeaningChoice>(() => {
+  if (isConfirmedGroup.value) return confirmedChoice.value;
+  if (choice.value === null && meaningOptions.value.length === 0) return "custom";
+  return choice.value;
+});
 
 const customFieldValue = computed(() => {
   if (isConfirmedGroup.value) {
@@ -620,7 +633,7 @@ async function undo(): Promise<void> {
 }
 
 function statusKey(value: string): Facet {
-  if (value === "conflict") return "conflict";
+  if (value === "conflict") return "prefill";
   if (value === "prefill") return "prefill";
   if (value === "suggest") return "suggest";
   if (value === "confirmed") return "confirmed";
@@ -629,7 +642,7 @@ function statusKey(value: string): Facet {
 
 function statusLabel(value: string): string {
   const key = statusKey(value);
-  return t(key === "none" ? "statusNone" : key === "prefill" ? "statusPrefill" : key === "suggest" ? "statusSuggest" : key === "conflict" ? "statusConflict" : "statusConfirmed");
+  return t(key === "none" ? "statusNone" : key === "prefill" ? "statusPrefill" : key === "suggest" ? "statusSuggest" : "statusConfirmed");
 }
 
 function selectNextPending(): void {
@@ -732,12 +745,12 @@ onMounted(() => {
         </div>
         <div style="display: flex; align-items: center; gap: 8px">
           <button
-            v-if="facet === 'prefill' || facet === 'suggest'"
+            v-if="(facet === 'prefill' && batchFacetCount('groups') > 0) || facet === 'suggest'"
             class="btn btn-sm btn-teal"
-            :disabled="batchRunning || facetCount(facet, 'groups') === 0"
+            :disabled="batchRunning || batchFacetCount('groups') === 0"
             @click="batchOpen = true"
           >
-            {{ t("facetBatch") }} · {{ t("facetBatchHint", facetCount(facet, "groups"), facetCount(facet, "fields")) }}
+            {{ t("facetBatch") }} · {{ t("facetBatchHint", batchFacetCount("groups"), batchFacetCount("fields")) }}
           </button>
           <input v-model="search" class="input" style="width: 180px" type="text" :placeholder="t('searchShortcut')" />
           <span class="mono tabular" style="font-size: 12px; color: var(--ink-3)">
@@ -752,10 +765,6 @@ onMounted(() => {
           </button>
         </div>
         <div v-if="facetGuideOpen" class="facet-guide-body">
-          <div class="facet-guide-item">
-            <span class="status-mark issue">{{ t("facetConflict") }}</span>
-            <span>{{ t("facetGuideConflict") }}</span>
-          </div>
           <div class="facet-guide-item">
             <span class="status-mark confirmed">{{ t("facetPrefill") }}</span>
             <span>{{ t("facetGuidePrefill") }}</span>
@@ -1154,7 +1163,7 @@ onMounted(() => {
         </div>
         <div class="modal-body">
           <p class="batch-lead">
-            {{ t("batchConfirmBody", facetCount(facet, "groups"), facetCount(facet, "fields")) }}
+            {{ t("batchConfirmBody", batchFacetCount("groups"), batchFacetCount("fields")) }}
           </p>
           <div v-if="batchRunning" class="batch-progress">
             <span>{{ t("batchWorking", batchDone, batchTotal) }}</span>

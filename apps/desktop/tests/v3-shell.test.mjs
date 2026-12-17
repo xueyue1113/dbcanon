@@ -246,9 +246,9 @@ test("v3 shell issues page shows facets from the summary and confirms a meaning"
     await waitFor(ui, "数据资产总览");
     await ui.clickLabel("问题清单");
     await waitFor(ui, "按字段名成组裁决");
-    assert.ok(ui.text().includes("说法不一致"));
+    assert.ok(ui.text().includes("有注释待确认"));
     const facets = ui.host.querySelectorAll(".seg-tab");
-    assert.ok(facets.length >= 6);
+    assert.ok(facets.length >= 5);
   } finally {
     await ui.cleanup();
   }
@@ -280,7 +280,7 @@ test("v3 shell facets come from the backend filter and keep the page small", asy
     await ui.clickLabel("问题清单");
     await waitFor(ui, "按字段名成组裁决");
     const tabs = Array.from(ui.host.querySelectorAll(".query-toolbar .seg-tab"));
-    const prefill = tabs.find((node) => (node.textContent || "").includes("有证据"));
+    const prefill = tabs.find((node) => (node.textContent || "").includes("有注释待确认"));
     prefill.click();
     await new Promise((resolve) => setTimeout(resolve, 60));
     const rows = Array.from(ui.host.querySelectorAll(".triage-item")).map((node) => node.textContent || "");
@@ -300,7 +300,7 @@ test("v3 shell writes a custom meaning through the single-select confirm bar", a
     await ui.clickLabel("问题清单");
     await waitFor(ui, "按字段名成组裁决");
     const tabs = Array.from(ui.host.querySelectorAll(".query-toolbar .seg-tab"));
-    const prefill = tabs.find((node) => (node.textContent || "").includes("有证据"));
+    const prefill = tabs.find((node) => (node.textContent || "").includes("有注释待确认"));
     prefill.click();
     await new Promise((resolve) => setTimeout(resolve, 80));
     const first = ui.host.querySelector(".triage-item");
@@ -345,7 +345,7 @@ test("v3 shell issue meanings are single-select and lock the other options", asy
     await ui.clickLabel("问题清单");
     await waitFor(ui, "按字段名成组裁决");
     const tabs = Array.from(ui.host.querySelectorAll(".query-toolbar .seg-tab"));
-    const prefill = tabs.find((node) => (node.textContent || "").includes("有证据"));
+    const prefill = tabs.find((node) => (node.textContent || "").includes("有注释待确认"));
     prefill.click();
     await new Promise((resolve) => setTimeout(resolve, 80));
     const first = ui.host.querySelector(".triage-item");

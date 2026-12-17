@@ -62,12 +62,12 @@ test("readonly query page renders a code-editor card with line numbers and resul
 });
 
 test("interface copy uses task language for statuses and workload", () => {
-  assert.equal(translate("zh", "statusConflict"), "说法不一致");
-  assert.equal(translate("zh", "statusPrefill"), "有证据可参考");
-  assert.equal(translate("zh", "statusNone"), "需要你写含义");
-  assert.equal(translate("en", "statusPrefill"), "Has evidence");
-  const line = translate("zh", "workloadLine", 3, 14, 41);
-  assert.equal(line, "说法不一致 3 组 · 有证据可参考 14 组 · 需要你写含义 41 组");
+  assert.equal(translate("zh", "statusConflict"), "有注释待确认");
+  assert.equal(translate("zh", "statusPrefill"), "有注释待确认");
+  assert.equal(translate("zh", "statusNone"), "缺注释");
+  assert.equal(translate("en", "statusPrefill"), "Commented, to confirm");
+  const line = translate("zh", "workloadLine", 17, 41);
+  assert.equal(line, "有注释待确认 17 组 · 缺注释 41 组");
   assert.equal(line.includes("一键采纳"), false);
   assert.deepEqual(englishLeaks(), []);
   for (const key of ["summaryScope", "summaryDescribed", "summaryIssuesTail", "workloadHintShort"]) {

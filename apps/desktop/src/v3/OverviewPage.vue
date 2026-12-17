@@ -401,7 +401,7 @@ function meaningLabel(row: CatalogColumn): string {
         </div>
         <div class="overview-summary-row">
           <div v-if="workload" class="summary-workrow">
-            <span class="workload-line">{{ t("workloadLine", workload.decide, workload.prefill, workload.none) }}</span>
+            <span class="workload-line">{{ t("workloadLine", workload.decide + workload.prefill, workload.none) }}</span>
             <span class="section-note" :title="t('workloadHint')">{{ t("workloadHintShort") }}</span>
           </div>
           <div class="summary-actions">

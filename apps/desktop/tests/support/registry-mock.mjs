@@ -54,7 +54,10 @@ export function makeRegistryPageMock(registry, lang = "zh") {
         return [g.name, g.caliber, g.suggestion, ...members.map((m) => groupComment(m)), ...members.map((m) => (m.concept_id ? conceptText.get(m.concept_id) ?? "" : ""))].join(" ").toLowerCase();
       };
       const facet = String(input.facet ?? "").trim();
-      const byFacet = facet && facet !== "all" ? all.filter((g) => g.status === facet) : all;
+      const byFacet =
+        facet && facet !== "all"
+          ? all.filter((g) => g.status === facet || (facet === "prefill" && g.status === "conflict"))
+          : all;
       const filtered = fq ? byFacet.filter((g) => g.name.toLowerCase().includes(fq) || blobOf(g).includes(fq)) : byFacet;
       const rows = filtered.slice(offset, offset + limit);
       return { view, offset, limit, matched: filtered.length, total: all.length, rows, lang };
