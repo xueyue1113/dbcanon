@@ -89,6 +89,10 @@ const visibleSections = computed(() => {
   return SECTIONS.filter((section) => !needle || t(section.label).toLowerCase().includes(needle));
 });
 
+const activeLabel = computed(
+  () => SECTIONS.find((section) => section.key === active.value)?.label ?? "settings",
+);
+
 const AGENT_TARGETS = ["claude", "cursor", "codex", "windsurf", "antigravity"];
 const agentTarget = ref("claude");
 const agentReadonly = ref(false);
@@ -616,6 +620,10 @@ onMounted(async () => {
           </div>
 
           <div class="settings-pane">
+            <div class="settings-pane-head">
+              <div class="settings-pane-title">{{ t(activeLabel) }}</div>
+              <div class="section-note">{{ t("settingPaneHint") }}</div>
+            </div>
             <template v-if="active === 'language'">
               <div class="setting-row">
                 <span class="setting-label">{{ t("settingLangUi") }}</span>
@@ -911,23 +919,28 @@ onMounted(async () => {
               <div v-if="aiView && !aiView.feature_enabled" class="gov-banner" style="margin-bottom: 12px">
                 {{ t("settingAiFeatureOff") }}
               </div>
-              <div class="setting-row">
-                <span class="setting-label">{{ t("settingLineageToggle") }}</span>
-                <button
-                  type="button"
-                  class="gov-switch"
-                  role="switch"
-                  :aria-checked="aiForm.lineage_enabled"
-                  :aria-label="t('settingLineageToggle')"
-                  :class="{ active: aiForm.lineage_enabled }"
-                  :disabled="aiBusy"
-                  @click="aiForm.lineage_enabled = !aiForm.lineage_enabled"
-                >
-                  <span class="switch-track" :class="{ on: aiForm.lineage_enabled }"><span class="switch-thumb"></span></span>
-                </button>
+              <div class="settings-group">
+                <h3 class="settings-group-title">{{ t("settingGroupLineage") }}</h3>
+                <div class="setting-row">
+                  <span class="setting-label">{{ t("settingLineageToggle") }}</span>
+                  <button
+                    type="button"
+                    class="gov-switch"
+                    role="switch"
+                    :aria-checked="aiForm.lineage_enabled"
+                    :aria-label="t('settingLineageToggle')"
+                    :class="{ active: aiForm.lineage_enabled }"
+                    :disabled="aiBusy"
+                    @click="aiForm.lineage_enabled = !aiForm.lineage_enabled"
+                  >
+                    <span class="switch-track" :class="{ on: aiForm.lineage_enabled }"><span class="switch-thumb"></span></span>
+                  </button>
+                </div>
+                <p class="section-note">{{ t("settingLineageToggleHint") }}</p>
               </div>
-              <p class="section-note" style="margin: 2px 0 10px">{{ t("settingLineageToggleHint") }}</p>
-              <div class="setting-row">
+              <div class="settings-group">
+                <h3 class="settings-group-title">{{ t("settingGroupAiProvider") }}</h3>
+                <div class="setting-row">
                 <span class="setting-label">{{ t("settingAiProvider") }}</span>
                 <select v-model="aiForm.kind" class="select">
                   <option v-for="kind in AI_KINDS" :key="kind" :value="kind">{{ aiKindLabel(kind) }}</option>
@@ -959,6 +972,7 @@ onMounted(async () => {
                 {{ t("aiProbeOk", aiProbeResult.latency_ms, aiProbeResult.model) }}
               </p>
               <p v-if="aiError" class="section-note" style="color: var(--issue)">{{ aiError }}</p>
+              </div>
             </template>
 
             <template v-else-if="active === 'agents'">

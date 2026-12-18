@@ -148,6 +148,7 @@ const driverCatalog = [
 function makeInvoke(options = {}) {
   const calls = [];
   const args = [];
+  const relationCalls = [];
   const registry = options.registry ?? {
     schema_version: "1",
     concepts: [],
@@ -196,6 +197,10 @@ function makeInvoke(options = {}) {
     if (command === "catalog_overview") return catalog;
     if (command === "catalog_fields") return { total: 2, matched: 2, offset: 0, limit: 60, rows: columns };
     if (command === "table_detail") return options.tableDetail ?? tableDetail;
+    if (command === "relation_mark") {
+      relationCalls.push(payload.input);
+      return options.relationDetail ?? options.tableDetail ?? tableDetail;
+    }
     if (command === "registry_summary") return summary;
     if (command === "registry_page") return makeRegistryPageMock(registry)(command, payload);
     if (command === "app_version") return { version: "0.0.4", identifier: "app.dbcanon.desktop", target: "windows" };
@@ -208,6 +213,7 @@ function makeInvoke(options = {}) {
   };
   invoke.calls = calls;
   invoke.args = args;
+  invoke.relationCalls = relationCalls;
   invoke.count = (command) => calls.filter((item) => item === command).length;
   invoke.last = (command) => [...args].reverse().find((item, index) => calls[calls.length - 1 - index] === command);
   return invoke;
@@ -396,6 +402,100 @@ test("table page shows readable issue callout and jumps to the issue list", { ti
     assert.ok(jump);
     jump.click();
     await waitFor(() => ui.host.querySelector(".triage-split") !== null);
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("table page expands issue details and manages local relations", { timeout: 20000 }, async () => {
+  const firstIssue = "字段名 ANBWA 在 4 个表里存在 2 种不同含义：「Trans.type」 3 个字段（如 BSEG.ANBWA）。";
+  const secondIssue = "orders.order_id 样本出现重复值，请核对口径。";
+  const detailWithRelations = {
+    ...tableDetail,
+    issues: [
+      { id: "i1", kind: "same_name_different_meaning", severity: "medium", summary: firstIssue },
+      { id: "i2", kind: "semantic_mismatch", severity: "low", summary: secondIssue },
+    ],
+    related: [
+      {
+        name: "members",
+        kind: "table",
+        shared: ["member_code", "id"],
+        source: "declared",
+        direction: "outbound",
+        columns: [
+          { name: "member_code", role: "own", declared: true, meaning: "订单会员编码" },
+          { name: "id", role: "other", declared: true, meaning: "会员主键" },
+        ],
+        decision: "",
+        strength: 2,
+      },
+      {
+        name: "orders_view",
+        kind: "view",
+        shared: ["member_code"],
+        source: "inferred",
+        direction: "shared",
+        columns: [{ name: "member_code", role: "shared", declared: false, meaning: "会员编码" }],
+        decision: "",
+        strength: 1,
+      },
+    ],
+    relation_ignored: 0,
+  };
+  const invoke = makeInvoke({ tableDetail: detailWithRelations });
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.host.querySelectorAll(".clickable-row").length > 0);
+    const row = [...ui.host.querySelectorAll(".clickable-row")].find((node) =>
+      (node.textContent || "").includes("orders"),
+    );
+    row.click();
+    await waitFor(() => ui.host.querySelector(".issue-callout") !== null);
+    const expand = [...ui.host.querySelectorAll("button")].find((node) =>
+      node.textContent.includes("展开问题明细"),
+    );
+    assert.ok(expand);
+    assert.ok(ui.host.querySelector(".issue-desc.clamped"));
+    assert.ok(!ui.text().includes(secondIssue));
+    expand.click();
+    await waitFor(() => ui.text().includes(secondIssue));
+    const collapse = [...ui.host.querySelectorAll("button")].find((node) =>
+      node.textContent.includes("收起问题明细"),
+    );
+    assert.ok(collapse);
+    collapse.click();
+    await waitFor(() => !ui.text().includes(secondIssue));
+
+    await waitFor(() => ui.host.querySelectorAll(".relation-row").length === 2);
+    assert.ok(ui.text().includes("已声明外键"));
+    assert.ok(ui.text().includes("同名字段推断"));
+    assert.ok(ui.text().includes("当前表 → 关联表"));
+    assert.ok(ui.text().includes("订单会员编码"));
+    const inferredTab = [...ui.host.querySelectorAll(".relation-toolbar .seg-tab")].find((node) =>
+      node.textContent.includes("同名字段推断"),
+    );
+    inferredTab.click();
+    await waitFor(() => ui.host.querySelectorAll(".relation-row").length === 1);
+    assert.ok(ui.host.querySelector(".relation-row").textContent.includes("orders_view"));
+    const allTab = [...ui.host.querySelectorAll(".relation-toolbar .seg-tab")].find((node) =>
+      node.textContent.includes("全部"),
+    );
+    allTab.click();
+    await waitFor(() => ui.host.querySelectorAll(".relation-row").length === 2);
+
+    const membersRow = [...ui.host.querySelectorAll(".relation-row")].find((node) =>
+      node.textContent.includes("members"),
+    );
+    const ignore = [...membersRow.querySelectorAll("button")].find(
+      (node) => node.textContent.trim() === "忽略",
+    );
+    assert.ok(ignore);
+    ignore.click();
+    await waitFor(() => invoke.relationCalls.length === 1);
+    assert.equal(invoke.relationCalls[0].table, "orders");
+    assert.equal(invoke.relationCalls[0].other, "members");
+    assert.equal(invoke.relationCalls[0].status, "ignored");
   } finally {
     await ui.cleanup();
   }

@@ -60,10 +60,22 @@ export interface CatalogFieldPage {
   rows: CatalogColumn[];
 }
 
+export interface RelatedColumn {
+  name: string;
+  role: string;
+  declared: boolean;
+  meaning: string;
+}
+
 export interface RelatedTable {
   name: string;
   kind: string;
   shared: string[];
+  source: string;
+  direction: string;
+  columns: RelatedColumn[];
+  decision: string;
+  strength: number;
 }
 
 export interface TableIssue {
@@ -86,6 +98,7 @@ export interface TableDetail {
   downstream_views: string[];
   downstream_sql: SqlReference[];
   issues: TableIssue[];
+  relation_ignored: number;
 }
 
 export interface InventoryFile {
@@ -262,10 +275,24 @@ export function catalogFields(input: {
   });
 }
 
-export function tableDetail(projectRoot: string, table: string): Promise<TableDetail> {
+export function tableDetail(
+  projectRoot: string,
+  table: string,
+  includeIgnored = false,
+): Promise<TableDetail> {
   return invoke<TableDetail>("table_detail", {
-    input: { project_root: projectRoot, table },
+    input: { project_root: projectRoot, table, include_ignored: includeIgnored },
   });
+}
+
+export function relationMark(input: {
+  project_root: string;
+  table: string;
+  other: string;
+  status: string;
+  include_ignored: boolean;
+}): Promise<TableDetail> {
+  return invoke<TableDetail>("relation_mark", { input });
 }
 
 export function exportInventory(projectRoot: string): Promise<ExportInventory> {

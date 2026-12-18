@@ -10,16 +10,16 @@ import {
   loadTable,
   openTable,
   prefs,
+  projectRoot,
   savePrefs,
   state,
   t,
   toast,
 } from "./state";
 import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
-import type { CatalogColumn } from "./api";
+import { relationMark, type CatalogColumn, type RelatedTable } from "./api";
 import { useQueryPreset } from "./queryBus";
 
-const hop = ref<1 | 2>(1);
 const drawer = ref<CatalogColumn | null>(null);
 const DRAWER_MIN = 360;
 const DRAWER_MAX_LIMIT = 900;
@@ -87,18 +87,37 @@ const pagedColumns = computed(() => {
 });
 
 const related = computed(() => detail.value?.related ?? []);
+const relationQuery = ref("");
+const relationFilter = ref<"all" | "declared" | "inferred">("all");
+const showIgnored = ref(false);
+const relationBusy = ref(false);
+const relationError = ref("");
 
-const graphNodes = computed(() => related.value.slice(0, hop.value === 1 ? 3 : 6));
-
-const graphHeight = computed(() => Math.max(212, graphNodes.value.length * 46 + 40));
+const filteredRelated = computed(() => {
+  const query = relationQuery.value.trim().toLowerCase();
+  return related.value.filter((item) => {
+    if (relationFilter.value === "declared" && item.source !== "declared") return false;
+    if (relationFilter.value === "inferred" && item.source !== "inferred") return false;
+    if (!query) return true;
+    return (
+      item.name.toLowerCase().includes(query) ||
+      item.kind.toLowerCase().includes(query) ||
+      item.shared.some((name) => name.toLowerCase().includes(query))
+    );
+  });
+});
 
 const issues = computed(() => detail.value?.issues ?? []);
+const issueExpanded = ref(false);
 
 watch(
   () => state.table,
   (value) => {
     fieldPage.value = 0;
-    if (value) void loadTable(value);
+    issueExpanded.value = false;
+    relationQuery.value = "";
+    relationFilter.value = "all";
+    if (value) void loadTable(value, showIgnored.value);
   },
   { immediate: true },
 );
@@ -162,6 +181,57 @@ function issueKindKey(kind: string): string {
   return ISSUE_KIND_KEYS[kind] ?? "issueKindOther";
 }
 
+function relationSourceLabel(item: RelatedTable): string {
+  if (item.decision === "confirmed") return t("relationConfirmed");
+  if (item.decision === "ignored") return t("relationIgnored");
+  return item.source === "declared" ? t("relationSourceDeclared") : t("relationSourceInferred");
+}
+
+function relationDirectionLabel(item: RelatedTable): string {
+  if (item.direction === "outbound") return t("relationDirectionOut");
+  if (item.direction === "inbound") return t("relationDirectionIn");
+  return t("relationDirectionShared");
+}
+
+async function markRelation(item: RelatedTable, status: string): Promise<void> {
+  const root = projectRoot.value;
+  const current = table.value;
+  if (!root || !current || relationBusy.value) return;
+  relationBusy.value = true;
+  relationError.value = "";
+  try {
+    const view = await relationMark({
+      project_root: root,
+      table: current.name,
+      other: item.name,
+      status,
+      include_ignored: showIgnored.value,
+    });
+    detail.value = view;
+    toast(t("relationDecisionDone"));
+  } catch (reason) {
+    relationError.value = String(reason);
+  } finally {
+    relationBusy.value = false;
+  }
+}
+
+function toggleIgnoredRelations(): void {
+  showIgnored.value = !showIgnored.value;
+  if (table.value) void loadTable(table.value.name, showIgnored.value);
+}
+
+async function copyRelationSql(item: RelatedTable): Promise<void> {
+  const current = table.value;
+  if (!current) return;
+  const own = item.columns.find((column) => column.role === "own")?.name ?? item.shared[0];
+  const other = item.columns.find((column) => column.role === "other")?.name ?? own;
+  if (!own) return;
+  const sql = `select *\nfrom ${current.name} t\njoin ${item.name} r on t.${own} = r.${other}\nlimit 100;`;
+  await copyText(sql);
+  toast(t("toastCopied"));
+}
+
 function verifySql(): void {
   if (!table.value) return;
   const sql = `select * from ${table.value.name} limit 100`;
@@ -201,13 +271,22 @@ function verifySql(): void {
             <span class="issue-icon-wrap"><Icon name="issue" :size="16" /></span>
             <div class="issue-callout-copy">
               <div class="issue-title">{{ t(issueKindKey(issues[0].kind)) }}</div>
-              <p class="issue-desc">{{ issues[0].summary }}</p>
-              <span v-if="issues.length > 1" class="section-note">
+              <p class="issue-desc" :class="{ clamped: !issueExpanded }">{{ issues[0].summary }}</p>
+              <span v-if="issues.length > 1 && !issueExpanded" class="section-note">
                 {{ t("tableIssueMore", issues.length - 1) }}
               </span>
+              <div v-if="issueExpanded && issues.length > 1" class="issue-expanded-list">
+                <div v-for="(issue, index) in issues.slice(1)" :key="`${issue.id}:${index}`" class="issue-extra">
+                  <span class="badge">{{ t(issueKindKey(issue.kind)) }}</span>
+                  <span>{{ issue.summary }}</span>
+                </div>
+              </div>
             </div>
           </div>
           <div class="issue-actions">
+            <button class="btn btn-sm" @click="issueExpanded = !issueExpanded">
+              {{ issueExpanded ? t("issueCollapse") : t("issueExpand") }}
+            </button>
             <button class="btn btn-sm" @click="go('issues')">{{ t("tableIssueOpen") }}</button>
             <button class="btn btn-sm" @click="verifySql()">
               <Icon name="terminal" :size="13" />
@@ -217,63 +296,90 @@ function verifySql(): void {
         </div>
       </div>
 
-      <div class="well graph-well">
-        <div class="graph-toolbar">
-          <div class="graph-legend">
-            <strong style="font-size: 12.5px">{{ t("relationTitle") }}</strong>
-            <span class="legend-item"><span class="legend-line dashed"></span><span>{{ t("relationInferred") }}</span></span>
-            <span style="color: var(--ink-3)">{{ t("relationNote") }}</span>
+      <section class="relation-panel">
+        <div class="relation-panel-head">
+          <div>
+            <h2 class="section-title">{{ t("relationTitle") }}</h2>
+            <p class="section-note">{{ t("relationHint") }}</p>
           </div>
-          <div class="seg-tabs" style="padding: 2px">
-            <button class="seg-tab" :class="{ active: hop === 1 }" style="padding: 3px 9px; font-size: 11.5px" @click="hop = 1">{{ t("relationHop1") }}</button>
-            <button class="seg-tab" :class="{ active: hop === 2 }" style="padding: 3px 9px; font-size: 11.5px" @click="hop = 2">{{ t("relationHop2") }}</button>
+          <div class="relation-toolbar">
+            <input
+              v-model="relationQuery"
+              class="input relation-search"
+              type="text"
+              :placeholder="t('relationSearch')"
+              :aria-label="t('relationSearch')"
+            />
+            <div class="seg-tabs" role="group" :aria-label="t('relationTitle')">
+              <button class="seg-tab" :class="{ active: relationFilter === 'all' }" @click="relationFilter = 'all'">{{ t("relationFilterAll") }}</button>
+              <button class="seg-tab" :class="{ active: relationFilter === 'declared' }" @click="relationFilter = 'declared'">{{ t("relationFilterDeclared") }}</button>
+              <button class="seg-tab" :class="{ active: relationFilter === 'inferred' }" @click="relationFilter = 'inferred'">{{ t("relationFilterInferred") }}</button>
+            </div>
+            <button class="btn btn-sm btn-quiet" :disabled="relationBusy" @click="toggleIgnoredRelations">
+              {{ showIgnored ? t("relationShowIgnored") : t("relationIgnored") }}
+            </button>
           </div>
         </div>
-        <div class="graph-svg-wrap">
-          <svg class="graph-svg" viewBox="0 0 760 212" role="img">
-            <g v-for="(node, index) in graphNodes" :key="node.name">
-              <path
-                :d="`M 200 106 C 300 106, 330 ${38 + index * ((graphHeight - 60) / Math.max(1, graphNodes.length))}, 370 ${38 + index * ((graphHeight - 60) / Math.max(1, graphNodes.length))}`"
-                fill="none"
-                stroke="var(--ink-3)"
-                stroke-width="1.4"
-                stroke-dasharray="4 4"
-              />
-              <text
-                :x="285"
-                :y="34 + index * ((graphHeight - 60) / Math.max(1, graphNodes.length))"
-                text-anchor="middle"
-                font-size="10"
-                fill="var(--ink-3)"
-                font-family="var(--font-mono)"
+        <p v-if="detail && detail.relation_ignored" class="section-note relation-ignored-note">
+          {{ t("relationIgnoredCount", detail.relation_ignored) }}
+        </p>
+        <p v-if="relationError" class="section-note relation-error">{{ relationError }}</p>
+        <p v-if="!filteredRelated.length" class="section-note relation-empty">
+          {{ t("relationEmptyFiltered") }}
+        </p>
+        <div v-else class="relation-list">
+          <article v-for="item in filteredRelated" :key="item.name" class="relation-row" :class="{ 'is-ignored': item.decision === 'ignored' }">
+            <div class="relation-main">
+              <div class="relation-name-line">
+                <strong class="mono relation-name">{{ item.name }}</strong>
+                <span class="kind-text">{{ item.kind }}</span>
+                <span class="badge" :class="item.source === 'declared' ? 'relation-declared' : 'relation-inferred'">
+                  {{ relationSourceLabel(item) }}
+                </span>
+                <span class="section-note">{{ relationDirectionLabel(item) }}</span>
+              </div>
+              <div class="relation-columns">
+                <span v-for="(column, index) in item.columns.slice(0, 5)" :key="`${column.name}:${column.role}:${index}`" class="relation-column">
+                  <span class="mono">{{ column.name }}</span>
+                  <span v-if="column.meaning" class="section-note">· {{ column.meaning }}</span>
+                </span>
+                <span v-if="item.columns.length > 5" class="section-note">+{{ item.columns.length - 5 }}</span>
+              </div>
+              <div class="relation-meta">
+                <span class="section-note">{{ t("relationStrength", item.strength) }}</span>
+              </div>
+            </div>
+            <div class="relation-actions">
+              <button class="btn btn-sm" :disabled="relationBusy" @click="openTable(item.name)">{{ t("relationOpenTable") }}</button>
+              <button class="btn btn-sm btn-quiet" :disabled="relationBusy" @click="copyRelationSql(item)">{{ t("relationCopySql") }}</button>
+              <button
+                v-if="item.decision !== 'confirmed'"
+                class="btn btn-sm btn-quiet"
+                :disabled="relationBusy"
+                @click="markRelation(item, 'confirmed')"
               >
-                {{ node.shared.slice(0, 2).join(", ") }}
-              </text>
-              <g
-                class="graph-node"
-                role="button"
-                tabindex="0"
-                :aria-label="node.name"
-                @click="openTable(node.name)"
-                @keydown.enter="openTable(node.name)"
-                @keydown.space.prevent="openTable(node.name)"
+                {{ t("relationMarkConfirmed") }}
+              </button>
+              <button
+                v-if="item.decision !== 'ignored'"
+                class="btn btn-sm btn-quiet"
+                :disabled="relationBusy"
+                @click="markRelation(item, 'ignored')"
               >
-                <rect x="300" :y="16 + index * ((graphHeight - 60) / Math.max(1, graphNodes.length))" width="190" height="34" rx="7" fill="var(--bg-sheet)" stroke="var(--line-ctrl)" stroke-width="1.2" />
-                <text x="312" :y="38 + index * ((graphHeight - 60) / Math.max(1, graphNodes.length))" font-size="11.5" font-weight="600" fill="var(--ink-1)" font-family="var(--font-mono)">
-                  {{ node.name }}
-                </text>
-                <text x="478" :y="38 + index * ((graphHeight - 60) / Math.max(1, graphNodes.length))" text-anchor="end" font-size="9.5" fill="var(--ink-3)" font-family="var(--font-mono)">
-                  {{ node.kind }}
-                </text>
-              </g>
-            </g>
-            <rect x="40" y="84" width="162" height="44" rx="8" fill="var(--teal-wash)" stroke="var(--teal)" stroke-width="1.5" />
-            <text x="54" y="104" font-size="12.5" font-weight="700" fill="var(--teal)" font-family="var(--font-mono)">{{ table.name }}</text>
-            <text x="54" y="119" font-size="10" fill="var(--ink-2)" font-family="var(--font-mono)">{{ table.kind }} · {{ table.column_count }}</text>
-            <text v-if="!graphNodes.length" x="380" y="112" text-anchor="middle" font-size="12" fill="var(--ink-3)">{{ t("relationEmpty") }}</text>
-          </svg>
+                {{ t("relationMarkIgnored") }}
+              </button>
+              <button
+                v-else
+                class="btn btn-sm btn-quiet"
+                :disabled="relationBusy"
+                @click="markRelation(item, 'clear')"
+              >
+                {{ t("relationRestore") }}
+              </button>
+            </div>
+          </article>
         </div>
-      </div>
+      </section>
 
       <div class="well downstream-well">
         <div class="downstream-row">

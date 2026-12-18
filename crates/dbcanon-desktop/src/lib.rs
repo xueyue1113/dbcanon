@@ -9,6 +9,7 @@ mod patrol;
 mod query;
 pub mod registry_query;
 mod registry_store;
+mod relations;
 mod remediation;
 mod scheduler;
 mod secrets;
@@ -49,7 +50,7 @@ use crate::ai::{
 };
 use crate::catalog::{
     annotation_save as save_annotation, catalog_fields, catalog_overview, export_inventory,
-    gate_status, project_status, table_detail,
+    gate_status, project_status, relation_mark, table_detail,
 };
 use crate::connections::{
     app_data_dir, connection_test_draft, ConnectionSaveInput, ConnectionSaveResult,
@@ -3264,6 +3265,7 @@ pub fn run() {
             gate_status,
             catalog_fields,
             table_detail,
+            relation_mark,
             annotation_save,
             agent_env,
             agent_config,

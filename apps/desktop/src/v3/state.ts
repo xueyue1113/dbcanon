@@ -477,14 +477,14 @@ export function openTable(name: string): void {
   go("table", name);
 }
 
-export async function loadTable(name: string): Promise<void> {
+export async function loadTable(name: string, includeIgnored = false): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
   detailLoading.value = true;
   detailError.value = "";
   detail.value = null;
   try {
-    detail.value = await tableDetail(root, name);
+    detail.value = await tableDetail(root, name, includeIgnored);
   } catch (reason) {
     detailError.value = describe(reason);
   } finally {

@@ -215,6 +215,12 @@ test("lineage stays off by default, exposes three AI providers and requires one 
     );
     nav.click();
     await waitFor(() => ui.host.querySelector('.settings-pane [role="switch"]') !== null);
+    assert.ok(ui.host.querySelector(".settings-pane-head"));
+    assert.ok(ui.host.querySelector(".settings-pane-head").textContent.includes("AI 协作"));
+    const groupTitles = [...ui.host.querySelectorAll(".settings-group-title")].map((item) =>
+      item.textContent.trim(),
+    );
+    assert.deepEqual(groupTitles, ["数据血缘分析（默认关闭）", "AI 接口"]);
 
     const providerSelect = ui.host.querySelector(".settings-pane select.select");
     const optionTexts = [...providerSelect.options].map((item) => item.textContent.trim());

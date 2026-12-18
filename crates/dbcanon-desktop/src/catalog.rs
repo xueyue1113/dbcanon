@@ -36,6 +36,8 @@ pub struct CatalogFieldsInput {
 pub struct TableDetailInput {
     pub project_root: String,
     pub table: String,
+    #[serde(default)]
+    pub include_ignored: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -104,10 +106,23 @@ pub struct CatalogFieldPage {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct RelatedColumn {
+    pub name: String,
+    pub role: String,
+    pub declared: bool,
+    pub meaning: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct RelatedTable {
     pub name: String,
     pub kind: String,
     pub shared: Vec<String>,
+    pub source: String,
+    pub direction: String,
+    pub columns: Vec<RelatedColumn>,
+    pub decision: String,
+    pub strength: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -133,6 +148,7 @@ pub struct TableDetail {
     pub downstream_views: Vec<String>,
     pub downstream_sql: Vec<SqlReference>,
     pub issues: Vec<TableIssue>,
+    pub relation_ignored: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -153,6 +169,7 @@ pub struct ExportInventory {
 struct ProjectData {
     paths: ProjectPaths,
     snapshot_tables: Vec<TableMeta>,
+    foreign_keys: dbcanon_types::ForeignKeys,
     registry: Option<Arc<RegistryDocument>>,
     human_notes: HashMap<(String, String), String>,
     issue_mentions: Vec<IssueMention>,
@@ -262,6 +279,7 @@ fn read_project(paths: ProjectPaths) -> Result<ProjectData, DbCanonError> {
     Ok(ProjectData {
         paths,
         snapshot_tables: snapshot.catalog.tables,
+        foreign_keys: snapshot.catalog.foreign_keys,
         registry,
         human_notes,
         issue_mentions,
@@ -805,12 +823,59 @@ pub fn catalog_fields(input: CatalogFieldsInput) -> Result<CatalogFieldPage, Str
     })
 }
 
+fn table_matches(left: &str, right: &str) -> bool {
+    let (_, left_bare) = table_parts(left);
+    let (_, right_bare) = table_parts(right);
+    left.eq_ignore_ascii_case(right) || left_bare.eq_ignore_ascii_case(&right_bare)
+}
+
+fn column_meaning(index: &CatalogIndex, table: &str, column: &str) -> String {
+    index
+        .columns
+        .get(table)
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row.name.eq_ignore_ascii_case(column))
+        })
+        .map(|row| row.meaning.trim().to_string())
+        .unwrap_or_default()
+}
+
 fn find_table<'a>(tables: &'a [TableMeta], name: &str) -> Option<&'a TableMeta> {
     let (_, bare) = table_parts(name);
     tables
         .iter()
         .find(|table| table.name == name)
         .or_else(|| tables.iter().find(|table| table.name == bare))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RelationMarkInput {
+    pub project_root: String,
+    pub table: String,
+    pub other: String,
+    pub status: String,
+    #[serde(default)]
+    pub include_ignored: bool,
+}
+
+#[tauri::command]
+pub fn relation_mark(input: RelationMarkInput) -> Result<TableDetail, String> {
+    command_result(|| {
+        let root = PathBuf::from(input.project_root.trim());
+        if input.project_root.trim().is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "project root is required".to_string(),
+            ));
+        }
+        crate::relations::set(&root, &input.table, &input.other, &input.status)?;
+        table_detail(TableDetailInput {
+            project_root: input.project_root,
+            table: input.table,
+            include_ignored: input.include_ignored,
+        })
+        .map_err(DbCanonError::InvalidInput)
+    })
 }
 
 #[tauri::command]
@@ -834,7 +899,67 @@ pub fn table_detail(input: TableDetailInput) -> Result<TableDetail, String> {
             .get(&table.name)
             .cloned()
             .unwrap_or_default();
+        let decisions = crate::relations::load(&root);
         let mut related: Vec<RelatedTable> = Vec::new();
+        for fk in &data.foreign_keys.constraints {
+            let from_current = table_matches(&fk.from_table, &table.name);
+            let to_current = table_matches(&fk.to_table, &table.name);
+            if !from_current && !to_current {
+                continue;
+            }
+            let (other_name, own_columns, other_columns, direction) = if from_current {
+                (
+                    fk.to_table.clone(),
+                    &fk.from_columns,
+                    &fk.to_columns,
+                    "outbound",
+                )
+            } else {
+                (
+                    fk.from_table.clone(),
+                    &fk.to_columns,
+                    &fk.from_columns,
+                    "inbound",
+                )
+            };
+            let Some(other) = find_table(&data.snapshot_tables, &other_name) else {
+                continue;
+            };
+            if table_matches(&other.name, &table.name) {
+                continue;
+            }
+            let mut names: Vec<String> = own_columns.clone();
+            for name in other_columns {
+                if !names.iter().any(|item| item.eq_ignore_ascii_case(name)) {
+                    names.push(name.clone());
+                }
+            }
+            let mut columns: Vec<RelatedColumn> = Vec::new();
+            for (own_name, other_name) in own_columns.iter().zip(other_columns.iter()) {
+                columns.push(RelatedColumn {
+                    name: own_name.clone(),
+                    role: "own".to_string(),
+                    declared: true,
+                    meaning: column_meaning(index, &table.name, own_name),
+                });
+                columns.push(RelatedColumn {
+                    name: other_name.clone(),
+                    role: "other".to_string(),
+                    declared: true,
+                    meaning: column_meaning(index, &other.name, other_name),
+                });
+            }
+            related.push(RelatedTable {
+                name: other.name.clone(),
+                kind: other.kind.clone(),
+                strength: names.len(),
+                shared: names,
+                source: "declared".to_string(),
+                direction: direction.to_string(),
+                columns,
+                decision: String::new(),
+            });
+        }
         for other in &data.snapshot_tables {
             if other.name == table.name {
                 continue;
@@ -855,14 +980,72 @@ pub fn table_detail(input: TableDetailInput) -> Result<TableDetail, String> {
             if shared.is_empty() {
                 continue;
             }
+            if let Some(existing) = related
+                .iter_mut()
+                .find(|item| table_matches(&item.name, &other.name))
+            {
+                for name in &shared {
+                    if !existing
+                        .shared
+                        .iter()
+                        .any(|item| item.eq_ignore_ascii_case(name))
+                    {
+                        existing.shared.push(name.clone());
+                        existing.columns.push(RelatedColumn {
+                            name: name.clone(),
+                            role: "shared".to_string(),
+                            declared: false,
+                            meaning: column_meaning(index, &other.name, name),
+                        });
+                    }
+                }
+                existing.strength = existing.shared.len();
+                continue;
+            }
+            let columns = shared
+                .iter()
+                .map(|name| RelatedColumn {
+                    name: name.clone(),
+                    role: "shared".to_string(),
+                    declared: false,
+                    meaning: column_meaning(index, &other.name, name),
+                })
+                .collect();
             related.push(RelatedTable {
                 name: other.name.clone(),
                 kind: other.kind.clone(),
+                strength: shared.len(),
                 shared,
+                source: "inferred".to_string(),
+                direction: "shared".to_string(),
+                columns,
+                decision: String::new(),
             });
         }
-        related.sort_by_key(|item| std::cmp::Reverse(item.shared.len()));
-        related.truncate(6);
+        related.sort_by(|left, right| {
+            let rank = |item: &RelatedTable| {
+                if item.source == "declared" {
+                    0
+                } else {
+                    1
+                }
+            };
+            rank(left)
+                .cmp(&rank(right))
+                .then(right.strength.cmp(&left.strength))
+                .then(left.name.cmp(&right.name))
+        });
+        let mut relation_ignored = 0usize;
+        related.retain_mut(|item| {
+            let relation_key = crate::relations::key(&table.name, &item.name);
+            item.decision = decisions.get(&relation_key).cloned().unwrap_or_default();
+            if item.decision == "ignored" && !input.include_ignored {
+                relation_ignored += 1;
+                return false;
+            }
+            true
+        });
+        related.truncate(20);
         let (_, bare) = table_parts(&table.name);
         let mut downstream_sql = Vec::new();
         for (path, lines) in &index.sql_lines {
@@ -889,6 +1072,7 @@ pub fn table_detail(input: TableDetailInput) -> Result<TableDetail, String> {
             downstream_views: Vec::new(),
             downstream_sql,
             issues: table_issues,
+            relation_ignored,
         })
     })
 }
@@ -1084,8 +1268,8 @@ mod tests {
     use dbcanon_core::project::{ProjectMeta, ProjectPaths, StoredSqlDocuments};
     use dbcanon_export::registry::RegistryDocument;
     use dbcanon_types::{
-        AssetStatus, Catalog, ColumnMeta, ColumnRef, Concept, Evidence, FieldMapping, ScanSnapshot,
-        SourceKind, SqlDocument, TableMeta,
+        AssetStatus, Catalog, ColumnMeta, ColumnRef, Concept, Evidence, FieldMapping, ForeignKey,
+        ScanSnapshot, SourceKind, SqlDocument, TableMeta,
     };
 
     fn column(name: &str, data_type: &str, comment: Option<&str>, primary: bool) -> ColumnMeta {
@@ -1283,6 +1467,7 @@ mod tests {
         let detail = table_detail(TableDetailInput {
             project_root: dir.to_string_lossy().into_owned(),
             table: "orders".to_string(),
+            include_ignored: false,
         })
         .unwrap();
         assert_eq!(detail.table.name, "orders");
@@ -1296,6 +1481,69 @@ mod tests {
         assert_eq!(detail.downstream_sql[0].path, "queries/refund.sql");
         assert_eq!(detail.downstream_sql[0].line, 1);
         assert!(detail.downstream_views.is_empty());
+    }
+
+    #[test]
+    fn table_detail_prioritizes_declared_relations_and_honors_decisions() {
+        let dir = fixture("relations");
+        let paths = ProjectPaths::new(&dir);
+        let meta = paths.load_meta().unwrap();
+        let mut snapshot = paths.load_snapshot().unwrap();
+        snapshot.catalog.foreign_keys.constraints.push(ForeignKey {
+            name: Some("fk_orders_member".to_string()),
+            from_table: "orders".to_string(),
+            from_columns: vec!["member_code".to_string()],
+            to_table: "members".to_string(),
+            to_columns: vec!["id".to_string()],
+        });
+        paths
+            .save_scan_inputs(&meta, &snapshot, &StoredSqlDocuments::default())
+            .unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        let detail = table_detail(TableDetailInput {
+            project_root: root.clone(),
+            table: "orders".to_string(),
+            include_ignored: false,
+        })
+        .unwrap();
+        let members = detail
+            .related
+            .iter()
+            .find(|item| item.name == "members")
+            .unwrap();
+        assert_eq!(members.source, "declared");
+        assert_eq!(members.direction, "outbound");
+        assert!(members.columns.iter().any(|item| item.declared));
+
+        relation_mark(RelationMarkInput {
+            project_root: root.clone(),
+            table: "orders".to_string(),
+            other: "members".to_string(),
+            status: "ignored".to_string(),
+            include_ignored: false,
+        })
+        .unwrap();
+        let hidden = table_detail(TableDetailInput {
+            project_root: root.clone(),
+            table: "orders".to_string(),
+            include_ignored: false,
+        })
+        .unwrap();
+        assert!(!hidden.related.iter().any(|item| item.name == "members"));
+        assert_eq!(hidden.relation_ignored, 1);
+        let shown = table_detail(TableDetailInput {
+            project_root: root,
+            table: "orders".to_string(),
+            include_ignored: true,
+        })
+        .unwrap();
+        let ignored = shown
+            .related
+            .iter()
+            .find(|item| item.name == "members")
+            .unwrap();
+        assert_eq!(ignored.decision, "ignored");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1364,6 +1612,7 @@ mod tests {
         let detail = table_detail(TableDetailInput {
             project_root: root.clone(),
             table: "orders".to_string(),
+            include_ignored: false,
         })
         .unwrap();
         let column = detail
@@ -1388,6 +1637,7 @@ mod tests {
         let detail = table_detail(TableDetailInput {
             project_root: root,
             table: "orders".to_string(),
+            include_ignored: false,
         })
         .unwrap();
         let column = detail
@@ -1479,6 +1729,7 @@ mod tests {
         let detail = table_detail(TableDetailInput {
             project_root: root.clone(),
             table: "members".to_string(),
+            include_ignored: false,
         })
         .unwrap();
         let column = detail
@@ -1528,6 +1779,7 @@ mod tests {
         let detail = table_detail(TableDetailInput {
             project_root: root,
             table: "members".to_string(),
+            include_ignored: false,
         })
         .unwrap();
         let column = detail
