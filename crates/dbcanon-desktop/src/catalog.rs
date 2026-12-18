@@ -253,9 +253,9 @@ fn read_project(paths: ProjectPaths) -> Result<ProjectData, DbCanonError> {
                 id: issue.id.clone(),
                 kind: issue.kind.clone(),
                 severity: issue.severity.clone(),
+                summary: issue_summary(&issue.kind, &issue.evidence),
                 lower: text.to_lowercase(),
                 tokens: issue_tokens(&text),
-                text,
             });
         }
     }
@@ -395,9 +395,72 @@ struct IssueMention {
     id: String,
     kind: String,
     severity: String,
-    text: String,
+    summary: String,
     lower: String,
     tokens: HashSet<String>,
+}
+
+fn generic_issue_summary(evidence: &[dbcanon_types::Evidence]) -> String {
+    let parts: Vec<String> = evidence
+        .iter()
+        .filter(|entry| entry.kind != "semantic_signature")
+        .map(|entry| entry.summary.trim().to_string())
+        .filter(|entry| !entry.is_empty())
+        .collect();
+    let joined = parts.join("；");
+    if joined.chars().count() > 400 {
+        let mut short: String = joined.chars().take(397).collect();
+        short.push('…');
+        short
+    } else {
+        joined
+    }
+}
+
+fn same_name_summary(evidence: &[dbcanon_types::Evidence]) -> Option<String> {
+    let header = evidence
+        .iter()
+        .find(|entry| entry.kind == "summary")?
+        .summary
+        .trim();
+    let (field, stats) = header.strip_prefix("字段名 ")?.split_once('：')?;
+    let tables = stats
+        .split('、')
+        .find_map(|part| part.trim().strip_suffix(" 个表"))
+        .unwrap_or("");
+    let meanings: Vec<String> = evidence
+        .iter()
+        .filter(|entry| entry.kind == "comment")
+        .filter_map(|entry| {
+            let text = entry.summary.trim().strip_prefix("含义")?;
+            let (label, rest) = text.split_once('：')?;
+            Some(format!("{} {}", label.trim(), rest.trim()))
+        })
+        .collect();
+    if meanings.is_empty() {
+        return None;
+    }
+    let scope = if tables.is_empty() {
+        String::new()
+    } else {
+        format!("在 {tables} 个表里")
+    };
+    Some(format!(
+        "字段名 {} {}存在 {} 种不同含义：{}。",
+        field.trim(),
+        scope,
+        meanings.len(),
+        meanings.join("；")
+    ))
+}
+
+fn issue_summary(kind: &str, evidence: &[dbcanon_types::Evidence]) -> String {
+    if kind == "same_name_different_meaning" {
+        if let Some(summary) = same_name_summary(evidence) {
+            return summary;
+        }
+    }
+    generic_issue_summary(evidence)
 }
 
 fn issue_tokens(text: &str) -> HashSet<String> {
@@ -519,7 +582,7 @@ fn build_index(data: &ProjectData) -> CatalogIndex {
                     id: issue.id.clone(),
                     kind: issue.kind.clone(),
                     severity: issue.severity.clone(),
-                    summary: issue.text.chars().take(240).collect(),
+                    summary: issue.summary.clone(),
                 })
                 .collect();
             (name, rows)
@@ -1475,5 +1538,57 @@ mod tests {
         assert!(column.confirmed_note.is_none());
         assert_eq!(column.meaning, "会员编码");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn issue_summary_reads_naturally_for_same_name_conflicts() {
+        let evidence = vec![
+            Evidence {
+                kind: "summary".to_string(),
+                summary: "字段名 ANBWA：4 个字段、4 个表、2 种含义、3 个字段对".to_string(),
+                source: None,
+                score: Some(0.6),
+                data_verified: false,
+            },
+            Evidence {
+                kind: "comment".to_string(),
+                summary: "含义「Trans.type」：3 个字段（如 BSEG.ANBWA）".to_string(),
+                source: Some("BSEG.ANBWA".to_string()),
+                score: Some(0.6),
+                data_verified: false,
+            },
+            Evidence {
+                kind: "comment".to_string(),
+                summary: "含义「资产业务类型」：1 个字段（如 ODS_RT_FI_BSEG.ANBWA）".to_string(),
+                source: Some("ODS_RT_FI_BSEG.ANBWA".to_string()),
+                score: Some(0.6),
+                data_verified: false,
+            },
+        ];
+        let summary = issue_summary("same_name_different_meaning", &evidence);
+        assert_eq!(
+            summary,
+            "字段名 ANBWA 在 4 个表里存在 2 种不同含义：「Trans.type」 3 个字段（如 BSEG.ANBWA）；「资产业务类型」 1 个字段（如 ODS_RT_FI_BSEG.ANBWA）。"
+        );
+        let generic = issue_summary(
+            "semantic_mismatch",
+            &[
+                Evidence {
+                    kind: "semantic_mismatch".to_string(),
+                    summary: "orders.order_id 注释「订单号」；样本出现重复值".to_string(),
+                    source: Some("orders.order_id".to_string()),
+                    score: None,
+                    data_verified: false,
+                },
+                Evidence {
+                    kind: "semantic_signature".to_string(),
+                    summary: "abc123".to_string(),
+                    source: None,
+                    score: None,
+                    data_verified: false,
+                },
+            ],
+        );
+        assert_eq!(generic, "orders.order_id 注释「订单号」；样本出现重复值");
     }
 }

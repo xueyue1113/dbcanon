@@ -589,10 +589,10 @@ test("semantic check tab configures sampling, shows checklist rows and copy acti
     await waitFor(() => ui.host.querySelectorAll(".semantic-row").length === 1);
     assert.ok(ui.host.querySelector(".semantic-row").textContent.includes("orders.status"));
 
-    const buttons = [...ui.host.querySelectorAll(".semantic-actions button")].map((node) =>
+    const buttons = [...ui.host.querySelectorAll(".semantic-export-bar button")].map((node) =>
       node.textContent.trim(),
     );
-    assert.deepEqual(buttons, ["复制 Markdown", "复制给 AI 判断", "打开清单目录"]);
+    assert.deepEqual(buttons, ["复制 Markdown", "复制 CSV", "复制给 AI 判断", "打开清单目录"]);
   } finally {
     await ui.cleanup();
   }
@@ -1433,8 +1433,13 @@ test("issue detail samples missing-comment members and shows evidence", { timeou
     await waitFor(() => ui.host.querySelectorAll(".triage-item").length === 1);
     ui.host.querySelector(".triage-item").click();
     await waitFor(() => ui.host.querySelectorAll(".issue-evidence-table tbody tr").length === 2);
+    await waitFor(() => ui.host.querySelector(".issue-evidence-load") !== null);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(sampleInputs.length, 0);
+    assert.ok(ui.host.querySelector(".issue-evidence-load").textContent.includes("开始采样"));
+    ui.host.querySelector(".issue-evidence-load").click();
     await waitFor(() => ui.text().includes("VIP (12)"));
-    assert.ok(sampleInputs.length >= 1);
+    assert.equal(sampleInputs.length, 1);
     assert.deepEqual(sampleInputs[sampleInputs.length - 1].fields, [
       { table: "legacy_a", column: "legacy_flag" },
       { table: "legacy_b", column: "legacy_flag" },

@@ -414,7 +414,6 @@ async function select(row: RegistryRow): Promise<void> {
   } finally {
     if (seq === groupSeq) membersBusy.value = false;
   }
-  if (seq === groupSeq && loaded.length) void loadGroupSamples(loaded, seq);
   if (seq === groupSeq && row.name) void loadSimilarRefs(row.name, seq);
 }
 
@@ -435,9 +434,17 @@ function useSimilarRef(ref: RegistrySimilarReference): void {
   toast(t("similarRefApplied", ref.name));
 }
 
+const hasSamples = computed(() => Object.keys(samples.value).length > 0);
+
+function startGroupSamples(): void {
+  if (sampleBusy.value || !members.value.length) return;
+  void loadGroupSamples(members.value, groupSeq);
+}
+
 async function loadGroupSamples(list: Member[], seq: number): Promise<void> {
   const connection = activeConnection.value;
   if (!connection || !list.length) return;
+  samples.value = {};
   sampleBusy.value = true;
   sampleError.value = "";
   try {
@@ -1207,18 +1214,32 @@ onMounted(() => {
                   </strong>
                   <div class="section-note">{{ t("memberEvidenceHint") }}</div>
                 </div>
-                <input
-                  v-if="members.length > 6"
-                  v-model="memberQuery"
-                  class="input issue-evidence-search"
-                  type="text"
-                  :placeholder="t('memberEvidenceSearch')"
-                  :aria-label="t('memberEvidenceSearch')"
-                />
+                <div class="issue-evidence-actions">
+                  <input
+                    v-if="members.length > 6"
+                    v-model="memberQuery"
+                    class="input issue-evidence-search"
+                    type="text"
+                    :placeholder="t('memberEvidenceSearch')"
+                    :aria-label="t('memberEvidenceSearch')"
+                  />
+                  <button
+                    v-if="visibleMembers.length"
+                    type="button"
+                    class="btn btn-sm btn-teal issue-evidence-load"
+                    :disabled="sampleBusy || membersBusy"
+                    @click="startGroupSamples"
+                  >
+                    {{ sampleBusy ? t("memberEvidenceSamplingShort") : hasSamples ? t("memberEvidenceReload") : t("memberEvidenceLoad") }}
+                  </button>
+                </div>
               </div>
               <p v-if="sampleBusy" class="section-note">{{ t("memberEvidenceSampling") }}</p>
-              <p v-if="sampleError" class="section-note issue-evidence-error">
+              <p v-else-if="sampleError" class="section-note issue-evidence-error">
                 {{ t("memberEvidenceFailed", sampleError) }}
+              </p>
+              <p v-else-if="!hasSamples && visibleMembers.length" class="section-note">
+                {{ t("memberEvidenceIdle") }}
               </p>
               <p v-if="membersBusy" class="section-note">{{ t("loading") }}</p>
               <div v-else-if="visibleMembers.length" class="table-wrap issue-evidence-wrap">
@@ -1247,9 +1268,7 @@ onMounted(() => {
                           <span v-if="sampleObserved(member)">{{ sampleObserved(member) }}</span>
                           <span v-else class="section-note">{{ sampleNote(member) || "—" }}</span>
                         </template>
-                        <span v-else class="section-note">
-                          {{ sampleBusy ? t("memberEvidenceSamplingShort") : "—" }}
-                        </span>
+                        <span v-else class="section-note">{{ sampleBusy ? t("memberEvidenceSamplingShort") : "—" }}</span>
                       </td>
                       <td class="issue-member-stats">{{ sampleStats(member) || "—" }}</td>
                     </tr>

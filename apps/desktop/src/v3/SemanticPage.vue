@@ -1953,52 +1953,50 @@ onMounted(() => {
         </button>
       </div>
 
-      <p class="section-note semantic-meta">
-        {{ t("semanticChecked", result.report.checked_fields) }} ·
-        {{
-          result.report.full_table
-            ? t("semanticMetaFullTable", result.report.sampled_tables, result.report.queries)
-            : t("semanticMeta", result.report.sample_rows, result.report.sampled_tables, result.report.queries)
-        }}
-        <template v-if="result.report.generated_at">
-          · {{ t("semanticGeneratedAt", formatStamp(result.report.generated_at, state.lang)) }}
-        </template>
-      </p>
-      <p class="section-note semantic-tuning-summary">
-        {{
-          t(
-            "semanticTuningSummary",
-            result.report.concurrency ?? 1,
-            result.report.timeout_seconds ?? 30,
-            result.report.batch_columns ?? 60,
-            result.report.pause_ms ?? 0,
-          )
-        }}
-      </p>
-      <div class="well semantic-ai-callout">
-        <div class="semantic-ai-copy">
-          <strong>{{ t("semanticAiTitle") }}</strong>
-          <p class="section-note">{{ t("semanticAiHint") }}</p>
-        </div>
-        <button class="btn btn-sm btn-teal" @click="copyPrompt()">{{ t("semanticCopyAi") }}</button>
+      <div class="semantic-result-facts">
+        <p class="semantic-fact-line">
+          {{ t("semanticChecked", result.report.checked_fields) }} ·
+          {{
+            result.report.full_table
+              ? t("semanticMetaFullTable", result.report.sampled_tables, result.report.queries)
+              : t("semanticMeta", result.report.sample_rows, result.report.sampled_tables, result.report.queries)
+          }}
+          <template v-if="result.report.generated_at">
+            · {{ t("semanticGeneratedAt", formatStamp(result.report.generated_at, state.lang)) }}
+          </template>
+        </p>
+        <p class="semantic-fact-line">
+          {{
+            t(
+              "semanticTuningSummary",
+              result.report.concurrency ?? 1,
+              result.report.timeout_seconds ?? 30,
+              result.report.batch_columns ?? 60,
+              result.report.pause_ms ?? 0,
+            )
+          }}
+        </p>
+        <p
+          v-if="result.changes && (result.changes.new_keys.length || result.changes.gone_keys.length)"
+          class="semantic-fact-line"
+        >
+          {{ t("semanticChanges", result.changes.new_keys.length, result.changes.gone_keys.length) }}
+        </p>
+        <p v-if="result.report.skipped_fields" class="semantic-fact-line semantic-warning">
+          {{ t("semanticSkipped", result.report.max_tables, result.report.skipped_fields) }}
+        </p>
+        <p v-if="result.report.auto_skipped_fields" class="semantic-fact-line">
+          {{ t("semanticAutoSkipped", result.report.auto_skipped_fields) }}
+        </p>
+        <p v-if="result.directory" class="semantic-fact-line mono semantic-path">
+          {{ t("semanticSaved", result.directory) }}
+        </p>
       </div>
-      <p
-        v-if="result.changes && (result.changes.new_keys.length || result.changes.gone_keys.length)"
-        class="section-note"
-      >
-        {{ t("semanticChanges", result.changes.new_keys.length, result.changes.gone_keys.length) }}
-      </p>
-      <p v-if="result.report.skipped_fields" class="section-note semantic-warning">
-        {{ t("semanticSkipped", result.report.max_tables, result.report.skipped_fields) }}
-      </p>
-      <p v-if="result.report.auto_skipped_fields" class="section-note">
-        {{ t("semanticAutoSkipped", result.report.auto_skipped_fields) }}
-      </p>
-      <p v-if="result.directory" class="section-note mono semantic-path">{{ t("semanticSaved", result.directory) }}</p>
-      <div v-if="result.directory" class="well semantic-export-bar">
+      <div v-if="result.directory" class="semantic-export-bar">
         <div class="semantic-export-copy">
-          <strong>{{ t("semanticExportTitle") }}</strong>
+          <strong>{{ t("semanticExportTitle") }} · {{ t("semanticAiTitle") }}</strong>
           <span class="section-note">{{ t("semanticExportHint") }}</span>
+          <span class="section-note semantic-export-ai">{{ t("semanticAiHint") }}</span>
         </div>
         <div class="semantic-export-actions">
           <button class="btn btn-sm btn-teal" @click="copyList()">{{ t("copyMarkdown") }}</button>
@@ -2136,11 +2134,6 @@ onMounted(() => {
         </div>
       </template>
 
-      <div v-if="result.directory" class="semantic-actions">
-        <button class="btn btn-sm" @click="copyList()">{{ t("copyMarkdown") }}</button>
-        <button class="btn btn-sm" @click="copyPrompt()">{{ t("semanticCopyAi") }}</button>
-        <button class="btn btn-sm" @click="openFolder()">{{ t("semanticOpenFolder") }}</button>
-      </div>
     </template>
 
     <section v-else class="well semantic-idle">

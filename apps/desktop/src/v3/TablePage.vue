@@ -149,6 +149,19 @@ async function copyForAi(): Promise<void> {
   toast(t("toastCopied"));
 }
 
+const ISSUE_KIND_KEYS: Record<string, string> = {
+  same_name_different_meaning: "issueKindSameNameDifferentMeaning",
+  same_comment_different_data: "issueKindSameCommentDifferentData",
+  semantic_mismatch: "issueKindSemanticMismatch",
+  metric_conflict: "issueKindMetricConflict",
+  missing_mapping: "issueKindMissingMapping",
+  sql_parse_failure: "issueKindSqlParseFailure",
+};
+
+function issueKindKey(kind: string): string {
+  return ISSUE_KIND_KEYS[kind] ?? "issueKindOther";
+}
+
 function verifySql(): void {
   if (!table.value) return;
   const sql = `select * from ${table.value.name} limit 100`;
@@ -186,11 +199,16 @@ function verifySql(): void {
         <div class="issue-callout-top">
           <div class="issue-callout-body">
             <span class="issue-icon-wrap"><Icon name="issue" :size="16" /></span>
-            <div>
-              <div class="issue-title">{{ issues[0].summary.slice(0, 90) }}</div>
+            <div class="issue-callout-copy">
+              <div class="issue-title">{{ t(issueKindKey(issues[0].kind)) }}</div>
+              <p class="issue-desc">{{ issues[0].summary }}</p>
+              <span v-if="issues.length > 1" class="section-note">
+                {{ t("tableIssueMore", issues.length - 1) }}
+              </span>
             </div>
           </div>
           <div class="issue-actions">
+            <button class="btn btn-sm" @click="go('issues')">{{ t("tableIssueOpen") }}</button>
             <button class="btn btn-sm" @click="verifySql()">
               <Icon name="terminal" :size="13" />
               <span>{{ t("verifySql") }}</span>

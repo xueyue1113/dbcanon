@@ -195,7 +195,7 @@ function makeInvoke(options = {}) {
     }
     if (command === "catalog_overview") return catalog;
     if (command === "catalog_fields") return { total: 2, matched: 2, offset: 0, limit: 60, rows: columns };
-    if (command === "table_detail") return tableDetail;
+    if (command === "table_detail") return options.tableDetail ?? tableDetail;
     if (command === "registry_summary") return summary;
     if (command === "registry_page") return makeRegistryPageMock(registry)(command, payload);
     if (command === "app_version") return { version: "0.0.4", identifier: "app.dbcanon.desktop", target: "windows" };
@@ -349,6 +349,53 @@ test("issue detail writes business notes through the chosen meaning only", { tim
     await waitFor(() => ui.host.querySelectorAll(".meaning-option").length >= 2);
     assert.equal(ui.host.querySelector(".business-note-input"), null);
     assert.ok(ui.text().includes("写入组内所有字段的业务说明"));
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("table page shows readable issue callout and jumps to the issue list", { timeout: 20000 }, async () => {
+  const summaryText =
+    "字段名 ANBWA 在 4 个表里存在 2 种不同含义：「Trans.type」 3 个字段（如 BSEG.ANBWA）；「资产业务类型」 1 个字段（如 ODS_RT_FI_BSEG.ANBWA）。";
+  const invoke = makeInvoke({
+    tableDetail: {
+      ...tableDetail,
+      issues: [
+        {
+          id: "issue_same_name_different_meaning_4",
+          kind: "same_name_different_meaning",
+          severity: "medium",
+          summary: summaryText,
+        },
+        {
+          id: "issue_same_name_different_meaning_5",
+          kind: "same_name_different_meaning",
+          severity: "medium",
+          summary: "字段名 ADRNR 在 7 个表里存在 2 种不同含义。",
+        },
+      ],
+    },
+  });
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.host.querySelectorAll(".clickable-row").length > 0);
+    const row = [...ui.host.querySelectorAll(".clickable-row")].find((node) =>
+      (node.textContent || "").includes("orders"),
+    );
+    assert.ok(row);
+    row.click();
+    await waitFor(() => ui.host.querySelector(".issue-callout") !== null);
+    const callout = ui.host.querySelector(".issue-callout");
+    assert.ok(callout.textContent.includes("同名不同含义"));
+    assert.ok(callout.textContent.includes(summaryText));
+    assert.ok(callout.textContent.includes("本表另有 1 条问题"));
+    assert.ok(!callout.textContent.includes("same_name_different_meaning"));
+    const jump = [...callout.querySelectorAll("button")].find((node) =>
+      node.textContent.includes("去问题清单处理"),
+    );
+    assert.ok(jump);
+    jump.click();
+    await waitFor(() => ui.host.querySelector(".triage-split") !== null);
   } finally {
     await ui.cleanup();
   }
