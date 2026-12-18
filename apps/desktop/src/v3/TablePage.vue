@@ -10,14 +10,13 @@ import {
   loadTable,
   openTable,
   prefs,
-  projectRoot,
   savePrefs,
   state,
   t,
   toast,
 } from "./state";
 import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
-import { relationMark, type CatalogColumn, type RelatedTable } from "./api";
+import type { CatalogColumn } from "./api";
 import { useQueryPreset } from "./queryBus";
 
 const drawer = ref<CatalogColumn | null>(null);
@@ -86,27 +85,6 @@ const pagedColumns = computed(() => {
   return columns.value.slice(start, start + FIELD_PAGE);
 });
 
-const related = computed(() => detail.value?.related ?? []);
-const relationQuery = ref("");
-const relationFilter = ref<"all" | "declared" | "inferred">("all");
-const showIgnored = ref(false);
-const relationBusy = ref(false);
-const relationError = ref("");
-
-const filteredRelated = computed(() => {
-  const query = relationQuery.value.trim().toLowerCase();
-  return related.value.filter((item) => {
-    if (relationFilter.value === "declared" && item.source !== "declared") return false;
-    if (relationFilter.value === "inferred" && item.source !== "inferred") return false;
-    if (!query) return true;
-    return (
-      item.name.toLowerCase().includes(query) ||
-      item.kind.toLowerCase().includes(query) ||
-      item.shared.some((name) => name.toLowerCase().includes(query))
-    );
-  });
-});
-
 const issues = computed(() => detail.value?.issues ?? []);
 const issueExpanded = ref(false);
 
@@ -115,9 +93,7 @@ watch(
   (value) => {
     fieldPage.value = 0;
     issueExpanded.value = false;
-    relationQuery.value = "";
-    relationFilter.value = "all";
-    if (value) void loadTable(value, showIgnored.value);
+    if (value) void loadTable(value);
   },
   { immediate: true },
 );
@@ -179,57 +155,6 @@ const ISSUE_KIND_KEYS: Record<string, string> = {
 
 function issueKindKey(kind: string): string {
   return ISSUE_KIND_KEYS[kind] ?? "issueKindOther";
-}
-
-function relationSourceLabel(item: RelatedTable): string {
-  if (item.decision === "confirmed") return t("relationConfirmed");
-  if (item.decision === "ignored") return t("relationIgnored");
-  return item.source === "declared" ? t("relationSourceDeclared") : t("relationSourceInferred");
-}
-
-function relationDirectionLabel(item: RelatedTable): string {
-  if (item.direction === "outbound") return t("relationDirectionOut");
-  if (item.direction === "inbound") return t("relationDirectionIn");
-  return t("relationDirectionShared");
-}
-
-async function markRelation(item: RelatedTable, status: string): Promise<void> {
-  const root = projectRoot.value;
-  const current = table.value;
-  if (!root || !current || relationBusy.value) return;
-  relationBusy.value = true;
-  relationError.value = "";
-  try {
-    const view = await relationMark({
-      project_root: root,
-      table: current.name,
-      other: item.name,
-      status,
-      include_ignored: showIgnored.value,
-    });
-    detail.value = view;
-    toast(t("relationDecisionDone"));
-  } catch (reason) {
-    relationError.value = String(reason);
-  } finally {
-    relationBusy.value = false;
-  }
-}
-
-function toggleIgnoredRelations(): void {
-  showIgnored.value = !showIgnored.value;
-  if (table.value) void loadTable(table.value.name, showIgnored.value);
-}
-
-async function copyRelationSql(item: RelatedTable): Promise<void> {
-  const current = table.value;
-  if (!current) return;
-  const own = item.columns.find((column) => column.role === "own")?.name ?? item.shared[0];
-  const other = item.columns.find((column) => column.role === "other")?.name ?? own;
-  if (!own) return;
-  const sql = `select *\nfrom ${current.name} t\njoin ${item.name} r on t.${own} = r.${other}\nlimit 100;`;
-  await copyText(sql);
-  toast(t("toastCopied"));
 }
 
 function verifySql(): void {
@@ -295,91 +220,6 @@ function verifySql(): void {
           </div>
         </div>
       </div>
-
-      <section class="relation-panel">
-        <div class="relation-panel-head">
-          <div>
-            <h2 class="section-title">{{ t("relationTitle") }}</h2>
-            <p class="section-note">{{ t("relationHint") }}</p>
-          </div>
-          <div class="relation-toolbar">
-            <input
-              v-model="relationQuery"
-              class="input relation-search"
-              type="text"
-              :placeholder="t('relationSearch')"
-              :aria-label="t('relationSearch')"
-            />
-            <div class="seg-tabs" role="group" :aria-label="t('relationTitle')">
-              <button class="seg-tab" :class="{ active: relationFilter === 'all' }" @click="relationFilter = 'all'">{{ t("relationFilterAll") }}</button>
-              <button class="seg-tab" :class="{ active: relationFilter === 'declared' }" @click="relationFilter = 'declared'">{{ t("relationFilterDeclared") }}</button>
-              <button class="seg-tab" :class="{ active: relationFilter === 'inferred' }" @click="relationFilter = 'inferred'">{{ t("relationFilterInferred") }}</button>
-            </div>
-            <button class="btn btn-sm btn-quiet" :disabled="relationBusy" @click="toggleIgnoredRelations">
-              {{ showIgnored ? t("relationShowIgnored") : t("relationIgnored") }}
-            </button>
-          </div>
-        </div>
-        <p v-if="detail && detail.relation_ignored" class="section-note relation-ignored-note">
-          {{ t("relationIgnoredCount", detail.relation_ignored) }}
-        </p>
-        <p v-if="relationError" class="section-note relation-error">{{ relationError }}</p>
-        <p v-if="!filteredRelated.length" class="section-note relation-empty">
-          {{ t("relationEmptyFiltered") }}
-        </p>
-        <div v-else class="relation-list">
-          <article v-for="item in filteredRelated" :key="item.name" class="relation-row" :class="{ 'is-ignored': item.decision === 'ignored' }">
-            <div class="relation-main">
-              <div class="relation-name-line">
-                <strong class="mono relation-name">{{ item.name }}</strong>
-                <span class="kind-text">{{ item.kind }}</span>
-                <span class="badge" :class="item.source === 'declared' ? 'relation-declared' : 'relation-inferred'">
-                  {{ relationSourceLabel(item) }}
-                </span>
-                <span class="section-note">{{ relationDirectionLabel(item) }}</span>
-              </div>
-              <div class="relation-columns">
-                <span v-for="(column, index) in item.columns.slice(0, 5)" :key="`${column.name}:${column.role}:${index}`" class="relation-column">
-                  <span class="mono">{{ column.name }}</span>
-                  <span v-if="column.meaning" class="section-note">· {{ column.meaning }}</span>
-                </span>
-                <span v-if="item.columns.length > 5" class="section-note">+{{ item.columns.length - 5 }}</span>
-              </div>
-              <div class="relation-meta">
-                <span class="section-note">{{ t("relationStrength", item.strength) }}</span>
-              </div>
-            </div>
-            <div class="relation-actions">
-              <button class="btn btn-sm" :disabled="relationBusy" @click="openTable(item.name)">{{ t("relationOpenTable") }}</button>
-              <button class="btn btn-sm btn-quiet" :disabled="relationBusy" @click="copyRelationSql(item)">{{ t("relationCopySql") }}</button>
-              <button
-                v-if="item.decision !== 'confirmed'"
-                class="btn btn-sm btn-quiet"
-                :disabled="relationBusy"
-                @click="markRelation(item, 'confirmed')"
-              >
-                {{ t("relationMarkConfirmed") }}
-              </button>
-              <button
-                v-if="item.decision !== 'ignored'"
-                class="btn btn-sm btn-quiet"
-                :disabled="relationBusy"
-                @click="markRelation(item, 'ignored')"
-              >
-                {{ t("relationMarkIgnored") }}
-              </button>
-              <button
-                v-else
-                class="btn btn-sm btn-quiet"
-                :disabled="relationBusy"
-                @click="markRelation(item, 'clear')"
-              >
-                {{ t("relationRestore") }}
-              </button>
-            </div>
-          </article>
-        </div>
-      </section>
 
       <div class="well downstream-well">
         <div class="downstream-row">

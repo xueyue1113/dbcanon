@@ -466,6 +466,53 @@ pub fn ai_lineage_analyze(input: AiLineageInput) -> Result<AiLineageView, String
     })
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct AiModelsView {
+    pub models: Vec<String>,
+    pub provider: String,
+}
+
+#[tauri::command]
+pub fn ai_models() -> Result<AiModelsView, String> {
+    command_result(|| {
+        #[cfg(feature = "ai")]
+        {
+            use dbcanon_ai::provider::{ProviderConfig, ProviderKind};
+            use dbcanon_ai::secret::{KeyringSecretStore, DEFAULT_KEYRING_SERVICE};
+            let stored = read_config();
+            let kind = ProviderKind::parse(&stored.kind).ok_or_else(|| {
+                DbCanonError::InvalidInput(format!("未知的 AI 提供方: {}", stored.kind))
+            })?;
+            if kind == ProviderKind::Disabled {
+                return Err(DbCanonError::InvalidInput(
+                    "请先选择 AI 服务商，再获取模型列表".to_string(),
+                ));
+            }
+            let config = ProviderConfig {
+                kind,
+                base_url: stored.base_url,
+                model: None,
+                api_key_account: Some(AI_KEY_ACCOUNT.to_string()),
+            };
+            let store = KeyringSecretStore::new(DEFAULT_KEYRING_SERVICE);
+            let models = tauri::async_runtime::block_on(dbcanon_ai::models::fetch_models(
+                &dbcanon_ai::client::default_http_client(),
+                &config,
+                &store,
+            ))
+            .map_err(|error| DbCanonError::InvalidInput(format!("{error}；{}", hint())))?;
+            Ok(AiModelsView {
+                models,
+                provider: kind.code().to_string(),
+            })
+        }
+        #[cfg(not(feature = "ai"))]
+        {
+            Err(DbCanonError::Unsupported(feature_disabled_text()))
+        }
+    })
+}
+
 #[tauri::command]
 pub fn ai_probe() -> Result<AiProbeView, String> {
     command_result(|| {

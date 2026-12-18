@@ -330,6 +330,15 @@ export interface AiProbeView {
   reply: string;
 }
 
+export interface AiModelsView {
+  models: string[];
+  provider: string;
+}
+
+export function aiModels(): Promise<AiModelsView> {
+  return invoke<AiModelsView>("ai_models", {});
+}
+
 export function aiProbe(): Promise<AiProbeView> {
   return invoke<AiProbeView>("ai_probe", {});
 }

@@ -6,6 +6,7 @@ pub mod explain;
 pub mod guard;
 pub mod lineage;
 pub mod metadata;
+pub mod models;
 pub mod ollama;
 pub mod openai_compatible;
 pub mod parse;
@@ -35,6 +36,7 @@ pub use lineage::{
     LineageFile, LineageFileInfo, LineageNode,
 };
 pub use metadata::{FieldMetadata, ProfileSummary};
+pub use models::{fetch_models, parse_models_body};
 pub use ollama::OllamaModel;
 pub use openai_compatible::{ModelConfig, ModelConfigError, OpenAICompatibleModel};
 pub use provider::{

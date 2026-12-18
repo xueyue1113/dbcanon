@@ -18,6 +18,7 @@ import {
   agentEnv,
   aiConfigGet,
   aiConfigSave,
+  aiModels,
   aiProbe,
   notifyConfigGet,
   patrolConfigGet,
@@ -29,6 +30,7 @@ import {
   type AgentConfigView,
   type AgentEnvView,
   type AiConfigView,
+  type AiModelsView,
   type AiProbeView,
   type ChannelView,
   type NotifyView,
@@ -173,6 +175,8 @@ const aiBasePlaceholder = computed(
 );
 const aiModelPlaceholder = computed(() => AI_MODEL_PLACEHOLDERS[aiForm.kind] ?? "model");
 const aiView = ref<AiConfigView | null>(null);
+const aiModelOptions = ref<string[]>([]);
+const aiModelsView = ref<AiModelsView | null>(null);
 const aiProbeResult = ref<AiProbeView | null>(null);
 const aiBusy = ref(false);
 const aiError = ref("");
@@ -336,6 +340,41 @@ async function probeAi(): Promise<void> {
   aiError.value = "";
   aiProbeResult.value = null;
   try {
+    let view = await aiConfigSave({
+      kind: aiForm.kind,
+      base_url: aiForm.base_url.trim() || null,
+      model: aiForm.model.trim() || null,
+      api_key: aiForm.api_key.trim() ? aiForm.api_key : null,
+      lineage_enabled: aiForm.lineage_enabled,
+    });
+    aiView.value = view;
+    aiConfig.value = view;
+    aiForm.api_key = "";
+    try {
+      const models = await aiModels();
+      aiModelsView.value = models;
+      aiModelOptions.value = models.models;
+      if (aiModelOptions.value.length) {
+        if (!aiForm.model || !aiModelOptions.value.includes(aiForm.model)) {
+          aiForm.model = aiModelOptions.value[0];
+        }
+        view = await aiConfigSave({
+          kind: aiForm.kind,
+          base_url: aiForm.base_url.trim() || null,
+          model: aiForm.model,
+          api_key: null,
+          lineage_enabled: aiForm.lineage_enabled,
+        });
+        aiView.value = view;
+        aiConfig.value = view;
+      }
+    } catch {
+      aiModelOptions.value = [];
+    }
+    if (!aiForm.model.trim()) {
+      aiError.value = t("settingAiNeedModel");
+      return;
+    }
     aiProbeResult.value = await aiProbe();
   } catch (reason) {
     aiError.value = String(reason);
@@ -952,7 +991,15 @@ onMounted(async () => {
               </div>
               <div class="setting-row">
                 <span class="setting-label">{{ t("settingAiModel") }}</span>
-                <input v-model="aiForm.model" class="input mono" type="text" :placeholder="aiModelPlaceholder" />
+                <div class="setting-model-control">
+                  <select v-if="aiModelOptions.length" v-model="aiForm.model" class="select mono">
+                    <option v-for="model in aiModelOptions" :key="model" :value="model">{{ model }}</option>
+                  </select>
+                  <input v-else v-model="aiForm.model" class="input mono" type="text" :placeholder="aiModelPlaceholder" />
+                  <span v-if="aiModelsView" class="section-note">
+                    {{ aiModelOptions.length ? t("settingAiModelsReady", aiModelOptions.length) : t("settingAiModelsManual") }}
+                  </span>
+                </div>
               </div>
               <div class="setting-row">
                 <span class="setting-label">{{ t("settingAiKey") }}</span>

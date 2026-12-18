@@ -8378,3 +8378,15 @@ html, body {
     flex: 1 1 160px;
   }
 }
+
+.setting-model-control {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.setting-model-control .select,
+.setting-model-control .input {
+  width: 100%;
+}

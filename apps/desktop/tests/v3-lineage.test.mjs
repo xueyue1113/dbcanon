@@ -123,6 +123,18 @@ function makeInvoke(options) {
       ];
     }
     if (command === "ai_config_get") return { ...config };
+    if (command === "ai_models") {
+      return { models: options.models ?? [], provider: config.kind };
+    }
+    if (command === "ai_probe") {
+      return {
+        ok: true,
+        provider: config.kind,
+        model: config.model ?? "gpt-4o-mini",
+        latency_ms: 42,
+        reply: "可用",
+      };
+    }
     if (command === "ai_config_save") {
       config = {
         ...config,
@@ -299,6 +311,48 @@ test("lineage page analyzes pasted sql through the configured AI API", { timeout
     assert.ok(ui.text().includes("缺少字段级映射说明"));
     assert.ok(ui.text().includes("上游来源"));
     assert.ok(ui.text().includes("AI：ChatGPT（OpenAI 接口） · gpt-4o-mini"));
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("testing connection fetches models and saves the selected model", { timeout: 30000 }, async () => {
+  const invoke = makeInvoke({
+    kind: "disabled",
+    lineage_enabled: false,
+    models: ["gpt-4o-mini", "gpt-4o"],
+  });
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.host.querySelector(".footer-action") !== null);
+    ui.host.querySelector(".footer-action").click();
+    await waitFor(() => invoke.count("ai_config_get") >= 2);
+    const nav = [...ui.host.querySelectorAll(".settings-nav-btn")].find(
+      (item) => item.textContent.trim() === "AI 协作",
+    );
+    nav.click();
+    await waitFor(() => ui.host.querySelector('.settings-pane [role="switch"]') !== null);
+    const select = ui.host.querySelector(".settings-pane select.select");
+    setSelect(ui.window, select, "openai");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const inputs = [...ui.host.querySelectorAll(".settings-pane input")];
+    setInput(ui.window, inputs[2], "sk-openai-test");
+    await waitFor(() => !buttonByText(ui, "测试连接").disabled);
+    buttonByText(ui, "测试连接").click();
+
+    await waitFor(() => invoke.count("ai_models") === 1);
+    await waitFor(() => ui.host.querySelector(".setting-model-control select") !== null);
+    const modelOptions = [...ui.host.querySelectorAll(".setting-model-control option")].map(
+      (item) => item.textContent.trim(),
+    );
+    assert.deepEqual(modelOptions, ["gpt-4o-mini", "gpt-4o"]);
+    assert.ok(ui.text().includes("已获取 2 个可用模型"));
+    await waitFor(() => invoke.count("ai_config_save") >= 2);
+    const saved = invoke.last("ai_config_save").input;
+    assert.equal(saved.kind, "openai");
+    assert.equal(saved.model, "gpt-4o-mini");
+    await waitFor(() => invoke.count("ai_probe") === 1);
+    await waitFor(() => ui.text().includes("连通正常"));
   } finally {
     await ui.cleanup();
   }
