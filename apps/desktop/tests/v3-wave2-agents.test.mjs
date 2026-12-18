@@ -126,7 +126,7 @@ function makeInvoke() {
     if (command === "registry_page") return { total: 0, matched: 0, offset: 0, limit: 60, rows: [] };
     if (command === "app_version") return { version: "0.0.4", identifier: "app.desktop", target: "windows" };
     if (command === "export_status") return { directory: "E:/work/demo/report", files: [] };
-    if (command === "ai_config_get") return { feature_enabled: false, kind: "disabled", base_url: null, model: null, has_key: false };
+    if (command === "ai_config_get") return { feature_enabled: false, kind: "disabled", base_url: null, model: null, has_key: false, lineage_enabled: false };
     if (command === "notify_config_get") {
       return {
         smtp: null,

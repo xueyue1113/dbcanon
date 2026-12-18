@@ -136,10 +136,24 @@ function makeInvoke() {
     if (command === "app_version") return { version: "0.0.4", identifier: "app.dbcanon.desktop", target: "windows" };
     if (command === "update_check") return { current: "0.0.4", latest: null, notes: null, published: null, available: false };
     if (command === "ai_config_get") {
-      return { feature_enabled: false, kind: "ollama", base_url: "http://127.0.0.1:11434", model: "qwen2.5", has_key: false };
+      return {
+        feature_enabled: false,
+        kind: "ollama",
+        base_url: "http://127.0.0.1:11434",
+        model: "qwen2.5",
+        has_key: false,
+        lineage_enabled: false,
+      };
     }
     if (command === "ai_config_save") {
-      return { feature_enabled: false, kind: args.input.kind, base_url: args.input.base_url, model: args.input.model, has_key: false };
+      return {
+        feature_enabled: false,
+        kind: args.input.kind,
+        base_url: args.input.base_url,
+        model: args.input.model,
+        has_key: false,
+        lineage_enabled: args.input.lineage_enabled === true,
+      };
     }
     if (command === "ai_probe") return { ok: true, provider: "ollama", model: "qwen2.5", latency_ms: 42, reply: "可用" };
     if (command === "ai_draft_comments") {
@@ -221,9 +235,9 @@ test("settings ai pane loads config, saves without leaking the key, and probes",
     await waitFor(() => ui.host.querySelector(".footer-action") !== null);
     ui.host.querySelector(".footer-action").click();
     await waitFor(() => ui.text().includes("AI 协作"));
+    await waitFor(() => invoke.count("ai_config_get") >= 2);
     const nav = [...ui.host.querySelectorAll(".settings-nav-btn")].find((item) => item.textContent.trim() === "AI 协作");
     nav.click();
-    await waitFor(() => invoke.count("ai_config_get") === 1);
     await waitFor(() => ui.text().includes("仅发送表结构元数据"));
     assert.ok(ui.text().includes("当前构建未启用 AI 协作"));
 
@@ -237,6 +251,7 @@ test("settings ai pane loads config, saves without leaking the key, and probes",
     assert.equal(saved.input.kind, "ollama");
     assert.equal(saved.input.model, "qwen2.5-coder");
     assert.equal(saved.input.api_key, "sk-should-not-persist");
+    assert.equal(saved.input.lineage_enabled, false);
 
     await waitFor(() => {
       const probe = buttonByText(ui, "测试连接");

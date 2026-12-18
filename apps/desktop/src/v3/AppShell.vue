@@ -14,6 +14,7 @@ import TablePage from "./TablePage.vue";
 import QueryPage from "./QueryPage.vue";
 import IssuesPage from "./IssuesPage.vue";
 import SemanticPage from "./SemanticPage.vue";
+import LineagePage from "./LineagePage.vue";
 import PatrolPage from "./PatrolPage.vue";
 import {
   applyDocumentAttrs,
@@ -25,6 +26,7 @@ import {
   refreshConnections,
   resolvedTheme,
   state,
+  loadAiConfig,
   loadOverview,
 } from "./state";
 
@@ -58,6 +60,7 @@ onMounted(async () => {
   applyPrefs();
   window.addEventListener("keydown", onKey);
   await refreshConnections();
+  void loadAiConfig();
   await loadOverview();
 });
 
@@ -81,6 +84,7 @@ watch(resolvedTheme, () => applyDocumentAttrs());
             <QueryPage v-else-if="state.surface === 'query'" />
             <IssuesPage v-else-if="state.surface === 'issues'" />
             <SemanticPage v-else-if="state.surface === 'semantic'" />
+            <LineagePage v-else-if="state.surface === 'lineage'" />
             <PatrolPage v-else />
           </main>
         </div>

@@ -30,6 +30,8 @@ struct StoredConfig {
     kind: String,
     base_url: Option<String>,
     model: Option<String>,
+    #[serde(default)]
+    lineage_enabled: bool,
 }
 
 impl Default for StoredConfig {
@@ -38,6 +40,7 @@ impl Default for StoredConfig {
             kind: "disabled".to_string(),
             base_url: None,
             model: None,
+            lineage_enabled: false,
         }
     }
 }
@@ -64,6 +67,7 @@ pub struct AiConfigView {
     pub base_url: Option<String>,
     pub model: Option<String>,
     pub has_key: bool,
+    pub lineage_enabled: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -76,6 +80,8 @@ pub struct AiConfigInput {
     pub model: Option<String>,
     #[serde(default)]
     pub api_key: Option<String>,
+    #[serde(default)]
+    pub lineage_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -179,6 +185,7 @@ fn feature_view(config: &StoredConfig, has_key: bool) -> AiConfigView {
         base_url: config.base_url.clone(),
         model: config.model.clone(),
         has_key,
+        lineage_enabled: config.lineage_enabled,
     }
 }
 
@@ -194,10 +201,20 @@ pub fn ai_config_get() -> Result<AiConfigView, String> {
 #[tauri::command]
 pub fn ai_config_save(input: AiConfigInput) -> Result<AiConfigView, String> {
     command_result(|| {
+        let existing = read_config();
+        let kind = input.kind.trim().to_ascii_lowercase();
+        let lineage_enabled = input.lineage_enabled.unwrap_or(existing.lineage_enabled);
+        if lineage_enabled && kind == "disabled" {
+            return Err(DbCanonError::InvalidInput(
+                "开启数据血缘分析前，请先选择并保存 AI 接口提供方（ChatGPT / Claude / 通用接口）"
+                    .to_string(),
+            ));
+        }
         let config = StoredConfig {
-            kind: input.kind.trim().to_ascii_lowercase(),
+            kind,
             base_url: clean(input.base_url),
             model: clean(input.model),
+            lineage_enabled,
         };
         if let Some(key) = input.api_key.as_deref().map(str::trim) {
             if key.is_empty() {
@@ -306,6 +323,147 @@ fn client() -> Result<dbcanon_ai::client::AiClient, DbCanonError> {
     let store = KeyringSecretStore::new(DEFAULT_KEYRING_SERVICE);
     dbcanon_ai::client::AiClient::from_config(&config, &store)
         .map_err(|error| DbCanonError::InvalidInput(format!("{error}；{}", hint())))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LineageFileInput {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(not(feature = "ai"), allow(dead_code))]
+pub struct AiLineageInput {
+    #[serde(default)]
+    pub files: Vec<LineageFileInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LineageEdgeView {
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub relation: String,
+    #[serde(default)]
+    pub evidence: String,
+    #[serde(default)]
+    pub confidence: Option<f32>,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LineageNodeView {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LineageFileView {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub chars: usize,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AiLineageView {
+    pub summary: String,
+    pub edges: Vec<LineageEdgeView>,
+    pub nodes: Vec<LineageNodeView>,
+    pub warnings: Vec<String>,
+    pub files: Vec<LineageFileView>,
+    pub truncated: bool,
+    pub provider: String,
+    pub model: String,
+}
+
+#[tauri::command]
+pub fn ai_lineage_analyze(input: AiLineageInput) -> Result<AiLineageView, String> {
+    command_result(|| {
+        let config = read_config();
+        if !config.lineage_enabled {
+            return Err(DbCanonError::InvalidInput(
+                "数据血缘分析未开启，请在「设置 → AI 协作」中开启后再试".to_string(),
+            ));
+        }
+        if input
+            .files
+            .iter()
+            .all(|file| file.content.trim().is_empty())
+        {
+            return Err(DbCanonError::InvalidInput(
+                "请先选择或粘贴至少一个包含内容的文件".to_string(),
+            ));
+        }
+        #[cfg(feature = "ai")]
+        {
+            let client = client()?;
+            let files: Vec<dbcanon_ai::lineage::LineageFile> = input
+                .files
+                .iter()
+                .map(|file| dbcanon_ai::lineage::LineageFile {
+                    name: file.name.clone(),
+                    content: file.content.clone(),
+                })
+                .collect();
+            let analysis = tauri::async_runtime::block_on(client.analyze_lineage(&files))
+                .map_err(|error| DbCanonError::InvalidInput(format!("{error}；{}", hint())))?;
+            let identity = client.identity();
+            Ok(AiLineageView {
+                summary: analysis.summary,
+                edges: analysis
+                    .edges
+                    .into_iter()
+                    .map(|edge| LineageEdgeView {
+                        source: edge.source,
+                        target: edge.target,
+                        relation: edge.relation,
+                        evidence: edge.evidence,
+                        confidence: edge.confidence,
+                        note: edge.note,
+                    })
+                    .collect(),
+                nodes: analysis
+                    .nodes
+                    .into_iter()
+                    .map(|node| LineageNodeView {
+                        name: node.name,
+                        role: node.role,
+                        note: node.note,
+                    })
+                    .collect(),
+                warnings: analysis.warnings,
+                files: analysis
+                    .files
+                    .into_iter()
+                    .map(|file| LineageFileView {
+                        name: file.name,
+                        chars: file.chars,
+                        truncated: file.truncated,
+                    })
+                    .collect(),
+                truncated: analysis.truncated,
+                provider: identity.kind.code().to_string(),
+                model: identity.model.clone(),
+            })
+        }
+        #[cfg(not(feature = "ai"))]
+        {
+            let _ = input;
+            Err(DbCanonError::Unsupported(feature_disabled_text()))
+        }
+    })
 }
 
 #[tauri::command]
@@ -765,20 +923,33 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         std::env::set_var("DBCANON_DATA_DIR", &dir);
+        assert!(!ai_config_get().unwrap().lineage_enabled);
+        let blocked = ai_config_save(AiConfigInput {
+            kind: "disabled".to_string(),
+            base_url: None,
+            model: None,
+            api_key: None,
+            lineage_enabled: Some(true),
+        })
+        .unwrap_err();
+        assert!(blocked.contains("数据血缘分析"));
         let view = ai_config_save(AiConfigInput {
             kind: "Ollama".to_string(),
             base_url: Some(" http://127.0.0.1:11434 ".to_string()),
             model: Some(" qwen2.5 ".to_string()),
             api_key: None,
+            lineage_enabled: Some(true),
         })
         .unwrap();
         assert_eq!(view.kind, "ollama");
         assert_eq!(view.base_url.as_deref(), Some("http://127.0.0.1:11434"));
         assert_eq!(view.model.as_deref(), Some("qwen2.5"));
+        assert!(view.lineage_enabled);
         let text = fs::read_to_string(dir.join(AI_CONFIG_FILE)).unwrap();
         assert!(!text.contains("api_key"));
         let reread = ai_config_get().unwrap();
         assert_eq!(reread.kind, "ollama");
+        assert!(reread.lineage_enabled);
         std::env::remove_var("DBCANON_DATA_DIR");
         let _ = fs::remove_dir_all(&dir);
     }

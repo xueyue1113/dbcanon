@@ -278,6 +278,7 @@ export interface AiConfigView {
   base_url: string | null;
   model: string | null;
   has_key: boolean;
+  lineage_enabled: boolean;
 }
 
 export function aiConfigGet(): Promise<AiConfigView> {
@@ -289,6 +290,7 @@ export function aiConfigSave(input: {
   base_url: string | null;
   model: string | null;
   api_key: string | null;
+  lineage_enabled: boolean;
 }): Promise<AiConfigView> {
   return invoke<AiConfigView>("ai_config_save", { input });
 }
@@ -303,6 +305,44 @@ export interface AiProbeView {
 
 export function aiProbe(): Promise<AiProbeView> {
   return invoke<AiProbeView>("ai_probe", {});
+}
+
+export interface LineageEdgeView {
+  source: string;
+  target: string;
+  relation: string;
+  evidence: string;
+  confidence: number | null;
+  note: string;
+}
+
+export interface LineageNodeView {
+  name: string;
+  role: string;
+  note: string;
+}
+
+export interface LineageFileView {
+  name: string;
+  chars: number;
+  truncated: boolean;
+}
+
+export interface AiLineageView {
+  summary: string;
+  edges: LineageEdgeView[];
+  nodes: LineageNodeView[];
+  warnings: string[];
+  files: LineageFileView[];
+  truncated: boolean;
+  provider: string;
+  model: string;
+}
+
+export function aiLineageAnalyze(input: {
+  files: { name: string; content: string }[];
+}): Promise<AiLineageView> {
+  return invoke<AiLineageView>("ai_lineage_analyze", { input });
 }
 
 export interface AiExplainView {

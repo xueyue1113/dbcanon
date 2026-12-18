@@ -36,6 +36,7 @@ import {
 import {
   AUTO_SCAN_INTERVALS,
   activeConnection,
+  aiConfig,
   prefs,
   projectRoot,
   refreshConnections,
@@ -138,14 +139,35 @@ async function copyAgent(): Promise<void> {
   toast(t("settingAgentCopied"));
 }
 
-const AI_KINDS = ["disabled", "ollama", "openai_compatible", "deepseek", "anthropic"];
+const AI_KINDS = ["disabled", "openai", "anthropic", "openai_compatible", "deepseek", "ollama"];
+
+const AI_BASE_DEFAULTS: Record<string, string> = {
+  openai: "https://api.openai.com/v1",
+  anthropic: "https://api.anthropic.com",
+  deepseek: "https://api.deepseek.com",
+  ollama: "http://127.0.0.1:11434",
+};
+
+const AI_MODEL_PLACEHOLDERS: Record<string, string> = {
+  openai: "gpt-4o-mini",
+  anthropic: "claude-sonnet-4-5",
+  openai_compatible: "gpt-4o-mini / deepseek-chat",
+  deepseek: "deepseek-chat",
+  ollama: "qwen2.5",
+};
 
 const aiForm = reactive({
   kind: "disabled",
   base_url: "",
   model: "",
   api_key: "",
+  lineage_enabled: false,
 });
+
+const aiBasePlaceholder = computed(
+  () => AI_BASE_DEFAULTS[aiForm.kind] ?? "https://api.example.com/v1",
+);
+const aiModelPlaceholder = computed(() => AI_MODEL_PLACEHOLDERS[aiForm.kind] ?? "model");
 const aiView = ref<AiConfigView | null>(null);
 const aiProbeResult = ref<AiProbeView | null>(null);
 const aiBusy = ref(false);
@@ -268,26 +290,34 @@ async function loadAi(): Promise<void> {
   try {
     const view = await aiConfigGet();
     aiView.value = view;
+    aiConfig.value = view;
     aiForm.kind = view.kind;
     aiForm.base_url = view.base_url ?? "";
     aiForm.model = view.model ?? "";
     aiForm.api_key = "";
+    aiForm.lineage_enabled = view.lineage_enabled === true;
   } catch (reason) {
     aiError.value = String(reason);
   }
 }
 
 async function saveAi(): Promise<void> {
-  aiBusy.value = true;
   aiError.value = "";
+  if (aiForm.lineage_enabled && aiForm.kind === "disabled") {
+    aiError.value = t("settingLineageNeedsAi");
+    return;
+  }
+  aiBusy.value = true;
   try {
     const view = await aiConfigSave({
       kind: aiForm.kind,
       base_url: aiForm.base_url.trim() || null,
       model: aiForm.model.trim() || null,
       api_key: aiForm.api_key.trim() ? aiForm.api_key : null,
+      lineage_enabled: aiForm.lineage_enabled,
     });
     aiView.value = view;
+    aiConfig.value = view;
     aiForm.api_key = "";
     toast(t("settingAiSaved"));
   } catch (reason) {
@@ -882,6 +912,22 @@ onMounted(async () => {
                 {{ t("settingAiFeatureOff") }}
               </div>
               <div class="setting-row">
+                <span class="setting-label">{{ t("settingLineageToggle") }}</span>
+                <button
+                  type="button"
+                  class="gov-switch"
+                  role="switch"
+                  :aria-checked="aiForm.lineage_enabled"
+                  :aria-label="t('settingLineageToggle')"
+                  :class="{ active: aiForm.lineage_enabled }"
+                  :disabled="aiBusy"
+                  @click="aiForm.lineage_enabled = !aiForm.lineage_enabled"
+                >
+                  <span class="switch-track" :class="{ on: aiForm.lineage_enabled }"><span class="switch-thumb"></span></span>
+                </button>
+              </div>
+              <p class="section-note" style="margin: 2px 0 10px">{{ t("settingLineageToggleHint") }}</p>
+              <div class="setting-row">
                 <span class="setting-label">{{ t("settingAiProvider") }}</span>
                 <select v-model="aiForm.kind" class="select">
                   <option v-for="kind in AI_KINDS" :key="kind" :value="kind">{{ aiKindLabel(kind) }}</option>
@@ -889,11 +935,11 @@ onMounted(async () => {
               </div>
               <div class="setting-row">
                 <span class="setting-label">{{ t("settingAiBaseUrl") }}</span>
-                <input v-model="aiForm.base_url" class="input mono" type="text" placeholder="http://127.0.0.1:11434" />
+                <input v-model="aiForm.base_url" class="input mono" type="text" :placeholder="aiBasePlaceholder" />
               </div>
               <div class="setting-row">
                 <span class="setting-label">{{ t("settingAiModel") }}</span>
-                <input v-model="aiForm.model" class="input mono" type="text" placeholder="qwen2.5" />
+                <input v-model="aiForm.model" class="input mono" type="text" :placeholder="aiModelPlaceholder" />
               </div>
               <div class="setting-row">
                 <span class="setting-label">{{ t("settingAiKey") }}</span>

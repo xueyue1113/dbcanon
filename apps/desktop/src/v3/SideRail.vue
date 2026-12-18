@@ -12,6 +12,7 @@ import {
   expandedGroups,
   filteredTables,
   go,
+  lineageEnabled,
   loadOverview,
   openTable,
   overview,
@@ -263,6 +264,9 @@ function iconFor(kind: string): string {
       </button>
       <button class="nav-item" :class="{ active: state.surface === 'semantic' }" @click="go('semantic')">
         <span class="nav-item-left"><Icon name="check" :size="15" /><span>{{ t("navSemantic") }}</span></span>
+      </button>
+      <button v-if="lineageEnabled" class="nav-item" :class="{ active: state.surface === 'lineage' }" @click="go('lineage')">
+        <span class="nav-item-left"><Icon name="link" :size="15" /><span>{{ t("navLineage") }}</span></span>
       </button>
       <button class="nav-item" :class="{ active: state.surface === 'patrol' }" @click="go('patrol')">
         <span class="nav-item-left"><Icon name="patrol" :size="15" /><span>{{ t("navPatrol") }}</span></span>

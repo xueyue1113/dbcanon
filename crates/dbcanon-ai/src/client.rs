@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::chat::{ChatRequest, ChatResponse, Model, ModelError};
 use crate::draft::{draft_comments, DraftBatch, DraftCommentsInput, DraftOptions};
 use crate::explain::{explain_issue, ExplainIssueInput, ExplainIssueOutput};
+use crate::lineage::{analyze_lineage, LineageAnalysis, LineageFile};
 use crate::provider::{build_model, ConfiguredModel, ProviderConfig, ProviderIdentity};
 use crate::secret::SecretStore;
 
@@ -121,6 +122,13 @@ impl AiClient {
             options,
         )
         .await
+    }
+
+    pub async fn analyze_lineage(
+        &self,
+        files: &[LineageFile],
+    ) -> Result<LineageAnalysis, ModelError> {
+        analyze_lineage(self.configured.model().as_ref(), files).await
     }
 }
 

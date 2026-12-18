@@ -85,6 +85,13 @@ pub fn openai_chat_endpoint(base_url: &str) -> String {
     if base.to_ascii_lowercase().ends_with("/chat/completions") {
         return base.to_string();
     }
+    let host_only = base
+        .strip_prefix("https://")
+        .or_else(|| base.strip_prefix("http://"))
+        .is_some_and(|rest| !rest.contains('/'));
+    if host_only && base.eq_ignore_ascii_case("https://api.openai.com") {
+        return format!("{base}/v1/chat/completions");
+    }
     format!("{base}/chat/completions")
 }
 
@@ -355,6 +362,14 @@ mod tests {
         assert_eq!(
             openai_chat_endpoint("https://example.invalid/v1/chat/completions"),
             "https://example.invalid/v1/chat/completions"
+        );
+        assert_eq!(
+            openai_chat_endpoint("https://api.openai.com"),
+            "https://api.openai.com/v1/chat/completions"
+        );
+        assert_eq!(
+            openai_chat_endpoint("https://api.openai.com/v1"),
+            "https://api.openai.com/v1/chat/completions"
         );
     }
 

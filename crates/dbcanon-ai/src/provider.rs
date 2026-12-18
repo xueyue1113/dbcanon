@@ -14,12 +14,15 @@ use crate::secret::SecretStore;
 pub const DEFAULT_OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434";
 pub const DEFAULT_DEEPSEEK_BASE_URL: &str = "https://api.deepseek.com";
 pub const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
+pub const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 pub const PROVIDER_HINT_ZH: &str = "请在「设置 → AI 协作」补全配置后重试";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProviderKind {
     #[serde(rename = "ollama")]
     Ollama,
+    #[serde(rename = "openai")]
+    OpenAi,
     #[serde(rename = "openai_compatible")]
     OpenAiCompatible,
     #[serde(rename = "deepseek")]
@@ -34,6 +37,7 @@ impl ProviderKind {
     pub fn code(self) -> &'static str {
         match self {
             Self::Ollama => "ollama",
+            Self::OpenAi => "openai",
             Self::OpenAiCompatible => "openai_compatible",
             Self::DeepSeek => "deepseek",
             Self::Anthropic => "anthropic",
@@ -44,7 +48,10 @@ impl ProviderKind {
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "ollama" => Some(Self::Ollama),
-            "openai_compatible" | "openai-compatible" | "openai" => Some(Self::OpenAiCompatible),
+            "openai" | "chatgpt" | "gpt" => Some(Self::OpenAi),
+            "openai_compatible" | "openai-compatible" | "openai_compat" | "generic" | "custom" => {
+                Some(Self::OpenAiCompatible)
+            }
             "deepseek" => Some(Self::DeepSeek),
             "anthropic" | "claude" => Some(Self::Anthropic),
             "disabled" | "off" | "none" => Some(Self::Disabled),
@@ -55,9 +62,10 @@ impl ProviderKind {
     pub fn label_zh(self) -> &'static str {
         match self {
             Self::Ollama => "Ollama（本地）",
-            Self::OpenAiCompatible => "OpenAI 兼容",
+            Self::OpenAi => "ChatGPT（OpenAI 接口）",
+            Self::OpenAiCompatible => "通用接口（OpenAI 兼容）",
             Self::DeepSeek => "DeepSeek",
-            Self::Anthropic => "Anthropic",
+            Self::Anthropic => "Claude（Anthropic 接口）",
             Self::Disabled => "关闭",
         }
     }
@@ -65,6 +73,7 @@ impl ProviderKind {
     pub fn default_base_url(self) -> Option<&'static str> {
         match self {
             Self::Ollama => Some(DEFAULT_OLLAMA_BASE_URL),
+            Self::OpenAi => Some(DEFAULT_OPENAI_BASE_URL),
             Self::OpenAiCompatible => None,
             Self::DeepSeek => Some(DEFAULT_DEEPSEEK_BASE_URL),
             Self::Anthropic => Some(DEFAULT_ANTHROPIC_BASE_URL),
@@ -77,7 +86,7 @@ impl ProviderKind {
     }
 
     pub fn requires_api_key(self) -> bool {
-        matches!(self, Self::DeepSeek | Self::Anthropic)
+        matches!(self, Self::OpenAi | Self::DeepSeek | Self::Anthropic)
     }
 }
 
@@ -138,6 +147,15 @@ impl ProviderConfig {
     pub fn anthropic(model: impl Into<String>) -> Self {
         Self {
             kind: ProviderKind::Anthropic,
+            base_url: None,
+            model: Some(model.into()),
+            api_key_account: None,
+        }
+    }
+
+    pub fn openai(model: impl Into<String>) -> Self {
+        Self {
+            kind: ProviderKind::OpenAi,
             base_url: None,
             model: Some(model.into()),
             api_key_account: None,
@@ -207,7 +225,7 @@ impl std::fmt::Display for ProviderConfigError {
         match self {
             Self::Disabled => f.write_str("AI 协作当前是关闭状态"),
             Self::MissingModel => f.write_str("尚未填写模型名称"),
-            Self::MissingBaseUrl => f.write_str("OpenAI 兼容服务需要填写 Base URL"),
+            Self::MissingBaseUrl => f.write_str("通用接口（OpenAI 兼容）需要填写 Base URL"),
         }
     }
 }
@@ -330,7 +348,7 @@ pub fn build_model(
                 .with_api_key(api_key);
             Ok(ConfiguredModel::new(identity, "ollama", Arc::new(model)))
         }
-        ProviderKind::OpenAiCompatible | ProviderKind::DeepSeek => {
+        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible | ProviderKind::DeepSeek => {
             let config =
                 ModelConfig::from_optional_values(resolved.base_url, api_key, resolved.model)
                     .map_err(|error| {
@@ -365,6 +383,7 @@ mod tests {
     fn kind_parses_and_round_trips() {
         for kind in [
             ProviderKind::Ollama,
+            ProviderKind::OpenAi,
             ProviderKind::OpenAiCompatible,
             ProviderKind::DeepSeek,
             ProviderKind::Anthropic,
@@ -372,8 +391,10 @@ mod tests {
         ] {
             assert_eq!(ProviderKind::parse(kind.code()), Some(kind));
         }
+        assert_eq!(ProviderKind::parse("chatgpt"), Some(ProviderKind::OpenAi));
+        assert_eq!(ProviderKind::parse("claude"), Some(ProviderKind::Anthropic));
         assert_eq!(
-            ProviderKind::parse("openai"),
+            ProviderKind::parse("openai_compatible"),
             Some(ProviderKind::OpenAiCompatible)
         );
         assert_eq!(ProviderKind::parse("off"), Some(ProviderKind::Disabled));
@@ -399,6 +420,12 @@ mod tests {
                 .effective_base_url()
                 .as_deref(),
             Some(DEFAULT_ANTHROPIC_BASE_URL)
+        );
+        assert_eq!(
+            ProviderConfig::openai("gpt-4o-mini")
+                .effective_base_url()
+                .as_deref(),
+            Some(DEFAULT_OPENAI_BASE_URL)
         );
         assert!(ProviderConfig::openai_compatible("", "m")
             .validate()
@@ -479,6 +506,19 @@ mod tests {
             assert_eq!(built.transport(), expected);
             assert_eq!(built.identity().kind, config.kind);
         }
+    }
+
+    #[test]
+    fn openai_chatgpt_requires_key_from_store() {
+        let error = build_model(
+            &ProviderConfig::openai("gpt-4o-mini"),
+            &MemorySecretStore::new(),
+            &client(),
+        )
+        .err()
+        .unwrap();
+        assert!(matches!(error, ModelError::NotConfigured(_)));
+        assert!(error.to_string().contains("API Key"));
     }
 
     #[test]

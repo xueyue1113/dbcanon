@@ -105,7 +105,7 @@ function makeInvoke(options = {}) {
       return { version: "0.0.4", identifier: "dev.dbcanon.desktop", target: "windows-x86_64" };
     }
     if (command === "ai_config_get") {
-      return { feature_enabled: true, kind: "disabled", base_url: null, model: null, has_key: false };
+      return { feature_enabled: true, kind: "disabled", base_url: null, model: null, has_key: false, lineage_enabled: false };
     }
     if (command === "notify_config_get") {
       return {

@@ -4,6 +4,7 @@ pub mod client;
 pub mod draft;
 pub mod explain;
 pub mod guard;
+pub mod lineage;
 pub mod metadata;
 pub mod ollama;
 pub mod openai_compatible;
@@ -29,6 +30,10 @@ pub use explain::{
     IssueSample,
 };
 pub use guard::{assert_metadata_payload, GuardError, AI_INFERENCE_LABEL};
+pub use lineage::{
+    analyze_lineage, build_lineage_request, parse_lineage_response, LineageAnalysis, LineageEdge,
+    LineageFile, LineageFileInfo, LineageNode,
+};
 pub use metadata::{FieldMetadata, ProfileSummary};
 pub use ollama::OllamaModel;
 pub use openai_compatible::{ModelConfig, ModelConfigError, OpenAICompatibleModel};

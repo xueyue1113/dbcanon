@@ -1,10 +1,12 @@
 import { computed, reactive, ref } from "vue";
 import * as api from "../api";
 import {
+  aiConfigGet,
   catalogFields,
   catalogOverview,
   exportInventory,
   tableDetail,
+  type AiConfigView,
   type CatalogColumn,
   type CatalogOverview,
   type ExportInventory,
@@ -17,7 +19,18 @@ import { invoke } from "../tauri";
 import type { AutoUpdateInterval } from "../lib/update";
 import { translate, type Lang } from "./i18n";
 
-export type Surface = "overview" | "table" | "query" | "issues" | "semantic" | "patrol";
+export type Surface = "overview" | "table" | "query" | "issues" | "semantic" | "patrol" | "lineage";
+
+export const aiConfig = ref<AiConfigView | null>(null);
+export const lineageEnabled = computed(() => aiConfig.value?.lineage_enabled === true);
+
+export async function loadAiConfig(): Promise<void> {
+  try {
+    aiConfig.value = await aiConfigGet();
+  } catch {
+    aiConfig.value = null;
+  }
+}
 export type ThemeChoice = "light" | "dark" | "system";
 
 export interface ShellState {
