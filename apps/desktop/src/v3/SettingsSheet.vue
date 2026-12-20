@@ -145,7 +145,7 @@ async function copyAgent(): Promise<void> {
   toast(t("settingAgentCopied"));
 }
 
-const AI_KINDS = ["disabled", "openai", "anthropic", "openai_compatible", "deepseek", "ollama"];
+const AI_FORMATS = ["disabled", "openai_compatible", "anthropic", "ollama"];
 
 const AI_BASE_DEFAULTS: Record<string, string> = {
   openai: "https://api.openai.com/v1",
@@ -181,8 +181,8 @@ const aiProbeResult = ref<AiProbeView | null>(null);
 const aiBusy = ref(false);
 const aiError = ref("");
 
-function aiKindLabel(kind: string): string {
-  return t(`aiKind_${kind}`);
+function aiFormatLabel(kind: string): string {
+  return t(`aiFormat_${kind}`);
 }
 
 const notify = ref<NotifyView | null>(null);
@@ -299,7 +299,11 @@ async function loadAi(): Promise<void> {
     const view = await aiConfigGet();
     aiView.value = view;
     aiConfig.value = view;
-    aiForm.kind = view.kind;
+    aiForm.kind = AI_FORMATS.includes(view.kind)
+      ? view.kind
+      : view.kind === "openai" || view.kind === "deepseek"
+        ? "openai_compatible"
+        : "disabled";
     aiForm.base_url = view.base_url ?? "";
     aiForm.model = view.model ?? "";
     aiForm.api_key = "";
@@ -980,33 +984,38 @@ onMounted(async () => {
               <div class="settings-group">
                 <h3 class="settings-group-title">{{ t("settingGroupAiProvider") }}</h3>
                 <div class="setting-row">
-                <span class="setting-label">{{ t("settingAiProvider") }}</span>
-                <select v-model="aiForm.kind" class="select">
-                  <option v-for="kind in AI_KINDS" :key="kind" :value="kind">{{ aiKindLabel(kind) }}</option>
-                </select>
-              </div>
-              <div class="setting-row">
-                <span class="setting-label">{{ t("settingAiBaseUrl") }}</span>
-                <input v-model="aiForm.base_url" class="input mono" type="text" :placeholder="aiBasePlaceholder" />
-              </div>
-              <div class="setting-row">
-                <span class="setting-label">{{ t("settingAiModel") }}</span>
-                <div class="setting-model-control">
-                  <select v-if="aiModelOptions.length" v-model="aiForm.model" class="select mono">
-                    <option v-for="model in aiModelOptions" :key="model" :value="model">{{ model }}</option>
-                  </select>
-                  <input v-else v-model="aiForm.model" class="input mono" type="text" :placeholder="aiModelPlaceholder" />
-                  <span v-if="aiModelsView" class="section-note">
-                    {{ aiModelOptions.length ? t("settingAiModelsReady", aiModelOptions.length) : t("settingAiModelsManual") }}
-                  </span>
+                  <span class="setting-label">{{ t("settingAiBaseUrl") }}</span>
+                  <input v-model="aiForm.base_url" class="input mono" type="text" :placeholder="aiBasePlaceholder" />
                 </div>
-              </div>
-              <div class="setting-row">
-                <span class="setting-label">{{ t("settingAiKey") }}</span>
-                <div style="display: flex; flex-direction: column; gap: 4px; flex: 1">
-                  <input v-model="aiForm.api_key" class="input" type="password" autocomplete="off" :placeholder="aiView?.has_key ? t('settingAiKeySaved') : t('settingAiKeyAbsent')" />
+                <div class="setting-row">
+                  <span class="setting-label">{{ aiForm.kind === "anthropic" ? t("settingAiKeyRequired") : t("settingAiKey") }}</span>
+                  <div style="display: flex; flex-direction: column; gap: 4px; flex: 1">
+                    <input v-model="aiForm.api_key" class="input" type="password" autocomplete="off" placeholder="your-api-key" />
+                    <span v-if="aiView?.key_hint" class="section-note">{{ t("settingAiKeyHint", aiView.key_hint) }}</span>
+                    <span v-else class="section-note">{{ t("settingAiKeyAbsent") }}</span>
+                  </div>
                 </div>
-              </div>
+                <div class="setting-row">
+                  <span class="setting-label">{{ t("settingAiFormat") }}</span>
+                  <div class="setting-model-control">
+                    <select v-model="aiForm.kind" class="select">
+                      <option v-for="kind in AI_FORMATS" :key="kind" :value="kind">{{ aiFormatLabel(kind) }}</option>
+                    </select>
+                    <span class="section-note">{{ t("settingAiFormatHint") }}</span>
+                  </div>
+                </div>
+                <div class="setting-row">
+                  <span class="setting-label">{{ t("settingAiModel") }}</span>
+                  <div class="setting-model-control">
+                    <select v-if="aiModelOptions.length" v-model="aiForm.model" class="select mono">
+                      <option v-for="model in aiModelOptions" :key="model" :value="model">{{ model }}</option>
+                    </select>
+                    <input v-else v-model="aiForm.model" class="input mono" type="text" :placeholder="aiModelPlaceholder" />
+                    <span v-if="aiModelsView" class="section-note">
+                      {{ aiModelOptions.length ? t("settingAiModelsReady", aiModelOptions.length) : t("settingAiModelsManual") }}
+                    </span>
+                  </div>
+                </div>
               <p class="section-note" style="margin: 4px 0 10px">{{ t("settingAiPrivacy") }}</p>
               <div class="setting-row">
                 <span class="setting-label">{{ t("settingAiTest") }}</span>

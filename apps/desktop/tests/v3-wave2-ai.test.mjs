@@ -242,8 +242,8 @@ test("settings ai pane loads config, saves without leaking the key, and probes",
     assert.ok(ui.text().includes("当前构建未启用 AI 协作"));
 
     const inputs = [...ui.host.querySelectorAll(".settings-pane input")];
-    setInput(ui.window, inputs[1], "qwen2.5-coder");
-    setInput(ui.window, inputs[2], "sk-should-not-persist");
+    setInput(ui.window, inputs[1], "sk-should-not-persist");
+    setInput(ui.window, inputs[2], "qwen2.5-coder");
     await new Promise((resolve) => setTimeout(resolve, 40));
     buttonByText(ui, "保存配置").click();
     await waitFor(() => invoke.count("ai_config_save") === 1);

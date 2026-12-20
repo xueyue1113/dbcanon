@@ -236,9 +236,9 @@ test("lineage stays off by default, exposes three AI providers and requires one 
 
     const providerSelect = ui.host.querySelector(".settings-pane select.select");
     const optionTexts = [...providerSelect.options].map((item) => item.textContent.trim());
-    assert.ok(optionTexts.includes("ChatGPT（OpenAI 接口）"));
-    assert.ok(optionTexts.includes("Claude（Anthropic 接口）"));
-    assert.ok(optionTexts.includes("通用接口（OpenAI 兼容）"));
+    assert.ok(optionTexts.includes("Chat Completions (/chat/completions)"));
+    assert.ok(optionTexts.includes("Messages (/v1/messages)"));
+    assert.ok(optionTexts.includes("Ollama Chat (/api/chat)"));
 
     const toggle = ui.host.querySelector('.settings-pane [role="switch"]');
     assert.equal(toggle.getAttribute("aria-checked"), "false");
@@ -249,17 +249,17 @@ test("lineage stays off by default, exposes three AI providers and requires one 
     await waitFor(() => ui.text().includes("开启数据血缘分析前"));
     assert.equal(invoke.count("ai_config_save"), 0);
 
-    setSelect(ui.window, providerSelect, "openai");
+    setSelect(ui.window, providerSelect, "openai_compatible");
     await new Promise((resolve) => setTimeout(resolve, 30));
     const inputs = [...ui.host.querySelectorAll(".settings-pane input")];
     setInput(ui.window, inputs[0], "");
-    setInput(ui.window, inputs[1], "gpt-4o-mini");
-    setInput(ui.window, inputs[2], "sk-openai-test");
+    setInput(ui.window, inputs[1], "sk-openai-test");
+    setInput(ui.window, inputs[2], "gpt-4o-mini");
     await new Promise((resolve) => setTimeout(resolve, 30));
     buttonByText(ui, "保存配置").click();
     await waitFor(() => invoke.count("ai_config_save") === 1);
     const saved = invoke.last("ai_config_save").input;
-    assert.equal(saved.kind, "openai");
+    assert.equal(saved.kind, "openai_compatible");
     assert.equal(saved.model, "gpt-4o-mini");
     assert.equal(saved.lineage_enabled, true);
     assert.equal(saved.api_key, "sk-openai-test");
@@ -333,23 +333,23 @@ test("testing connection fetches models and saves the selected model", { timeout
     nav.click();
     await waitFor(() => ui.host.querySelector('.settings-pane [role="switch"]') !== null);
     const select = ui.host.querySelector(".settings-pane select.select");
-    setSelect(ui.window, select, "openai");
+    setSelect(ui.window, select, "openai_compatible");
     await new Promise((resolve) => setTimeout(resolve, 30));
     const inputs = [...ui.host.querySelectorAll(".settings-pane input")];
-    setInput(ui.window, inputs[2], "sk-openai-test");
+    setInput(ui.window, inputs[1], "sk-openai-test");
     await waitFor(() => !buttonByText(ui, "测试连接").disabled);
     buttonByText(ui, "测试连接").click();
 
     await waitFor(() => invoke.count("ai_models") === 1);
-    await waitFor(() => ui.host.querySelector(".setting-model-control select") !== null);
-    const modelOptions = [...ui.host.querySelectorAll(".setting-model-control option")].map(
+    await waitFor(() => ui.host.querySelector("select.mono option") !== null);
+    const modelOptions = [...ui.host.querySelectorAll("select.mono option")].map(
       (item) => item.textContent.trim(),
     );
     assert.deepEqual(modelOptions, ["gpt-4o-mini", "gpt-4o"]);
     assert.ok(ui.text().includes("已获取 2 个可用模型"));
     await waitFor(() => invoke.count("ai_config_save") >= 2);
     const saved = invoke.last("ai_config_save").input;
-    assert.equal(saved.kind, "openai");
+    assert.equal(saved.kind, "openai_compatible");
     assert.equal(saved.model, "gpt-4o-mini");
     await waitFor(() => invoke.count("ai_probe") === 1);
     await waitFor(() => ui.text().includes("连通正常"));

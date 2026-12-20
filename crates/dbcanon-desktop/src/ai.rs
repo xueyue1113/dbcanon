@@ -67,6 +67,7 @@ pub struct AiConfigView {
     pub base_url: Option<String>,
     pub model: Option<String>,
     pub has_key: bool,
+    pub key_hint: String,
     pub lineage_enabled: bool,
 }
 
@@ -174,6 +175,60 @@ pub struct AiAcceptView {
     pub column: String,
 }
 
+fn key_hint() -> String {
+    let Some(key) = read_key().ok().flatten() else {
+        return String::new();
+    };
+    let key = key.trim();
+    if key.len() <= 12 {
+        return "***".to_string();
+    }
+    format!("{}***{}", &key[..6], &key[key.len() - 4..])
+}
+
+fn read_key() -> Result<Option<String>, DbCanonError> {
+    #[cfg(feature = "ai")]
+    {
+        use dbcanon_ai::secret::{KeyringSecretStore, SecretStore, DEFAULT_KEYRING_SERVICE};
+        let store = KeyringSecretStore::new(DEFAULT_KEYRING_SERVICE);
+        store
+            .get_api_key(AI_KEY_ACCOUNT)
+            .map_err(|error| DbCanonError::Io(format!("读取钥匙串失败: {error}")))
+    }
+    #[cfg(not(feature = "ai"))]
+    {
+        keyring_entry().and_then(|entry| match entry.get_password() {
+            Ok(value) => Ok(Some(value)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(DbCanonError::Io(format!("读取钥匙串失败: {error}"))),
+        })
+    }
+}
+
+fn config_context_hint() -> String {
+    let config = read_config();
+    let base = config
+        .base_url
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| config.kind.clone());
+    let hint = key_hint();
+    if hint.is_empty() {
+        format!("当前接口：{base}")
+    } else {
+        format!("当前接口：{base}；已保存密钥：{hint}。其他应用若使用不同的接口地址或密钥，请核对后重新填写")
+    }
+}
+
+fn error_with_context(error: impl std::fmt::Display) -> DbCanonError {
+    let text = error.to_string();
+    if text.contains("401") {
+        DbCanonError::InvalidInput(format!("{text}。{}", config_context_hint()))
+    } else {
+        DbCanonError::InvalidInput(format!("{text}；{}", hint()))
+    }
+}
+
 fn feature_view(config: &StoredConfig, has_key: bool) -> AiConfigView {
     AiConfigView {
         feature_enabled: cfg!(feature = "ai"),
@@ -185,6 +240,7 @@ fn feature_view(config: &StoredConfig, has_key: bool) -> AiConfigView {
         base_url: config.base_url.clone(),
         model: config.model.clone(),
         has_key,
+        key_hint: key_hint(),
         lineage_enabled: config.lineage_enabled,
     }
 }
@@ -500,7 +556,7 @@ pub fn ai_models() -> Result<AiModelsView, String> {
                 &config,
                 &store,
             ))
-            .map_err(|error| DbCanonError::InvalidInput(format!("{error}；{}", hint())))?;
+            .map_err(error_with_context)?;
             Ok(AiModelsView {
                 models,
                 provider: kind.code().to_string(),
@@ -519,8 +575,8 @@ pub fn ai_probe() -> Result<AiProbeView, String> {
         #[cfg(feature = "ai")]
         {
             let client = client()?;
-            let report = tauri::async_runtime::block_on(client.probe())
-                .map_err(|error| DbCanonError::InvalidInput(format!("{error}；{}", hint())))?;
+            let report =
+                tauri::async_runtime::block_on(client.probe()).map_err(error_with_context)?;
             Ok(AiProbeView {
                 ok: report.ok,
                 provider: report.provider,

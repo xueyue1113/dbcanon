@@ -305,6 +305,7 @@ export interface AiConfigView {
   base_url: string | null;
   model: string | null;
   has_key: boolean;
+  key_hint: string;
   lineage_enabled: boolean;
 }
 
