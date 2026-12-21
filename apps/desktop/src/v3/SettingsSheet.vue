@@ -1048,7 +1048,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="backdrop" @click.self="settingsModal.closeFromOverlay()">
+  <div class="backdrop settings-backdrop" @click.self="settingsModal.closeFromOverlay()">
     <div ref="sheetEl" class="modal-sheet settings-sheet" role="dialog" aria-modal="true" :aria-label="t('settings')">
       <div class="modal-head">
         <div class="modal-title">{{ t("settingsTitle") }}</div>
