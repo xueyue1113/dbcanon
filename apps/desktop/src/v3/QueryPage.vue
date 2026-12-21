@@ -805,7 +805,6 @@ onMounted(() => {
                   :key="cellIndex"
                   class="mono tabular"
                   :class="{ 'cell-null': isNullCell(value) }"
-                  style="font-size: 12px"
                 >
                   {{ displayCell(value) }}
                 </td>

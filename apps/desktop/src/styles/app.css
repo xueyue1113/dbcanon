@@ -9202,3 +9202,7 @@ html, body {
 .patrol-preview-sheet {
   max-width: 680px;
 }
+
+.query-result-table td {
+  font-size: var(--fs-sm);
+}
