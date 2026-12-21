@@ -31,7 +31,10 @@ function openSettings(): void {
 
 function clearResult(): void {
   result.value = null;
-  error.value = "";
+}
+
+function skippedItem(name: string, reasonKey: string, ...args: unknown[]): string {
+  return t("lineageSkippedItem", name, t(reasonKey, ...args));
 }
 
 function readFileText(file: File): Promise<string> {
@@ -48,27 +51,33 @@ async function onPick(event: Event): Promise<void> {
   const picked = [...(input.files ?? [])];
   input.value = "";
   error.value = "";
-  for (const file of picked) {
+  const skipped: string[] = [];
+  for (const [index, file] of picked.entries()) {
     if (files.value.length >= MAX_FILES) {
-      error.value = t("lineageTooManyFiles", MAX_FILES);
+      for (const rest of picked.slice(index)) {
+        skipped.push(skippedItem(rest.name, "lineageSkipReasonTooMany", MAX_FILES));
+      }
       break;
     }
     if (file.size > MAX_FILE_BYTES) {
-      error.value = t("lineageFileTooLarge", file.name);
+      skipped.push(skippedItem(file.name, "lineageSkipReasonTooLarge"));
       continue;
     }
     let content = "";
     try {
       content = await readFileText(file);
     } catch {
-      error.value = t("lineageReadFailed", file.name);
+      skipped.push(skippedItem(file.name, "lineageSkipReasonReadFailed"));
       continue;
     }
     if (!content.trim()) {
-      error.value = t("lineageFileEmpty", file.name);
+      skipped.push(skippedItem(file.name, "lineageSkipReasonEmpty"));
       continue;
     }
     files.value.push({ id: nextId++, name: file.name, content });
+  }
+  if (skipped.length) {
+    error.value = t("lineageSkippedSummary", skipped.length, skipped.join(t("lineageSkippedJoin")));
   }
   clearResult();
 }
@@ -151,9 +160,18 @@ function confidenceText(value: number | null): string {
   return `${Math.round(value * 100)}%`;
 }
 
+function mdCell(text: string): string {
+  return text.replace(/\|/g, "\\|").replace(/\r?\n/g, "<br>");
+}
+
 async function copyMarkdown(): Promise<void> {
   const data = result.value;
   if (!data) return;
+  const rows = data.edges.map((edge) =>
+    [edge.source, edge.relation, edge.target, edge.evidence, confidenceText(edge.confidence)]
+      .map((cell) => mdCell(cell))
+      .join(" | "),
+  );
   const lines = [
     `# ${t("lineageTitle")}`,
     "",
@@ -163,10 +181,7 @@ async function copyMarkdown(): Promise<void> {
     "",
     "| source | relation | target | evidence | confidence |",
     "| --- | --- | --- | --- | --- |",
-    ...data.edges.map(
-      (edge) =>
-        `| ${edge.source} | ${edge.relation} | ${edge.target} | ${edge.evidence.replace(/\|/g, "/")} | ${confidenceText(edge.confidence)} |`,
-    ),
+    ...rows.map((row) => `| ${row} |`),
   ];
   if (data.warnings.length) {
     lines.push("", `## ${t("lineageWarningsTitle")}`, ...data.warnings.map((item) => `- ${item}`));

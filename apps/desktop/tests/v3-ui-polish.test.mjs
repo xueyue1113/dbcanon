@@ -70,7 +70,7 @@ test("interface copy uses task language for statuses and workload", () => {
   assert.equal(line, "有注释待确认 17 组 · 缺注释 41 组");
   assert.equal(line.includes("一键采纳"), false);
   assert.deepEqual(englishLeaks(), []);
-  for (const key of ["summaryScope", "summaryDescribed", "summaryIssuesTail", "workloadHintShort"]) {
+  for (const key of ["summaryScope", "summaryDescribed", "listSep", "workloadHintShort"]) {
     assert.ok(hasKey(key), "missing key: " + key);
   }
 });
@@ -96,9 +96,19 @@ test("timestamps render as short local dates instead of raw ISO strings", () => 
 });
 
 test("design tokens define a compact type scale and desktop radii", () => {
-  assert.ok(css.includes("--fs-xs: 11px;"));
-  assert.ok(css.includes("--fs-xl: 20px;"));
-  assert.ok(css.includes("--r-sm: 4px;"));
-  assert.ok(css.includes("--r-md: 6px;"));
+  for (const size of ["--fs-xs: 11px;", "--fs-sm: 12px;", "--fs-base: 13px;", "--fs-md: 14px;", "--fs-xl: 22px;"]) {
+    assert.ok(css.includes(size), "missing type scale step: " + size);
+  }
+  for (const radius of ["--r-sm: 4px;", "--r-md: 6px;", "--r-lg: 8px;", "--r-sheet: 12px;", "--r-pill: 999px;"]) {
+    assert.ok(css.includes(radius), "missing radius step: " + radius);
+  }
+  for (const layer of ["--z-base: 1;", "--z-sticky: 20;", "--z-pop: 40;", "--z-drawer: 60;", "--z-modal: 80;", "--z-toast: 100;"]) {
+    assert.ok(css.includes(layer), "missing z-index step: " + layer);
+  }
+  assert.ok(css.includes("--dur-fast: 120ms;"));
+  assert.ok(css.includes("--dur-panel: 160ms;"));
+  assert.ok(css.includes("--ink-3: #66635B;"));
+  assert.ok(css.includes("--ink-3: #949188;"));
+  assert.ok(css.includes("--focus-ring:"));
   assert.equal(css.includes("backdrop-filter: blur(3px)"), false);
 });

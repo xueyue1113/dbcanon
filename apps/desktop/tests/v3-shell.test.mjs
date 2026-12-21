@@ -377,10 +377,13 @@ test("v3 shell issue meanings are single-select and lock the other options", asy
 });
 
 test("top bar shows the real scan time, not the connection edit time", async () => {
-  const ui = await mountApp(makeInvoke("2026-12-14T02:00:00Z"));
+  const scannedAt = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  const pad = (value) => String(value).padStart(2, "0");
+  const expectedDay = `${pad(scannedAt.getMonth() + 1)}-${pad(scannedAt.getDate())}`;
+  const ui = await mountApp(makeInvoke(scannedAt.toISOString()));
   try {
     await waitFor(ui, "上次扫描");
-    await waitFor(ui, "12-14");
+    await waitFor(ui, expectedDay);
     assert.ok(!ui.text().includes("12-11"), "connection updated_at must not be shown as scan time");
     assert.equal(ui.host.querySelector(".scan-meta.stale"), null);
   } finally {

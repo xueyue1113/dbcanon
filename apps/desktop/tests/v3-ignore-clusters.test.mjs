@@ -407,7 +407,7 @@ test("issue checklist tab renders the semantic checklist as a table", { timeout:
   try {
     await openIssues(ui);
     const tab = [...ui.host.querySelectorAll(".tabs-line .tab-line")].find((node) =>
-      node.textContent.includes("核对清单"),
+      node.textContent.includes("语义检查"),
     );
     assert.ok(tab);
     tab.click();
@@ -442,7 +442,7 @@ test("layout splitters support keyboard resize and double-click reset on issues,
     await delay(40);
     assert.ok(split.style.gridTemplateColumns.includes("520px"));
 
-    await ui.clickLabel("语义核对");
+    await ui.clickLabel("语义检查");
     await waitFor(() => ui.host.querySelector(".semantic-split-resizer") !== null);
     const semanticSplit = ui.host.querySelector(".semantic-split");
     const semanticResizer = ui.host.querySelector(".semantic-split-resizer");

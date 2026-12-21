@@ -17,7 +17,7 @@ import type { ScanProgressView } from "../api";
 import type { ConnectionRecord } from "../ipc";
 import { invoke } from "../tauri";
 import type { AutoUpdateInterval } from "../lib/update";
-import { translate, type Lang } from "./i18n";
+import { htmlLang, translate, type Lang } from "./i18n";
 
 export type Surface = "overview" | "table" | "query" | "issues" | "semantic" | "patrol" | "lineage";
 
@@ -48,6 +48,7 @@ export interface ShellState {
   cmdkOpen: boolean;
   busy: string;
   toast: string;
+  toastState: ToastState | null;
   error: string;
 }
 
@@ -204,6 +205,7 @@ export const state = reactive<ShellState>({
   cmdkOpen: false,
   busy: "",
   toast: "",
+  toastState: null,
   error: "",
 });
 
@@ -237,17 +239,95 @@ export function applyDocumentAttrs(): void {
   const root = document.documentElement;
   root.dataset.theme = resolvedTheme.value;
   root.dataset.density = state.density === "compact" ? "compact" : "comfortable";
-  root.lang = state.lang === "zh" ? "zh-CN" : "en";
+  root.lang = htmlLang(state.lang);
+}
+
+export type ToastTone = "info" | "success" | "warn" | "error";
+
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
+export interface ToastState {
+  message: string;
+  tone: ToastTone;
+  action?: ToastAction;
+}
+
+export interface ShowToastOptions {
+  tone?: ToastTone;
+  action?: ToastAction;
+  duration?: number;
+}
+
+export const TOAST_DURATION_MS = 2600;
+export const TOAST_ACTION_DURATION_MS = 8000;
+
+export function toastDuration(options: ShowToastOptions = {}): number {
+  if (typeof options.duration === "number") return options.duration;
+  return options.action ? TOAST_ACTION_DURATION_MS : TOAST_DURATION_MS;
 }
 
 let toastTimer: number | undefined;
+let toastRemaining = 0;
+let toastStartedAt = 0;
+let toastPaused = false;
+
+function stopToastTimer(): void {
+  if (toastTimer !== undefined) window.clearTimeout(toastTimer);
+  toastTimer = undefined;
+}
+
+function startToastTimer(): void {
+  stopToastTimer();
+  toastStartedAt = Date.now();
+  toastTimer = window.setTimeout(() => {
+    toastTimer = undefined;
+    clearToast();
+  }, toastRemaining);
+}
+
+export function clearToast(): void {
+  stopToastTimer();
+  toastPaused = false;
+  toastRemaining = 0;
+  state.toast = "";
+  state.toastState = null;
+}
+
+export function showToast(message: string, options: ShowToastOptions = {}): void {
+  stopToastTimer();
+  toastPaused = false;
+  toastRemaining = toastDuration(options);
+  state.toast = message;
+  state.toastState = { message, tone: options.tone ?? "info", action: options.action };
+  startToastTimer();
+}
 
 export function toast(message: string): void {
-  state.toast = message;
-  if (toastTimer !== undefined) window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => {
-    state.toast = "";
-  }, 2600);
+  showToast(message);
+}
+
+export function pauseToast(): void {
+  if (toastTimer === undefined || toastPaused) return;
+  stopToastTimer();
+  toastPaused = true;
+  toastRemaining = Math.max(0, toastRemaining - (Date.now() - toastStartedAt));
+}
+
+export function resumeToast(): void {
+  if (!toastPaused) return;
+  toastPaused = false;
+  startToastTimer();
+}
+
+export function runToastAction(): boolean {
+  const action = state.toastState?.action;
+  if (!action) return false;
+  clearToast();
+  action.onClick();
+  return true;
 }
 
 const historyStack = ref<{ surface: Surface; table: string }[]>([

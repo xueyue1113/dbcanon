@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use dbcanon_core::project::ProjectPaths;
@@ -13,16 +14,32 @@ use crate::command_result;
 use crate::connections::app_data_dir;
 
 pub const AI_CONFIG_FILE: &str = "ai.json";
+pub const AI_CONFIG_BACKUP_FILE: &str = "ai.json.bak";
 pub const AI_KEY_ACCOUNT: &str = "dbcanon-desktop";
 pub const AI_DRAFT_STATE: &str = "suggestion";
 
+const KEY_HINT_MIN_CHARS: usize = 16;
+
 #[cfg(feature = "ai")]
-fn hint() -> String {
-    dbcanon_ai::provider::PROVIDER_HINT_ZH.to_string()
-}
+const AI_DRAFT_KEY_ACCOUNT: &str = "dbcanon-desktop-draft";
+
+#[cfg(feature = "ai")]
+const PROBE_DEADLINE_SECS: u64 = 30;
+#[cfg(feature = "ai")]
+const MODELS_DEADLINE_SECS: u64 = 30;
+#[cfg(feature = "ai")]
+const EXPLAIN_DEADLINE_SECS: u64 = 30;
+#[cfg(feature = "ai")]
+const DRAFT_DEADLINE_SECS: u64 = 60;
+#[cfg(feature = "ai")]
+const LINEAGE_DEADLINE_SECS: u64 = 120;
 
 fn config_path() -> PathBuf {
     app_data_dir().join(AI_CONFIG_FILE)
+}
+
+fn backup_path_for(path: &Path) -> PathBuf {
+    path.with_extension("json.bak")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,19 +62,93 @@ impl Default for StoredConfig {
     }
 }
 
+struct ConfigLoad {
+    config: StoredConfig,
+    warning: Option<String>,
+}
+
+fn load_config_from(path: &Path) -> ConfigLoad {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(_) => {
+            return ConfigLoad {
+                config: StoredConfig::default(),
+                warning: None,
+            }
+        }
+    };
+    match serde_json::from_str::<StoredConfig>(&text) {
+        Ok(config) => ConfigLoad {
+            config,
+            warning: None,
+        },
+        Err(error) => {
+            let backup = backup_path_for(path);
+            let warning = match backup_broken_config(path, &backup, &text) {
+                Ok(()) => format!(
+                    "{AI_CONFIG_FILE} 解析失败（{error}），已备份为 {} 并使用默认配置",
+                    backup.display()
+                ),
+                Err(copy_error) => format!(
+                    "{AI_CONFIG_FILE} 解析失败（{error}），备份为 {} 也失败：{copy_error}",
+                    backup.display()
+                ),
+            };
+            eprintln!("dbcanon: {warning}");
+            ConfigLoad {
+                config: StoredConfig::default(),
+                warning: Some(warning),
+            }
+        }
+    }
+}
+
+fn load_config() -> ConfigLoad {
+    load_config_from(&config_path())
+}
+
 fn read_config() -> StoredConfig {
-    fs::read_to_string(config_path())
-        .ok()
-        .and_then(|text| serde_json::from_str::<StoredConfig>(&text).ok())
-        .unwrap_or_default()
+    load_config().config
+}
+
+fn backup_broken_config(path: &Path, backup: &Path, text: &str) -> Result<(), String> {
+    if let Ok(existing) = fs::read(backup) {
+        if existing == text.as_bytes() {
+            return Ok(());
+        }
+    }
+    fs::copy(path, backup)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+fn write_config_to(path: &Path, config: &StoredConfig) -> Result<(), DbCanonError> {
+    let text = serde_json::to_string_pretty(config)
+        .map_err(|error| DbCanonError::Parse(format!("ai config serialize failed: {error}")))?;
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or(AI_CONFIG_FILE);
+    let mut tmp = path.to_path_buf();
+    tmp.set_file_name(format!("{name}.tmp"));
+    {
+        let mut file =
+            fs::File::create(&tmp).map_err(|error| DbCanonError::Io(error.to_string()))?;
+        file.write_all(text.as_bytes())
+            .map_err(|error| DbCanonError::Io(error.to_string()))?;
+        file.sync_all()
+            .map_err(|error| DbCanonError::Io(error.to_string()))?;
+    }
+    fs::rename(&tmp, path).map_err(|error| {
+        let _ = fs::remove_file(&tmp);
+        DbCanonError::Io(error.to_string())
+    })
 }
 
 fn write_config(config: &StoredConfig) -> Result<(), DbCanonError> {
     let dir = app_data_dir();
     fs::create_dir_all(&dir).map_err(|error| DbCanonError::Io(error.to_string()))?;
-    let text = serde_json::to_string_pretty(config)
-        .map_err(|error| DbCanonError::Parse(format!("ai config serialize failed: {error}")))?;
-    fs::write(config_path(), text).map_err(|error| DbCanonError::Io(error.to_string()))
+    write_config_to(&config_path(), config)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -69,6 +160,7 @@ pub struct AiConfigView {
     pub has_key: bool,
     pub key_hint: String,
     pub lineage_enabled: bool,
+    pub config_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -175,15 +267,181 @@ pub struct AiAcceptView {
     pub column: String,
 }
 
-fn key_hint() -> String {
-    let Some(key) = read_key().ok().flatten() else {
-        return String::new();
-    };
+fn key_hint(key: &str) -> String {
     let key = key.trim();
-    if key.len() <= 12 {
+    if key.is_empty() {
+        return String::new();
+    }
+    let count = key.chars().count();
+    if count <= KEY_HINT_MIN_CHARS {
         return "***".to_string();
     }
-    format!("{}***{}", &key[..6], &key[key.len() - 4..])
+    let tail: String = key.chars().skip(count - 4).collect();
+    format!("***{tail}")
+}
+
+#[derive(Debug, Clone, Default)]
+struct KeyStatus {
+    has_key: bool,
+    hint: String,
+}
+
+fn key_status() -> KeyStatus {
+    match read_key() {
+        Ok(Some(key)) => {
+            let hint = key_hint(&key);
+            KeyStatus {
+                has_key: !hint.is_empty(),
+                hint,
+            }
+        }
+        Ok(None) | Err(_) => KeyStatus::default(),
+    }
+}
+
+pub mod error_code {
+    pub const CANCELED: &str = "canceled";
+    pub const UNAUTHORIZED: &str = "unauthorized";
+    pub const FORBIDDEN: &str = "forbidden";
+    pub const NOT_FOUND: &str = "not_found";
+    pub const RATE_LIMITED: &str = "rate_limited";
+    pub const TIMEOUT: &str = "timeout";
+    pub const NETWORK: &str = "network";
+    pub const BAD_RESPONSE: &str = "bad_response";
+    pub const REJECTED: &str = "rejected";
+    pub const NOT_CONFIGURED: &str = "not_configured";
+    pub const INVALID_INPUT: &str = "invalid_input";
+    pub const FEATURE_DISABLED: &str = "feature_disabled";
+    pub const REQUEST_FAILED: &str = "request_failed";
+    pub const INTERNAL: &str = "internal";
+}
+
+pub mod hint_key {
+    pub const CHECK_API_KEY: &str = "aiHintCheckApiKey";
+    pub const CHECK_PERMISSION: &str = "aiHintCheckPermission";
+    pub const CHECK_BASE_URL: &str = "aiHintCheckBaseUrl";
+    pub const RATE_LIMITED: &str = "aiHintRateLimited";
+    pub const CHECK_NETWORK: &str = "aiHintCheckNetwork";
+    pub const RETRY_LATER: &str = "aiHintRetryLater";
+    pub const CHECK_SETTINGS: &str = "aiHintCheckSettings";
+    pub const CANCELED: &str = "aiHintCanceled";
+    pub const FEATURE_DISABLED: &str = "aiHintFeatureDisabled";
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiErrorPayload {
+    pub code: String,
+    pub message: String,
+    #[serde(default)]
+    pub hint_key: String,
+}
+
+impl AiErrorPayload {
+    fn new(code: &str, message: impl Into<String>, hint: &str) -> Self {
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+            hint_key: hint.to_string(),
+        }
+    }
+
+    fn into_string(self) -> String {
+        match serde_json::to_string(&self) {
+            Ok(text) => text,
+            Err(_) => self.message.clone(),
+        }
+    }
+}
+
+fn payload_result<T>(result: Result<T, AiErrorPayload>) -> Result<T, String> {
+    result.map_err(AiErrorPayload::into_string)
+}
+
+fn local_error(error: DbCanonError) -> AiErrorPayload {
+    let code = match error {
+        DbCanonError::InvalidInput(_) => error_code::INVALID_INPUT,
+        DbCanonError::Cancelled(_) => error_code::CANCELED,
+        DbCanonError::Unsupported(_) | DbCanonError::NotImplemented(_) => {
+            error_code::NOT_CONFIGURED
+        }
+        _ => error_code::INTERNAL,
+    };
+    AiErrorPayload::new(code, error.to_string(), "")
+}
+
+#[cfg(any(feature = "ai", test))]
+fn http_status_of(text: &str) -> Option<u16> {
+    let lowered = text.to_ascii_lowercase();
+    let start = lowered.find("http ")? + 5;
+    let digits: String = lowered[start..]
+        .chars()
+        .take_while(|value| value.is_ascii_digit())
+        .collect();
+    if digits.len() != 3 {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+#[cfg(any(feature = "ai", test))]
+fn classify_http_status(status: u16) -> (&'static str, &'static str) {
+    match status {
+        401 => (error_code::UNAUTHORIZED, hint_key::CHECK_API_KEY),
+        403 => (error_code::FORBIDDEN, hint_key::CHECK_PERMISSION),
+        404 => (error_code::NOT_FOUND, hint_key::CHECK_BASE_URL),
+        429 => (error_code::RATE_LIMITED, hint_key::RATE_LIMITED),
+        500..=599 => (error_code::REQUEST_FAILED, hint_key::RETRY_LATER),
+        _ => (error_code::REQUEST_FAILED, hint_key::CHECK_BASE_URL),
+    }
+}
+
+#[cfg(feature = "ai")]
+fn classify_model_error(error: &dbcanon_ai::ModelError) -> AiErrorPayload {
+    use dbcanon_ai::ModelError;
+
+    let message = error.to_string();
+    match error {
+        ModelError::NotConfigured(_) | ModelError::Disabled(_) => {
+            return AiErrorPayload::new(
+                error_code::NOT_CONFIGURED,
+                message,
+                hint_key::CHECK_SETTINGS,
+            )
+        }
+        ModelError::Rejected(_) => {
+            return AiErrorPayload::new(error_code::REJECTED, message, hint_key::CHECK_SETTINGS)
+        }
+        ModelError::Response(_) => {
+            return AiErrorPayload::new(error_code::BAD_RESPONSE, message, hint_key::CHECK_SETTINGS)
+        }
+        ModelError::Request(_) => {}
+    }
+    if let Some(status) = http_status_of(&message) {
+        let (code, hint) = classify_http_status(status);
+        return AiErrorPayload::new(code, message, hint);
+    }
+    let lowered = message.to_ascii_lowercase();
+    if ["timed out", "timeout", "超时"]
+        .iter()
+        .any(|needle| lowered.contains(needle))
+    {
+        return AiErrorPayload::new(error_code::TIMEOUT, message, hint_key::RETRY_LATER);
+    }
+    AiErrorPayload::new(error_code::NETWORK, message, hint_key::CHECK_NETWORK)
+}
+
+#[cfg(feature = "ai")]
+fn timeout_payload(secs: u64) -> AiErrorPayload {
+    AiErrorPayload::new(
+        error_code::TIMEOUT,
+        format!("model request exceeded {secs}s"),
+        hint_key::RETRY_LATER,
+    )
+}
+
+#[cfg(feature = "ai")]
+fn canceled_payload() -> AiErrorPayload {
+    AiErrorPayload::new(error_code::CANCELED, "request canceled", hint_key::CANCELED)
 }
 
 fn read_key() -> Result<Option<String>, DbCanonError> {
@@ -205,31 +463,7 @@ fn read_key() -> Result<Option<String>, DbCanonError> {
     }
 }
 
-fn config_context_hint() -> String {
-    let config = read_config();
-    let base = config
-        .base_url
-        .clone()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| config.kind.clone());
-    let hint = key_hint();
-    if hint.is_empty() {
-        format!("当前接口：{base}")
-    } else {
-        format!("当前接口：{base}；已保存密钥：{hint}。其他应用若使用不同的接口地址或密钥，请核对后重新填写")
-    }
-}
-
-fn error_with_context(error: impl std::fmt::Display) -> DbCanonError {
-    let text = error.to_string();
-    if text.contains("401") {
-        DbCanonError::InvalidInput(format!("{text}。{}", config_context_hint()))
-    } else {
-        DbCanonError::InvalidInput(format!("{text}；{}", hint()))
-    }
-}
-
-fn feature_view(config: &StoredConfig, has_key: bool) -> AiConfigView {
+fn feature_view(config: &StoredConfig, key: &KeyStatus, warning: Option<String>) -> AiConfigView {
     AiConfigView {
         feature_enabled: cfg!(feature = "ai"),
         kind: if config.kind.trim().is_empty() {
@@ -239,26 +473,33 @@ fn feature_view(config: &StoredConfig, has_key: bool) -> AiConfigView {
         },
         base_url: config.base_url.clone(),
         model: config.model.clone(),
-        has_key,
-        key_hint: key_hint(),
+        has_key: key.has_key,
+        key_hint: key.hint.clone(),
         lineage_enabled: config.lineage_enabled,
+        config_warning: warning,
     }
 }
 
 #[tauri::command]
 pub fn ai_config_get() -> Result<AiConfigView, String> {
     command_result(|| {
-        let config = read_config();
-        let has_key = key_present().unwrap_or(false);
-        Ok(feature_view(&config, has_key))
+        let loaded = load_config();
+        let key = key_status();
+        Ok(feature_view(&loaded.config, &key, loaded.warning))
     })
 }
 
 #[tauri::command]
 pub fn ai_config_save(input: AiConfigInput) -> Result<AiConfigView, String> {
     command_result(|| {
-        let existing = read_config();
-        let kind = input.kind.trim().to_ascii_lowercase();
+        let existing = load_config().config;
+        let kind = canonical_kind(&input.kind).ok_or_else(|| {
+            DbCanonError::InvalidInput(format!("未知的 AI 提供方: {}", input.kind.trim()))
+        })?;
+        let base_url = clean(input.base_url);
+        if let Some(url) = base_url.as_deref() {
+            validate_base_url(url)?;
+        }
         let lineage_enabled = input.lineage_enabled.unwrap_or(existing.lineage_enabled);
         if lineage_enabled && kind == "disabled" {
             return Err(DbCanonError::InvalidInput(
@@ -267,21 +508,35 @@ pub fn ai_config_save(input: AiConfigInput) -> Result<AiConfigView, String> {
             ));
         }
         let config = StoredConfig {
-            kind,
-            base_url: clean(input.base_url),
+            kind: kind.to_string(),
+            base_url,
             model: clean(input.model),
             lineage_enabled,
         };
-        if let Some(key) = input.api_key.as_deref().map(str::trim) {
-            if key.is_empty() {
-                delete_key()?;
-            } else {
-                store_key(key)?;
+        let key_change = match input.api_key.as_deref().map(str::trim) {
+            Some(value) if value.is_empty() => Some(KeyChange::Delete),
+            Some(value) => Some(KeyChange::Store(value.to_string())),
+            None => None,
+        };
+        let previous = if key_change.is_some() {
+            read_key().ok()
+        } else {
+            None
+        };
+        if let Some(change) = key_change {
+            match change {
+                KeyChange::Store(value) => store_key(&value)?,
+                KeyChange::Delete => delete_key()?,
             }
         }
-        write_config(&config)?;
-        let has_key = key_present().unwrap_or(false);
-        Ok(feature_view(&config, has_key))
+        if let Err(error) = write_config(&config) {
+            if let Some(previous) = previous {
+                restore_key(previous.as_deref());
+            }
+            return Err(error);
+        }
+        let key = key_status();
+        Ok(feature_view(&config, &key, None))
     })
 }
 
@@ -291,23 +546,42 @@ fn clean(value: Option<String>) -> Option<String> {
         .filter(|item| !item.is_empty())
 }
 
-fn key_present() -> Result<bool, DbCanonError> {
-    #[cfg(feature = "ai")]
-    {
-        use dbcanon_ai::secret::{KeyringSecretStore, SecretStore};
-        let store = KeyringSecretStore::new(dbcanon_ai::secret::DEFAULT_KEYRING_SERVICE);
-        let value = store
-            .get_api_key(AI_KEY_ACCOUNT)
-            .map_err(|error| DbCanonError::Io(format!("读取钥匙串失败: {error}")))?;
-        Ok(value.is_some_and(|text| !text.trim().is_empty()))
+enum KeyChange {
+    Store(String),
+    Delete,
+}
+
+fn canonical_kind(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "ollama" => Some("ollama"),
+        "openai" | "chatgpt" | "gpt" => Some("openai"),
+        "openai_compatible" | "openai-compatible" | "openai_compat" | "generic" | "custom" => {
+            Some("openai_compatible")
+        }
+        "deepseek" => Some("deepseek"),
+        "anthropic" | "claude" => Some("anthropic"),
+        "disabled" | "off" | "none" => Some("disabled"),
+        _ => None,
     }
-    #[cfg(not(feature = "ai"))]
-    {
-        keyring_entry().and_then(|entry| match entry.get_password() {
-            Ok(value) => Ok(!value.trim().is_empty()),
-            Err(keyring::Error::NoEntry) => Ok(false),
-            Err(error) => Err(DbCanonError::Io(format!("读取钥匙串失败: {error}"))),
-        })
+}
+
+fn validate_base_url(url: &str) -> Result<(), DbCanonError> {
+    let lowered = url.trim().to_ascii_lowercase();
+    if lowered.starts_with("http://") || lowered.starts_with("https://") {
+        return Ok(());
+    }
+    Err(DbCanonError::InvalidInput(format!(
+        "接口地址需要以 http:// 或 https:// 开头: {url}"
+    )))
+}
+
+fn restore_key(previous: Option<&str>) {
+    let result = match previous.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => store_key(value),
+        None => delete_key(),
+    };
+    if let Err(error) = result {
+        eprintln!("dbcanon: 钥匙串回滚失败: {error}");
     }
 }
 
@@ -351,34 +625,149 @@ fn delete_key() -> Result<(), DbCanonError> {
 
 #[cfg(not(feature = "ai"))]
 fn feature_disabled_text() -> String {
-    "AI 协作未编译进当前构建；请使用 --features ai 构建桌面端".to_string()
+    "AI 协作未包含在当前构建中，请更新或重新安装桌面端后再试".to_string()
+}
+
+#[cfg(not(feature = "ai"))]
+fn feature_disabled() -> AiErrorPayload {
+    AiErrorPayload::new(
+        error_code::FEATURE_DISABLED,
+        feature_disabled_text(),
+        hint_key::FEATURE_DISABLED,
+    )
 }
 
 #[cfg(feature = "ai")]
-fn provider_config() -> Result<dbcanon_ai::provider::ProviderConfig, DbCanonError> {
-    use dbcanon_ai::provider::ProviderKind;
-    let stored = read_config();
-    let kind = ProviderKind::parse(&stored.kind)
-        .ok_or_else(|| DbCanonError::InvalidInput(format!("未知的 AI 提供方: {}", stored.kind)))?;
-    let config = dbcanon_ai::provider::ProviderConfig {
+fn provider_config_from(
+    stored: &StoredConfig,
+) -> Result<dbcanon_ai::provider::ProviderConfig, AiErrorPayload> {
+    use dbcanon_ai::provider::{ProviderConfig, ProviderKind};
+
+    let kind = ProviderKind::parse(&stored.kind).ok_or_else(|| {
+        AiErrorPayload::new(
+            error_code::NOT_CONFIGURED,
+            format!("未知的 AI 提供方: {}", stored.kind),
+            hint_key::CHECK_SETTINGS,
+        )
+    })?;
+    let config = ProviderConfig {
         kind,
         base_url: stored.base_url.clone(),
         model: stored.model.clone(),
         api_key_account: Some(AI_KEY_ACCOUNT.to_string()),
     };
-    config
-        .validate()
-        .map_err(|error| DbCanonError::InvalidInput(format!("{error}；{}", hint())))?;
+    config.validate().map_err(|error| {
+        AiErrorPayload::new(
+            error_code::NOT_CONFIGURED,
+            error.to_string(),
+            hint_key::CHECK_SETTINGS,
+        )
+    })?;
     Ok(config)
 }
 
 #[cfg(feature = "ai")]
-fn client() -> Result<dbcanon_ai::client::AiClient, DbCanonError> {
+fn stored_client() -> Result<dbcanon_ai::client::AiClient, AiErrorPayload> {
     use dbcanon_ai::secret::{KeyringSecretStore, DEFAULT_KEYRING_SERVICE};
-    let config = provider_config()?;
+
+    let config = provider_config_from(&read_config())?;
     let store = KeyringSecretStore::new(DEFAULT_KEYRING_SERVICE);
     dbcanon_ai::client::AiClient::from_config(&config, &store)
-        .map_err(|error| DbCanonError::InvalidInput(format!("{error}；{}", hint())))
+        .map_err(|error| classify_model_error(&error))
+}
+
+#[cfg(feature = "ai")]
+mod deadline {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll, Waker};
+    use std::time::Duration;
+
+    pub enum Outcome<T> {
+        Done(T),
+        TimedOut,
+        Canceled,
+    }
+
+    struct Timer {
+        expired: AtomicBool,
+        waker: Mutex<Option<Waker>>,
+    }
+
+    struct Timed<T> {
+        inner: Pin<Box<dyn Future<Output = tauri::Result<T>> + Send + 'static>>,
+        timer: Arc<Timer>,
+        _guard: Sender<()>,
+    }
+
+    impl<T> Future for Timed<T> {
+        type Output = Outcome<T>;
+
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            let this = &mut *self;
+            match this.inner.as_mut().poll(cx) {
+                Poll::Ready(Ok(value)) => return Poll::Ready(Outcome::Done(value)),
+                Poll::Ready(Err(_)) => return Poll::Ready(Outcome::Canceled),
+                Poll::Pending => {}
+            }
+            if this.timer.expired.load(Ordering::SeqCst) {
+                return Poll::Ready(Outcome::TimedOut);
+            }
+            if let Ok(mut guard) = this.timer.waker.lock() {
+                *guard = Some(cx.waker().clone());
+            }
+            if this.timer.expired.load(Ordering::SeqCst) {
+                return Poll::Ready(Outcome::TimedOut);
+            }
+            Poll::Pending
+        }
+    }
+
+    pub async fn run<T: Send + 'static>(
+        secs: u64,
+        future: impl Future<Output = T> + Send + 'static,
+    ) -> Outcome<T> {
+        let handle = tauri::async_runtime::spawn(future);
+        let timer = Arc::new(Timer {
+            expired: AtomicBool::new(false),
+            waker: Mutex::new(None),
+        });
+        let (sender, receiver) = channel::<()>();
+        let armed = Arc::clone(&timer);
+        std::thread::spawn(move || {
+            if receiver.recv_timeout(Duration::from_secs(secs)) == Err(RecvTimeoutError::Timeout) {
+                armed.expired.store(true, Ordering::SeqCst);
+                let waker = armed.waker.lock().ok().and_then(|mut guard| guard.take());
+                if let Some(waker) = waker {
+                    waker.wake();
+                }
+            }
+        });
+        let inner: Pin<Box<dyn Future<Output = tauri::Result<T>> + Send + 'static>> =
+            Box::pin(handle);
+        Timed {
+            inner,
+            timer,
+            _guard: sender,
+        }
+        .await
+    }
+}
+
+#[cfg(feature = "ai")]
+async fn model_call<T: Send + 'static>(
+    secs: u64,
+    future: impl std::future::Future<Output = Result<T, dbcanon_ai::ModelError>> + Send + 'static,
+) -> Result<T, AiErrorPayload> {
+    match deadline::run(secs, future).await {
+        deadline::Outcome::Done(Ok(value)) => Ok(value),
+        deadline::Outcome::Done(Err(error)) => Err(classify_model_error(&error)),
+        deadline::Outcome::TimedOut => Err(timeout_payload(secs)),
+        deadline::Outcome::Canceled => Err(canceled_payload()),
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -445,81 +834,89 @@ pub struct AiLineageView {
 }
 
 #[tauri::command]
-pub fn ai_lineage_analyze(input: AiLineageInput) -> Result<AiLineageView, String> {
-    command_result(|| {
-        let config = read_config();
-        if !config.lineage_enabled {
-            return Err(DbCanonError::InvalidInput(
-                "数据血缘分析未开启，请在「设置 → AI 协作」中开启后再试".to_string(),
-            ));
-        }
-        if input
+pub async fn ai_lineage_analyze(input: AiLineageInput) -> Result<AiLineageView, String> {
+    payload_result(run_lineage(input).await)
+}
+
+async fn run_lineage(input: AiLineageInput) -> Result<AiLineageView, AiErrorPayload> {
+    let config = read_config();
+    if !config.lineage_enabled {
+        return Err(AiErrorPayload::new(
+            error_code::NOT_CONFIGURED,
+            "数据血缘分析未开启，请在「设置 → AI 协作」中开启后再试",
+            hint_key::CHECK_SETTINGS,
+        ));
+    }
+    if input
+        .files
+        .iter()
+        .all(|file| file.content.trim().is_empty())
+    {
+        return Err(AiErrorPayload::new(
+            error_code::INVALID_INPUT,
+            "请先选择或粘贴至少一个包含内容的文件",
+            "",
+        ));
+    }
+    #[cfg(feature = "ai")]
+    {
+        let client = stored_client()?;
+        let identity = client.identity().clone();
+        let files: Vec<dbcanon_ai::lineage::LineageFile> = input
             .files
             .iter()
-            .all(|file| file.content.trim().is_empty())
-        {
-            return Err(DbCanonError::InvalidInput(
-                "请先选择或粘贴至少一个包含内容的文件".to_string(),
-            ));
-        }
-        #[cfg(feature = "ai")]
-        {
-            let client = client()?;
-            let files: Vec<dbcanon_ai::lineage::LineageFile> = input
-                .files
-                .iter()
-                .map(|file| dbcanon_ai::lineage::LineageFile {
-                    name: file.name.clone(),
-                    content: file.content.clone(),
-                })
-                .collect();
-            let analysis = tauri::async_runtime::block_on(client.analyze_lineage(&files))
-                .map_err(|error| DbCanonError::InvalidInput(format!("{error}；{}", hint())))?;
-            let identity = client.identity();
-            Ok(AiLineageView {
-                summary: analysis.summary,
-                edges: analysis
-                    .edges
-                    .into_iter()
-                    .map(|edge| LineageEdgeView {
-                        source: edge.source,
-                        target: edge.target,
-                        relation: edge.relation,
-                        evidence: edge.evidence,
-                        confidence: edge.confidence,
-                        note: edge.note,
-                    })
-                    .collect(),
-                nodes: analysis
-                    .nodes
-                    .into_iter()
-                    .map(|node| LineageNodeView {
-                        name: node.name,
-                        role: node.role,
-                        note: node.note,
-                    })
-                    .collect(),
-                warnings: analysis.warnings,
-                files: analysis
-                    .files
-                    .into_iter()
-                    .map(|file| LineageFileView {
-                        name: file.name,
-                        chars: file.chars,
-                        truncated: file.truncated,
-                    })
-                    .collect(),
-                truncated: analysis.truncated,
-                provider: identity.kind.code().to_string(),
-                model: identity.model.clone(),
+            .map(|file| dbcanon_ai::lineage::LineageFile {
+                name: file.name.clone(),
+                content: file.content.clone(),
             })
-        }
-        #[cfg(not(feature = "ai"))]
-        {
-            let _ = input;
-            Err(DbCanonError::Unsupported(feature_disabled_text()))
-        }
-    })
+            .collect();
+        let analysis = model_call(LINEAGE_DEADLINE_SECS, async move {
+            client.analyze_lineage(&files).await
+        })
+        .await?;
+        Ok(AiLineageView {
+            summary: analysis.summary,
+            edges: analysis
+                .edges
+                .into_iter()
+                .map(|edge| LineageEdgeView {
+                    source: edge.source,
+                    target: edge.target,
+                    relation: edge.relation,
+                    evidence: edge.evidence,
+                    confidence: edge.confidence,
+                    note: edge.note,
+                })
+                .collect(),
+            nodes: analysis
+                .nodes
+                .into_iter()
+                .map(|node| LineageNodeView {
+                    name: node.name,
+                    role: node.role,
+                    note: node.note,
+                })
+                .collect(),
+            warnings: analysis.warnings,
+            files: analysis
+                .files
+                .into_iter()
+                .map(|file| LineageFileView {
+                    name: file.name,
+                    chars: file.chars,
+                    truncated: file.truncated,
+                })
+                .collect(),
+            truncated: analysis.truncated,
+            provider: identity.kind.code().to_string(),
+            model: identity.model,
+        })
+    }
+    #[cfg(not(feature = "ai"))]
+    {
+        let _ = input;
+        Err(feature_disabled())
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -529,67 +926,153 @@ pub struct AiModelsView {
 }
 
 #[tauri::command]
-pub fn ai_models() -> Result<AiModelsView, String> {
-    command_result(|| {
-        #[cfg(feature = "ai")]
-        {
-            use dbcanon_ai::provider::{ProviderConfig, ProviderKind};
-            use dbcanon_ai::secret::{KeyringSecretStore, DEFAULT_KEYRING_SERVICE};
-            let stored = read_config();
-            let kind = ProviderKind::parse(&stored.kind).ok_or_else(|| {
-                DbCanonError::InvalidInput(format!("未知的 AI 提供方: {}", stored.kind))
-            })?;
-            if kind == ProviderKind::Disabled {
-                return Err(DbCanonError::InvalidInput(
-                    "请先选择 AI 服务商，再获取模型列表".to_string(),
-                ));
-            }
-            let config = ProviderConfig {
-                kind,
-                base_url: stored.base_url,
-                model: None,
-                api_key_account: Some(AI_KEY_ACCOUNT.to_string()),
-            };
-            let store = KeyringSecretStore::new(DEFAULT_KEYRING_SERVICE);
-            let models = tauri::async_runtime::block_on(dbcanon_ai::models::fetch_models(
-                &dbcanon_ai::client::default_http_client(),
-                &config,
-                &store,
-            ))
-            .map_err(error_with_context)?;
-            Ok(AiModelsView {
-                models,
-                provider: kind.code().to_string(),
-            })
+pub async fn ai_models() -> Result<AiModelsView, String> {
+    payload_result(list_models().await)
+}
+
+async fn list_models() -> Result<AiModelsView, AiErrorPayload> {
+    #[cfg(feature = "ai")]
+    {
+        use dbcanon_ai::provider::{ProviderConfig, ProviderKind};
+        use dbcanon_ai::secret::{KeyringSecretStore, DEFAULT_KEYRING_SERVICE};
+        let stored = read_config();
+        let kind = ProviderKind::parse(&stored.kind).ok_or_else(|| {
+            AiErrorPayload::new(
+                error_code::NOT_CONFIGURED,
+                format!("未知的 AI 提供方: {}", stored.kind),
+                hint_key::CHECK_SETTINGS,
+            )
+        })?;
+        if kind == ProviderKind::Disabled {
+            return Err(AiErrorPayload::new(
+                error_code::NOT_CONFIGURED,
+                "请先选择 AI 服务商，再获取模型列表",
+                hint_key::CHECK_SETTINGS,
+            ));
         }
-        #[cfg(not(feature = "ai"))]
-        {
-            Err(DbCanonError::Unsupported(feature_disabled_text()))
-        }
-    })
+        let config = ProviderConfig {
+            kind,
+            base_url: stored.base_url,
+            model: None,
+            api_key_account: Some(AI_KEY_ACCOUNT.to_string()),
+        };
+        let store = KeyringSecretStore::new(DEFAULT_KEYRING_SERVICE);
+        let client = dbcanon_ai::client::default_http_client();
+        let models = model_call(MODELS_DEADLINE_SECS, async move {
+            dbcanon_ai::models::fetch_models(&client, &config, &store).await
+        })
+        .await?;
+        Ok(AiModelsView {
+            models,
+            provider: kind.code().to_string(),
+        })
+    }
+    #[cfg(not(feature = "ai"))]
+    {
+        Err(feature_disabled())
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AiProbeDraftInput {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
 }
 
 #[tauri::command]
-pub fn ai_probe() -> Result<AiProbeView, String> {
-    command_result(|| {
-        #[cfg(feature = "ai")]
-        {
-            let client = client()?;
-            let report =
-                tauri::async_runtime::block_on(client.probe()).map_err(error_with_context)?;
-            Ok(AiProbeView {
-                ok: report.ok,
-                provider: report.provider,
-                model: report.model,
-                latency_ms: report.latency_ms,
-                reply: report.reply,
-            })
+pub async fn ai_probe() -> Result<AiProbeView, String> {
+    payload_result(probe().await)
+}
+
+#[tauri::command]
+pub async fn ai_probe_draft(input: AiProbeDraftInput) -> Result<AiProbeView, String> {
+    payload_result(probe_draft(input).await)
+}
+
+async fn probe() -> Result<AiProbeView, AiErrorPayload> {
+    #[cfg(feature = "ai")]
+    {
+        let client = stored_client()?;
+        let report = model_call(PROBE_DEADLINE_SECS, async move { client.probe().await }).await?;
+        Ok(probe_view(report))
+    }
+    #[cfg(not(feature = "ai"))]
+    {
+        Err(feature_disabled())
+    }
+}
+
+async fn probe_draft(input: AiProbeDraftInput) -> Result<AiProbeView, AiErrorPayload> {
+    #[cfg(feature = "ai")]
+    {
+        use dbcanon_ai::client::AiClient;
+        use dbcanon_ai::provider::{ProviderConfig, ProviderKind};
+        use dbcanon_ai::secret::{MemorySecretStore, SecretStore};
+
+        let kind = ProviderKind::parse(&input.kind).ok_or_else(|| {
+            AiErrorPayload::new(
+                error_code::NOT_CONFIGURED,
+                format!("未知的 AI 提供方: {}", input.kind.trim()),
+                hint_key::CHECK_SETTINGS,
+            )
+        })?;
+        let key = match clean(input.api_key.clone()) {
+            Some(value) => Some(value),
+            None => read_key()
+                .ok()
+                .flatten()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+        };
+        let secrets = MemorySecretStore::new();
+        if let Some(value) = key.as_deref() {
+            secrets
+                .set_api_key(AI_DRAFT_KEY_ACCOUNT, value)
+                .map_err(|error| {
+                    AiErrorPayload::new(error_code::INTERNAL, error.to_string(), "")
+                })?;
         }
-        #[cfg(not(feature = "ai"))]
-        {
-            Err(DbCanonError::Unsupported(feature_disabled_text()))
-        }
-    })
+        let config = ProviderConfig {
+            kind,
+            base_url: clean(input.base_url),
+            model: clean(input.model),
+            api_key_account: Some(AI_DRAFT_KEY_ACCOUNT.to_string()),
+        };
+        config.validate().map_err(|error| {
+            AiErrorPayload::new(
+                error_code::NOT_CONFIGURED,
+                error.to_string(),
+                hint_key::CHECK_SETTINGS,
+            )
+        })?;
+        let client =
+            AiClient::from_provider(&config, &secrets, dbcanon_ai::client::default_http_client())
+                .map_err(|error| classify_model_error(&error))?;
+        let report = model_call(PROBE_DEADLINE_SECS, async move { client.probe().await }).await?;
+        Ok(probe_view(report))
+    }
+    #[cfg(not(feature = "ai"))]
+    {
+        let _ = input;
+        Err(feature_disabled())
+    }
+}
+
+#[cfg(feature = "ai")]
+fn probe_view(report: dbcanon_ai::ProbeReport) -> AiProbeView {
+    AiProbeView {
+        ok: report.ok,
+        provider: report.provider,
+        model: report.model,
+        latency_ms: report.latency_ms,
+        reply: report.reply,
+    }
 }
 
 fn annotated_snapshot(root: &Path) -> Result<ScanSnapshot, DbCanonError> {
@@ -609,53 +1092,65 @@ fn annotated_snapshot(root: &Path) -> Result<ScanSnapshot, DbCanonError> {
 }
 
 #[tauri::command]
-pub fn ai_explain_issue(input: AiExplainInput) -> Result<AiExplainView, String> {
-    command_result(|| {
-        let text = input.project_root.trim();
-        if text.is_empty() {
-            return Err(DbCanonError::InvalidInput(
-                "project root is required".to_string(),
-            ));
+pub async fn ai_explain_issue(input: AiExplainInput) -> Result<AiExplainView, String> {
+    payload_result(run_explain(input).await)
+}
+
+async fn run_explain(input: AiExplainInput) -> Result<AiExplainView, AiErrorPayload> {
+    let text = input.project_root.trim();
+    if text.is_empty() {
+        return Err(AiErrorPayload::new(
+            error_code::INVALID_INPUT,
+            "project root is required",
+            "",
+        ));
+    }
+    let field = input.field_name.trim();
+    if field.is_empty() {
+        return Err(AiErrorPayload::new(
+            error_code::INVALID_INPUT,
+            "field name is required",
+            "",
+        ));
+    }
+    let root = Path::new(text);
+    let snapshot = annotated_snapshot(root).map_err(local_error)?;
+    #[cfg(feature = "ai")]
+    {
+        use dbcanon_ai::explain::{ExplainIssueInput, IssueFieldGroup};
+        let (kind, severity, issue_id) = issue_context(root, field, &input).map_err(local_error)?;
+        let group = IssueFieldGroup::from_catalog(&snapshot.catalog, field).ok_or_else(|| {
+            AiErrorPayload::new(
+                error_code::INVALID_INPUT,
+                format!("no field named {field} in this project"),
+                "",
+            )
+        })?;
+        let mut request = ExplainIssueInput::new(kind, group);
+        if let Some(severity) = severity {
+            request = request.with_severity(severity);
         }
-        let field = input.field_name.trim();
-        if field.is_empty() {
-            return Err(DbCanonError::InvalidInput(
-                "field name is required".to_string(),
-            ));
+        if let Some(issue_id) = issue_id {
+            request = request.with_issue_id(issue_id);
         }
-        let snapshot = annotated_snapshot(Path::new(text))?;
-        #[cfg(feature = "ai")]
-        {
-            use dbcanon_ai::explain::{ExplainIssueInput, IssueFieldGroup};
-            let (kind, severity, issue_id) = issue_context(Path::new(text), field, &input)?;
-            let group =
-                IssueFieldGroup::from_catalog(&snapshot.catalog, field).ok_or_else(|| {
-                    DbCanonError::InvalidInput(format!("no field named {field} in this project"))
-                })?;
-            let mut request = ExplainIssueInput::new(kind, group);
-            if let Some(severity) = severity {
-                request = request.with_severity(severity);
-            }
-            if let Some(issue_id) = issue_id {
-                request = request.with_issue_id(issue_id);
-            }
-            let client = client()?;
-            let output = tauri::async_runtime::block_on(client.explain_issue(&request))
-                .map_err(|error| DbCanonError::InvalidInput(format!("{error}；{}", hint())))?;
-            Ok(AiExplainView {
-                explanation: output.explanation,
-                suggested_action: output.suggested_action,
-                confidence: output.confidence,
-                provider: output.provider,
-                model: output.model,
-            })
-        }
-        #[cfg(not(feature = "ai"))]
-        {
-            let _ = &snapshot;
-            Err(DbCanonError::Unsupported(feature_disabled_text()))
-        }
-    })
+        let client = stored_client()?;
+        let output = model_call(EXPLAIN_DEADLINE_SECS, async move {
+            client.explain_issue(&request).await
+        })
+        .await?;
+        Ok(AiExplainView {
+            explanation: output.explanation,
+            suggested_action: output.suggested_action,
+            confidence: output.confidence,
+            provider: output.provider,
+            model: output.model,
+        })
+    }
+    #[cfg(not(feature = "ai"))]
+    {
+        let _ = (&snapshot, field);
+        Err(feature_disabled())
+    }
 }
 
 #[cfg_attr(not(feature = "ai"), allow(dead_code))]
@@ -729,106 +1224,117 @@ fn pending_draft_keys(
 }
 
 #[tauri::command]
-pub fn ai_draft_comments(
+pub async fn ai_draft_comments(
     input: AiDraftInput,
     state: State<'_, crate::DesktopState>,
 ) -> Result<AiDraftResult, String> {
-    command_result(|| {
-        let text = input.project_root.trim();
-        if text.is_empty() {
-            return Err(DbCanonError::InvalidInput(
-                "project root is required".to_string(),
-            ));
+    payload_result(run_draft_comments(input, state).await)
+}
+
+async fn run_draft_comments(
+    input: AiDraftInput,
+    state: State<'_, crate::DesktopState>,
+) -> Result<AiDraftResult, AiErrorPayload> {
+    let text = input.project_root.trim();
+    if text.is_empty() {
+        return Err(AiErrorPayload::new(
+            error_code::INVALID_INPUT,
+            "project root is required",
+            "",
+        ));
+    }
+    let root = PathBuf::from(text);
+    let snapshot = annotated_snapshot(&root).map_err(local_error)?;
+    #[cfg(feature = "ai")]
+    {
+        use dbcanon_ai::draft::{
+            missing_comment_targets, DraftCommentsInput, DraftOptions, DraftTarget,
+        };
+        let limit = input.limit.unwrap_or(20).clamp(1, 60);
+        let paths = ProjectPaths::new(&root);
+        let mut registry = paths.load_registry().map_err(local_error)?;
+        let already_drafted = pending_draft_keys(&registry);
+        let mut targets: Vec<DraftTarget> = missing_comment_targets(
+            &snapshot.catalog,
+            &snapshot.profiles,
+            dbcanon_ai::draft::MAX_TARGETS_PER_CALL,
+        );
+        if let Some(table) = clean(input.table.clone()) {
+            targets.retain(|target| target.table == table);
         }
-        let root = PathBuf::from(text);
-        let snapshot = annotated_snapshot(&root)?;
-        #[cfg(feature = "ai")]
-        {
-            use dbcanon_ai::draft::{
-                missing_comment_targets, DraftCommentsInput, DraftOptions, DraftTarget,
-            };
-            let limit = input.limit.unwrap_or(20).clamp(1, 60);
-            let paths = ProjectPaths::new(&root);
-            let mut registry = paths.load_registry()?;
-            let already_drafted = pending_draft_keys(&registry);
-            let mut targets: Vec<DraftTarget> = missing_comment_targets(
-                &snapshot.catalog,
-                &snapshot.profiles,
-                dbcanon_ai::draft::MAX_TARGETS_PER_CALL,
-            );
-            if let Some(table) = clean(input.table.clone()) {
-                targets.retain(|target| target.table == table);
-            }
-            targets.retain(|target| {
-                !already_drafted.contains(&(
-                    target.table.to_ascii_lowercase(),
-                    target.column.to_ascii_lowercase(),
-                ))
-            });
-            targets.truncate(limit);
-            if targets.is_empty() {
-                return Ok(AiDraftResult {
-                    drafts: Vec::new(),
-                    skipped: 0,
-                    provider: String::new(),
-                    model: String::new(),
-                    requested: 0,
-                });
-            }
-            let client = client()?;
-            let batch = tauri::async_runtime::block_on(client.draft_comments(
-                &DraftCommentsInput::new(targets.clone()),
-                &DraftOptions::default(),
+        targets.retain(|target| {
+            !already_drafted.contains(&(
+                target.table.to_ascii_lowercase(),
+                target.column.to_ascii_lowercase(),
             ))
-            .map_err(|error| DbCanonError::InvalidInput(format!("{error}；{}", hint())))?;
-            let mut drafts = Vec::new();
-            for draft in &batch.drafts {
-                let entry = registry.field_mappings.iter_mut().find(|mapping| {
-                    mapping.field.table == draft.table && mapping.field.column == draft.column
-                });
-                let mapping = match entry {
-                    Some(mapping) => mapping,
-                    None => {
-                        registry
-                            .field_mappings
-                            .push(draft_mapping(&draft.table, &draft.column));
-                        registry.field_mappings.last_mut().ok_or_else(|| {
-                            DbCanonError::Io("draft mapping could not be stored".to_string())
-                        })?
-                    }
-                };
-                mapping.draft = Some(dbcanon_types::FieldDraftState {
-                    state: AI_DRAFT_STATE.to_string(),
-                    rule: draft.rule.clone(),
-                    comment: Some(draft.comment.clone()),
-                    prefill: false,
-                    needs_translation: false,
-                });
-                drafts.push(AiDraftView {
-                    table: draft.table.clone(),
-                    column: draft.column.clone(),
-                    comment: draft.comment.clone(),
-                    basis: draft.basis.clone(),
-                    confidence: draft.confidence,
-                    status: draft.status.clone(),
-                });
-            }
-            crate::store_registry(&state, &root, registry)?;
-            Ok(AiDraftResult {
-                drafts,
-                skipped: batch.skipped.len(),
-                provider: batch.provider,
-                model: batch.model,
-                requested: batch.requested,
-            })
+        });
+        targets.truncate(limit);
+        if targets.is_empty() {
+            return Ok(AiDraftResult {
+                drafts: Vec::new(),
+                skipped: 0,
+                provider: String::new(),
+                model: String::new(),
+                requested: 0,
+            });
         }
-        #[cfg(not(feature = "ai"))]
-        {
-            let _ = &snapshot;
-            let _ = &state;
-            Err(DbCanonError::Unsupported(feature_disabled_text()))
+        let client = stored_client()?;
+        let batch = model_call(DRAFT_DEADLINE_SECS, async move {
+            client
+                .draft_comments(&DraftCommentsInput::new(targets), &DraftOptions::default())
+                .await
+        })
+        .await?;
+        let mut drafts = Vec::new();
+        for draft in &batch.drafts {
+            let entry = registry.field_mappings.iter_mut().find(|mapping| {
+                mapping.field.table == draft.table && mapping.field.column == draft.column
+            });
+            let mapping = match entry {
+                Some(mapping) => mapping,
+                None => {
+                    registry
+                        .field_mappings
+                        .push(draft_mapping(&draft.table, &draft.column));
+                    registry.field_mappings.last_mut().ok_or_else(|| {
+                        AiErrorPayload::new(
+                            error_code::INTERNAL,
+                            "draft mapping could not be stored",
+                            "",
+                        )
+                    })?
+                }
+            };
+            mapping.draft = Some(dbcanon_types::FieldDraftState {
+                state: AI_DRAFT_STATE.to_string(),
+                rule: draft.rule.clone(),
+                comment: Some(draft.comment.clone()),
+                prefill: false,
+                needs_translation: false,
+            });
+            drafts.push(AiDraftView {
+                table: draft.table.clone(),
+                column: draft.column.clone(),
+                comment: draft.comment.clone(),
+                basis: draft.basis.clone(),
+                confidence: draft.confidence,
+                status: draft.status.clone(),
+            });
         }
-    })
+        crate::store_registry(&state, &root, registry).map_err(local_error)?;
+        Ok(AiDraftResult {
+            drafts,
+            skipped: batch.skipped.len(),
+            provider: batch.provider,
+            model: batch.model,
+            requested: batch.requested,
+        })
+    }
+    #[cfg(not(feature = "ai"))]
+    {
+        let _ = (&snapshot, &state);
+        Err(feature_disabled())
+    }
 }
 
 fn pending_draft(
@@ -1059,9 +1565,118 @@ mod tests {
 
     #[test]
     fn disabled_build_reports_feature_state_honestly() {
-        let view = feature_view(&StoredConfig::default(), false);
+        let view = feature_view(&StoredConfig::default(), &KeyStatus::default(), None);
         assert_eq!(view.kind, "disabled");
         assert_eq!(view.feature_enabled, cfg!(feature = "ai"));
+        assert!(view.config_warning.is_none());
+    }
+
+    #[test]
+    fn key_hint_masks_short_full_width_and_long_keys() {
+        assert_eq!(key_hint(""), "");
+        assert_eq!(key_hint("   "), "");
+        assert_eq!(key_hint("sk-1234"), "***");
+        assert_eq!(key_hint("sk-1234567890abc"), "***");
+        assert_eq!(key_hint("sk-1234567890abcd"), "***abcd");
+        let long = "sk-1234567890abcde";
+        assert_eq!(long.chars().count(), 18);
+        assert_eq!(key_hint(long), "***bcde");
+        let wide = "ａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑ";
+        assert_eq!(wide.chars().count(), 17);
+        assert_eq!(wide.len(), 51);
+        assert_eq!(key_hint(wide), "***ｎｏｐｑ");
+        let cjk = "密钥密钥密钥密钥密钥密钥密钥密钥";
+        assert_eq!(cjk.chars().count(), 16);
+        assert_eq!(key_hint(cjk), "***");
+        let cjk_long = "密钥密钥密钥密钥密钥密钥密钥密钥密";
+        assert_eq!(cjk_long.chars().count(), 17);
+        assert_eq!(key_hint(cjk_long), "***钥密钥密");
+    }
+
+    #[test]
+    fn corrupt_config_is_backed_up_instead_of_overwritten() {
+        let dir = std::env::temp_dir().join(format!("dbcanon-ai-corrupt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(AI_CONFIG_FILE);
+        fs::write(&path, "{ not json").unwrap();
+
+        let loaded = load_config_from(&path);
+        assert_eq!(loaded.config.kind, "disabled");
+        let warning = loaded.warning.expect("a corrupt file must warn");
+        assert!(warning.contains(AI_CONFIG_BACKUP_FILE));
+        assert_eq!(
+            fs::read_to_string(dir.join(AI_CONFIG_BACKUP_FILE)).unwrap(),
+            "{ not json"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
+
+        let again = load_config_from(&path);
+        assert!(again.warning.is_some());
+        assert_eq!(
+            fs::read_to_string(dir.join(AI_CONFIG_BACKUP_FILE)).unwrap(),
+            "{ not json"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_config_replaces_the_file_and_leaves_no_temp_behind() {
+        let dir = std::env::temp_dir().join(format!("dbcanon-ai-atomic-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(AI_CONFIG_FILE);
+        let config = StoredConfig {
+            kind: "ollama".to_string(),
+            base_url: Some("http://127.0.0.1:11434".to_string()),
+            model: Some("qwen2.5".to_string()),
+            lineage_enabled: true,
+        };
+        write_config_to(&path, &config).unwrap();
+        let written = load_config_from(&path);
+        assert_eq!(written.config.kind, "ollama");
+        assert_eq!(written.config.model.as_deref(), Some("qwen2.5"));
+        assert!(written.warning.is_none());
+        assert!(!dir.join(format!("{AI_CONFIG_FILE}.tmp")).exists());
+
+        let next = StoredConfig::default();
+        write_config_to(&path, &next).unwrap();
+        assert_eq!(load_config_from(&path).config.kind, "disabled");
+        assert!(!dir.join(format!("{AI_CONFIG_FILE}.tmp")).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn http_status_is_read_from_the_provider_prefix_only() {
+        assert_eq!(
+            http_status_of("model request failed: HTTP 401: bad key"),
+            Some(401)
+        );
+        assert_eq!(
+            http_status_of("model request failed: HTTP 429: slow down"),
+            Some(429)
+        );
+        assert_eq!(
+            http_status_of("model request failed: HTTP 400: {\"code\":401}"),
+            Some(400)
+        );
+        assert_eq!(
+            http_status_of("error sending request for url (http://127.0.0.1:11434)"),
+            None
+        );
+        assert_eq!(http_status_of("HTTP 40: truncated"), None);
+        assert_eq!(
+            classify_http_status(404),
+            (error_code::NOT_FOUND, hint_key::CHECK_BASE_URL)
+        );
+        assert_eq!(
+            classify_http_status(401),
+            (error_code::UNAUTHORIZED, hint_key::CHECK_API_KEY)
+        );
+        assert_eq!(
+            classify_http_status(429),
+            (error_code::RATE_LIMITED, hint_key::RATE_LIMITED)
+        );
     }
 
     #[test]
@@ -1301,7 +1916,36 @@ mod tests {
     #[cfg(not(feature = "ai"))]
     #[test]
     fn probe_reports_the_disabled_feature_instead_of_faking_success() {
-        let error = ai_probe().unwrap_err();
-        assert!(error.contains("--features ai"));
+        let error = tauri::async_runtime::block_on(ai_probe()).unwrap_err();
+        let payload: AiErrorPayload = serde_json::from_str(&error).unwrap();
+        assert_eq!(payload.code, error_code::FEATURE_DISABLED);
+        assert_eq!(payload.hint_key, hint_key::FEATURE_DISABLED);
+        assert!(!payload.message.contains("--features"));
+    }
+
+    #[cfg(not(feature = "ai"))]
+    #[test]
+    fn draft_probe_reports_the_disabled_feature_without_writing_anything() {
+        let error = tauri::async_runtime::block_on(ai_probe_draft(AiProbeDraftInput {
+            kind: "ollama".to_string(),
+            base_url: None,
+            model: Some("qwen2.5".to_string()),
+            api_key: Some("sk-draft".to_string()),
+        }))
+        .unwrap_err();
+        let payload: AiErrorPayload = serde_json::from_str(&error).unwrap();
+        assert_eq!(payload.code, error_code::FEATURE_DISABLED);
+    }
+
+    #[cfg(feature = "ai")]
+    #[test]
+    fn deadline_stops_waiting_for_a_stuck_call() {
+        let started = std::time::Instant::now();
+        let outcome = tauri::async_runtime::block_on(deadline::run(1, async {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            1u32
+        }));
+        assert!(matches!(outcome, deadline::Outcome::TimedOut));
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 }

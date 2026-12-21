@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
+import { t } from "./state";
 
 interface Token {
   text: string;
@@ -251,7 +252,7 @@ watch(
     :style="maxHeight ? { maxHeight } : undefined"
     tabindex="0"
     role="region"
-    :aria-label="filename || 'file preview'"
+    :aria-label="filename || t('vimFilePreview')"
     @keydown="onKeydown"
   >
     <div v-if="!rawLines.length" class="vim-empty">{{ placeholder || "—" }}</div>
@@ -287,12 +288,12 @@ watch(
         </div>
       </div>
       <div class="vim-status">
-        <span class="vim-mode">NORMAL</span>
-        <span class="vim-file">{{ filename || "buffer" }}</span>
+        <span class="vim-mode">{{ t("vimMode") }}</span>
+        <span class="vim-file">{{ filename || t("vimBuffer") }}</span>
         <span v-if="languageLabel" class="vim-lang">{{ languageLabel }}</span>
         <span class="vim-pos">
-          Ln {{ activeLine }} / {{ truncated ? `${MAX_LINES}+` : totalLines }}
-          <template v-if="truncated">· {{ totalLines }} lines total</template>
+          {{ t("vimPosition", activeLine, truncated ? `${MAX_LINES}+` : totalLines) }}
+          <template v-if="truncated">{{ t("vimLinesTotal", totalLines) }}</template>
         </span>
       </div>
     </template>

@@ -16,6 +16,7 @@ import {
   toast,
 } from "./state";
 import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
+import { issueKindKey, objectKindKey } from "./i18n";
 import type { CatalogColumn } from "./api";
 import { useQueryPreset } from "./queryBus";
 
@@ -91,12 +92,18 @@ const issueExpanded = ref(false);
 watch(
   () => state.table,
   (value) => {
+    drawer.value = null;
     fieldPage.value = 0;
     issueExpanded.value = false;
     if (value) void loadTable(value);
   },
   { immediate: true },
 );
+
+function retryTable(): void {
+  const name = state.table;
+  if (name) void loadTable(name);
+}
 
 function statusLabel(row: CatalogColumn): string {
   if (row.status === "confirmed") return t("statusConfirmed");
@@ -130,31 +137,18 @@ async function copyForAi(): Promise<void> {
   const current = table.value;
   if (!current) return;
   const lines = [
-    `${current.schema}.${current.name} (${current.kind})`,
-    current.comment ?? "",
+    `${current.schema}.${current.name} (${t(objectKindKey(current.kind))})`,
+    current.comment || "",
     "",
     ...columns.value.map(
       (row) =>
         `- ${row.name} ${row.data_type} — ${commentOf(row) || "—"}${
-          businessOf(row) ? `；业务说明：${businessOf(row)}` : ""
+          businessOf(row) ? t("copyForAiBusinessNote", businessOf(row)) : ""
         }`,
     ),
   ];
   await copyText(lines.join("\n"));
   toast(t("toastCopied"));
-}
-
-const ISSUE_KIND_KEYS: Record<string, string> = {
-  same_name_different_meaning: "issueKindSameNameDifferentMeaning",
-  same_comment_different_data: "issueKindSameCommentDifferentData",
-  semantic_mismatch: "issueKindSemanticMismatch",
-  metric_conflict: "issueKindMetricConflict",
-  missing_mapping: "issueKindMissingMapping",
-  sql_parse_failure: "issueKindSqlParseFailure",
-};
-
-function issueKindKey(kind: string): string {
-  return ISSUE_KIND_KEYS[kind] ?? "issueKindOther";
 }
 
 function verifySql(): void {
@@ -168,19 +162,20 @@ function verifySql(): void {
 <template>
   <div class="canvas-container fluid-wide">
     <div v-if="detailLoading" class="section-note" style="margin-top: 24px">{{ t("loading") }}</div>
-    <div v-else-if="detailError" class="well" style="padding: 18px">
+    <div v-else-if="detailError" class="well" role="alert" style="padding: 18px">
       <p class="section-note">{{ detailError }}</p>
-      <button class="btn" @click="state.surface = 'overview'">{{ t("retry") }}</button>
+      <button class="btn" :disabled="!state.table" @click="retryTable()">{{ t("retry") }}</button>
+      <button class="btn btn-quiet" @click="go('overview')">{{ t("tableBackToOverview") }}</button>
     </div>
     <template v-else-if="table">
       <div class="page-title-row">
         <div class="page-title-main">
           <div class="title-line">
             <h1 class="page-h1 mono">{{ table.schema }}.{{ table.name }}</h1>
-            <span class="kind-text">{{ table.kind }}</span>
+            <span class="kind-text">{{ t(objectKindKey(table.kind)) }}</span>
             <span class="section-note tabular">{{ table.column_count }} {{ t("tablePart") }}</span>
           </div>
-          <p class="page-subtitle">{{ table.comment ?? t("tableMissing") }}</p>
+          <p class="page-subtitle">{{ table.comment || t("tableMissing") }}</p>
         </div>
         <div class="title-actions">
           <button class="btn" @click="copyForAi()">
@@ -232,12 +227,17 @@ function verifySql(): void {
           <span v-else class="section-note">{{ t("downstreamViewsEmpty") }}</span>
         </div>
         <div v-if="detail?.downstream_sql.length" style="display: flex; flex-direction: column; gap: 4px">
-          <div v-for="ref in detail.downstream_sql" :key="`${ref.path}:${ref.line}`" class="downstream-row" style="justify-content: flex-start">
+          <div
+            v-for="(item, index) in detail.downstream_sql"
+            :key="`${item.path}:${item.line}:${index}`"
+            class="downstream-row"
+            style="justify-content: flex-start"
+          >
             <span style="display: inline-flex; align-items: center; gap: 6px">
               <Icon name="file" :size="13" />
-              <span class="mono" style="font-size: 12px">{{ ref.path }}:{{ ref.line }}</span>
+              <span class="mono" style="font-size: 12px">{{ item.path }}:{{ item.line }}</span>
             </span>
-            <span style="font-size: 12px; color: var(--ink-2)">{{ ref.snippet }}</span>
+            <span style="font-size: 12px; color: var(--ink-2)">{{ item.snippet }}</span>
           </div>
         </div>
         <div v-else class="section-note">{{ t("downstreamEmpty") }}</div>

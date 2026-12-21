@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import VimViewer from "./VimViewer.vue";
 import {
@@ -928,11 +928,22 @@ function selectNextPending(): void {
   toast(t("issueAllConfirmed"));
 }
 
+const KEY_GUARD_TAGS = ["INPUT", "TEXTAREA", "SELECT", "BUTTON", "A"];
+const confirmKeyUsesMeta = /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
+
+function isKeyGuardedTarget(target: EventTarget | null): boolean {
+  const node = target as HTMLElement | null;
+  if (!node) return false;
+  if (node.isContentEditable || node.closest?.("[contenteditable]")) return true;
+  return KEY_GUARD_TAGS.includes(node.tagName);
+}
+
 function onKey(event: KeyboardEvent): void {
+  if (event.defaultPrevented || event.isComposing) return;
+  if (batchOpen.value || ignoreConfirmOpen.value) return;
+  if (isKeyGuardedTarget(event.target)) return;
   const list = rows.value;
   if (tab.value !== "open" || !list.length) return;
-  const target = event.target as HTMLElement | null;
-  if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
   const index = selected.value ? list.indexOf(selected.value) : -1;
   if (event.key === "j") {
     const next = list[Math.min(list.length - 1, index + 1)];
@@ -940,7 +951,13 @@ function onKey(event: KeyboardEvent): void {
   } else if (event.key === "k") {
     const previous = list[Math.max(0, index - 1)];
     if (previous) void select(previous);
-  } else if (event.key === "Enter" && selected.value && !isConfirmedGroup.value && chosenMeaning.value) {
+  } else if (
+    event.key === "Enter" &&
+    (confirmKeyUsesMeta ? event.metaKey : event.ctrlKey) &&
+    selected.value &&
+    !isConfirmedGroup.value &&
+    chosenMeaning.value
+  ) {
     void applyDecision();
   }
 }
@@ -965,6 +982,10 @@ onMounted(() => {
   window.addEventListener("keydown", onKey);
   void loadSummary();
   void loadPage(true);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onKey);
 });
 </script>
 
@@ -1158,7 +1179,7 @@ onMounted(() => {
           <button v-if="rows.length < matched" class="btn btn-sm" style="margin: 8px" @click="loadPage(false)">
             {{ t("loadMore") }} · {{ t("loadedOf", rows.length, matched) }}
           </button>
-          <p v-if="error" class="section-note" style="color: var(--issue)">{{ error }}</p>
+          <p v-if="error" class="section-note" role="alert" style="color: var(--issue)">{{ error }}</p>
         </div>
 
         <div

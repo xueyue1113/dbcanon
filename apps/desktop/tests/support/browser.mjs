@@ -6,6 +6,14 @@ import { Window } from "happy-dom";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const output = path.join(root, `.test-client-${process.pid}`);
+const removeOutput = () => {
+  try {
+    fs.rmSync(output, { recursive: true, force: true });
+  } catch {
+    void 0;
+  }
+};
+process.on("exit", removeOutput);
 const testWindow = new Window({ url: "http://localhost/" });
 globalThis.window = testWindow;
 globalThis.document = testWindow.document;
@@ -80,7 +88,7 @@ export async function mountApp(invoke) {
         else globalThis[key] = value;
       }
       window.happyDOM.close();
-      await fs.promises.rm(output, { recursive: true, force: true });
+      await fs.promises.rm(output, { recursive: true, force: true }).catch(removeOutput);
     },
   };
 }

@@ -36,7 +36,7 @@ AI 编程助手在知道表和字段真实含义时能高效地写出准确 SQL�
 - **默认零凭据 MCP**：`dbcanon mcp <dir>` 默认仅读取本地上下文产物，不连接数据库、不使用任何数据库凭据；仅在显式开启 `--allow-readonly-query` 时才暴露受 AST 白名单与行数/字节/超时限制保护的 `query_readonly`。
 - **纯 Rust TLS（零 OpenSSL）**：PostgreSQL、MySQL 与 Apache Doris 驱动均采用 `sqlx` + `tls-rustls-ring`，不依赖系统 `openssl` 或 `openssl-sys`。
 - **人工确认优先**：执行 `dbcanon scan --diff` 或 `dbcanon diff` 时，已确认的概念、字段映射、指标与已处理问题不会被重扫覆盖。
-- **桌面端四个工作区**：数据资产总览、只读查询、问题清单、巡查与留档；字段备注按（表，字段）写入 `annotations.yaml`，重扫不覆盖。所有核心能力（导出、AI、通知、外部 Agent）归口在设置页。
+- **桌面端五个工作区**：数据资产总览、只读查询、问题清单、语义核对、巡查与留档；在设置里开启 AI 并打开血缘开关后，导航会多出可选的**数据血缘**工作区（基于你提供的 SQL / 存储过程 / ETL 脚本调用 AI 推断表级与字段级血缘，结果仅为 AI 推断，需人工核对）。字段备注按（表，字段）写入 `annotations.yaml`，重扫不覆盖。所有核心能力（导出、AI、通知、外部 Agent、更新）归口在设置页。
 - **导出矩阵**：一键生成单文件离线 `dictionary.html`、`remediation.md`（含可复制的 `COMMENT ON` / `ALTER TABLE ... COMMENT` 草稿）、`field-inventory.csv`，以及给 AI 的 `llms.txt`、`traps.md`、`schema.json`、`AGENTS.md`、`CLAUDE.md` 与 Cursor 规则。字典页顶部直接给出**缺表注释与缺字段注释的数量**，可点击筛选、按表名深链接（`#表名`）、关键词高亮（`Ctrl+K` / `Esc`）、关联图与下游引用，并可一键导出「字段缺口清单 CSV」交给源库维护方；全部离线可用，支持直接打印。
 - **治理门禁与治理账本**：`dbcanon gate <项目>` 校验字段注释覆盖率、缺注释统计、冲突、未处置问题与快照时效，阈值读 `gate.json` 或命令行参数，未通过返回非零退出码供 CI 拦截交付；总览页展示门禁结论、真实扫描时间，并以巡查留档绘制覆盖率治理进度趋势。
 - **巡查与留档**：对比上次留档、按保留份数清理（可 Pin 保护）、可选自动 `git commit`、按策略发送邮件或 Webhook（密码与地址只进钥匙串）；应用开启时按计划自动执行并提供托盘入口，关闭后可导出 Windows / macOS / Linux 三平台系统定时任务兜底。

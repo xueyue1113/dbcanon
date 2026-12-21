@@ -386,9 +386,9 @@ test("agents pane detects the cli and generates per-client config", { timeout: 2
   try {
     await waitFor(() => ui.host.querySelector(".footer-action") !== null);
     ui.host.querySelector(".footer-action").click();
-    await waitFor(() => ui.text().includes("外部 Agent 与 MCP"));
+    await waitFor(() => ui.text().includes("外部 Agent（MCP）"));
     const nav = [...ui.host.querySelectorAll(".settings-nav-btn")].find(
-      (item) => item.textContent.trim() === "外部 Agent 与 MCP",
+      (item) => item.textContent.trim() === "外部 Agent（MCP）",
     );
     nav.click();
     await waitFor(() => invoke.count("agent_config") === 1);

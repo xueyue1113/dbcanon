@@ -126,11 +126,11 @@ function makeInvoke(options) {
     if (command === "ai_models") {
       return { models: options.models ?? [], provider: config.kind };
     }
-    if (command === "ai_probe") {
+    if (command === "ai_probe_draft") {
       return {
         ok: true,
-        provider: config.kind,
-        model: config.model ?? "gpt-4o-mini",
+        provider: args.input.kind,
+        model: args.input.model ?? "gpt-4o-mini",
         latency_ms: 42,
         reply: "可用",
       };
@@ -316,7 +316,7 @@ test("lineage page analyzes pasted sql through the configured AI API", { timeout
   }
 });
 
-test("testing connection fetches models and saves the selected model", { timeout: 30000 }, async () => {
+test("testing connection fetches models and never saves the draft", { timeout: 30000 }, async () => {
   const invoke = makeInvoke({
     kind: "disabled",
     lineage_enabled: false,
@@ -341,18 +341,22 @@ test("testing connection fetches models and saves the selected model", { timeout
     buttonByText(ui, "测试连接").click();
 
     await waitFor(() => invoke.count("ai_models") === 1);
-    await waitFor(() => ui.host.querySelector("select.mono option") !== null);
-    const modelOptions = [...ui.host.querySelectorAll("select.mono option")].map(
-      (item) => item.textContent.trim(),
+    await waitFor(() => ui.host.querySelector("datalist option") !== null);
+    const modelOptions = [...ui.host.querySelectorAll("datalist option")].map((item) =>
+      item.getAttribute("value"),
     );
     assert.deepEqual(modelOptions, ["gpt-4o-mini", "gpt-4o"]);
     assert.ok(ui.text().includes("已获取 2 个可用模型"));
-    await waitFor(() => invoke.count("ai_config_save") >= 2);
-    const saved = invoke.last("ai_config_save").input;
-    assert.equal(saved.kind, "openai_compatible");
-    assert.equal(saved.model, "gpt-4o-mini");
-    await waitFor(() => invoke.count("ai_probe") === 1);
+    await waitFor(() => inputs[2].value === "gpt-4o-mini");
+
+    await waitFor(() => invoke.count("ai_probe_draft") === 1);
+    const draft = invoke.last("ai_probe_draft").input;
+    assert.equal(draft.kind, "openai_compatible");
+    assert.equal(draft.model, "gpt-4o-mini");
+    assert.equal(draft.api_key, "sk-openai-test");
     await waitFor(() => ui.text().includes("连通正常"));
+    assert.equal(invoke.count("ai_config_save"), 0);
+    assert.equal(invoke.count("ai_probe"), 0);
   } finally {
     await ui.cleanup();
   }

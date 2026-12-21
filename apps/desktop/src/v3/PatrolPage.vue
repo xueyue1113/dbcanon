@@ -21,6 +21,7 @@ import {
   type PatrolView,
 } from "./api";
 import { loadLedger, projectRoot, state, t, toast } from "./state";
+import { patrolDecisionLabel, patrolGitLabel } from "./i18n";
 import { formatStamp } from "./time";
 
 const plan = ref<PatrolView | null>(null);
@@ -130,7 +131,7 @@ async function runNow(): Promise<void> {
   error.value = "";
   try {
     const result = await patrolRunNow({ project_root: root, lang: state.lang });
-    lastRun.value = `${result.entry.id} · ${result.git} · ${result.notify_decision}`;
+    lastRun.value = `${result.entry.id} · ${patrolGitLabel(state.lang, result.git)} · ${patrolDecisionLabel(state.lang, result.notify_decision)}`;
     toast(t("patrolRunDone", result.new_issues, result.structural_changes));
     await load();
     void loadLedger();
@@ -390,7 +391,7 @@ onMounted(() => {
         <div class="modal-head">
           <div>
             <div class="modal-title">{{ t("settingNotifyPreview") }}</div>
-            <div class="section-note">{{ preview.send_decision }}</div>
+            <div class="section-note">{{ patrolDecisionLabel(state.lang, preview.send_decision) }}</div>
           </div>
           <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="preview = null"><Icon name="close" :size="14" /></button>
         </div>

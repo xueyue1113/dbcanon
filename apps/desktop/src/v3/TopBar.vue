@@ -82,8 +82,8 @@ async function scan(): Promise<void> {
         <button
           class="history-btn"
           :disabled="!canGoBack"
-          :title="state.lang === 'zh' ? '后退' : 'Back'"
-          :aria-label="state.lang === 'zh' ? '后退' : 'Back'"
+          :title="t('navBack')"
+          :aria-label="t('navBack')"
           @click="goBack()"
         >
           <Icon name="arrowLeft" :size="14" />
@@ -91,8 +91,8 @@ async function scan(): Promise<void> {
         <button
           class="history-btn"
           :disabled="!canGoForward"
-          :title="state.lang === 'zh' ? '前进' : 'Forward'"
-          :aria-label="state.lang === 'zh' ? '前进' : 'Forward'"
+          :title="t('navForward')"
+          :aria-label="t('navForward')"
           @click="goForward()"
         >
           <Icon name="arrowRight" :size="14" />

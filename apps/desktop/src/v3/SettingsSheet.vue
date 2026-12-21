@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import VimViewer from "./VimViewer.vue";
 import {
@@ -11,6 +11,7 @@ import {
   type UpdateCheck as UpdateCheckView,
 } from "../lib/update";
 import { copyText } from "./clipboard";
+import { hasKey } from "./i18n";
 import { connectionSave, openPath, pathCheck, runLogTail, type PathCheckView, type RunLogView } from "../api";
 import { projectRoot as currentProjectRoot } from "./state";
 import {
@@ -19,8 +20,9 @@ import {
   aiConfigGet,
   aiConfigSave,
   aiModels,
-  aiProbe,
+  aiProbeDraft,
   notifyConfigGet,
+  parseAiError,
   patrolConfigGet,
   patrolConfigSave,
   type PatrolView,
@@ -148,17 +150,13 @@ async function copyAgent(): Promise<void> {
 const AI_FORMATS = ["disabled", "openai_compatible", "anthropic", "ollama"];
 
 const AI_BASE_DEFAULTS: Record<string, string> = {
-  openai: "https://api.openai.com/v1",
   anthropic: "https://api.anthropic.com",
-  deepseek: "https://api.deepseek.com",
   ollama: "http://127.0.0.1:11434",
 };
 
 const AI_MODEL_PLACEHOLDERS: Record<string, string> = {
-  openai: "gpt-4o-mini",
   anthropic: "claude-sonnet-4-5",
   openai_compatible: "gpt-4o-mini / deepseek-chat",
-  deepseek: "deepseek-chat",
   ollama: "qwen2.5",
 };
 
@@ -177,9 +175,44 @@ const aiModelPlaceholder = computed(() => AI_MODEL_PLACEHOLDERS[aiForm.kind] ?? 
 const aiView = ref<AiConfigView | null>(null);
 const aiModelOptions = ref<string[]>([]);
 const aiModelsView = ref<AiModelsView | null>(null);
+const aiModelsError = ref("");
 const aiProbeResult = ref<AiProbeView | null>(null);
 const aiBusy = ref(false);
 const aiError = ref("");
+const aiKeyClearPending = ref(false);
+const aiKeyClearCancel = ref<HTMLButtonElement | null>(null);
+const aiKeyClearButton = ref<HTMLButtonElement | null>(null);
+const aiKeyOrphanPrompt = ref(false);
+const aiKeyOrphanKeep = ref<HTMLButtonElement | null>(null);
+
+function aiInsecureHttp(url: string): boolean {
+  const match = /^http:\/\/([^/?#]+)/i.exec(url.trim());
+  if (!match) return false;
+  const host = match[1]
+    .replace(/^[^@]*@/, "")
+    .replace(/:\d+$/, "")
+    .replace(/^\[|\]$/g, "")
+    .toLowerCase();
+  return !(host === "localhost" || host.endsWith(".localhost") || host === "127.0.0.1" || host === "::1");
+}
+
+const aiBaseUrlInsecure = computed(() => {
+  const draft = aiForm.base_url.trim();
+  const url = draft || aiView.value?.base_url || AI_BASE_DEFAULTS[aiForm.kind] || "";
+  return aiInsecureHttp(url);
+});
+
+function aiFailureText(reason: unknown): string {
+  const payload = parseAiError(reason);
+  if (payload) {
+    const message = payload.message.trim();
+    const hint = payload.hint_key && hasKey(payload.hint_key) ? t(payload.hint_key) : "";
+    if (message && hint) return `${message} · ${hint}`;
+    return message || hint || t("settingAiFailed");
+  }
+  const text = reason === null || reason === undefined ? "" : String(reason).trim();
+  return text || t("settingAiFailed");
+}
 
 function aiFormatLabel(kind: string): string {
   return t(`aiFormat_${kind}`);
@@ -198,11 +231,17 @@ const smtpForm = reactive({
   to: "",
   password: "",
 });
-const webhookForm = ref<{ kind: string; name: string; url: string; masked: string }[]>([]);
+const smtpError = ref("");
+const smtpHostInput = ref<HTMLInputElement | null>(null);
+const smtpClearPending = ref(false);
+const smtpClearCancel = ref<HTMLButtonElement | null>(null);
+const smtpClearButton = ref<HTMLButtonElement | null>(null);
+type WebhookRow = { id: string | null; kind: string; name: string; url: string; masked: string; remove: boolean };
+const webhookForm = ref<WebhookRow[]>([]);
+const visibleWebhooks = computed(() => webhookForm.value.filter((item) => !item.remove));
 const WEBHOOK_KINDS = ["feishu", "dingtalk", "wecom", "slack", "generic"];
 
-function applyNotify(view: NotifyView): void {
-  notify.value = view;
+function applySmtpForm(view: NotifyView): void {
   smtpForm.host = view.smtp?.host ?? "";
   smtpForm.port = view.smtp?.port ? String(view.smtp.port) : "";
   smtpForm.security = view.smtp?.security ?? "starttls";
@@ -210,13 +249,28 @@ function applyNotify(view: NotifyView): void {
   smtpForm.from = view.smtp?.from ?? "";
   smtpForm.to = (view.smtp?.to ?? []).join(", ");
   smtpForm.password = "";
+}
+
+function applyNotify(view: NotifyView): void {
+  notify.value = view;
+  applySmtpForm(view);
+  smtpError.value = "";
   webhookForm.value = view.webhooks.map((item) => ({
+    id: item.id ?? null,
     kind: item.kind,
     name: item.name ?? "",
     url: "",
     masked: item.url_masked,
+    remove: false,
   }));
 }
+
+watch(
+  () => [smtpForm.host, smtpForm.port, smtpForm.username, smtpForm.from, smtpForm.to, smtpForm.password],
+  () => {
+    if (smtpForm.host.trim() !== "" || !smtpPartialFilled()) smtpError.value = "";
+  },
+);
 
 async function loadNotify(): Promise<void> {
   try {
@@ -226,40 +280,56 @@ async function loadNotify(): Promise<void> {
   }
 }
 
+function smtpPayload() {
+  const host = smtpForm.host.trim();
+  if (!host) return null;
+  return {
+    host,
+    port: smtpForm.port.trim() ? Number(smtpForm.port) : null,
+    security: smtpForm.security,
+    username: smtpForm.username.trim() || null,
+    from: smtpForm.from.trim(),
+    to: smtpForm.to.split(",").map((item) => item.trim()).filter(Boolean),
+    password: smtpForm.password.trim() || null,
+    clear: false,
+  };
+}
+
+function smtpPartialFilled(): boolean {
+  return [smtpForm.port, smtpForm.username, smtpForm.from, smtpForm.to, smtpForm.password].some(
+    (value) => value.trim() !== "",
+  );
+}
+
+function validateSmtpForm(): boolean {
+  smtpError.value = "";
+  if (smtpForm.host.trim() || !smtpPartialFilled()) return true;
+  smtpError.value = t("settingSmtpHostRequired");
+  smtpHostInput.value?.focus();
+  return false;
+}
+
+function webhookPayload() {
+  return webhookForm.value
+    .filter((item) => !item.remove || item.id !== null)
+    .map((item) => ({
+      id: item.id,
+      kind: item.kind,
+      name: item.name.trim() || null,
+      url: item.remove ? null : item.url.trim() || null,
+      remove: item.remove,
+    }));
+}
+
 async function saveNotify(): Promise<void> {
+  if (!validateSmtpForm()) return;
   notifyBusy.value = true;
   notifyError.value = "";
   notifyResults.value = [];
   try {
-    const host = smtpForm.host.trim();
     const view = await notifyConfigSave({
-      smtp: host
-        ? {
-            host,
-            port: smtpForm.port.trim() ? Number(smtpForm.port) : null,
-            security: smtpForm.security,
-            username: smtpForm.username.trim() || null,
-            from: smtpForm.from.trim(),
-            to: smtpForm.to.split(",").map((item) => item.trim()).filter(Boolean),
-            password: smtpForm.password.trim() || null,
-            clear: false,
-          }
-        : {
-            host: "",
-            port: null,
-            security: "starttls",
-            username: null,
-            from: "",
-            to: [],
-            password: null,
-            clear: true,
-          },
-      webhooks: webhookForm.value.map((item) => ({
-        kind: item.kind,
-        name: item.name.trim() || null,
-        url: item.url.trim() || null,
-        remove: false,
-      })),
+      smtp: smtpPayload(),
+      webhooks: webhookPayload(),
       policy: notify.value?.policy ?? null,
     });
     applyNotify(view);
@@ -287,11 +357,59 @@ async function sendNotifyTest(): Promise<void> {
 }
 
 function addWebhook(): void {
-  webhookForm.value.push({ kind: "feishu", name: "", url: "", masked: "" });
+  webhookForm.value.push({ id: null, kind: "feishu", name: "", url: "", masked: "", remove: false });
 }
 
-function removeWebhook(index: number): void {
-  webhookForm.value.splice(index, 1);
+function removeWebhook(hook: WebhookRow): void {
+  hook.remove = true;
+}
+
+function focusSmtpClearButton(): void {
+  const trigger = smtpClearButton.value;
+  if (trigger && !trigger.disabled) trigger.focus();
+}
+
+function dismissSmtpClear(): void {
+  smtpClearPending.value = false;
+  void nextTick(() => focusSmtpClearButton());
+}
+
+async function requestSmtpClear(): Promise<void> {
+  if (!notify.value?.smtp || notifyBusy.value) return;
+  smtpError.value = "";
+  notifyError.value = "";
+  smtpClearPending.value = true;
+  await nextTick();
+  smtpClearCancel.value?.focus();
+}
+
+async function confirmSmtpClear(): Promise<void> {
+  if (notifyBusy.value) return;
+  smtpClearPending.value = false;
+  notifyBusy.value = true;
+  notifyError.value = "";
+  notifyResults.value = [];
+  try {
+    const view = await notifyConfigSave({
+      smtp: { host: "", port: null, security: "starttls", username: null, from: "", to: [], password: null, clear: true },
+      webhooks: (notify.value?.webhooks ?? []).map((item) => ({
+        id: item.id,
+        kind: item.kind,
+        name: item.name,
+        url: null,
+        remove: false,
+      })),
+      policy: notify.value?.policy ?? null,
+    });
+    notify.value = view;
+    applySmtpForm(view);
+    toast(t("settingSmtpCleared"));
+  } catch (reason) {
+    notifyError.value = String(reason);
+  } finally {
+    notifyBusy.value = false;
+    void nextTick(() => focusSmtpClearButton());
+  }
 }
 
 async function loadAi(): Promise<void> {
@@ -308,15 +426,29 @@ async function loadAi(): Promise<void> {
     aiForm.model = view.model ?? "";
     aiForm.api_key = "";
     aiForm.lineage_enabled = view.lineage_enabled === true;
+    aiError.value = "";
+    aiModelsError.value = "";
+    aiProbeResult.value = null;
+    aiKeyOrphanPrompt.value = false;
   } catch (reason) {
-    aiError.value = String(reason);
+    aiError.value = aiFailureText(reason);
   }
 }
 
-async function saveAi(): Promise<void> {
+function dismissAiKeyOrphan(): void {
+  aiKeyOrphanPrompt.value = false;
+}
+
+async function saveAi(clearKey = false): Promise<void> {
   aiError.value = "";
   if (aiForm.lineage_enabled && aiForm.kind === "disabled") {
     aiError.value = t("settingLineageNeedsAi");
+    return;
+  }
+  if (!clearKey && aiForm.kind === "disabled" && aiView.value?.has_key && !aiKeyOrphanPrompt.value) {
+    aiKeyOrphanPrompt.value = true;
+    await nextTick();
+    aiKeyOrphanKeep.value?.focus();
     return;
   }
   aiBusy.value = true;
@@ -325,15 +457,17 @@ async function saveAi(): Promise<void> {
       kind: aiForm.kind,
       base_url: aiForm.base_url.trim() || null,
       model: aiForm.model.trim() || null,
-      api_key: aiForm.api_key.trim() ? aiForm.api_key : null,
+      api_key: clearKey ? "" : aiForm.api_key.trim() ? aiForm.api_key : null,
       lineage_enabled: aiForm.lineage_enabled,
     });
     aiView.value = view;
     aiConfig.value = view;
     aiForm.api_key = "";
-    toast(t("settingAiSaved"));
+    aiKeyOrphanPrompt.value = false;
+    aiProbeResult.value = null;
+    toast(t(clearKey ? "settingAiKeyCleared" : "settingAiSaved"));
   } catch (reason) {
-    aiError.value = String(reason);
+    aiError.value = aiFailureText(reason);
   } finally {
     aiBusy.value = false;
   }
@@ -342,48 +476,83 @@ async function saveAi(): Promise<void> {
 async function probeAi(): Promise<void> {
   aiBusy.value = true;
   aiError.value = "";
+  aiModelsError.value = "";
   aiProbeResult.value = null;
   try {
-    let view = await aiConfigSave({
-      kind: aiForm.kind,
-      base_url: aiForm.base_url.trim() || null,
-      model: aiForm.model.trim() || null,
-      api_key: aiForm.api_key.trim() ? aiForm.api_key : null,
-      lineage_enabled: aiForm.lineage_enabled,
-    });
-    aiView.value = view;
-    aiConfig.value = view;
-    aiForm.api_key = "";
     try {
       const models = await aiModels();
       aiModelsView.value = models;
       aiModelOptions.value = models.models;
-      if (aiModelOptions.value.length) {
-        if (!aiForm.model || !aiModelOptions.value.includes(aiForm.model)) {
-          aiForm.model = aiModelOptions.value[0];
-        }
-        view = await aiConfigSave({
-          kind: aiForm.kind,
-          base_url: aiForm.base_url.trim() || null,
-          model: aiForm.model,
-          api_key: null,
-          lineage_enabled: aiForm.lineage_enabled,
-        });
-        aiView.value = view;
-        aiConfig.value = view;
+      if (!aiForm.model.trim() && aiModelOptions.value.length) {
+        aiForm.model = aiModelOptions.value[0];
       }
-    } catch {
+    } catch (reason) {
+      aiModelsView.value = null;
       aiModelOptions.value = [];
+      aiModelsError.value = aiFailureText(reason);
     }
     if (!aiForm.model.trim()) {
       aiError.value = t("settingAiNeedModel");
       return;
     }
-    aiProbeResult.value = await aiProbe();
+    aiProbeResult.value = await aiProbeDraft({
+      kind: aiForm.kind,
+      base_url: aiForm.base_url.trim() || null,
+      model: aiForm.model.trim(),
+      api_key: aiForm.api_key.trim() || null,
+    });
   } catch (reason) {
-    aiError.value = String(reason);
+    aiError.value = aiFailureText(reason);
   } finally {
     aiBusy.value = false;
+  }
+}
+
+function focusAiKeyClearButton(): void {
+  const trigger = aiKeyClearButton.value;
+  if (trigger && !trigger.disabled) trigger.focus();
+}
+
+function dismissAiKeyClear(): void {
+  aiKeyClearPending.value = false;
+  void nextTick(() => focusAiKeyClearButton());
+}
+
+async function requestAiKeyClear(): Promise<void> {
+  if (!aiView.value?.has_key || aiBusy.value) return;
+  aiError.value = "";
+  aiKeyClearPending.value = true;
+  await nextTick();
+  aiKeyClearCancel.value?.focus();
+}
+
+async function confirmAiKeyClear(): Promise<void> {
+  const saved = aiView.value;
+  if (!saved || aiBusy.value) return;
+  aiKeyClearPending.value = false;
+  aiBusy.value = true;
+  aiError.value = "";
+  aiModelsError.value = "";
+  aiProbeResult.value = null;
+  try {
+    const view = await aiConfigSave({
+      kind: saved.kind,
+      base_url: saved.base_url ?? null,
+      model: saved.model ?? null,
+      api_key: "",
+      lineage_enabled: saved.lineage_enabled === true,
+    });
+    aiView.value = view;
+    aiConfig.value = view;
+    aiForm.api_key = "";
+    aiModelsView.value = null;
+    aiModelOptions.value = [];
+    toast(t("settingAiKeyCleared"));
+  } catch (reason) {
+    aiError.value = aiFailureText(reason);
+  } finally {
+    aiBusy.value = false;
+    void nextTick(() => focusAiKeyClearButton());
   }
 }
 
@@ -889,8 +1058,17 @@ onMounted(async () => {
             <template v-else-if="active === 'notifications'">
               <div class="setting-row">
                 <span class="setting-label">{{ t("settingSmtpHost") }}</span>
-                <input v-model="smtpForm.host" class="input mono" type="text" placeholder="smtp.example.com" />
+                <input
+                  ref="smtpHostInput"
+                  v-model="smtpForm.host"
+                  class="input mono"
+                  type="text"
+                  placeholder="smtp.example.com"
+                  :aria-invalid="smtpError ? 'true' : undefined"
+                  :aria-describedby="smtpError ? 'smtp-host-error' : undefined"
+                />
               </div>
+              <p v-if="smtpError" id="smtp-host-error" class="section-note setting-path-error" role="alert">{{ smtpError }}</p>
               <div class="setting-row">
                 <span class="setting-label">{{ t("settingSmtpPort") }}</span>
                 <div style="display: flex; gap: 8px">
@@ -918,12 +1096,26 @@ onMounted(async () => {
                 <span class="setting-label">{{ t("settingMailTo") }}</span>
                 <input v-model="smtpForm.to" class="input mono" type="text" placeholder="dba@example.com, owner@example.com" />
               </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-label">{{ t("settingSmtpStoredLabel") }}</div>
+                  <div class="setting-help">{{ t("settingSmtpClearHint") }}</div>
+                </div>
+                <button
+                  ref="smtpClearButton"
+                  class="btn btn-sm btn-danger"
+                  :disabled="notifyBusy || !notify?.smtp"
+                  @click="requestSmtpClear()"
+                >
+                  {{ t("settingSmtpClear") }}
+                </button>
+              </div>
 
               <div class="section-head" style="margin-top: 14px">
                 <h2 class="section-title">{{ t("settingWebhook") }}</h2>
                 <button class="btn btn-sm" @click="addWebhook()">{{ t("settingWebhookAdd") }}</button>
               </div>
-              <div v-for="(hook, index) in webhookForm" :key="index" class="setting-row">
+              <div v-for="(hook, index) in visibleWebhooks" :key="hook.id ?? `new-${index}`" class="setting-row">
                 <span class="setting-label">{{ t("settingWebhookKind") }}</span>
                 <div style="display: flex; gap: 6px; flex-wrap: wrap; flex: 1">
                   <select v-model="hook.kind" class="select" style="width: 120px">
@@ -931,10 +1123,10 @@ onMounted(async () => {
                   </select>
                   <input v-model="hook.name" class="input" style="width: 120px" type="text" :placeholder="t('settingWebhookName')" />
                   <input v-model="hook.url" class="input mono" style="flex: 1; min-width: 180px" type="text" :placeholder="hook.masked || t('settingWebhookUrl')" />
-                  <button class="btn btn-sm" @click="removeWebhook(index)">{{ t("settingWebhookRemove") }}</button>
+                  <button class="btn btn-sm" @click="removeWebhook(hook)">{{ t("settingWebhookRemove") }}</button>
                 </div>
               </div>
-              <p v-if="!webhookForm.length" class="section-note">{{ t("settingNotifyEmpty") }}</p>
+              <p v-if="!visibleWebhooks.length" class="section-note">{{ t("settingNotifyEmpty") }}</p>
               <p class="section-note" style="margin: 8px 0">{{ t("settingNotifySecretHint") }}</p>
 
               <div class="setting-row">
@@ -959,7 +1151,7 @@ onMounted(async () => {
             </template>
 
             <template v-else-if="active === 'ai'">
-              <div v-if="aiView && !aiView.feature_enabled" class="gov-banner" style="margin-bottom: 12px">
+              <div v-if="aiView && !aiView.feature_enabled" class="gov-banner">
                 {{ t("settingAiFeatureOff") }}
               </div>
               <div class="settings-group">
@@ -987,10 +1179,31 @@ onMounted(async () => {
                   <span class="setting-label">{{ t("settingAiBaseUrl") }}</span>
                   <input v-model="aiForm.base_url" class="input mono" type="text" :placeholder="aiBasePlaceholder" />
                 </div>
+                <p v-if="aiBaseUrlInsecure" class="ai-status ai-status-warn" role="status">
+                  <Icon name="alert" :size="13" />
+                  <span>{{ t("settingAiInsecureHttp") }}</span>
+                </p>
                 <div class="setting-row">
                   <span class="setting-label">{{ aiForm.kind === "anthropic" ? t("settingAiKeyRequired") : t("settingAiKey") }}</span>
-                  <div style="display: flex; flex-direction: column; gap: 4px; flex: 1">
-                    <input v-model="aiForm.api_key" class="input" type="password" autocomplete="off" placeholder="your-api-key" />
+                  <div class="ai-key-field">
+                    <div class="ai-key-input">
+                      <input
+                        v-model="aiForm.api_key"
+                        class="input"
+                        type="password"
+                        autocomplete="off"
+                        :placeholder="t('settingAiKeyPlaceholder')"
+                      />
+                      <button
+                        v-if="aiView?.has_key"
+                        ref="aiKeyClearButton"
+                        class="btn btn-sm btn-danger"
+                        :disabled="aiBusy"
+                        @click="requestAiKeyClear()"
+                      >
+                        {{ t("settingAiKeyClear") }}
+                      </button>
+                    </div>
                     <span v-if="aiView?.key_hint" class="section-note">{{ t("settingAiKeyHint", aiView.key_hint) }}</span>
                     <span v-else class="section-note">{{ t("settingAiKeyAbsent") }}</span>
                   </div>
@@ -1007,15 +1220,26 @@ onMounted(async () => {
                 <div class="setting-row">
                   <span class="setting-label">{{ t("settingAiModel") }}</span>
                   <div class="setting-model-control">
-                    <select v-if="aiModelOptions.length" v-model="aiForm.model" class="select mono">
-                      <option v-for="model in aiModelOptions" :key="model" :value="model">{{ model }}</option>
-                    </select>
-                    <input v-else v-model="aiForm.model" class="input mono" type="text" :placeholder="aiModelPlaceholder" />
+                    <input
+                      v-model="aiForm.model"
+                      class="input mono"
+                      type="text"
+                      list="ai-model-options"
+                      autocomplete="off"
+                      :placeholder="aiModelPlaceholder"
+                    />
+                    <datalist id="ai-model-options">
+                      <option v-for="model in aiModelOptions" :key="model" :value="model"></option>
+                    </datalist>
                     <span v-if="aiModelsView" class="section-note">
                       {{ aiModelOptions.length ? t("settingAiModelsReady", aiModelOptions.length) : t("settingAiModelsManual") }}
                     </span>
                   </div>
                 </div>
+                <p v-if="aiModelsError" class="ai-status ai-status-warn" role="status">
+                  <Icon name="alert" :size="13" />
+                  <span>{{ t("settingAiModelsFailed", aiModelsError) }}</span>
+                </p>
               <p class="section-note" style="margin: 4px 0 10px">{{ t("settingAiPrivacy") }}</p>
               <div class="setting-row">
                 <span class="setting-label">{{ t("settingAiTest") }}</span>
@@ -1024,10 +1248,35 @@ onMounted(async () => {
                   <button class="btn btn-sm btn-teal" :disabled="aiBusy" @click="probeAi()">{{ t("settingAiTest") }}</button>
                 </div>
               </div>
-              <p v-if="aiProbeResult" class="section-note" style="color: var(--teal)">
-                {{ t("aiProbeOk", aiProbeResult.latency_ms, aiProbeResult.model) }}
+              <p class="section-note">{{ t("settingAiTestHint") }}</p>
+              <div
+                v-if="aiKeyOrphanPrompt"
+                class="ai-orphan"
+                role="alertdialog"
+                :aria-label="t('settingAiKeyOrphanBody')"
+                @keydown.esc.stop.prevent="dismissAiKeyOrphan()"
+              >
+                <span class="ai-orphan-text">
+                  <Icon name="alert" :size="14" />
+                  <span>{{ t("settingAiKeyOrphanBody") }}</span>
+                </span>
+                <span class="ai-orphan-actions">
+                  <button ref="aiKeyOrphanKeep" class="btn btn-sm" :disabled="aiBusy" @click="saveAi()">
+                    {{ t("settingAiKeyOrphanKeep") }}
+                  </button>
+                  <button class="btn btn-sm btn-danger" :disabled="aiBusy" @click="saveAi(true)">
+                    {{ t("settingAiKeyOrphanClear") }}
+                  </button>
+                </span>
+              </div>
+              <p v-if="aiProbeResult" class="ai-status ai-status-ok" role="status">
+                <Icon name="check" :size="13" />
+                <span>{{ t("aiProbeOk", aiProbeResult.latency_ms, aiProbeResult.model) }}</span>
               </p>
-              <p v-if="aiError" class="section-note" style="color: var(--issue)">{{ aiError }}</p>
+              <p v-if="aiError" class="ai-status ai-status-issue" role="alert">
+                <Icon name="alert" :size="13" />
+                <span>{{ aiError }}</span>
+              </p>
               </div>
             </template>
 
@@ -1224,5 +1473,120 @@ onMounted(async () => {
         </div>
       </div>
     </div>
+    <div
+      v-if="smtpClearPending"
+      class="backdrop setting-confirm-backdrop"
+      @click.self="dismissSmtpClear()"
+      @keydown.esc.stop.prevent="dismissSmtpClear()"
+    >
+      <div
+        class="modal-sheet setting-confirm-sheet"
+        role="alertdialog"
+        aria-modal="true"
+        aria-describedby="smtp-clear-body"
+        :aria-label="t('settingSmtpClearTitle')"
+      >
+        <div class="modal-head">
+          <div class="modal-title">{{ t("settingSmtpClearTitle") }}</div>
+          <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="dismissSmtpClear()"><Icon name="close" :size="15" /></button>
+        </div>
+        <div class="modal-body">
+          <p id="smtp-clear-body">{{ t("settingSmtpClearBody") }}</p>
+        </div>
+        <div class="modal-foot">
+          <button ref="smtpClearCancel" class="btn" @click="dismissSmtpClear()">{{ t("cancel") }}</button>
+          <button class="btn btn-danger" @click="confirmSmtpClear()">{{ t("settingSmtpClearConfirm") }}</button>
+        </div>
+      </div>
+    </div>
+    <div
+      v-if="aiKeyClearPending"
+      class="backdrop setting-confirm-backdrop"
+      @click.self="dismissAiKeyClear()"
+      @keydown.esc.stop.prevent="dismissAiKeyClear()"
+    >
+      <div
+        class="modal-sheet setting-confirm-sheet"
+        role="alertdialog"
+        aria-modal="true"
+        aria-describedby="ai-key-clear-body"
+        :aria-label="t('settingAiKeyClearTitle')"
+      >
+        <div class="modal-head">
+          <div class="modal-title">{{ t("settingAiKeyClearTitle") }}</div>
+          <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="dismissAiKeyClear()">
+            <Icon name="close" :size="15" />
+          </button>
+        </div>
+        <div class="modal-body">
+          <p id="ai-key-clear-body">{{ t("settingAiKeyClearBody") }}</p>
+        </div>
+        <div class="modal-foot">
+          <button ref="aiKeyClearCancel" class="btn" @click="dismissAiKeyClear()">{{ t("cancel") }}</button>
+          <button class="btn btn-danger" :disabled="aiBusy" @click="confirmAiKeyClear()">
+            {{ t("settingAiKeyClearConfirm") }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
+
+
+<style scoped>
+.ai-key-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+.ai-key-input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ai-key-input .input {
+  flex: 1;
+  min-width: 0;
+}
+.ai-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+  font-size: var(--fs-xs);
+}
+.ai-status-ok {
+  color: var(--teal);
+}
+.ai-status-warn {
+  color: var(--warn);
+}
+.ai-status-issue {
+  color: var(--issue);
+}
+.ai-orphan {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 4px 0 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--warn-line);
+  border-radius: var(--r-sm);
+  background: var(--warn-wash);
+  font-size: var(--fs-xs);
+  color: var(--ink-1);
+}
+.ai-orphan-text {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ai-orphan-actions {
+  display: flex;
+  gap: 8px;
+}
+</style>

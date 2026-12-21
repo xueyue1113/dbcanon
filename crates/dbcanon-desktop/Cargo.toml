@@ -40,6 +40,7 @@ serde_json.workspace = true
 tauri.workspace = true
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
+uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"

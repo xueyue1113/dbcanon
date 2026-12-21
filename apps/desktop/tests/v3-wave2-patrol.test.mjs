@@ -98,7 +98,10 @@ const notifyView = {
     to: ["dba@example.com"],
     has_password: true,
   },
-  webhooks: [{ kind: "feishu", name: "值班群", url_masked: "https://open.feishu.cn/…" }],
+  webhooks: [
+    { id: "wh-1", kind: "feishu", name: "值班群", url_masked: "https://open.feishu.cn/…" },
+    { id: "wh-2", kind: "slack", name: null, url_masked: "https://hooks.slack.com/…" },
+  ],
   policy: { send_on_new_issues: true, send_on_structural_changes: true, send_on_first_run: false },
   retry: { attempts: 3, base_delay_ms: 300 },
   configured: true,
@@ -185,7 +188,9 @@ function makeInvoke() {
       };
     }
     if (command === "notify_config_get") return notifyView;
-    if (command === "notify_config_save") return notifyView;
+    if (command === "notify_config_save") {
+      return args.input.smtp?.clear ? { ...notifyView, smtp: null } : notifyView;
+    }
     if (command === "notify_send_test") {
       return {
         results: [{ channel: "smtp smtp.example.com:587", ok: true, message: "smtp smtp.example.com:587: sent" }],
@@ -231,6 +236,59 @@ function buttonByText(ui, text) {
   return [...ui.host.querySelectorAll("button")].find((item) => item.textContent.trim() === text);
 }
 
+async function openNotifications(ui, invoke) {
+  await waitFor(() => ui.host.querySelector(".footer-action") !== null);
+  ui.host.querySelector(".footer-action").click();
+  await waitFor(() => ui.text().includes("通知与邮件"));
+  const nav = [...ui.host.querySelectorAll(".settings-nav-btn")].find((item) => item.textContent.trim() === "通知与邮件");
+  nav.click();
+  await waitFor(() => invoke.count("notify_config_get") === 1);
+  await waitFor(() => {
+    const host = [...ui.host.querySelectorAll(".settings-pane input")][0];
+    return host !== undefined && host.value === "smtp.example.com";
+  });
+}
+
+function setInput(ui, input, value) {
+  input.value = value;
+  input.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
+}
+
+function smtpInputs(ui) {
+  return [...ui.host.querySelectorAll(".settings-pane input")].slice(0, 6);
+}
+
+async function clickSave(ui, invoke, expectedSaves) {
+  await waitFor(() => {
+    const save = buttonByText(ui, "保存通知配置");
+    return save !== undefined && !save.disabled;
+  });
+  buttonByText(ui, "保存通知配置").click();
+  await waitFor(() => invoke.count("notify_config_save") === expectedSaves);
+  return invoke.last("notify_config_save").input;
+}
+
+/**
+ * The shared happy-dom window is torn down by the first cleanup(), which detaches the
+ * document, so document.activeElement stops tracking focus() in later tests.
+ * Record the focus() calls the app makes instead of reading activeElement.
+ */
+function focusSpy(ui) {
+  const proto = ui.window.HTMLElement.prototype;
+  const original = proto.focus;
+  const calls = [];
+  proto.focus = function patchedFocus() {
+    calls.push(this);
+    return original.call(this);
+  };
+  return {
+    wasFocused: (element) => calls.some((item) => item === element || item.isSameNode?.(element) === true),
+    restore: () => {
+      proto.focus = original;
+    },
+  };
+}
+
 test("patrol page shows the archive timeline and runs a real patrol", { timeout: 20000 }, async () => {
   const invoke = makeInvoke();
   const ui = await mountApp(invoke);
@@ -247,7 +305,7 @@ test("patrol page shows the archive timeline and runs a real patrol", { timeout:
     buttonByText(ui, "立即巡查").click();
     await waitFor(() => invoke.count("patrol_run_now") === 1);
     await waitFor(() => ui.text().includes("巡查完成：新增问题 2 个，结构变更 3 处"));
-    assert.ok(ui.text().includes("git commit: abc1234"));
+    assert.ok(ui.text().includes("已提交 Git：abc1234"));
     assert.ok(invoke.count("patrol_config_get") >= 1);
   } finally {
     await ui.cleanup();
@@ -320,7 +378,13 @@ test("notifications settings save smtp and send a real test", { timeout: 20000 }
     assert.equal(saved.input.smtp.password, "smtp-secret");
     assert.equal(saved.input.smtp.clear, false);
     assert.deepEqual(saved.input.smtp.to, ["dba@example.com"]);
-    assert.equal(saved.input.webhooks[0].kind, "feishu");
+    assert.deepEqual(
+      saved.input.webhooks.map((item) => [item.id, item.kind, item.url, item.remove]),
+      [
+        ["wh-1", "feishu", null, false],
+        ["wh-2", "slack", null, false],
+      ],
+    );
 
     await waitFor(() => {
       const probe = buttonByText(ui, "发送测试邮件");
@@ -330,6 +394,124 @@ test("notifications settings save smtp and send a real test", { timeout: 20000 }
     await waitFor(() => invoke.count("notify_send_test") === 1);
     await waitFor(() => ui.text().includes("smtp smtp.example.com:587: sent"));
   } finally {
+    await ui.cleanup();
+  }
+});
+
+test("a removed webhook stays in the payload with its own id and the list can become empty", { timeout: 20000 }, async () => {
+  const invoke = makeInvoke();
+  const ui = await mountApp(invoke);
+  try {
+    await openNotifications(ui, invoke);
+    const removeButtons = () => [...ui.host.querySelectorAll("button")].filter((item) => item.textContent.trim() === "移除");
+    assert.equal(removeButtons().length, 2);
+
+    removeButtons()[0].click();
+    await waitFor(() => removeButtons().length === 1);
+    const kinds = [...ui.host.querySelectorAll(".settings-pane select")].map((item) => item.value);
+    assert.ok(kinds.includes("slack"));
+    assert.ok(!kinds.includes("feishu"));
+
+    const saved = await clickSave(ui, invoke, 1);
+    assert.deepEqual(
+      saved.webhooks.map((item) => [item.id, item.remove, item.url]),
+      [
+        ["wh-1", true, null],
+        ["wh-2", false, null],
+      ],
+    );
+
+    await waitFor(() => removeButtons().length === 2);
+    removeButtons()[1].click();
+    removeButtons()[0].click();
+    await waitFor(() => ui.host.querySelector(".settings-pane").textContent.includes("尚未配置任何通知通道"));
+    assert.equal(removeButtons().length, 0);
+
+    const emptied = await clickSave(ui, invoke, 2);
+    assert.deepEqual(
+      emptied.webhooks.map((item) => [item.id, item.remove]),
+      [
+        ["wh-1", true],
+        ["wh-2", true],
+      ],
+    );
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("an empty smtp host with other email fields filled is blocked inline", { timeout: 20000 }, async () => {
+  const invoke = makeInvoke();
+  const ui = await mountApp(invoke);
+  const focus = focusSpy(ui);
+  try {
+    await openNotifications(ui, invoke);
+    const hostInput = () => smtpInputs(ui)[0];
+    const message = "已填写其它邮件字段，请补上 SMTP 主机";
+
+    setInput(ui, hostInput(), "");
+    buttonByText(ui, "保存通知配置").click();
+    await waitFor(() => ui.host.querySelector(".settings-pane").textContent.includes(message));
+    assert.equal(invoke.count("notify_config_save"), 0);
+    assert.equal(hostInput().getAttribute("aria-invalid"), "true");
+    assert.ok(focus.wasFocused(hostInput()), "the empty SMTP host input should take focus");
+
+    setInput(ui, hostInput(), "smtp.example.com");
+    await waitFor(() => !ui.host.querySelector(".settings-pane").textContent.includes(message));
+    assert.equal(hostInput().getAttribute("aria-invalid"), null);
+
+    for (const input of smtpInputs(ui)) setInput(ui, input, "");
+    const saved = await clickSave(ui, invoke, 1);
+    assert.equal(saved.smtp, null);
+    await waitFor(() => hostInput().value === "smtp.example.com");
+  } finally {
+    focus.restore();
+    await ui.cleanup();
+  }
+});
+
+test("clearing email settings needs a confirmation that starts on cancel", { timeout: 20000 }, async () => {
+  const invoke = makeInvoke();
+  const ui = await mountApp(invoke);
+  const focus = focusSpy(ui);
+  try {
+    await openNotifications(ui, invoke);
+    const dialog = () => ui.host.querySelector('[role="alertdialog"]');
+    const dialogButton = (text) => [...dialog().querySelectorAll("button")].find((item) => item.textContent.trim() === text);
+
+    buttonByText(ui, "清除邮件配置").click();
+    await waitFor(() => dialog() !== null);
+    assert.ok(dialog().textContent.includes("此操作无法撤销"));
+    const cancel = dialogButton("取消");
+    assert.ok(cancel !== undefined);
+    await waitFor(() => focus.wasFocused(cancel));
+    assert.equal(invoke.count("notify_config_save"), 0);
+
+    cancel.click();
+    await waitFor(() => dialog() === null);
+    assert.equal(invoke.count("notify_config_save"), 0);
+    assert.equal(smtpInputs(ui)[0].value, "smtp.example.com");
+
+    buttonByText(ui, "清除邮件配置").click();
+    await waitFor(() => dialog() !== null);
+    const confirm = dialogButton("确认清除");
+    assert.ok(confirm.classList.contains("btn-danger"));
+    confirm.click();
+    await waitFor(() => invoke.count("notify_config_save") === 1);
+    const payload = invoke.last("notify_config_save").input;
+    assert.equal(payload.smtp.clear, true);
+    assert.deepEqual(
+      payload.webhooks.map((item) => [item.id, item.remove]),
+      [
+        ["wh-1", false],
+        ["wh-2", false],
+      ],
+    );
+    await waitFor(() => dialog() === null);
+    await waitFor(() => smtpInputs(ui)[0].value === "");
+    assert.ok(ui.text().includes("邮件配置已清除"));
+  } finally {
+    focus.restore();
     await ui.cleanup();
   }
 });
@@ -368,6 +550,14 @@ test("patrol and notification copy keys exist in both dictionaries", () => {
     "settingNotifyPreview",
     "settingNotifyPolicy",
     "settingNotifySecretHint",
+    "settingSmtpHostRequired",
+    "settingSmtpStoredLabel",
+    "settingSmtpClear",
+    "settingSmtpClearHint",
+    "settingSmtpClearTitle",
+    "settingSmtpClearBody",
+    "settingSmtpClearConfirm",
+    "settingSmtpCleared",
   ];
   for (const key of keys) assert.ok(hasKey(key), `missing i18n key: ${key}`);
 });

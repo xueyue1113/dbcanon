@@ -173,22 +173,22 @@ test("semantic result rows can be batch marked and reopened from the selection b
   const ui = await mountApp(invoke);
   try {
     await waitFor(() => ui.text().includes("数据资产总览"));
-    await ui.clickLabel("语义核对");
+    await ui.clickLabel("语义检查");
     await waitFor(() => ui.host.querySelectorAll(".semantic-row").length === 3);
     await waitFor(() => ui.host.querySelector(".semantic-batch-bar") !== null);
     const bar = () => ui.host.querySelector(".semantic-batch-bar");
-    assert.ok(bar().textContent.includes("全选当前筛选的 2 条不一致字段"));
+    assert.ok(bar().textContent.includes("全选当前筛选的 2 条取值超出注释字段"));
     assert.ok(bar().textContent.includes("已选 0 条"));
     const batchButtons = () => [...bar().querySelectorAll("button")];
     const findBatch = (label) => batchButtons().find((node) => node.textContent.includes(label));
-    assert.equal(findBatch("标记已核对").disabled, true);
-    assert.equal(findBatch("恢复为待核对").disabled, true);
+    assert.equal(findBatch("标记已复核").disabled, true);
+    assert.equal(findBatch("恢复为待复核").disabled, true);
 
     bar().querySelector(".semantic-batch-check input").click();
     await waitFor(() => bar().textContent.includes("已选 2 条"));
-    assert.equal(findBatch("标记已核对").disabled, false);
-    assert.ok(findBatch("标记已核对").textContent.includes("(2)"));
-    findBatch("标记已核对").click();
+    assert.equal(findBatch("标记已复核").disabled, false);
+    assert.ok(findBatch("标记已复核").textContent.includes("(2)"));
+    findBatch("标记已复核").click();
     await waitFor(() => calls.some((item) => item.command === "semantic_resolve_batch"));
     const resolveCall = calls.find((item) => item.command === "semantic_resolve_batch");
     assert.equal(resolveCall.args.input.action, "confirmed");
@@ -198,14 +198,14 @@ test("semantic result rows can be batch marked and reopened from the selection b
     );
     await waitFor(() => ui.host.querySelectorAll(".semantic-row.is-resolved").length === 2);
     await waitFor(() => bar().textContent.includes("已选 0 条"));
-    assert.equal(findBatch("标记已核对").disabled, true);
+    assert.equal(findBatch("标记已复核").disabled, true);
 
     const resolvedRow = [...ui.host.querySelectorAll(".semantic-row")].find((node) =>
       node.textContent.includes("orders.status"),
     );
     resolvedRow.querySelector(".semantic-row-check input").click();
     await waitFor(() => bar().textContent.includes("已选 1 条"));
-    const reopen = findBatch("恢复为待核对");
+    const reopen = findBatch("恢复为待复核");
     assert.ok(reopen);
     assert.equal(reopen.disabled, false);
     assert.ok(reopen.textContent.includes("(1)"));

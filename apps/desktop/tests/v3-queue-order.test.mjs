@@ -214,7 +214,7 @@ test("issue queue number stays equal to the rendered rows after switching facets
   }
 });
 
-test("the confirmed facet explains that groups and fields are counted differently", async () => {
+test("the status guide explains the facet order without counting patch copy", async () => {
   const ui = await mountApp(makeInvoke());
   try {
     const deadline = Date.now() + 3000;
@@ -226,8 +226,8 @@ test("the confirmed facet explains that groups and fields are counted differentl
     await ui.clickLabel("状态说明");
     await delay(60);
     const text = ui.text();
-    assert.ok(text.includes("按字段名计组"), "the hint must spell out how the group facet is counted");
-    assert.ok(text.includes("按字段个数计"), "the hint must spell out how the overview counts fields");
+    assert.ok(text.includes("优先级：已确认"), "the guide must spell out the facet order");
+    assert.equal(text.includes("两者数字不必相等"), false, "the counting patch copy is gone");
   } finally {
     await ui.cleanup();
   }

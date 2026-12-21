@@ -299,6 +299,50 @@ export function exportInventory(projectRoot: string): Promise<ExportInventory> {
   return invoke<ExportInventory>("export_inventory", { input: { project_root: projectRoot } });
 }
 
+export type AiErrorCode =
+  | "canceled"
+  | "unauthorized"
+  | "forbidden"
+  | "not_found"
+  | "rate_limited"
+  | "timeout"
+  | "network"
+  | "bad_response"
+  | "rejected"
+  | "not_configured"
+  | "invalid_input"
+  | "feature_disabled"
+  | "request_failed"
+  | "internal";
+
+export interface AiErrorPayload {
+  code: AiErrorCode;
+  message: string;
+  hint_key: string;
+}
+
+export function parseAiError(reason: unknown): AiErrorPayload | null {
+  const raw =
+    typeof reason === "string" ? reason : reason instanceof Error ? reason.message : "";
+  const text = raw.trim();
+  if (!text.startsWith("{")) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(text) as Partial<AiErrorPayload>;
+    if (typeof parsed.code !== "string" || typeof parsed.message !== "string") {
+      return null;
+    }
+    return {
+      code: parsed.code as AiErrorCode,
+      message: parsed.message,
+      hint_key: typeof parsed.hint_key === "string" ? parsed.hint_key : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
 export interface AiConfigView {
   feature_enabled: boolean;
   kind: string;
@@ -307,6 +351,7 @@ export interface AiConfigView {
   has_key: boolean;
   key_hint: string;
   lineage_enabled: boolean;
+  config_warning: string | null;
 }
 
 export function aiConfigGet(): Promise<AiConfigView> {
@@ -342,6 +387,17 @@ export function aiModels(): Promise<AiModelsView> {
 
 export function aiProbe(): Promise<AiProbeView> {
   return invoke<AiProbeView>("ai_probe", {});
+}
+
+export interface AiProbeDraftInput {
+  kind: string;
+  base_url: string | null;
+  model: string | null;
+  api_key: string | null;
+}
+
+export function aiProbeDraft(input: AiProbeDraftInput): Promise<AiProbeView> {
+  return invoke<AiProbeView>("ai_probe_draft", { input });
 }
 
 export interface LineageEdgeView {
@@ -603,6 +659,7 @@ export interface SmtpView {
 }
 
 export interface WebhookView {
+  id: string | null;
   kind: string;
   name: string | null;
   url_masked: string;
@@ -631,7 +688,7 @@ export function notifyConfigSave(input: {
     password: string | null;
     clear: boolean;
   } | null;
-  webhooks: { kind: string; name: string | null; url: string | null; remove: boolean }[];
+  webhooks: { id: string | null; kind: string; name: string | null; url: string | null; remove: boolean }[];
   policy: TriggerPolicyView | null;
 }): Promise<NotifyView> {
   return invoke<NotifyView>("notify_config_save", { input });
