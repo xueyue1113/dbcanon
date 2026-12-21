@@ -28,7 +28,7 @@ const fields = computed(() => {
 </script>
 
 <template>
-  <footer class="desktop-statusbar" :aria-label="t('statusbarLabel')">
+  <footer class="desktop-statusbar dc-statusbar" :aria-label="t('statusbarLabel')">
     <div class="statusbar-group">
       <span class="dot-indicator dot-teal"></span>
       <span>{{ t("readonly") }}</span>
@@ -38,11 +38,11 @@ const fields = computed(() => {
       <span>{{ driver }}</span>
       <template v-if="objects">
         <span class="statusbar-sep">·</span>
-        <span>{{ objects }}</span>
+        <span class="dc-num">{{ objects }}</span>
       </template>
       <template v-if="fields">
         <span class="statusbar-sep">·</span>
-        <span>{{ fields }}</span>
+        <span class="dc-num">{{ fields }}</span>
       </template>
     </div>
     <div class="statusbar-group">

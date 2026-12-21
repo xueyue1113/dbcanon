@@ -317,25 +317,31 @@ function iconFor(kind: string): string {
     </button>
 
     <nav class="rail-nav" aria-label="Primary">
-      <button class="nav-item" :class="{ active: state.surface === 'overview' }" @click="go('overview')">
-        <span class="nav-item-left"><Icon name="dossier" :size="15" /><span>{{ t("navOverview") }}</span></span>
-      </button>
-      <button class="nav-item" :class="{ active: state.surface === 'query' }" @click="go('query')">
-        <span class="nav-item-left"><Icon name="terminal" :size="15" /><span>{{ t("navQuery") }}</span></span>
-      </button>
-      <button class="nav-item" :class="{ active: state.surface === 'issues' }" @click="go('issues')">
-        <span class="nav-item-left"><Icon name="issue" :size="15" /><span>{{ t("navIssues") }}</span></span>
-        <span v-if="issueCount > 0" class="nav-pill issue">{{ issueCount }}</span>
-      </button>
-      <button class="nav-item" :class="{ active: state.surface === 'semantic' }" @click="go('semantic')">
-        <span class="nav-item-left"><Icon name="check" :size="15" /><span>{{ t("navSemantic") }}</span></span>
-      </button>
-      <button v-if="lineageEnabled" class="nav-item" :class="{ active: state.surface === 'lineage' }" @click="go('lineage')">
-        <span class="nav-item-left"><Icon name="link" :size="15" /><span>{{ t("navLineage") }}</span></span>
-      </button>
-      <button class="nav-item" :class="{ active: state.surface === 'patrol' }" @click="go('patrol')">
-        <span class="nav-item-left"><Icon name="patrol" :size="15" /><span>{{ t("navPatrol") }}</span></span>
-      </button>
+      <div class="rail-group">
+        <span class="rail-group-label">{{ t("navGroupGovern") }}</span>
+        <button class="nav-item" :class="{ active: state.surface === 'overview' }" @click="go('overview')">
+          <span class="nav-item-left"><Icon name="overview" :size="15" /><span>{{ t("navOverview") }}</span></span>
+        </button>
+        <button class="nav-item" :class="{ active: state.surface === 'issues' }" @click="go('issues')">
+          <span class="nav-item-left"><Icon name="issues" :size="15" /><span>{{ t("navIssues") }}</span></span>
+          <span v-if="issueCount > 0" class="nav-pill issue">{{ issueCount }}</span>
+        </button>
+        <button class="nav-item" :class="{ active: state.surface === 'semantic' }" @click="go('semantic')">
+          <span class="nav-item-left"><Icon name="semantic" :size="15" /><span>{{ t("navSemantic") }}</span></span>
+        </button>
+      </div>
+      <div class="rail-group">
+        <span class="rail-group-label">{{ t("navGroupBrowse") }}</span>
+        <button class="nav-item" :class="{ active: state.surface === 'query' }" @click="go('query')">
+          <span class="nav-item-left"><Icon name="query" :size="15" /><span>{{ t("navQuery") }}</span></span>
+        </button>
+        <button v-if="lineageEnabled" class="nav-item" :class="{ active: state.surface === 'lineage' }" @click="go('lineage')">
+          <span class="nav-item-left"><Icon name="lineage" :size="15" /><span>{{ t("navLineage") }}</span></span>
+        </button>
+        <button class="nav-item" :class="{ active: state.surface === 'patrol' }" @click="go('patrol')">
+          <span class="nav-item-left"><Icon name="patrol" :size="15" /><span>{{ t("navPatrol") }}</span></span>
+        </button>
+      </div>
     </nav>
 
     <div class="rail-divider"></div>

@@ -71,6 +71,10 @@ async function scan(): Promise<void> {
   await runScan();
 }
 
+const scanning = computed(() => state.busy === "scan");
+
+const scanPercent = computed(() => scanProgress.value?.percent ?? 0);
+
 const exportSecondary = computed(
   () =>
     state.settingsOpen ||
@@ -111,10 +115,21 @@ const exportSecondary = computed(
         <span class="breadcrumb-sep">/</span>
         <span class="breadcrumb-current" :class="{ mono: state.surface === 'table' }">{{ crumb }}</span>
       </div>
-      <span v-if="scanStamp" class="scan-meta" :class="{ stale: scanStale }" :title="scanTitle">
-        {{ t("lastScan") }} {{ scannedAt }}
+      <span
+        v-if="scanStamp"
+        class="scan-meta scan-chip"
+        :class="{ stale: scanStale, 'is-scanning': scanning }"
+        :title="scanTitle"
+      >
+        <span class="scan-chip-dot"></span>
+        <span>{{ t("lastScan") }} {{ scannedAt }}</span>
+        <span v-if="scanning" class="mono scan-chip-pct">{{ scanPercent }}%</span>
       </span>
-      <span v-else class="scan-meta">{{ t("scanUnscanned") }}</span>
+      <span v-else class="scan-meta scan-chip" :class="{ 'is-scanning': scanning }">
+        <span class="scan-chip-dot"></span>
+        <span>{{ t("scanUnscanned") }}</span>
+        <span v-if="scanning" class="mono scan-chip-pct">{{ scanPercent }}%</span>
+      </span>
     </div>
     <div class="header-actions">
       <button
