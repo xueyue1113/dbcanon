@@ -264,7 +264,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="backdrop" @click.self="sheetModal.closeFromOverlay()">
+  <div class="backdrop export-sheet-scope" @click.self="sheetModal.closeFromOverlay()">
     <div ref="sheetEl" class="modal-sheet" role="dialog" aria-modal="true" :aria-label="t('exportTitle')">
       <div class="modal-head">
         <div>

@@ -177,7 +177,7 @@ function onKeydown(event: KeyboardEvent): void {
 </script>
 
 <template>
-  <div class="backdrop" @click.self="modal.closeFromOverlay()">
+  <div class="backdrop cmdk-scope" @click.self="modal.closeFromOverlay()">
     <div ref="sheet" class="modal-sheet cmdk-sheet" role="dialog" aria-modal="true" :aria-label="t('cmdkTitle')">
       <div class="cmdk-input-wrap">
         <Icon name="search" :size="14" />

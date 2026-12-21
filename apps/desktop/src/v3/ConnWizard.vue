@@ -337,7 +337,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="backdrop" @click.self="connModal.closeFromOverlay()">
+  <div class="backdrop conn-wizard-scope" @click.self="connModal.closeFromOverlay()">
     <div
       ref="sheetEl"
       class="modal-sheet conn-wizard-sheet"
