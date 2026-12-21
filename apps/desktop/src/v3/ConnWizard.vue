@@ -2,12 +2,14 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import Icon from "./Icon.vue";
 import { copyText } from "./clipboard";
-import { connectionCatalog, connectionList, connectionSave, connectionTestDraft } from "../api";
+import { connectionCatalog, connectionList, connectionSave, connectionTestDraft, pathCheck } from "../api";
 import type { ConnectionForm, ConnectionTestResult, ConnectionTypeDescriptor } from "../ipc";
 import { connectionMetaSave } from "./api";
 import { CONNECTION_COLOR_SWATCH, CONNECTION_COLORS, maskedConnectionUrl, parseConnectionUrl, parseSmartQueryJson } from "./connUrl";
+import { useModal } from "./useModal";
 import { connectionMeta, loadConnectionMeta, refreshConnections, selectConnection, state, t, toast } from "./state";
 
+const sheetEl = ref<HTMLElement | null>(null);
 const step = ref<1 | 2>(1);
 const search = ref("");
 const chosen = ref<ConnectionTypeDescriptor | null>(null);
@@ -17,6 +19,10 @@ const probe = ref<ConnectionTestResult | null>(null);
 const probeMs = ref(0);
 const paste = ref("");
 const pasteError = ref("");
+const parsedPassword = ref("");
+const saveWarn = ref(false);
+const rootCheck = ref<{ ok: boolean; message: string } | null>(null);
+const rootBusy = ref(false);
 
 const form = reactive<ConnectionForm>({
   project_root: "",
@@ -36,15 +42,62 @@ const group = ref("");
 const schemas = ref("");
 const excluded = ref("");
 const editing = ref(false);
-
 const catalog = ref<ConnectionTypeDescriptor[]>([]);
+const connectionListValue = ref<Awaited<ReturnType<typeof connectionList>>>([]);
 
-const native = computed(() => ["sqlite", "postgres", "mysql", "doris"]);
+const fieldErrors = reactive({
+  name: "",
+  project_root: "",
+  host: "",
+  port: "",
+});
+
+const sheetOpen = computed({
+  get: () => state.connOpen,
+  set: (open: boolean) => {
+    if (!open) state.connOpen = false;
+  },
+});
+
+const dirty = computed(
+  () =>
+    Boolean(
+      name.value.trim() ||
+        form.project_root.trim() ||
+        form.sqlite_path.trim() ||
+        form.host.trim() ||
+        form.database.trim() ||
+        form.username.trim() ||
+        password.value ||
+        parsedPassword.value,
+    ),
+);
+
+const connModal = useModal({
+  open: sheetOpen,
+  container: sheetEl,
+  busy,
+  dirty: () => dirty.value && !editing.value,
+  confirmDiscard: () => false,
+  onClose: () => {
+    state.connOpen = false;
+  },
+});
 
 const visible = computed(() => {
   const needle = search.value.trim().toLowerCase();
   return catalog.value.filter((item) => !needle || `${item.label} ${item.key}`.toLowerCase().includes(needle));
 });
+
+const existingHasPassword = computed(() => {
+  const record = connectionListValue.value.find((item) => item.id === state.connEditId);
+  return Boolean(record?.has_password);
+});
+
+function onRootInput(): void {
+  fieldErrors.project_root = "";
+  rootCheck.value = null;
+}
 
 const maskedUrl = computed(() =>
   maskedConnectionUrl({
@@ -54,22 +107,27 @@ const maskedUrl = computed(() =>
     port: form.port,
     database: form.database,
     username: form.username,
-    hasPassword: Boolean(password.value) || existingHasPassword.value,
+    hasPassword: Boolean(password.value) || Boolean(parsedPassword.value) || existingHasPassword.value,
   }),
 );
 
-const existingHasPassword = computed(() => {
-  const record = connectionListValue.value.find((item) => item.id === state.connEditId);
-  return Boolean(record?.has_password);
+const passwordPlaceholder = computed(() => {
+  if (parsedPassword.value) return t("connPasswordParsed");
+  return existingHasPassword.value ? t("settingSecretSaved") : "";
 });
 
-const connectionListValue = ref<Awaited<ReturnType<typeof connectionList>>>([]);
+const headerNote = computed(() => chosen.value?.label || name.value.trim() || t("connNew"));
+
+function clearFieldError(field: keyof typeof fieldErrors): void {
+  fieldErrors[field] = "";
+}
 
 function pick(item: ConnectionTypeDescriptor): void {
   if (!item.enabled) return;
   chosen.value = item;
   form.driver = item.key;
   if (item.default_port) form.port = item.default_port;
+  saveWarn.value = false;
 }
 
 function next(): void {
@@ -80,8 +138,12 @@ function next(): void {
 
 function applyPaste(): void {
   pasteError.value = "";
+  saveWarn.value = false;
   const text = paste.value.trim();
-  if (!text) return;
+  if (!text) {
+    pasteError.value = t("connPasteFail");
+    return;
+  }
   if (text.startsWith("{")) {
     const parsed = parseSmartQueryJson(text);
     if (!parsed) {
@@ -93,7 +155,10 @@ function applyPaste(): void {
     if (parsed.port) form.port = parsed.port;
     if (parsed.database) form.database = parsed.database;
     if (parsed.username) form.username = parsed.username;
-    if (parsed.password) password.value = parsed.password;
+    if (parsed.password) {
+      parsedPassword.value = parsed.password;
+      password.value = "";
+    }
     if (parsed.sqlitePath) form.sqlite_path = parsed.sqlitePath;
     if (parsed.name && !name.value) name.value = parsed.name;
     chosen.value = catalog.value.find((item) => item.key === form.driver) ?? chosen.value;
@@ -110,7 +175,8 @@ function applyPaste(): void {
   form.port = parsed.port ?? "";
   form.database = parsed.database;
   form.username = parsed.username;
-  password.value = parsed.password;
+  parsedPassword.value = parsed.password;
+  password.value = "";
   form.sqlite_path = parsed.sqlitePath;
   chosen.value = catalog.value.find((item) => item.key === parsed.driver) ?? chosen.value;
   const descriptor = chosen.value;
@@ -124,17 +190,74 @@ async function copyMasked(): Promise<void> {
   toast(t("toastCopied"));
 }
 
+function validate(): boolean {
+  clearFieldError("name");
+  clearFieldError("project_root");
+  clearFieldError("host");
+  clearFieldError("port");
+  let ok = true;
+  if (!name.value.trim()) {
+    fieldErrors.name = t("connFieldRequired", t("connName"));
+    ok = false;
+  }
+  if (!form.project_root.trim()) {
+    fieldErrors.project_root = t("connFieldRequired", t("connRoot"));
+    ok = false;
+  }
+  if (form.driver !== "sqlite" && !form.host.trim()) {
+    fieldErrors.host = t("connFieldRequired", t("connHost"));
+    ok = false;
+  }
+  const port = String(form.port).trim();
+  if (port && (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535)) {
+    fieldErrors.port = t("connPortInvalid");
+    ok = false;
+  }
+  if (!ok) error.value = t("connRequired");
+  return ok;
+}
+
+async function checkRoot(): Promise<void> {
+  const root = form.project_root.trim();
+  rootCheck.value = null;
+  if (!root) {
+    fieldErrors.project_root = t("connFieldRequired", t("connRoot"));
+    return;
+  }
+  rootBusy.value = true;
+  try {
+    const info = await pathCheck(root);
+    if (info.exists && !info.is_dir) {
+      rootCheck.value = { ok: false, message: t("settingPathNotDir") };
+      return;
+    }
+    if (info.exists && !info.writable) {
+      rootCheck.value = { ok: false, message: t("settingPathNotWritable") };
+      return;
+    }
+    rootCheck.value = info.exists
+      ? { ok: true, message: t("connRootOk") }
+      : { ok: false, message: t("connRootMissing") };
+  } catch (reason) {
+    rootCheck.value = { ok: false, message: String(reason) };
+  } finally {
+    rootBusy.value = false;
+  }
+}
+
 async function test(): Promise<void> {
   error.value = "";
   probe.value = null;
+  saveWarn.value = false;
   if (!form.project_root.trim()) {
+    fieldErrors.project_root = t("connFieldRequired", t("connRoot"));
     error.value = t("connRequired");
     return;
   }
   busy.value = true;
   const started = Date.now();
   try {
-    probe.value = await connectionTestDraft(form, name.value, password.value || null);
+    probe.value = await connectionTestDraft(form, name.value, password.value || parsedPassword.value || null);
   } catch (reason) {
     error.value = String(reason);
   } finally {
@@ -145,14 +268,20 @@ async function test(): Promise<void> {
 
 async function save(): Promise<void> {
   error.value = "";
-  probe.value = null;
-  if (!form.project_root.trim() || !name.value.trim()) {
-    error.value = t("connRequired");
+  if (!validate()) return;
+  if (probe.value && !probe.value.ok && !saveWarn.value) {
+    saveWarn.value = true;
     return;
   }
+  saveWarn.value = false;
   busy.value = true;
   try {
-    const saved = await connectionSave(form, name.value, editing.value ? state.connEditId : null, password.value || null);
+    const saved = await connectionSave(
+      form,
+      name.value,
+      editing.value ? state.connEditId : null,
+      password.value || parsedPassword.value || null,
+    );
     await connectionMetaSave({
       connection_id: saved.connection.id,
       color: color.value,
@@ -208,14 +337,22 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="backdrop" @click.self="state.connOpen = false">
-    <div class="modal-sheet conn-wizard-sheet" role="dialog" aria-modal="true" :aria-label="t('connNew')">
+  <div class="backdrop" @click.self="connModal.closeFromOverlay()">
+    <div
+      ref="sheetEl"
+      class="modal-sheet conn-wizard-sheet"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="t('connNew')"
+    >
       <div class="modal-head">
         <div>
           <div class="modal-title">{{ editing ? t("connEditTitle") : step === 1 ? t("connStep1") : t("connStep2") }}</div>
-          <div class="section-note">{{ chosen?.label ?? name ?? t("connNew") }}</div>
+          <div class="section-note">{{ headerNote }}</div>
         </div>
-        <button class="btn btn-sm modal-close" :aria-label="t('connCancel')" @click="state.connOpen = false"><Icon name="close" :size="15" /></button>
+        <button class="btn btn-sm modal-close" :aria-label="t('connCancel')" @click="connModal.close()">
+          <Icon name="close" :size="15" />
+        </button>
       </div>
 
       <div v-if="step === 1" class="modal-body">
@@ -226,14 +363,27 @@ onMounted(async () => {
           </div>
         </div>
 
-        <div class="cw-row" style="align-items: flex-start">
-          <span class="cw-row-label">{{ t("connPasteUrl") }}</span>
-          <div style="display: flex; flex-direction: column; gap: 4px; flex: 1">
-            <div style="display: flex; gap: 6px">
-              <input v-model="paste" class="input mono" style="flex: 1" type="text" :placeholder="t('connPasteHint')" />
+        <div class="cw-row cw-row-top">
+          <label class="cw-row-label" for="cw-paste">{{ t("connPasteUrl") }}</label>
+          <div class="cw-paste-field">
+            <div class="cw-paste-row">
+              <input
+                id="cw-paste"
+                v-model="paste"
+                class="input mono cw-paste-input"
+                type="text"
+                autocomplete="off"
+                :placeholder="t('connPasteHint')"
+                :aria-invalid="pasteError ? 'true' : undefined"
+                :aria-describedby="pasteError ? 'cw-paste-error' : undefined"
+                @keydown.enter.prevent="applyPaste()"
+              />
               <button class="btn btn-sm" @click="applyPaste()">{{ t("connPasteParse") }}</button>
             </div>
-            <span v-if="pasteError" class="section-note" style="color: var(--issue)">{{ pasteError }}</span>
+            <span v-if="pasteError" id="cw-paste-error" class="setting-inline-error" role="alert">
+              <Icon name="alert" :size="12" />
+              <span>{{ pasteError }}</span>
+            </span>
           </div>
         </div>
 
@@ -251,7 +401,7 @@ onMounted(async () => {
             <span v-if="!item.enabled" class="cw-planned-pill">{{ t("connPlanned") }}</span>
           </button>
         </div>
-        <p v-if="!native.length" class="section-note">{{ t("treeNoMatch") }}</p>
+        <p v-if="!visible.length" class="section-note" role="status">{{ t("treeNoMatch") }}</p>
         <div class="cw-footer">
           <span class="section-note">{{ chosen ? chosen.label : t("connStep1") }}</span>
           <button class="btn btn-primary" :disabled="!chosen" @click="next()">{{ t("connNext") }}</button>
@@ -260,47 +410,126 @@ onMounted(async () => {
 
       <div v-else class="modal-body">
         <div class="cw-row">
-          <span class="cw-row-label">{{ t("connName") }}</span>
-          <input v-model="name" class="input" type="text" :aria-label="t('connName')" />
+          <label class="cw-row-label" for="cw-name">{{ t("connName") }}</label>
+          <div class="setting-field-group">
+            <input
+              id="cw-name"
+              v-model="name"
+              class="input"
+              type="text"
+              autocomplete="off"
+              :aria-label="t('connName')"
+              :aria-invalid="fieldErrors.name ? 'true' : undefined"
+              :aria-describedby="fieldErrors.name ? 'cw-name-error' : undefined"
+              @input="clearFieldError('name')"
+            />
+            <span v-if="fieldErrors.name" id="cw-name-error" class="setting-inline-error" role="alert">
+              <Icon name="alert" :size="12" />
+              <span>{{ fieldErrors.name }}</span>
+            </span>
+          </div>
         </div>
         <div class="cw-row">
           <span class="cw-row-label">{{ t("connType") }}</span>
           <span class="mono">{{ chosen?.label ?? form.driver }}</span>
         </div>
         <div class="cw-row">
-          <span class="cw-row-label">{{ t("connRoot") }}</span>
-          <input v-model="form.project_root" class="input mono" type="text" placeholder="E:/work/project" :aria-label="t('connRoot')" />
+          <label class="cw-row-label" for="cw-root">{{ t("connRoot") }}</label>
+          <div class="setting-field-group">
+            <div class="cw-root-row">
+              <input
+                id="cw-root"
+                v-model="form.project_root"
+                class="input mono cw-root-input"
+                type="text"
+                autocomplete="off"
+                :placeholder="t('connRootPlaceholder')"
+                :aria-label="t('connRoot')"
+                :aria-invalid="fieldErrors.project_root ? 'true' : undefined"
+                :aria-describedby="fieldErrors.project_root ? 'cw-root-error' : undefined"
+                @input="onRootInput()"
+              />
+              <button class="btn btn-sm" :disabled="rootBusy || !form.project_root.trim()" @click="checkRoot()">
+                {{ t("connRootCheck") }}
+              </button>
+            </div>
+            <span v-if="fieldErrors.project_root" id="cw-root-error" class="setting-inline-error" role="alert">
+              <Icon name="alert" :size="12" />
+              <span>{{ fieldErrors.project_root }}</span>
+            </span>
+            <span v-else-if="rootCheck" class="setting-status" :class="rootCheck.ok ? 'ok' : 'warn'" role="status">
+              <Icon :name="rootCheck.ok ? 'check' : 'alert'" :size="12" />
+              <span>{{ rootCheck.message }}</span>
+            </span>
+          </div>
         </div>
         <template v-if="form.driver === 'sqlite'">
           <div class="cw-row">
-            <span class="cw-row-label">{{ t("connFile") }}</span>
-            <input v-model="form.sqlite_path" class="input mono" type="text" placeholder="demo.db" />
+            <label class="cw-row-label" for="cw-file">{{ t("connFile") }}</label>
+            <input id="cw-file" v-model="form.sqlite_path" class="input mono" type="text" placeholder="demo.db" autocomplete="off" />
           </div>
         </template>
         <template v-else>
           <div class="cw-row">
-            <span class="cw-row-label">{{ t("connHost") }}</span>
-            <div style="display: flex; gap: 8px; flex: 1">
-              <input v-model="form.host" class="input mono" type="text" style="flex: 1" />
-              <input v-model="form.port" class="input mono" type="number" style="width: 96px" :placeholder="t('connPort')" />
+            <label class="cw-row-label" for="cw-host">{{ t("connHost") }}</label>
+            <div class="setting-field-group">
+              <div class="cw-host-row">
+                <input
+                  id="cw-host"
+                  v-model="form.host"
+                  class="input mono cw-host-input"
+                  type="text"
+                  autocomplete="off"
+                  :aria-invalid="fieldErrors.host ? 'true' : undefined"
+                  :aria-describedby="fieldErrors.host ? 'cw-host-error' : undefined"
+                  @input="clearFieldError('host')"
+                />
+                <input
+                  v-model="form.port"
+                  class="input mono cw-port-input"
+                  type="text"
+                  inputmode="numeric"
+                  autocomplete="off"
+                  :placeholder="t('connPort')"
+                  :aria-label="t('connPort')"
+                  :aria-invalid="fieldErrors.port ? 'true' : undefined"
+                  :aria-describedby="fieldErrors.port ? 'cw-port-error' : undefined"
+                  @input="clearFieldError('port')"
+                />
+              </div>
+              <span v-if="fieldErrors.host" id="cw-host-error" class="setting-inline-error" role="alert">
+                <Icon name="alert" :size="12" />
+                <span>{{ fieldErrors.host }}</span>
+              </span>
+              <span v-if="fieldErrors.port" id="cw-port-error" class="setting-inline-error" role="alert">
+                <Icon name="alert" :size="12" />
+                <span>{{ fieldErrors.port }}</span>
+              </span>
             </div>
           </div>
           <div class="cw-row">
-            <span class="cw-row-label">{{ t("connDatabase") }}</span>
-            <input v-model="form.database" class="input mono" type="text" />
+            <label class="cw-row-label" for="cw-database">{{ t("connDatabase") }}</label>
+            <input id="cw-database" v-model="form.database" class="input mono" type="text" autocomplete="off" />
           </div>
           <div class="cw-row">
-            <span class="cw-row-label">{{ t("connUser") }}</span>
-            <input v-model="form.username" class="input mono" type="text" />
+            <label class="cw-row-label" for="cw-user">{{ t("connUser") }}</label>
+            <input id="cw-user" v-model="form.username" class="input mono" type="text" autocomplete="off" />
           </div>
           <div class="cw-row">
-            <span class="cw-row-label">{{ t("connPassword") }}</span>
-            <input v-model="password" class="input" type="password" autocomplete="off" :placeholder="existingHasPassword ? t('settingAiKeySaved') : ''" />
+            <label class="cw-row-label" for="cw-password">{{ t("connPassword") }}</label>
+            <input
+              id="cw-password"
+              v-model="password"
+              class="input"
+              type="password"
+              autocomplete="off"
+              :placeholder="passwordPlaceholder"
+            />
           </div>
         </template>
         <div class="cw-row">
-          <span class="cw-row-label">{{ t("connSqlDir") }}</span>
-          <input v-model="form.sql_directory" class="input mono" type="text" />
+          <label class="cw-row-label" for="cw-sqldir">{{ t("connSqlDir") }}</label>
+          <input id="cw-sqldir" v-model="form.sql_directory" class="input mono" type="text" autocomplete="off" />
         </div>
 
         <div class="cw-row cw-color-row">
@@ -323,44 +552,55 @@ onMounted(async () => {
                 <Icon v-if="item === color" name="check" :size="11" />
               </button>
             </div>
-            <span class="cw-color-name">{{ t('connColor_' + color) }}</span>
+            <span class="cw-color-name">{{ t("connColor_" + color) }}</span>
           </div>
         </div>
         <div class="cw-row">
-          <span class="cw-row-label">{{ t("connGroup") }}</span>
-          <input v-model="group" class="input" type="text" :placeholder="t('connGroupHint')" />
+          <label class="cw-row-label" for="cw-group">{{ t("connGroup") }}</label>
+          <input id="cw-group" v-model="group" class="input" type="text" :placeholder="t('connGroupHint')" autocomplete="off" />
         </div>
 
-        <div class="cw-row" style="align-items: flex-start">
+        <div class="cw-row cw-row-top">
           <span class="cw-row-label">{{ t("connScope") }}</span>
-          <div style="display: flex; flex-direction: column; gap: 6px; flex: 1">
-            <input v-model="schemas" class="input mono" type="text" :placeholder="t('connScopeSchemas')" />
-            <input v-model="excluded" class="input mono" type="text" :placeholder="t('connScopeExclude')" />
+          <div class="cw-scope-field">
+            <input v-model="schemas" class="input mono" type="text" :placeholder="t('connScopeSchemas')" autocomplete="off" />
+            <input v-model="excluded" class="input mono" type="text" :placeholder="t('connScopeExclude')" autocomplete="off" />
           </div>
         </div>
 
         <div class="cw-row">
           <span class="cw-row-label">{{ t("connUrlMasked") }}</span>
-          <div style="display: flex; gap: 6px; flex: 1; align-items: center">
-            <span class="mono section-note" style="flex: 1; word-break: break-all">{{ maskedUrl || "—" }}</span>
+          <div class="cw-url-row">
+            <span class="mono section-note cw-url-value">{{ maskedUrl || "—" }}</span>
             <button class="btn btn-sm" :disabled="!maskedUrl" @click="copyMasked()">{{ t("connCopyUrl") }}</button>
           </div>
         </div>
 
         <p class="section-note">{{ t("connAdvancedNote") }}</p>
-        <p v-if="error" class="section-note" style="color: var(--issue)">{{ error }}</p>
+        <p v-if="error" class="section-note setting-inline-error" role="alert">
+          <Icon name="alert" :size="12" />
+          <span>{{ error }}</span>
+        </p>
 
-        <div v-if="probe" class="cw-probe" :class="probe.ok ? 'ok' : 'fail'">
+        <div v-if="probe" class="cw-probe" :class="probe.ok ? 'ok' : 'fail'" role="status">
           <span class="cw-probe-dot"></span>
           <span class="cw-probe-text">{{ probe.ok ? t("connTestOk") : t("connTestFail") }}</span>
           <span class="section-note">{{ probe.message }}</span>
           <span v-if="probe.info" class="mono section-note">{{ probe.info.product }} {{ probe.info.version ?? "" }}</span>
           <span class="mono section-note tabular">{{ probeMs }} ms</span>
         </div>
+        <p v-if="probe && !probe.ok" class="cw-warn" role="status">
+          <Icon name="alert" :size="12" />
+          <span>{{ t("connTestFailHint") }}</span>
+        </p>
+        <p v-if="saveWarn" class="cw-warn" role="alert">
+          <Icon name="alert" :size="12" />
+          <span>{{ t("connSaveAfterFail") }}</span>
+        </p>
 
         <div class="cw-footer">
           <button class="btn" @click="step = 1">{{ t("connBack") }}</button>
-          <div style="display: flex; gap: 8px">
+          <div class="cw-footer-actions">
             <button class="btn" :disabled="busy" @click="test()">{{ busy ? t("connTesting") : t("connTest") }}</button>
             <button class="btn btn-primary" :disabled="busy" @click="save()">{{ t("connSave") }}</button>
           </div>

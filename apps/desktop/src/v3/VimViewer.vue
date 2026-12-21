@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import { t } from "./state";
+import Icon from "./Icon.vue";
+import { copyText } from "./clipboard";
+import { t, toast } from "./state";
 
 interface Token {
   text: string;
@@ -206,8 +208,27 @@ function clampLine(value: number): number {
   return Math.min(total, Math.max(1, value));
 }
 
+function pageSize(): number {
+  const host = scrollEl.value;
+  const line = host?.querySelector(".vim-line") as HTMLElement | null;
+  const height = host?.clientHeight ?? 0;
+  const lineHeight = line?.offsetHeight ?? 0;
+  if (!height || !lineHeight) return 20;
+  return Math.max(1, Math.floor(height / lineHeight));
+}
+
 function moveLine(delta: number): void {
   activeLine.value = clampLine(activeLine.value + delta);
+  void scrollActiveIntoView();
+}
+
+function jumpTop(): void {
+  activeLine.value = 1;
+  void scrollActiveIntoView();
+}
+
+function jumpBottom(): void {
+  activeLine.value = clampLine(totalLines.value);
   void scrollActiveIntoView();
 }
 
@@ -219,22 +240,43 @@ async function scrollActiveIntoView(): Promise<void> {
   }
 }
 
+async function copyAll(): Promise<void> {
+  const text = String(props.text ?? "");
+  if (!text) return;
+  await copyText(text);
+  toast(t("toastCopied"));
+}
+
 function onKeydown(event: KeyboardEvent): void {
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.key === "j" || event.key === "ArrowDown") {
     event.preventDefault();
     moveLine(1);
-  } else if (event.key === "k" || event.key === "ArrowUp") {
+    return;
+  }
+  if (event.key === "k" || event.key === "ArrowUp") {
     event.preventDefault();
     moveLine(-1);
-  } else if (event.key === "g" || event.key === "Home") {
+    return;
+  }
+  if (event.key === "g" || event.key === "Home") {
     event.preventDefault();
-    activeLine.value = 1;
-    void scrollActiveIntoView();
-  } else if (event.key === "G" || event.key === "End") {
+    jumpTop();
+    return;
+  }
+  if (event.key === "G" || event.key === "End") {
     event.preventDefault();
-    activeLine.value = clampLine(totalLines.value);
-    void scrollActiveIntoView();
+    jumpBottom();
+    return;
+  }
+  if (event.key === "PageDown" || event.key === " ") {
+    event.preventDefault();
+    moveLine(pageSize());
+    return;
+  }
+  if (event.key === "PageUp") {
+    event.preventDefault();
+    moveLine(-pageSize());
   }
 }
 
@@ -257,6 +299,10 @@ watch(
   >
     <div v-if="!rawLines.length" class="vim-empty">{{ placeholder || "—" }}</div>
     <template v-else>
+      <div v-if="truncated" class="vim-truncated" role="status">
+        <Icon name="alert" :size="14" />
+        <span class="vim-truncated-text">{{ t("vimTruncatedTitle", MAX_LINES, totalLines) }}</span>
+      </div>
       <div ref="scrollEl" class="vim-scroll">
         <div class="vim-inner">
           <div class="vim-gutter" aria-hidden="true">
@@ -295,6 +341,11 @@ watch(
           {{ t("vimPosition", activeLine, truncated ? `${MAX_LINES}+` : totalLines) }}
           <template v-if="truncated">{{ t("vimLinesTotal", totalLines) }}</template>
         </span>
+        <span class="vim-keys">{{ t("vimKeysHint") }}</span>
+        <button class="btn btn-sm vim-copy" type="button" :disabled="!text" @click="copyAll()">
+          <Icon name="copy" :size="12" />
+          <span>{{ t("vimCopy") }}</span>
+        </button>
       </div>
     </template>
   </div>

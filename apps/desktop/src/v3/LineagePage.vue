@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import Icon from "./Icon.vue";
 import { copyText } from "./clipboard";
+import { useModal } from "./useModal";
 import { aiLineageAnalyze, type AiLineageView } from "./api";
 import { aiConfig, lineageEnabled, state, t, toast } from "./state";
 
@@ -15,15 +16,39 @@ const MAX_FILES = 12;
 const MAX_FILE_BYTES = 1024 * 1024;
 
 const files = ref<InputFile[]>([]);
-let nextId = 1;
-const picker = ref<HTMLInputElement | null>(null);
-const pasteName = ref("");
-const pasteContent = ref("");
 const busy = ref(false);
 const error = ref("");
 const result = ref<AiLineageView | null>(null);
+let nextId = 1;
+let runToken = 0;
+
+const picker = ref<HTMLInputElement | null>(null);
+const clearEl = ref<HTMLElement | null>(null);
+const clearOpen = ref(false);
+const pasteName = ref("");
+const pasteContent = ref("");
+
+const clearModal = useModal({
+  open: clearOpen,
+  container: clearEl,
+  onClose: () => {
+    clearOpen.value = false;
+  },
+});
 
 const providerReady = computed(() => Boolean(aiConfig.value && aiConfig.value.kind !== "disabled"));
+
+const providerText = computed(() => t(`aiKind_${aiConfig.value?.kind ?? "disabled"}`));
+
+const totalKb = computed(() => {
+  const chars = files.value.reduce((sum, file) => sum + file.content.length, 0);
+  return (chars / 1024).toFixed(1);
+});
+
+const runHint = computed(() => {
+  if (!files.value.length) return "";
+  return t("lineageRunBarHint", files.value.length, totalKb.value, providerText.value);
+});
 
 function openSettings(): void {
   state.settingsOpen = true;
@@ -92,6 +117,7 @@ function addPasted(): void {
     error.value = t("lineageTooManyFiles", MAX_FILES);
     return;
   }
+  error.value = "";
   const name = pasteName.value.trim() || t("lineagePasteDefaultName");
   files.value.push({ id: nextId++, name, content });
   pasteName.value = "";
@@ -104,7 +130,13 @@ function removeFile(id: number): void {
   clearResult();
 }
 
-function clearFiles(): void {
+function requestClearFiles(): void {
+  if (!files.value.length) return;
+  clearOpen.value = true;
+}
+
+function confirmClearFiles(): void {
+  clearOpen.value = false;
   files.value = [];
   clearResult();
 }
@@ -112,27 +144,39 @@ function clearFiles(): void {
 async function analyze(): Promise<void> {
   if (busy.value) return;
   error.value = "";
-  if (!files.value.length) {
-    error.value = t("lineageNeedFiles");
-    return;
-  }
+  if (!files.value.length) return;
   if (!providerReady.value) {
     error.value = t("lineageNoProvider");
     return;
   }
+  runToken += 1;
+  const token = runToken;
   busy.value = true;
+  state.busy = "lineage";
   result.value = null;
   try {
     const view = await aiLineageAnalyze({
       files: files.value.map((file) => ({ name: file.name, content: file.content })),
     });
+    if (token !== runToken) return;
     result.value = view;
     toast(t("lineageDone", view.edges.length));
   } catch (reason) {
+    if (token !== runToken) return;
     error.value = String(reason);
   } finally {
-    busy.value = false;
+    if (token === runToken) {
+      busy.value = false;
+      if (state.busy === "lineage") state.busy = "";
+    }
   }
+}
+
+function cancelAnalyze(): void {
+  if (!busy.value) return;
+  runToken += 1;
+  busy.value = false;
+  if (state.busy === "lineage") state.busy = "";
 }
 
 function providerLabel(code: string): string {
@@ -172,6 +216,13 @@ async function copyMarkdown(): Promise<void> {
       .map((cell) => mdCell(cell))
       .join(" | "),
   );
+  const header = [
+    t("lineageColSource"),
+    t("lineageColRelation"),
+    t("lineageColTarget"),
+    t("lineageColEvidence"),
+    t("lineageColConfidence"),
+  ];
   const lines = [
     `# ${t("lineageTitle")}`,
     "",
@@ -179,8 +230,8 @@ async function copyMarkdown(): Promise<void> {
     "",
     `## ${t("lineageEdgesTitle", data.edges.length)}`,
     "",
-    "| source | relation | target | evidence | confidence |",
-    "| --- | --- | --- | --- | --- |",
+    `| ${header.join(" | ")} |`,
+    `| ${header.map(() => "---").join(" | ")} |`,
     ...rows.map((row) => `| ${row} |`),
   ];
   if (data.warnings.length) {
@@ -245,7 +296,7 @@ async function copyMarkdown(): Promise<void> {
               class="btn btn-sm btn-quiet"
               type="button"
               :disabled="busy"
-              @click="clearFiles"
+              @click="requestClearFiles"
             >
               {{ t("lineageClearFiles") }}
             </button>
@@ -298,11 +349,13 @@ async function copyMarkdown(): Promise<void> {
             </button>
           </div>
         </div>
-        <p v-if="error" class="section-note lineage-error">{{ error }}</p>
+        <p v-if="error" class="section-note lineage-error" role="alert">
+          <Icon name="alert" :size="13" />
+          <span>{{ error }}</span>
+        </p>
         <div class="lineage-run-bar">
-          <span class="section-note">
-            {{ files.length ? t("lineageFilesAnalyzed", files.length) : t("lineageNeedFiles") }}
-          </span>
+          <p v-if="runHint" class="lineage-run-hint" role="status">{{ runHint }}</p>
+          <span v-else class="lineage-run-hint"></span>
           <button
             class="btn btn-teal"
             type="button"
@@ -316,7 +369,16 @@ async function copyMarkdown(): Promise<void> {
       </section>
 
       <section class="lineage-card lineage-result-card">
-        <div v-if="!result" class="lineage-empty">
+        <div v-if="busy" class="lineage-loading" role="status">
+          <Icon name="scan" :size="22" />
+          <strong>{{ t("lineageAnalyzing") }}</strong>
+          <p class="lineage-loading-desc">{{ t("lineageLoadingDesc") }}</p>
+          <button class="btn btn-sm" type="button" @click="cancelAnalyze">
+            <Icon name="close" :size="12" />
+            <span>{{ t("lineageCancel") }}</span>
+          </button>
+        </div>
+        <div v-else-if="!result" class="lineage-empty">
           <Icon name="link" :size="22" />
           <strong>{{ t("lineageEmptyTitle") }}</strong>
           <p class="section-note">{{ t("lineageEmptyDesc") }}</p>
@@ -387,6 +449,31 @@ async function copyMarkdown(): Promise<void> {
           </p>
         </template>
       </section>
+    </div>
+
+    <div v-if="clearOpen" class="backdrop" @click.self="clearModal.closeFromOverlay()">
+      <div
+        ref="clearEl"
+        class="modal-sheet setting-confirm-sheet"
+        role="alertdialog"
+        aria-modal="true"
+        aria-describedby="lineage-clear-body"
+        :aria-label="t('lineageClearConfirmTitle')"
+      >
+        <div class="modal-head">
+          <div class="modal-title">{{ t("lineageClearConfirmTitle") }}</div>
+          <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="clearModal.close()">
+            <Icon name="close" :size="15" />
+          </button>
+        </div>
+        <div class="modal-body">
+          <p id="lineage-clear-body">{{ t("lineageClearConfirmBody", files.length) }}</p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" @click="clearModal.close()">{{ t("cancel") }}</button>
+          <button class="btn btn-danger" @click="confirmClearFiles">{{ t("lineageClearConfirm") }}</button>
+        </div>
+      </div>
     </div>
   </div>
 </template>

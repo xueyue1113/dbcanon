@@ -232,7 +232,7 @@ test("lineage stays off by default, exposes three AI providers and requires one 
     const groupTitles = [...ui.host.querySelectorAll(".settings-group-title")].map((item) =>
       item.textContent.trim(),
     );
-    assert.deepEqual(groupTitles, ["数据血缘分析（默认关闭）", "AI 接口"]);
+    assert.deepEqual(groupTitles, ["AI 接口", "数据血缘分析（默认关闭）"]);
 
     const providerSelect = ui.host.querySelector(".settings-pane select.select");
     const optionTexts = [...providerSelect.options].map((item) => item.textContent.trim());

@@ -175,7 +175,7 @@ async function openUpdates(ui) {
   ui.host.querySelector(".footer-action").click();
   await waitFor(() => ui.host.querySelectorAll(".settings-nav-btn").length > 0);
   const nav = [...ui.host.querySelectorAll(".settings-nav-btn")].find(
-    (item) => item.textContent.trim() === "更新管理",
+    (item) => item.textContent.trim() === "更新与关于",
   );
   assert.ok(nav, "update section is missing");
   nav.click();
@@ -193,7 +193,7 @@ test("startup shows an in-app update prompt and can be postponed", { timeout: 20
     assert.ok(ui.text().includes("2026-12-14"));
     assert.equal(invoke.count("update_check"), 1);
 
-    buttonByText(ui, "稍后提醒").click();
+    buttonByText(ui, "忽略此版本").click();
     await waitFor(() => ui.host.querySelector(".update-notice") === null);
     assert.equal(invoke.count("update_install"), 0);
     const saved = JSON.parse(ui.window.localStorage.getItem("dbcanon.v3.preferences"));
@@ -201,6 +201,25 @@ test("startup shows an in-app update prompt and can be postponed", { timeout: 20
     await new Promise((resolve) => setTimeout(resolve, 150));
     assert.equal(ui.host.querySelector(".update-notice"), null);
   } finally {
+    await ui.cleanup();
+  }
+});
+
+test("startup update prompt can be postponed for this session only", { timeout: 20000 }, async () => {
+  const invoke = makeInvoke({ autoPending: true, manualPending: true });
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.host.querySelector(".update-notice") !== null);
+    buttonByText(ui, "稍后提醒（本次会话）").click();
+    await waitFor(() => ui.host.querySelector(".update-notice") === null);
+    assert.equal(invoke.count("update_install"), 0);
+    const raw = ui.window.localStorage.getItem("dbcanon.v3.preferences");
+    const saved = raw ? JSON.parse(raw) : { prefs: {} };
+    assert.notEqual(saved.prefs?.dismissedUpdate, "0.0.5");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(ui.host.querySelector(".update-notice"), null);
+  } finally {
+    localStorage.removeItem("dbcanon.v3.preferences");
     await ui.cleanup();
   }
 });
@@ -290,7 +309,7 @@ test("update settings persist auto-check toggle and interval choices", { timeout
     await waitFor(() => ui.text().includes("自动检查更新"));
     const switchButton = ui.host.querySelector('.setting-row .gov-switch[aria-label="自动检查更新"]');
     assert.ok(switchButton);
-    assert.equal(switchButton.getAttribute("aria-pressed"), "true");
+    assert.equal(switchButton.getAttribute("aria-checked"), "true");
     assert.ok(ui.text().includes("启动时检查一次"));
 
     const day = segmentByText(ui, "每 1 天");
@@ -306,7 +325,7 @@ test("update settings persist auto-check toggle and interval choices", { timeout
     assert.equal(readSavedPrefs().autoUpdateInterval, "30m");
 
     switchButton.click();
-    await waitFor(() => switchButton.getAttribute("aria-pressed") === "false");
+    await waitFor(() => switchButton.getAttribute("aria-checked") === "false");
     assert.equal(readSavedPrefs().autoUpdateCheck, false);
     assert.ok(ui.text().includes("已关闭自动检查"));
     assert.equal(half.disabled, true);
@@ -351,7 +370,7 @@ test("disabled auto-check stays quiet on startup and periodic scheduling follows
 
     await openUpdates(ui);
     const switchButton = ui.host.querySelector('.setting-row .gov-switch[aria-label="自动检查更新"]');
-    assert.equal(switchButton.getAttribute("aria-pressed"), "false");
+    assert.equal(switchButton.getAttribute("aria-checked"), "false");
     assert.ok(segmentByText(ui, "每 1 小时").classList.contains("active"));
     const half = segmentByText(ui, "每 30 分钟");
     assert.equal(half.disabled, true);
@@ -368,7 +387,7 @@ test("disabled auto-check stays quiet on startup and periodic scheduling follows
 
     const beforeDisable = scheduled.length;
     switchButton.click();
-    await waitFor(() => switchButton.getAttribute("aria-pressed") === "false");
+    await waitFor(() => switchButton.getAttribute("aria-checked") === "false");
     await new Promise((resolve) => setTimeout(resolve, 80));
     assert.equal(scheduled.length, beforeDisable);
   } finally {
@@ -409,10 +428,16 @@ test("about page shows author, github and site links and opens them", { timeout:
     ui.host.querySelector(".footer-action").click();
     await waitFor(() => ui.host.querySelectorAll(".settings-nav-btn").length > 0);
     const nav = [...ui.host.querySelectorAll(".settings-nav-btn")].find(
-      (item) => item.textContent.trim() === "关于",
+      (item) => item.textContent.trim() === "更新与关于",
     );
     assert.ok(nav);
     nav.click();
+    await waitFor(() => ui.host.querySelector(".setting-sub-tabs") !== null);
+    const aboutTab = [...ui.host.querySelectorAll(".setting-sub-tabs .seg-tab")].find(
+      (item) => item.textContent.trim() === "关于",
+    );
+    assert.ok(aboutTab, "about tab is missing");
+    aboutTab.click();
     await waitFor(() => ui.text().includes("github.com/xueyue1113/dbcanon"));
     assert.ok(ui.text().includes("薛岳"));
     assert.ok(ui.text().includes("https://xueyue.zckj.store"));

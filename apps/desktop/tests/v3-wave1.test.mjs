@@ -239,9 +239,9 @@ test("settings update check runs the ipc once instead of recursing", { timeout: 
   try {
     await waitFor(() => ui.host.querySelector(".footer-action") !== null);
     ui.host.querySelector(".footer-action").click();
-    await waitFor(() => ui.text().includes("更新管理"));
+    await waitFor(() => ui.text().includes("更新与关于"));
     const section = [...ui.host.querySelectorAll(".settings-nav-btn")].find((item) =>
-      item.textContent.trim() === "更新管理",
+      item.textContent.trim() === "更新与关于",
     );
     section.click();
     await waitFor(() => ui.text().includes("检查更新"));

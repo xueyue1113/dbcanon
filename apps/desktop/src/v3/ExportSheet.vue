@@ -4,6 +4,7 @@ import Icon from "./Icon.vue";
 import VimViewer from "./VimViewer.vue";
 import { copyText } from "./clipboard";
 import { openPath } from "../api";
+import { useModal } from "./useModal";
 import {
   exportArtifact,
   exportBundle,
@@ -15,6 +16,8 @@ import {
 } from "./api";
 import { projectRoot, state, t, toast } from "./state";
 
+const sheetEl = ref<HTMLElement | null>(null);
+const confirmEl = ref<HTMLElement | null>(null);
 const selectedKey = ref("");
 const busy = ref(false);
 const error = ref("");
@@ -23,6 +26,39 @@ const groups = ref<ExportPrefixGroup[]>([]);
 const selectedPrefixes = ref<string[]>([]);
 const groupsLoaded = ref(false);
 const groupQuery = ref("");
+const pendingOverwrite = ref<{ kind: "all" | "one"; key: string; count: number } | null>(null);
+
+const sheetOpen = computed({
+  get: () => state.exportOpen,
+  set: (open: boolean) => {
+    if (!open) state.exportOpen = false;
+  },
+});
+
+const overwriteOpen = computed({
+  get: () => pendingOverwrite.value !== null,
+  set: (open: boolean) => {
+    if (!open) pendingOverwrite.value = null;
+  },
+});
+
+const sheetModal = useModal({
+  open: sheetOpen,
+  container: sheetEl,
+  busy,
+  onClose: () => {
+    state.exportOpen = false;
+  },
+});
+
+const overwriteModal = useModal({
+  open: overwriteOpen,
+  container: confirmEl,
+  busy,
+  onClose: () => {
+    pendingOverwrite.value = null;
+  },
+});
 
 const files = computed(() => result.value?.files ?? []);
 
@@ -48,7 +84,21 @@ const allGroupsSelected = computed(
   () => groups.value.length > 0 && selectedGroupCount.value === groups.value.length,
 );
 
+const allFilteredSelected = computed(
+  () =>
+    filteredGroups.value.length > 0 &&
+    filteredGroups.value.every((group) => selectedPrefixes.value.includes(group.prefix)),
+);
+
 const noneSelected = computed(() => groups.value.length > 0 && selectedGroupCount.value === 0);
+
+const existingCount = computed(() => files.value.filter((file) => file.exists).length);
+
+function sizeText(file: ArtifactInfo): string {
+  if (!file.exists) return t("exportMissing");
+  if (file.bytes < 1024) return t("exportSizeBytes", file.bytes);
+  return `${(file.bytes / 1024).toFixed(1)} KB`;
+}
 
 function exportPrefixes(): string[] | null {
   if (!groups.value.length || allGroupsSelected.value) return null;
@@ -64,7 +114,8 @@ function toggleGroup(prefix: string): void {
 }
 
 function selectAllGroups(): void {
-  selectedPrefixes.value = groups.value.map((group) => group.prefix);
+  const picked = new Set([...selectedPrefixes.value, ...filteredGroups.value.map((group) => group.prefix)]);
+  selectedPrefixes.value = groups.value.map((group) => group.prefix).filter((prefix) => picked.has(prefix));
 }
 
 function clearGroups(): void {
@@ -74,6 +125,7 @@ function clearGroups(): void {
 async function refresh(): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
+  error.value = "";
   try {
     result.value = await exportStatus({ project_root: root, lang: state.lang });
     if (!files.value.some((file) => file.key === selectedKey.value)) {
@@ -87,6 +139,7 @@ async function refresh(): Promise<void> {
 async function loadGroups(): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
+  error.value = "";
   try {
     const response = await exportPrefixGroups(root);
     const loaded = Array.isArray(response) ? response : [];
@@ -105,7 +158,7 @@ async function loadGroups(): Promise<void> {
 
 async function exportAll(): Promise<void> {
   const root = projectRoot.value;
-  if (!root || noneSelected.value) return;
+  if (!root || noneSelected.value || busy.value) return;
   busy.value = true;
   error.value = "";
   try {
@@ -123,7 +176,7 @@ async function exportAll(): Promise<void> {
 
 async function exportOne(file: ArtifactInfo): Promise<void> {
   const root = projectRoot.value;
-  if (!root || noneSelected.value) return;
+  if (!root || noneSelected.value || busy.value) return;
   busy.value = true;
   error.value = "";
   try {
@@ -148,10 +201,49 @@ async function exportOne(file: ArtifactInfo): Promise<void> {
   }
 }
 
+function requestExportAll(): void {
+  if (busy.value || noneSelected.value) return;
+  if (existingCount.value > 0) {
+    pendingOverwrite.value = { kind: "all", key: "", count: existingCount.value };
+    return;
+  }
+  void exportAll();
+}
+
+function requestExportOne(file: ArtifactInfo): void {
+  if (busy.value || noneSelected.value) return;
+  if (file.exists) {
+    pendingOverwrite.value = { kind: "one", key: file.key, count: 1 };
+    return;
+  }
+  void exportOne(file);
+}
+
+async function confirmOverwrite(): Promise<void> {
+  const pending = pendingOverwrite.value;
+  if (!pending || busy.value) return;
+  pendingOverwrite.value = null;
+  if (pending.kind === "all") {
+    await exportAll();
+    return;
+  }
+  const file = files.value.find((item) => item.key === pending.key);
+  if (file) await exportOne(file);
+}
+
+function outputDirectory(): string {
+  const directory = result.value?.directory ?? "";
+  if (directory) return directory;
+  const path = current.value?.path ?? "";
+  if (!path) return projectRoot.value;
+  const separator = path.includes("\\") ? "\\" : "/";
+  return path.split(separator).slice(0, -1).join(separator);
+}
+
 async function openDirectory(): Promise<void> {
-  if (!current.value) return;
-  const separator = current.value.path.includes("\\") ? "\\" : "/";
-  const directory = current.value.path.split(separator).slice(0, -1).join(separator);
+  const directory = outputDirectory();
+  if (!directory) return;
+  error.value = "";
   try {
     await openPath(directory);
   } catch (reason) {
@@ -172,14 +264,16 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="backdrop" @click.self="state.exportOpen = false">
-    <div class="modal-sheet" role="dialog" aria-modal="true" :aria-label="t('exportTitle')">
+  <div class="backdrop" @click.self="sheetModal.closeFromOverlay()">
+    <div ref="sheetEl" class="modal-sheet" role="dialog" aria-modal="true" :aria-label="t('exportTitle')">
       <div class="modal-head">
         <div>
           <div class="modal-title">{{ t("exportTitle") }}</div>
           <div class="section-note">{{ t("exportDesc") }}</div>
         </div>
-        <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="state.exportOpen = false"><Icon name="close" :size="15" /></button>
+        <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="sheetModal.close()">
+          <Icon name="close" :size="15" />
+        </button>
       </div>
       <div class="modal-body">
         <div class="export-prefix-panel">
@@ -194,8 +288,12 @@ onMounted(() => {
               :aria-label="t('exportPrefixSearch')"
             />
             <div class="export-prefix-actions">
-              <button class="btn btn-sm" :disabled="!groups.length || allGroupsSelected" @click="selectAllGroups()">{{ t("exportPrefixAll") }}</button>
-              <button class="btn btn-sm" :disabled="!selectedPrefixes.length" @click="clearGroups()">{{ t("exportPrefixClear") }}</button>
+              <button class="btn btn-sm" :disabled="!filteredGroups.length || allFilteredSelected" @click="selectAllGroups()">
+                {{ t("exportPrefixAll") }}
+              </button>
+              <button class="btn btn-sm" :disabled="!selectedPrefixes.length" @click="clearGroups()">
+                {{ t("exportPrefixClear") }}
+              </button>
             </div>
           </div>
           <div class="export-prefix-list">
@@ -217,12 +315,10 @@ onMounted(() => {
           <p v-if="noneSelected" class="section-note export-prefix-empty">{{ t("exportPrefixEmpty") }}</p>
         </div>
 
-        <div class="export-split" style="grid-template-columns: 320px 1fr">
+        <div class="export-split">
           <div class="export-sidebar">
-            <div style="font-size: 12px; font-weight: 600; margin: 2px 0 4px">
-              {{ t("exportAllFiles", files.length) }}
-            </div>
-            <div class="section-note" style="margin-bottom: 8px">{{ t("exportFilesHint") }}</div>
+            <div class="export-sidebar-title">{{ t("exportAllFiles", files.length) }}</div>
+            <div class="section-note export-sidebar-hint">{{ t("exportFilesHint") }}</div>
             <button
               v-for="file in files"
               :key="file.key"
@@ -230,24 +326,24 @@ onMounted(() => {
               :class="{ active: current?.key === file.key }"
               @click="selectedKey = file.key"
             >
-              <span style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-                <span style="display: flex; align-items: center; gap: 6px; min-width: 0">
+              <span class="export-file-row">
+                <span class="export-file-main">
                   <span class="mono export-folder-tag" :class="{ knowledge: file.group === 'knowledge' }">{{ folderOf(file) }}</span>
-                  <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ labelOf(file.key) }}</span>
+                  <span class="export-file-label">{{ labelOf(file.key) }}</span>
                 </span>
-                <span class="mono tabular" style="font-size: 10.5px; color: var(--ink-3)">
-                  {{ file.exists ? `${(file.bytes / 1024).toFixed(1)} KB` : t("exportMissing") }}
-                </span>
+                <span class="mono tabular export-file-size">{{ sizeText(file) }}</span>
               </span>
             </button>
-            <div v-if="!files.length" class="section-note" style="padding: 8px 2px">{{ t("exportEmpty") }}</div>
+            <div v-if="!files.length" class="section-note export-file-empty">{{ t("exportEmpty") }}</div>
           </div>
 
-          <div class="code-well" style="display: flex; flex-direction: column; min-height: 340px">
+          <div class="code-well export-well">
             <div class="code-well-head">
-              <span class="mono" style="font-weight: 600">{{ current?.relative ?? t("exportSelect") }}</span>
-              <div style="display: flex; gap: 6px">
-                <button class="btn btn-sm" :disabled="!current || noneSelected" @click="current && exportOne(current)">{{ t("exportOne") }}</button>
+              <span class="mono export-well-title">{{ current?.relative ?? t("exportSelect") }}</span>
+              <div class="export-well-actions">
+                <button class="btn btn-sm" :disabled="!current || noneSelected" @click="current && requestExportOne(current)">
+                  {{ t("exportOne") }}
+                </button>
                 <button class="btn btn-sm" :disabled="!current" @click="openDirectory()">{{ t("exportOpenDir") }}</button>
                 <button class="btn btn-sm" :disabled="!current?.preview" @click="copyCurrent()">{{ t("exportCopy") }}</button>
               </div>
@@ -257,19 +353,51 @@ onMounted(() => {
               :filename="current?.relative"
               :placeholder="t('exportEmpty')"
               max-height="430px"
-              style="flex: 1"
+              class="export-well-body"
             />
           </div>
         </div>
 
-        <p v-if="error" class="section-note" style="color: var(--issue); margin-top: 10px">{{ error }}</p>
+        <p v-if="error" class="section-note export-error" role="alert">
+          <Icon name="alert" :size="13" />
+          <span>{{ error }}</span>
+        </p>
 
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px">
-          <span class="mono section-note">{{ result?.directory ?? projectRoot }}</span>
-          <div style="display: flex; gap: 8px">
+        <div class="export-foot">
+          <span class="mono section-note">{{ outputDirectory() }}</span>
+          <div class="export-foot-actions">
             <button class="btn" :disabled="busy" @click="refresh()">{{ t("exportRefresh") }}</button>
-            <button class="btn btn-primary" :disabled="busy || noneSelected" @click="exportAll()">{{ t("exportAll") }}</button>
+            <button class="btn btn-primary" :disabled="busy || noneSelected" @click="requestExportAll()">
+              {{ t("exportAll") }}
+            </button>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="pendingOverwrite" class="backdrop setting-confirm-backdrop" @click.self="overwriteModal.closeFromOverlay()">
+      <div
+        ref="confirmEl"
+        class="modal-sheet setting-confirm-sheet"
+        role="alertdialog"
+        aria-modal="true"
+        aria-describedby="export-overwrite-body"
+        :aria-label="t('exportOverwriteTitle')"
+      >
+        <div class="modal-head">
+          <div class="modal-title">{{ t("exportOverwriteTitle") }}</div>
+          <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="overwriteModal.close()">
+            <Icon name="close" :size="15" />
+          </button>
+        </div>
+        <div class="modal-body">
+          <p id="export-overwrite-body">{{ t("exportOverwriteBody", pendingOverwrite.count) }}</p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" :disabled="busy" @click="overwriteModal.close()">{{ t("cancel") }}</button>
+          <button class="btn btn-teal" :disabled="busy" @click="confirmOverwrite()">
+            {{ t("exportOverwriteConfirm") }}
+          </button>
         </div>
       </div>
     </div>

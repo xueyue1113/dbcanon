@@ -280,8 +280,8 @@ test("connection wizard parses a pasted url and saves color, group and scope", {
     nameInput.value = "生产只读库";
     nameInput.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
 
-    const projectRoot = [...ui.host.querySelectorAll("input")].find((item) => item.placeholder === "E:/work/project");
-    assert.ok(projectRoot !== undefined);
+    const projectRoot = ui.host.querySelector("#cw-root");
+    assert.ok(projectRoot !== null);
     projectRoot.value = "E:/work/demo";
     projectRoot.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
 
@@ -404,8 +404,8 @@ test("agents pane detects the cli and generates per-client config", { timeout: 2
     assert.equal(invoke.last("agent_config").input.allow_readonly_query, true);
     assert.ok(ui.text().includes("已允许只读查询"));
 
-    buttonByText(ui, "写入配置并复制").click();
-    await waitFor(() => ui.text().includes("已写入 E:/work/demo/.mcp.json"));
+    buttonByText(ui, "复制配置").click();
+    await waitFor(() => ui.text().includes("配置片段已复制"));
   } finally {
     await ui.cleanup();
   }
