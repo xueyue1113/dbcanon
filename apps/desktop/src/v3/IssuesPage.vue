@@ -1250,7 +1250,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="canvas-container fluid-wide">
+  <div class="canvas-container fluid-wide issues-page">
     <div class="page-title-row">
       <div class="page-title-main">
         <h1 class="page-h1">{{ t("issueTitle") }}</h1>
@@ -1284,7 +1284,10 @@ onBeforeUnmount(() => {
             <SegmentedTabs v-model="queueModel" :items="queueItems" :aria-label="t('issueTitle')" />
           </div>
           <div class="triage-toolbar-group">
-            <input v-model="search" class="input triage-search" type="text" :placeholder="t('searchShortcut')" />
+            <div class="dc-search triage-search">
+              <span class="dc-search__icon"><Icon name="search" :size="13" /></span>
+              <input v-model="search" class="input" type="text" :placeholder="t('searchShortcut')" />
+            </div>
             <GovSwitch v-model="caseSensitive" :label="t('queueCaseToggle')" />
           </div>
         </div>
