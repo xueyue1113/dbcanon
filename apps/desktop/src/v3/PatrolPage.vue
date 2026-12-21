@@ -298,7 +298,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="canvas-container reading-narrow">
+  <div class="canvas-container reading-narrow patrol-page">
     <div class="page-title-row">
       <div class="page-title-main">
         <h1 class="page-h1">{{ t("patrolTitle") }}</h1>
