@@ -70,20 +70,32 @@ async function scan(): Promise<void> {
   }
   await runScan();
 }
+
+const scanning = computed(() => state.busy === "scan");
+
+const scanPercent = computed(() => scanProgress.value?.percent ?? 0);
+
+const exportSecondary = computed(
+  () =>
+    state.settingsOpen ||
+    state.surface === "overview" ||
+    state.surface === "issues" ||
+    state.surface === "semantic",
+);
 </script>
 
 <template>
   <header class="top-header">
     <div class="header-left">
-      <button class="mobile-menu-btn" aria-label="Menu" @click="state.railOpen = !state.railOpen">
+      <button class="mobile-menu-btn" :aria-label="t('railToggle')" @click="state.railOpen = !state.railOpen">
         <Icon name="menu" :size="15" />
       </button>
       <div class="history-nav" role="group">
         <button
           class="history-btn"
           :disabled="!canGoBack"
-          :title="state.lang === 'zh' ? '后退' : 'Back'"
-          :aria-label="state.lang === 'zh' ? '后退' : 'Back'"
+          :title="t('navBack')"
+          :aria-label="t('navBack')"
           @click="goBack()"
         >
           <Icon name="arrowLeft" :size="14" />
@@ -91,8 +103,8 @@ async function scan(): Promise<void> {
         <button
           class="history-btn"
           :disabled="!canGoForward"
-          :title="state.lang === 'zh' ? '前进' : 'Forward'"
-          :aria-label="state.lang === 'zh' ? '前进' : 'Forward'"
+          :title="t('navForward')"
+          :aria-label="t('navForward')"
           @click="goForward()"
         >
           <Icon name="arrowRight" :size="14" />
@@ -104,12 +116,19 @@ async function scan(): Promise<void> {
         <span class="breadcrumb-current" :class="{ mono: state.surface === 'table' }">{{ crumb }}</span>
       </div>
       <span
-        class="scan-meta"
-        :class="{ stale: scanStale }"
+        v-if="scanStamp"
+        class="scan-meta scan-chip"
+        :class="{ stale: scanStale, 'is-scanning': scanning }"
         :title="scanTitle"
       >
-        <template v-if="scanStamp">{{ t("lastScan") }} {{ scannedAt }}</template>
-        <template v-else>{{ t("lastScanNone") }}</template>
+        <span class="scan-chip-dot"></span>
+        <span>{{ t("lastScan") }} {{ scannedAt }}</span>
+        <span v-if="scanning" class="mono scan-chip-pct">{{ scanPercent }}%</span>
+      </span>
+      <span v-else class="scan-meta scan-chip" :class="{ 'is-scanning': scanning }">
+        <span class="scan-chip-dot"></span>
+        <span>{{ t("scanUnscanned") }}</span>
+        <span v-if="scanning" class="mono scan-chip-pct">{{ scanPercent }}%</span>
       </span>
     </div>
     <div class="header-actions">
@@ -123,7 +142,13 @@ async function scan(): Promise<void> {
         <Icon name="scan" :size="14" />
         <span>{{ state.busy === "scan" ? `${t("scan")} ${scanProgress?.percent ?? 0}%` : t("scan") }}</span>
       </button>
-      <button class="btn btn-primary" :title="t('export')" :aria-label="t('export')" @click="state.exportOpen = true">
+      <button
+        class="btn"
+        :class="{ 'btn-primary': !exportSecondary }"
+        :title="t('export')"
+        :aria-label="t('export')"
+        @click="state.exportOpen = true"
+      >
         <Icon name="export" :size="14" />
         <span>{{ t("export") }}</span>
       </button>

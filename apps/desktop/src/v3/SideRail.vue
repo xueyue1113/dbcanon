@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, nextTick, ref } from "vue";
+import GovSwitch from "./GovSwitch.vue";
 import Icon from "./Icon.vue";
 import { connectionDelete } from "../api";
 import { CONNECTION_COLOR_SWATCH } from "./connUrl";
 import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
+import { useModal } from "./useModal";
 import {
   activeConnection,
   activeConnectionId,
@@ -34,10 +36,13 @@ import {
 } from "./state";
 
 const connMenuOpen = ref(false);
+const funnelOpen = ref(false);
+const prefixCaseSensitive = ref(false);
 const MAX_ITEMS = 200;
 
 const issueCount = computed(() => overview.value?.counts.issues ?? 0);
 const searching = computed(() => treeQuery.value.trim().length > 0);
+const funnelActive = computed(() => treeFilter.value !== "all" || prefixCaseSensitive.value);
 
 interface PlanGroup {
   key: string;
@@ -45,6 +50,13 @@ interface PlanGroup {
   mono: boolean;
   total: number;
   open: boolean;
+  items: typeof filteredTables.value;
+}
+
+interface SourceGroup {
+  key: string;
+  label: string;
+  mono: boolean;
   items: typeof filteredTables.value;
 }
 
@@ -57,11 +69,35 @@ function metaGroup(id: string): string {
   return connectionMeta.value[id]?.group ?? "";
 }
 
+function sourceGroups(): SourceGroup[] {
+  const source = treeGroups.value;
+  if (treeGroupBy.value !== "prefix" || prefixCaseSensitive.value) {
+    return source.map((group) => ({ key: group.key, label: group.label, mono: group.mono, items: group.items }));
+  }
+  const merged: SourceGroup[] = [];
+  const slots = new Map<string, number>();
+  for (const group of source) {
+    if (!group.key.startsWith("prefix:") || group.key === "prefix:none") {
+      merged.push({ key: group.key, label: group.label, mono: group.mono, items: group.items });
+      continue;
+    }
+    const folded = group.label.toLowerCase();
+    const slot = slots.get(folded);
+    if (slot === undefined) {
+      slots.set(folded, merged.length);
+      merged.push({ key: `prefix:ci:${folded}`, label: group.label, mono: group.mono, items: [...group.items] });
+      continue;
+    }
+    merged[slot].items.push(...group.items);
+  }
+  return merged;
+}
+
 const plan = computed<{ groups: PlanGroup[]; hidden: number }>(() => {
   const groups: PlanGroup[] = [];
   let budget = MAX_ITEMS;
   let hidden = 0;
-  for (const group of treeGroups.value) {
+  for (const group of sourceGroups()) {
     const open = searching.value || expandedGroups[group.key] === true;
     let items: typeof filteredTables.value = [];
     if (open) {
@@ -75,18 +111,24 @@ const plan = computed<{ groups: PlanGroup[]; hidden: number }>(() => {
   return { groups, hidden: hidden + Math.max(0, budget < 0 ? -budget : 0) };
 });
 
-const allExpanded = computed(() => treeGroups.value.length > 0 && treeGroups.value.every((group) => expandedGroups[group.key]));
+const allExpanded = computed(
+  () => plan.value.groups.length > 0 && plan.value.groups.every((group) => expandedGroups[group.key]),
+);
 
 function toggleAll(): void {
   if (allExpanded.value) {
-    for (const group of treeGroups.value) delete expandedGroups[group.key];
+    for (const group of plan.value.groups) delete expandedGroups[group.key];
     return;
   }
-  for (const group of treeGroups.value) expandedGroups[group.key] = true;
+  for (const group of plan.value.groups) expandedGroups[group.key] = true;
 }
 
 function toggleGroup(key: string): void {
   expandedGroups[key] = !expandedGroups[key];
+}
+
+function setCaseSensitive(value: boolean): void {
+  prefixCaseSensitive.value = value;
 }
 
 function switchConnection(id: string): void {
@@ -97,6 +139,19 @@ function switchConnection(id: string): void {
 const pendingDelete = ref<{ id: string; name: string } | null>(null);
 const deleting = ref(false);
 const deleteError = ref("");
+const deleteSheet = ref<HTMLElement | null>(null);
+const deleteCancel = ref<HTMLButtonElement | null>(null);
+const deleteOpen = computed(() => pendingDelete.value !== null);
+
+const deleteModal = useModal({
+  open: deleteOpen,
+  container: deleteSheet,
+  busy: deleting,
+  onClose: () => {
+    pendingDelete.value = null;
+    deleteError.value = "";
+  },
+});
 
 function openEdit(id: string): void {
   state.connEditId = id;
@@ -104,9 +159,16 @@ function openEdit(id: string): void {
   state.connOpen = true;
 }
 
+async function focusDeleteCancel(): Promise<void> {
+  await nextTick();
+  await nextTick();
+  deleteCancel.value?.focus();
+}
+
 function askDelete(item: { id: string; name: string }): void {
   deleteError.value = "";
   pendingDelete.value = { id: item.id, name: item.name };
+  void focusDeleteCancel();
 }
 
 async function confirmDelete(): Promise<void> {
@@ -238,7 +300,10 @@ function iconFor(kind: string): string {
             state.connOpen = true;
           "
         >
-          <span>+ {{ t("connNew") }}</span>
+          <span class="conn-menu-main">
+            <Icon name="plus" :size="12" />
+            <span>{{ t("connNew") }}</span>
+          </span>
         </button>
       </div>
     </div>
@@ -252,66 +317,105 @@ function iconFor(kind: string): string {
     </button>
 
     <nav class="rail-nav" aria-label="Primary">
-      <button class="nav-item" :class="{ active: state.surface === 'overview' }" @click="go('overview')">
-        <span class="nav-item-left"><Icon name="dossier" :size="15" /><span>{{ t("navOverview") }}</span></span>
-      </button>
-      <button class="nav-item" :class="{ active: state.surface === 'query' }" @click="go('query')">
-        <span class="nav-item-left"><Icon name="terminal" :size="15" /><span>{{ t("navQuery") }}</span></span>
-      </button>
-      <button class="nav-item" :class="{ active: state.surface === 'issues' }" @click="go('issues')">
-        <span class="nav-item-left"><Icon name="issue" :size="15" /><span>{{ t("navIssues") }}</span></span>
-        <span v-if="issueCount > 0" class="nav-pill issue">{{ issueCount }}</span>
-      </button>
-      <button class="nav-item" :class="{ active: state.surface === 'semantic' }" @click="go('semantic')">
-        <span class="nav-item-left"><Icon name="check" :size="15" /><span>{{ t("navSemantic") }}</span></span>
-      </button>
-      <button v-if="lineageEnabled" class="nav-item" :class="{ active: state.surface === 'lineage' }" @click="go('lineage')">
-        <span class="nav-item-left"><Icon name="link" :size="15" /><span>{{ t("navLineage") }}</span></span>
-      </button>
-      <button class="nav-item" :class="{ active: state.surface === 'patrol' }" @click="go('patrol')">
-        <span class="nav-item-left"><Icon name="patrol" :size="15" /><span>{{ t("navPatrol") }}</span></span>
-      </button>
+      <div class="rail-group">
+        <span class="rail-group-label">{{ t("navGroupGovern") }}</span>
+        <button class="nav-item" :class="{ active: state.surface === 'overview' }" @click="go('overview')">
+          <span class="nav-item-left"><Icon name="overview" :size="15" /><span>{{ t("navOverview") }}</span></span>
+        </button>
+        <button class="nav-item" :class="{ active: state.surface === 'issues' }" @click="go('issues')">
+          <span class="nav-item-left"><Icon name="issues" :size="15" /><span>{{ t("navIssues") }}</span></span>
+          <span v-if="issueCount > 0" class="nav-pill issue">{{ issueCount }}</span>
+        </button>
+        <button class="nav-item" :class="{ active: state.surface === 'semantic' }" @click="go('semantic')">
+          <span class="nav-item-left"><Icon name="semantic" :size="15" /><span>{{ t("navSemantic") }}</span></span>
+        </button>
+      </div>
+      <div class="rail-group">
+        <span class="rail-group-label">{{ t("navGroupBrowse") }}</span>
+        <button class="nav-item" :class="{ active: state.surface === 'query' }" @click="go('query')">
+          <span class="nav-item-left"><Icon name="query" :size="15" /><span>{{ t("navQuery") }}</span></span>
+        </button>
+        <button v-if="lineageEnabled" class="nav-item" :class="{ active: state.surface === 'lineage' }" @click="go('lineage')">
+          <span class="nav-item-left"><Icon name="lineage" :size="15" /><span>{{ t("navLineage") }}</span></span>
+        </button>
+        <button class="nav-item" :class="{ active: state.surface === 'patrol' }" @click="go('patrol')">
+          <span class="nav-item-left"><Icon name="patrol" :size="15" /><span>{{ t("navPatrol") }}</span></span>
+        </button>
+      </div>
     </nav>
 
     <div class="rail-divider"></div>
 
-    <div class="tree-header" style="flex-wrap: wrap; row-gap: 4px">
-      <span style="display: inline-flex; align-items: center; gap: 4px">
+    <div class="tree-header">
+      <span class="tree-heading">
         <span>{{ t("treeHeading") }}</span>
         <span class="mono">{{ filteredTables.length }}</span>
       </span>
-      <div class="tree-filter-bar" role="tablist">
-        <button class="tree-filter-btn" :class="{ active: treeFilter === 'all' }" @click="treeFilter = 'all'">{{ t("treeAll") }}</button>
-        <button class="tree-filter-btn" :class="{ active: treeFilter === 'issues' }" @click="treeFilter = 'issues'">{{ t("treeIssues") }}</button>
-        <button class="tree-filter-btn" :class="{ active: treeFilter === 'missing' }" @click="treeFilter = 'missing'">{{ t("treeMissing") }}</button>
+      <div class="tree-tools">
+        <button
+          class="tree-icon-btn"
+          :class="{ 'is-active': funnelActive }"
+          :aria-expanded="funnelOpen"
+          :aria-label="t('treeFilters')"
+          :title="t('treeFilters')"
+          @click="funnelOpen = !funnelOpen"
+        >
+          <Icon name="filter" :size="13" />
+          <span v-if="funnelActive" class="tree-filter-dot"></span>
+        </button>
+        <button v-if="plan.groups.length" class="tree-collapse-btn" @click="toggleAll()">
+          {{ allExpanded ? t("treeCollapseAll") : t("treeExpandAll") }}
+        </button>
+        <template v-if="funnelOpen">
+          <button class="tree-funnel-scrim" type="button" :aria-label="t('close')" @click="funnelOpen = false"></button>
+          <div class="tree-funnel" role="group" :aria-label="t('treeFilters')">
+            <div class="tree-funnel-group">
+              <span class="tree-funnel-label">{{ t("treeFilterLabel") }}</span>
+              <div class="tree-filter-bar" role="group">
+                <button class="tree-filter-btn" :class="{ active: treeFilter === 'all' }" @click="treeFilter = 'all'">{{ t("treeAll") }}</button>
+                <button class="tree-filter-btn" :class="{ active: treeFilter === 'issues' }" @click="treeFilter = 'issues'">{{ t("treeIssues") }}</button>
+                <button class="tree-filter-btn" :class="{ active: treeFilter === 'missing' }" @click="treeFilter = 'missing'">{{ t("treeMissing") }}</button>
+              </div>
+            </div>
+            <div class="tree-funnel-group">
+              <span class="tree-funnel-label">{{ t("treeGroupLabel") }}</span>
+              <div class="tree-filter-bar" role="group">
+                <button class="tree-filter-btn" :class="{ active: treeGroupBy === 'prefix' }" @click="treeGroupBy = 'prefix'">{{ t("treePrefix") }}</button>
+                <button class="tree-filter-btn" :class="{ active: treeGroupBy === 'kind' }" @click="treeGroupBy = 'kind'">{{ t("treeKind") }}</button>
+                <button class="tree-filter-btn" :class="{ active: treeGroupBy === 'schema' }" @click="treeGroupBy = 'schema'">{{ t("treeSchema") }}</button>
+              </div>
+            </div>
+            <GovSwitch
+              :model-value="prefixCaseSensitive"
+              :label="t('treeCaseSensitive')"
+              :disabled="treeGroupBy !== 'prefix'"
+              @update:model-value="setCaseSensitive"
+            />
+          </div>
+        </template>
       </div>
-    </div>
-
-    <div class="tree-group-row">
-      <div class="tree-filter-bar" role="group">
-        <button class="tree-filter-btn" :class="{ active: treeGroupBy === 'prefix' }" @click="treeGroupBy = 'prefix'">{{ t("treePrefix") }}</button>
-        <button class="tree-filter-btn" :class="{ active: treeGroupBy === 'kind' }" @click="treeGroupBy = 'kind'">{{ t("treeKind") }}</button>
-        <button class="tree-filter-btn" :class="{ active: treeGroupBy === 'schema' }" @click="treeGroupBy = 'schema'">{{ t("treeSchema") }}</button>
-      </div>
-      <button v-if="plan.groups.length" class="tree-collapse-btn" @click="toggleAll()">
-        {{ allExpanded ? t("treeCollapseAll") : t("treeExpandAll") }}
-      </button>
     </div>
 
     <div class="tree-search-wrap">
       <span class="tree-search-icon"><Icon name="search" :size="12" /></span>
-      <input v-model="treeQuery" class="tree-search-input" type="text" :placeholder="t('treeSearch')" />
-      <button v-if="searching" class="tree-search-clear" aria-label="Clear" @click="treeQuery = ''">×</button>
+      <input
+        v-model="treeQuery"
+        class="tree-search-input"
+        type="text"
+        :placeholder="t('treeSearchShort')"
+        :aria-label="t('treeSearchShort')"
+      />
+      <button v-if="searching" class="tree-search-clear" :aria-label="t('treeClearSearch')" @click="treeQuery = ''">
+        <Icon name="close" :size="11" />
+      </button>
     </div>
 
     <div class="tree-scroll" role="list">
-      <div v-if="!plan.groups.length" style="padding: 14px 8px; text-align: center; font-size: 11.5px; color: var(--ink-3)">
-        {{ t("treeNoMatch") }}
-      </div>
+      <div v-if="!plan.groups.length" class="tree-empty">{{ t("treeNoMatch") }}</div>
       <template v-if="recentRows.length && !searching">
-        <div class="domain-group-btn" style="cursor: default">
+        <div class="domain-group-btn is-static">
           <span>{{ t("treeRecent") }}</span>
-          <span class="mono" style="font-size: 10px">{{ recentRows.length }}</span>
+          <span class="mono tree-group-count">{{ recentRows.length }}</span>
         </div>
         <button
           v-for="table in recentRows"
@@ -332,8 +436,11 @@ function iconFor(kind: string): string {
       </template>
       <template v-for="group in plan.groups" :key="group.key">
         <button class="domain-group-btn" :aria-expanded="group.open" @click="toggleGroup(group.key)">
-          <span :class="{ mono: group.mono }">{{ group.label }}</span>
-          <span class="mono" style="font-size: 10px">{{ group.total }} {{ group.open ? '−' : '+' }}</span>
+          <span class="tree-item-left">
+            <span class="tree-group-chevron" :class="{ open: group.open }"><Icon name="chevron" :size="12" /></span>
+            <span :class="{ mono: group.mono }">{{ group.label }}</span>
+          </span>
+          <span class="mono tree-group-count">{{ group.total }}</span>
         </button>
         <template v-if="group.open">
           <button
@@ -355,15 +462,20 @@ function iconFor(kind: string): string {
           </button>
         </template>
       </template>
-      <p v-if="plan.hidden > 0" class="section-note" style="padding: 6px 8px">{{ t("treeTruncated", plan.hidden) }}</p>
+      <p v-if="plan.hidden > 0" class="tree-note">{{ t("treeTruncated", plan.hidden) }}</p>
     </div>
 
     <div class="rail-footer">
-      <button class="footer-action" :title="t('settings')" @click="state.settingsOpen = true">
+      <button class="footer-action" :title="t('settings')" :aria-label="t('settings')" @click="state.settingsOpen = true">
         <Icon name="settings" :size="13" />
         <span>{{ t("settings") }}</span>
       </button>
-      <button class="footer-action" :title="resolvedTheme === 'dark' ? t('themeLight') : t('themeDark')" @click="toggleTheme()">
+      <button
+        class="footer-action"
+        :title="resolvedTheme === 'dark' ? t('themeLight') : t('themeDark')"
+        :aria-label="resolvedTheme === 'dark' ? t('themeLight') : t('themeDark')"
+        @click="toggleTheme()"
+      >
         <Icon :name="resolvedTheme === 'dark' ? 'sun' : 'moon'" :size="13" />
       </button>
     </div>
@@ -383,11 +495,17 @@ function iconFor(kind: string): string {
     ></div>
   </aside>
 
-  <div v-if="pendingDelete" class="backdrop" @click.self="pendingDelete = null">
-    <div class="modal-sheet conn-delete-sheet">
+  <div v-if="pendingDelete" class="backdrop" @click.self="deleteModal.closeFromOverlay()">
+    <div
+      ref="deleteSheet"
+      class="modal-sheet conn-delete-sheet"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="t('connDeleteTitle')"
+    >
       <div class="modal-head">
         <div class="modal-title">{{ t("connDeleteTitle") }}</div>
-        <button class="btn btn-sm modal-close" :aria-label="t('connCancel')" @click="pendingDelete = null"><Icon name="close" :size="15" /></button>
+        <button class="btn btn-sm modal-close" :aria-label="t('connCancel')" @click="deleteModal.close()"><Icon name="close" :size="15" /></button>
       </div>
       <div class="modal-body">
         <p class="conn-delete-lead">{{ t("connDeleteBody", pendingDelete.name) }}</p>
@@ -395,7 +513,7 @@ function iconFor(kind: string): string {
         <p v-if="deleteError" class="section-note conn-delete-error">{{ deleteError }}</p>
       </div>
       <div class="modal-foot">
-        <button class="btn" @click="pendingDelete = null">{{ t("connCancel") }}</button>
+        <button ref="deleteCancel" class="btn" @click="deleteModal.close()">{{ t("connCancel") }}</button>
         <button class="btn btn-danger" :disabled="deleting" @click="confirmDelete()">{{ deleting ? t("connDeleting") : t("connDeleteConfirm") }}</button>
       </div>
     </div>

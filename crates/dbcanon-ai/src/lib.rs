@@ -32,8 +32,10 @@ pub use explain::{
 };
 pub use guard::{assert_metadata_payload, GuardError, AI_INFERENCE_LABEL};
 pub use lineage::{
-    analyze_lineage, build_lineage_request, parse_lineage_response, LineageAnalysis, LineageEdge,
-    LineageFile, LineageFileInfo, LineageNode,
+    analyze_lineage, analyze_lineage_with_evidence, build_lineage_evidence_request,
+    build_lineage_request, parse_lineage_evidence_response, parse_lineage_response,
+    LineageAnalysis, LineageEdge, LineageEvidenceAnalysis, LineageEvidenceEdge, LineageFile,
+    LineageFileInfo, LineageNode, LINEAGE_EVIDENCE_PROMPT_VERSION, LINEAGE_EVIDENCE_SYSTEM_PROMPT,
 };
 pub use metadata::{FieldMetadata, ProfileSummary};
 pub use models::{fetch_models, parse_models_body};

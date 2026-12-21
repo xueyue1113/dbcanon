@@ -239,9 +239,9 @@ test("settings update check runs the ipc once instead of recursing", { timeout: 
   try {
     await waitFor(() => ui.host.querySelector(".footer-action") !== null);
     ui.host.querySelector(".footer-action").click();
-    await waitFor(() => ui.text().includes("更新管理"));
+    await waitFor(() => ui.text().includes("更新与关于"));
     const section = [...ui.host.querySelectorAll(".settings-nav-btn")].find((item) =>
-      item.textContent.trim() === "更新管理",
+      item.textContent.trim() === "更新与关于",
     );
     section.click();
     await waitFor(() => ui.text().includes("检查更新"));
@@ -392,7 +392,7 @@ test("table page shows readable issue callout and jumps to the issue list", { ti
     row.click();
     await waitFor(() => ui.host.querySelector(".issue-callout") !== null);
     const callout = ui.host.querySelector(".issue-callout");
-    assert.ok(callout.textContent.includes("同名不同含义"));
+    assert.ok(callout.textContent.includes("同名异义字段"));
     assert.ok(callout.textContent.includes(summaryText));
     assert.ok(callout.textContent.includes("本表另有 1 条问题"));
     assert.ok(!callout.textContent.includes("same_name_different_meaning"));

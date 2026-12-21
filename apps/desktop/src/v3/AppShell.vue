@@ -16,6 +16,7 @@ import IssuesPage from "./IssuesPage.vue";
 import SemanticPage from "./SemanticPage.vue";
 import LineagePage from "./LineagePage.vue";
 import PatrolPage from "./PatrolPage.vue";
+import Icon from "./Icon.vue";
 import {
   applyDocumentAttrs,
   applyPrefs,
@@ -23,16 +24,51 @@ import {
   canGoForward,
   goBack,
   goForward,
+  pauseToast,
   refreshConnections,
   resolvedTheme,
+  resumeToast,
+  runToastAction,
   state,
   loadAiConfig,
   loadOverview,
+  type ToastTone,
 } from "./state";
+import { hasOpenModal } from "./useModal";
+
+const TONE_ICON: Record<ToastTone, string> = {
+  info: "dot",
+  success: "check",
+  warn: "alert",
+  error: "issue",
+};
+
+const TONE_BADGE: Record<ToastTone, string> = {
+  info: "",
+  success: "teal",
+  warn: "warn",
+  error: "issue",
+};
+
+function toneIcon(tone: ToastTone): string {
+  return TONE_ICON[tone] ?? TONE_ICON.info;
+}
+
+function toneBadge(tone: ToastTone): string {
+  return TONE_BADGE[tone] ?? "";
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  const element = target as HTMLElement | null;
+  if (!element || typeof element.tagName !== "string") return false;
+  const tag = element.tagName.toLowerCase();
+  return tag === "input" || tag === "textarea" || tag === "select" || element.isContentEditable === true;
+}
 
 function onKey(event: KeyboardEvent): void {
   const meta = event.ctrlKey || event.metaKey;
   if (event.key === "Escape") {
+    if (hasOpenModal()) return;
     if (state.cmdkOpen) state.cmdkOpen = false;
     else if (state.connOpen) state.connOpen = false;
     else if (state.exportOpen) state.exportOpen = false;
@@ -52,6 +88,10 @@ function onKey(event: KeyboardEvent): void {
   if (event.altKey && event.key === "ArrowRight" && canGoForward.value) {
     event.preventDefault();
     goForward();
+    return;
+  }
+  if (!meta && !event.altKey && event.key.toLowerCase() === "u" && !isEditableTarget(event.target)) {
+    if (runToastAction()) event.preventDefault();
   }
 }
 
@@ -98,7 +138,24 @@ watch(resolvedTheme, () => applyDocumentAttrs());
   <ConnWizard v-if="state.connOpen" />
   <UpdateNotice />
   <AutoScan />
-  <div v-if="state.toast" class="toast" role="status">
-    <span>{{ state.toast }}</span>
+  <div
+    v-if="state.toastState"
+    class="toast"
+    :role="state.toastState.tone === 'error' ? 'alert' : 'status'"
+    @mouseenter="pauseToast"
+    @mouseleave="resumeToast"
+  >
+    <span class="badge" :class="toneBadge(state.toastState.tone)">
+      <Icon :name="toneIcon(state.toastState.tone)" :size="12" />
+    </span>
+    <span>{{ state.toastState.message }}</span>
+    <button
+      v-if="state.toastState.action"
+      type="button"
+      class="btn btn-sm"
+      @click="runToastAction"
+    >
+      {{ state.toastState.action.label }}
+    </button>
   </div>
 </template>

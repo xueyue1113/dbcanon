@@ -1,0 +1,29 @@
+{
+  "scenario": "02-join-cte",
+  "description": "多表 JOIN 与两层 CTE：CTE 名不进入图谱，字段穿透到底层表",
+  "node_ids": [
+    "t:ods_order",
+    "t:dim_customer",
+    "t:dw.dws_sales",
+    "t:dw.ads_daily",
+    "t:etl_sales"
+  ],
+  "edges": [
+    "t:etl_sales|t:dw.dws_sales|||write",
+    "t:ods_order|t:dw.dws_sales|||read",
+    "t:dim_customer|t:dw.dws_sales|||join",
+    "t:ods_order|t:dw.dws_sales|id|order_id|rename",
+    "t:dim_customer|t:dw.dws_sales|name|customer_name|rename",
+    "t:ods_order|t:dw.dws_sales|amount|total_amount|aggregate",
+    "t:etl_sales|t:dw.ads_daily|||write",
+    "t:ods_order|t:dw.ads_daily|||read",
+    "t:dim_customer|t:dw.ads_daily|||join",
+    "t:dim_customer|t:dw.ads_daily|name|customer_name|rename",
+    "t:ods_order|t:dw.ads_daily|amount|total_amount|aggregate"
+  ],
+  "issues": [],
+  "forbidden_edges": [
+    "t:base",
+    "t:joined"
+  ]
+}

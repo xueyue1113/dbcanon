@@ -1,0 +1,17 @@
+{
+  "scenario": "01-simple-mapping",
+  "description": "单表 INSERT ... SELECT：字段重命名与聚合",
+  "node_ids": [
+    "t:ods_order",
+    "t:dw.dwd_order",
+    "t:etl_order"
+  ],
+  "edges": [
+    "t:etl_order|t:dw.dwd_order|||write",
+    "t:ods_order|t:dw.dwd_order|||read",
+    "t:ods_order|t:dw.dwd_order|id|order_id|rename",
+    "t:ods_order|t:dw.dwd_order|amount|total_amount|aggregate"
+  ],
+  "issues": [],
+  "forbidden_edges": []
+}

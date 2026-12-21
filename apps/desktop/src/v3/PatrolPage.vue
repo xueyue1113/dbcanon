@@ -2,7 +2,9 @@
 import { computed, onMounted, ref } from "vue";
 import Icon from "./Icon.vue";
 import VimViewer from "./VimViewer.vue";
+import GovSwitch from "./GovSwitch.vue";
 import { copyText } from "./clipboard";
+import { useModal } from "./useModal";
 import {
   notifyPreviewDigest,
   patrolConfigGet,
@@ -21,16 +23,22 @@ import {
   type PatrolView,
 } from "./api";
 import { loadLedger, projectRoot, state, t, toast } from "./state";
+import { patrolDecisionLabel, patrolGitLabel } from "./i18n";
 import { formatStamp } from "./time";
 
+const planEl = ref<HTMLElement | null>(null);
+const detailEl = ref<HTMLElement | null>(null);
+const previewEl = ref<HTMLElement | null>(null);
 const plan = ref<PatrolView | null>(null);
 const history = ref<PatrolHistoryView | null>(null);
 const planOpen = ref(false);
 const busy = ref(false);
 const error = ref("");
 const lastRun = ref<string>("");
+const scriptCopied = ref(false);
 const detail = ref<PatrolDetailView | null>(null);
 const diffText = ref("");
+const diffNote = ref("");
 const diffFrom = ref("");
 const diffTo = ref("");
 const preview = ref<DigestPreviewView | null>(null);
@@ -44,7 +52,71 @@ const form = ref({
   policy: { send_on_new_issues: true, send_on_structural_changes: true, send_on_first_run: false },
 });
 
+const planModal = useModal({
+  open: planOpen,
+  container: planEl,
+  busy,
+  onClose: () => {
+    planOpen.value = false;
+  },
+});
+
+const detailOpen = computed({
+  get: () => detail.value !== null,
+  set: (open: boolean) => {
+    if (!open) detail.value = null;
+  },
+});
+
+const detailModal = useModal({
+  open: detailOpen,
+  container: detailEl,
+  onClose: () => {
+    detail.value = null;
+  },
+});
+
+const previewOpen = computed({
+  get: () => preview.value !== null,
+  set: (open: boolean) => {
+    if (!open) preview.value = null;
+  },
+});
+
+const previewModal = useModal({
+  open: previewOpen,
+  container: previewEl,
+  onClose: () => {
+    preview.value = null;
+  },
+});
+
 const entries = computed<ArchiveEntryView[]>(() => history.value?.entries ?? []);
+
+const intervalValid = computed(() => {
+  const value = Number(form.value.interval_hours);
+  return Number.isInteger(value) && value >= 1 && value <= 720;
+});
+
+const retainValid = computed(() => {
+  const value = Number(form.value.retain);
+  return Number.isInteger(value) && value >= 1 && value <= 365;
+});
+
+const intervalError = computed(() => (intervalValid.value ? "" : t("patrolRangeInvalid", 1, 720)));
+const retainError = computed(() => (retainValid.value ? "" : t("patrolRangeInvalid", 1, 365)));
+
+const samePair = computed(() => Boolean(diffFrom.value) && diffFrom.value === diffTo.value);
+
+const samePairNote = computed(() =>
+  samePair.value ? t("patrolDiffSame", shortId(diffFrom.value)) : "",
+);
+
+const enabledText = computed(() => (plan.value?.enabled ? t("patrolEnabled") : t("patrolDisabled")));
+
+function shortId(value: string): string {
+  return value.length > 8 ? value.slice(0, 8) : value;
+}
 
 function applyPlan(view: PatrolView): void {
   plan.value = view;
@@ -62,6 +134,7 @@ function applyPlan(view: PatrolView): void {
 async function load(): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
+  error.value = "";
   try {
     applyPlan(await patrolConfigGet(root));
     history.value = await patrolHistoryList(root);
@@ -74,31 +147,29 @@ async function load(): Promise<void> {
 
 async function toggleEnabled(): Promise<void> {
   const root = projectRoot.value;
-  if (!root) return;
-  const next = !form.value.enabled;
-  form.value.enabled = next;
+  const saved = plan.value;
+  if (!root || !saved || busy.value) return;
+  error.value = "";
   try {
-    applyPlan(
-      await patrolConfigSave({
-        project_root: root,
-        enabled: next,
-        interval_hours: form.value.interval_hours,
-        retain: form.value.retain,
-        archive_dir: form.value.archive_dir.trim() || null,
-        git_commit: form.value.git_commit,
-        git_template: form.value.git_template.trim() || null,
-        policy: form.value.policy,
-      }),
-    );
+    plan.value = await patrolConfigSave({
+      project_root: root,
+      enabled: !saved.enabled,
+      interval_hours: saved.interval_hours,
+      retain: saved.retain,
+      archive_dir: saved.archive_dir.trim() || null,
+      git_commit: saved.git_commit,
+      git_template: saved.git_template.trim() || null,
+      policy: saved.policy,
+    });
   } catch (reason) {
-    form.value.enabled = !next;
     error.value = String(reason);
   }
 }
 
 async function savePlan(): Promise<void> {
   const root = projectRoot.value;
-  if (!root) return;
+  if (!root || busy.value) return;
+  if (!intervalValid.value || !retainValid.value) return;
   busy.value = true;
   error.value = "";
   try {
@@ -106,8 +177,8 @@ async function savePlan(): Promise<void> {
       await patrolConfigSave({
         project_root: root,
         enabled: form.value.enabled,
-        interval_hours: Number(form.value.interval_hours) || 24,
-        retain: Number(form.value.retain) || 30,
+        interval_hours: Number(form.value.interval_hours),
+        retain: Number(form.value.retain),
         archive_dir: form.value.archive_dir.trim() || null,
         git_commit: form.value.git_commit,
         git_template: form.value.git_template.trim() || null,
@@ -130,7 +201,7 @@ async function runNow(): Promise<void> {
   error.value = "";
   try {
     const result = await patrolRunNow({ project_root: root, lang: state.lang });
-    lastRun.value = `${result.entry.id} · ${result.git} · ${result.notify_decision}`;
+    lastRun.value = `${result.entry.id} · ${patrolGitLabel(state.lang, result.git)} · ${patrolDecisionLabel(state.lang, result.notify_decision)}`;
     toast(t("patrolRunDone", result.new_issues, result.structural_changes));
     await load();
     void loadLedger();
@@ -144,8 +215,9 @@ async function runNow(): Promise<void> {
 async function pin(entry: ArchiveEntryView): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
+  error.value = "";
   try {
-    applyPlan(await patrolPinEntry({ project_root: root, id: entry.id, pinned: !entry.starred }));
+    plan.value = await patrolPinEntry({ project_root: root, id: entry.id, pinned: !entry.starred });
     history.value = await patrolHistoryList(root);
   } catch (reason) {
     error.value = String(reason);
@@ -155,6 +227,7 @@ async function pin(entry: ArchiveEntryView): Promise<void> {
 async function openDetail(entry: ArchiveEntryView): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
+  error.value = "";
   try {
     detail.value = await patrolEntryDetail({ project_root: root, id: entry.id });
   } catch (reason) {
@@ -164,7 +237,8 @@ async function openDetail(entry: ArchiveEntryView): Promise<void> {
 
 async function compare(): Promise<void> {
   const root = projectRoot.value;
-  if (!root || !diffFrom.value || !diffTo.value) return;
+  if (!root || !diffFrom.value || !diffTo.value || samePair.value) return;
+  error.value = "";
   try {
     const result = await patrolDiffEntries({
       project_root: root,
@@ -173,6 +247,7 @@ async function compare(): Promise<void> {
       lang: state.lang,
     });
     diffText.value = result.markdown;
+    diffNote.value = result.markdown.trim() ? "" : t("patrolDiffEmpty");
   } catch (reason) {
     error.value = String(reason);
   }
@@ -182,6 +257,7 @@ async function exportScript(os: string): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
   error.value = "";
+  scriptCopied.value = false;
   try {
     const discovered = await agentEnv({ project_root: root, allow_readonly_query: false });
     if (!discovered.cli_path) {
@@ -194,7 +270,12 @@ async function exportScript(os: string): Promise<void> {
       cli_path: discovered.cli_path,
     });
     toast(t("patrolScriptSaved", script.written_path));
-    void copyText(script.content).catch(() => undefined);
+    try {
+      await copyText(script.content);
+      scriptCopied.value = true;
+    } catch {
+      scriptCopied.value = false;
+    }
   } catch (reason) {
     error.value = String(reason);
   }
@@ -203,6 +284,7 @@ async function exportScript(os: string): Promise<void> {
 async function loadPreview(): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
+  error.value = "";
   try {
     preview.value = await notifyPreviewDigest({ project_root: root, lang: state.lang });
   } catch (reason) {
@@ -216,193 +298,249 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="canvas-container reading-narrow">
+  <div class="canvas-container reading-narrow patrol-page">
     <div class="page-title-row">
       <div class="page-title-main">
         <h1 class="page-h1">{{ t("patrolTitle") }}</h1>
         <p class="page-subtitle">{{ t("patrolDesc") }}</p>
       </div>
       <div class="title-actions">
-        <button class="btn btn-sm" @click="planOpen = true">{{ t("patrolPlan") }}</button>
-        <button class="btn btn-sm" @click="loadPreview()">{{ t("settingNotifyPreview") }}</button>
-        <button class="btn btn-sm btn-primary" :disabled="busy" @click="runNow()">
+        <button class="btn btn-sm" :disabled="!projectRoot" @click="planOpen = true">{{ t("patrolPlan") }}</button>
+        <button class="btn btn-sm" :disabled="!projectRoot" @click="loadPreview()">{{ t("settingNotifyPreview") }}</button>
+        <button class="btn btn-sm btn-primary" :disabled="busy || !projectRoot" @click="runNow()">
           {{ busy ? t("loading") : t("patrolRun") }}
         </button>
       </div>
     </div>
 
-    <div class="policy-strip">
-      <span class="section-note">{{ t("patrolToggle") }}</span>
-      <button class="gov-switch" :class="{ active: form.enabled }" :aria-pressed="form.enabled" @click="toggleEnabled()">
-        <span class="switch-track" :class="{ on: form.enabled }"><span class="switch-thumb"></span></span>
-        <span>{{ form.enabled ? t("patrolEnabled") : t("patrolDisabled") }}</span>
-      </button>
-      <span class="policy-sep">·</span>
-      <span class="mono section-note">
-        {{ history?.next_run_at ? t("patrolNextRun", formatStamp(history.next_run_at, state.lang)) : t("patrolNoPlan") }}
-      </span>
-      <span class="policy-sep">·</span>
-      <span class="mono section-note">{{ history?.archive_dir ?? plan?.archive_dir ?? "—" }}</span>
-    </div>
-    <p v-if="form.enabled" class="section-note" style="margin-top: 6px">{{ t("patrolInAppHint") }}</p>
-    <p v-if="lastRun" class="mono section-note" style="margin-top: 6px">{{ lastRun }}</p>
-    <p v-if="error" class="section-note" style="color: var(--issue)">{{ error }}</p>
+    <section v-if="!projectRoot" class="well patrol-well" role="status">
+      <div class="section-note patrol-empty-block">{{ t("patrolNoProject") }}</div>
+    </section>
 
-    <div class="well" style="padding: 18px; margin-top: 18px">
-      <div class="section-head">
-        <h2 class="section-title">{{ t("patrolTimeline") }}</h2>
-        <span class="badge mono">{{ t("patrolEntryCount", entries.length) }}</span>
+    <template v-else>
+      <div class="policy-strip patrol-strip">
+        <span class="section-note">{{ t("patrolToggle") }}</span>
+        <GovSwitch
+          :model-value="plan?.enabled ?? false"
+          :label="enabledText"
+          :aria-label="t('patrolToggle')"
+          :disabled="busy || !plan"
+          @update:model-value="toggleEnabled()"
+        />
+        <span class="policy-sep">·</span>
+        <span class="mono section-note">
+          {{ history?.next_run_at ? t("patrolNextRun", formatStamp(history.next_run_at, state.lang)) : t("patrolNoPlan") }}
+        </span>
+        <span class="policy-sep">·</span>
+        <span class="mono section-note">{{ history?.archive_dir ?? plan?.archive_dir ?? "—" }}</span>
       </div>
-      <div v-if="entries.length" class="archive-timeline">
-        <div v-for="entry in entries" :key="entry.id" class="policy-strip" style="gap: 12px; flex-wrap: wrap">
-          <span class="mono" style="font-weight: 600">{{ formatStamp(entry.created_at, state.lang) }}</span>
-          <span class="section-note">{{ t("patrolIssues") }} {{ entry.issue_count }}</span>
-          <span class="section-note">{{ t("patrolStructural") }} {{ entry.change_total }}</span>
-          <span class="section-note mono">{{ entry.table_count }} / {{ entry.column_count }}</span>
-          <span v-if="entry.starred" class="badge mono">{{ t("patrolPin") }}</span>
-          <div style="display: flex; gap: 6px; margin-left: auto">
-            <button class="btn btn-sm" @click="openDetail(entry)">{{ t("patrolDetail") }}</button>
-            <button class="btn btn-sm" @click="pin(entry)">{{ entry.starred ? t("patrolUnpin") : t("patrolPin") }}</button>
+      <p v-if="plan?.enabled" class="section-note patrol-note">{{ t("patrolInAppHint") }}</p>
+      <p v-if="lastRun" class="mono section-note patrol-note" role="status">{{ lastRun }}</p>
+      <p v-if="error" class="section-note setting-inline-error" role="alert">
+        <Icon name="alert" :size="13" />
+        <span>{{ error }}</span>
+      </p>
+
+      <div class="well patrol-well">
+        <div class="section-head">
+          <h2 class="section-title">{{ t("patrolTimeline") }}</h2>
+          <span class="badge mono">{{ t("patrolEntryCount", entries.length) }}</span>
+        </div>
+        <div v-if="entries.length" class="archive-timeline">
+          <div v-for="entry in entries" :key="entry.id" class="policy-strip patrol-strip">
+            <span class="mono patrol-entry-time">{{ formatStamp(entry.created_at, state.lang) }}</span>
+            <span class="section-note">{{ t("patrolIssues") }} {{ entry.issue_count }}</span>
+            <span class="section-note">{{ t("patrolStructural") }} {{ entry.change_total }}</span>
+            <span class="section-note mono">{{ entry.table_count }} / {{ entry.column_count }}</span>
+            <span v-if="entry.starred" class="badge mono">{{ t("patrolPin") }}</span>
+            <div class="patrol-entry-actions">
+              <button class="btn btn-sm" @click="openDetail(entry)">{{ t("patrolDetail") }}</button>
+              <button class="btn btn-sm" @click="pin(entry)">{{ entry.starred ? t("patrolUnpin") : t("patrolPin") }}</button>
+            </div>
           </div>
         </div>
+        <div v-else class="archive-timeline">
+          <div class="section-note patrol-empty-block">{{ t("patrolEmptyTitle") }}</div>
+          <p class="section-note">{{ t("patrolEmptyHint") }}</p>
+        </div>
       </div>
-      <div v-else class="archive-timeline">
-        <div class="section-note" style="padding: 18px">{{ t("patrolEmptyTitle") }}</div>
-        <p class="section-note">{{ t("patrolEmptyHint") }}</p>
-      </div>
-    </div>
 
-    <div v-if="entries.length > 1" class="well" style="padding: 18px; margin-top: 14px">
-      <div class="section-head">
-        <h2 class="section-title">{{ t("patrolDiffTitle") }}</h2>
-        <span class="section-note">{{ t("patrolCompareHint") }}</span>
+      <div v-if="entries.length > 1" class="well patrol-well-tight">
+        <div class="section-head">
+          <h2 class="section-title">{{ t("patrolDiffTitle") }}</h2>
+          <span class="section-note">{{ t("patrolCompareHint") }}</span>
+        </div>
+        <div class="patrol-diff-row">
+          <select v-model="diffFrom" class="select patrol-diff-select" :aria-label="t('patrolDiffTitle')">
+            <option v-for="entry in entries" :key="entry.id" :value="entry.id">
+              {{ formatStamp(entry.created_at, state.lang) }} · {{ shortId(entry.id) }}
+            </option>
+          </select>
+          <span class="section-note">→</span>
+          <select v-model="diffTo" class="select patrol-diff-select" :aria-label="t('patrolDiffTitle')">
+            <option v-for="entry in entries" :key="entry.id" :value="entry.id">
+              {{ formatStamp(entry.created_at, state.lang) }} · {{ shortId(entry.id) }}
+            </option>
+          </select>
+          <button class="btn btn-sm" :disabled="samePair" @click="compare()">{{ t("patrolCompare") }}</button>
+        </div>
+        <p v-if="samePairNote" class="cw-warn" role="alert">
+          <Icon name="alert" :size="12" />
+          <span>{{ samePairNote }}</span>
+        </p>
+        <p v-if="diffNote" class="section-note patrol-note" role="status">
+          <Icon name="check" :size="12" />
+          <span>{{ diffNote }}</span>
+        </p>
+        <VimViewer v-if="diffText" :text="diffText" filename="diff.patch" max-height="320px" class="patrol-note" />
       </div>
-      <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
-        <select v-model="diffFrom" class="select" style="max-width: 220px">
-          <option v-for="entry in entries" :key="entry.id" :value="entry.id">{{ formatStamp(entry.created_at, state.lang) }}</option>
-        </select>
-        <span class="section-note">→</span>
-        <select v-model="diffTo" class="select" style="max-width: 220px">
-          <option v-for="entry in entries" :key="entry.id" :value="entry.id">{{ formatStamp(entry.created_at, state.lang) }}</option>
-        </select>
-        <button class="btn btn-sm" @click="compare()">{{ t("patrolCompare") }}</button>
-      </div>
-      <VimViewer
-        v-if="diffText"
-        :text="diffText"
-        filename="diff.patch"
-        max-height="320px"
-        style="margin-top: 10px"
-      />
-    </div>
+    </template>
 
-    <div v-if="planOpen" class="backdrop drawer-backdrop" @click.self="planOpen = false">
-      <aside class="drawer-sheet wide">
+    <div v-if="planOpen" class="backdrop drawer-backdrop" @click.self="planModal.closeFromOverlay()">
+      <aside ref="planEl" class="drawer-sheet wide" role="dialog" aria-modal="true" :aria-label="t('patrolPlan')">
         <div class="modal-head">
           <div class="modal-title">{{ t("patrolPlan") }}</div>
-          <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="planOpen = false"><Icon name="close" :size="14" /></button>
+          <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="planModal.close()">
+            <Icon name="close" :size="14" />
+          </button>
         </div>
         <div class="modal-body">
           <div class="setting-row">
-            <span class="setting-label">{{ t("patrolPlanInterval") }}</span>
-            <input v-model.number="form.interval_hours" class="input" type="number" min="1" max="720" style="width: 120px" />
+            <label class="setting-label" for="patrol-interval">{{ t("patrolPlanInterval") }}</label>
+            <div class="setting-field-group">
+              <input
+                id="patrol-interval"
+                v-model.number="form.interval_hours"
+                class="input patrol-range-input"
+                type="number"
+                min="1"
+                max="720"
+                :aria-invalid="intervalError ? 'true' : undefined"
+                :aria-describedby="intervalError ? 'patrol-interval-error' : undefined"
+              />
+              <span v-if="intervalError" id="patrol-interval-error" class="setting-inline-error" role="alert">
+                <Icon name="alert" :size="12" />
+                <span>{{ intervalError }}</span>
+              </span>
+            </div>
           </div>
           <div class="setting-row">
-            <span class="setting-label">{{ t("patrolPlanRetain") }}</span>
-            <input v-model.number="form.retain" class="input" type="number" min="1" max="365" style="width: 120px" />
+            <label class="setting-label" for="patrol-retain">{{ t("patrolPlanRetain") }}</label>
+            <div class="setting-field-group">
+              <input
+                id="patrol-retain"
+                v-model.number="form.retain"
+                class="input patrol-range-input"
+                type="number"
+                min="1"
+                max="365"
+                :aria-invalid="retainError ? 'true' : undefined"
+                :aria-describedby="retainError ? 'patrol-retain-error' : undefined"
+              />
+              <span v-if="retainError" id="patrol-retain-error" class="setting-inline-error" role="alert">
+                <Icon name="alert" :size="12" />
+                <span>{{ retainError }}</span>
+              </span>
+            </div>
           </div>
           <div class="setting-row">
-            <span class="setting-label">{{ t("patrolPlanArchive") }}</span>
-            <input v-model="form.archive_dir" class="input mono" type="text" />
+            <label class="setting-label" for="patrol-archive">{{ t("patrolPlanArchive") }}</label>
+            <input id="patrol-archive" v-model="form.archive_dir" class="input mono" type="text" autocomplete="off" />
           </div>
           <div class="setting-row">
             <span class="setting-label">{{ t("patrolPlanGit") }}</span>
-            <button class="gov-switch" :class="{ active: form.git_commit }" @click="form.git_commit = !form.git_commit">
-              <span class="switch-track" :class="{ on: form.git_commit }"><span class="switch-thumb"></span></span>
-            </button>
+            <GovSwitch v-model="form.git_commit" :label="t('patrolPlanGit')" :aria-label="t('patrolPlanGit')" />
           </div>
           <div class="setting-row">
-            <span class="setting-label">{{ t("patrolPlanTemplate") }}</span>
-            <input v-model="form.git_template" class="input mono" type="text" />
+            <label class="setting-label" for="patrol-template">{{ t("patrolPlanTemplate") }}</label>
+            <input id="patrol-template" v-model="form.git_template" class="input mono" type="text" autocomplete="off" />
           </div>
-          <div class="section-head" style="margin-top: 14px"><h2 class="section-title">{{ t("patrolPlanPolicy") }}</h2></div>
+          <div class="section-head setting-sub-tabs">
+            <h2 class="section-title">{{ t("patrolPlanPolicy") }}</h2>
+          </div>
           <div class="setting-row">
             <span class="setting-label">{{ t("patrolPolicyNew") }}</span>
-            <button class="gov-switch" @click="form.policy.send_on_new_issues = !form.policy.send_on_new_issues">
-              <span class="switch-track" :class="{ on: form.policy.send_on_new_issues }"><span class="switch-thumb"></span></span>
-            </button>
+            <GovSwitch
+              v-model="form.policy.send_on_new_issues"
+              :label="t('patrolPolicyNew')"
+              :aria-label="t('patrolPolicyNew')"
+            />
           </div>
           <div class="setting-row">
             <span class="setting-label">{{ t("patrolPolicyStructural") }}</span>
-            <button class="gov-switch" @click="form.policy.send_on_structural_changes = !form.policy.send_on_structural_changes">
-              <span class="switch-track" :class="{ on: form.policy.send_on_structural_changes }"><span class="switch-thumb"></span></span>
-            </button>
+            <GovSwitch
+              v-model="form.policy.send_on_structural_changes"
+              :label="t('patrolPolicyStructural')"
+              :aria-label="t('patrolPolicyStructural')"
+            />
           </div>
           <div class="setting-row">
             <span class="setting-label">{{ t("patrolPolicyFirst") }}</span>
-            <button class="gov-switch" @click="form.policy.send_on_first_run = !form.policy.send_on_first_run">
-              <span class="switch-track" :class="{ on: form.policy.send_on_first_run }"><span class="switch-thumb"></span></span>
-            </button>
+            <GovSwitch
+              v-model="form.policy.send_on_first_run"
+              :label="t('patrolPolicyFirst')"
+              :aria-label="t('patrolPolicyFirst')"
+            />
           </div>
           <div class="setting-row">
             <span class="setting-label">{{ t("patrolScriptExport") }}</span>
-            <div style="display: flex; gap: 6px">
+            <div class="patrol-script-actions">
               <button class="btn btn-sm" @click="exportScript('windows')">Windows</button>
               <button class="btn btn-sm" @click="exportScript('macos')">macOS</button>
               <button class="btn btn-sm" @click="exportScript('linux')">Linux</button>
             </div>
           </div>
-          <div style="display: flex; gap: 8px; margin-top: 14px">
-            <button class="btn btn-teal" :disabled="busy" @click="savePlan()">{{ t("patrolPlanSave") }}</button>
-            <button class="btn" @click="planOpen = false">{{ t("cancel") }}</button>
+          <p v-if="scriptCopied" class="section-note patrol-note" role="status">
+            <Icon name="check" :size="12" />
+            <span>{{ t("patrolScriptCopied") }}</span>
+          </p>
+          <div class="patrol-detail-actions">
+            <button class="btn btn-teal" :disabled="busy || !intervalValid || !retainValid" @click="savePlan()">
+              {{ t("patrolPlanSave") }}
+            </button>
+            <button class="btn" @click="planModal.close()">{{ t("cancel") }}</button>
           </div>
         </div>
       </aside>
     </div>
 
-    <div v-if="detail" class="backdrop drawer-backdrop" @click.self="detail = null">
-      <aside class="drawer-sheet wide">
+    <div v-if="detail" class="backdrop drawer-backdrop" @click.self="detailModal.closeFromOverlay()">
+      <aside ref="detailEl" class="drawer-sheet wide" role="dialog" aria-modal="true" :aria-label="t('patrolDetail')">
         <div class="modal-head">
           <div>
             <div class="modal-title mono">{{ detail.entry.id }}</div>
             <div class="section-note">{{ formatStamp(detail.entry.created_at, state.lang) }}</div>
           </div>
-          <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="detail = null"><Icon name="close" :size="14" /></button>
+          <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="detailModal.close()">
+            <Icon name="close" :size="14" />
+          </button>
         </div>
         <div class="modal-body">
-          <div class="policy-strip" style="gap: 12px">
+          <div class="policy-strip patrol-strip">
             <span class="section-note">{{ t("patrolIssues") }} {{ detail.entry.issue_count }}</span>
             <span class="section-note">{{ t("patrolStructural") }} {{ detail.entry.change_total }}</span>
             <span class="section-note mono">{{ detail.entry.table_count }} / {{ detail.entry.column_count }}</span>
           </div>
-          <VimViewer
-            :text="detail.issues_markdown"
-            filename="issues.md"
-            max-height="460px"
-            style="margin-top: 10px"
-          />
+          <VimViewer :text="detail.issues_markdown" filename="issues.md" max-height="460px" class="patrol-note" />
         </div>
       </aside>
     </div>
 
-    <div v-if="preview" class="backdrop" @click.self="preview = null">
-      <div class="modal-sheet" style="max-width: 680px">
+    <div v-if="preview" class="backdrop" @click.self="previewModal.closeFromOverlay()">
+      <div ref="previewEl" class="modal-sheet patrol-preview-sheet" role="dialog" aria-modal="true" :aria-label="t('settingNotifyPreview')">
         <div class="modal-head">
           <div>
             <div class="modal-title">{{ t("settingNotifyPreview") }}</div>
-            <div class="section-note">{{ preview.send_decision }}</div>
+            <div class="section-note">{{ patrolDecisionLabel(state.lang, preview.send_decision) }}</div>
           </div>
-          <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="preview = null"><Icon name="close" :size="14" /></button>
+          <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="previewModal.close()">
+            <Icon name="close" :size="14" />
+          </button>
         </div>
         <div class="modal-body">
-          <p class="mono" style="font-size: 13px; font-weight: 600">{{ preview.title }}</p>
-          <VimViewer
-            :text="preview.text"
-            :filename="preview.title"
-            max-height="320px"
-            style="margin-top: 8px"
-          />
-          <p class="section-note" style="margin-top: 8px">
+          <p class="mono patrol-preview-title">{{ preview.title }}</p>
+          <VimViewer :text="preview.text" :filename="preview.title" max-height="320px" class="patrol-note" />
+          <p class="section-note patrol-preview-note">
             {{ t("patrolNewIssues") }} {{ preview.new_issues }} · {{ t("patrolIssues") }} {{ preview.total_issues }}
           </p>
         </div>

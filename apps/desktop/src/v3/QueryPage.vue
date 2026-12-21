@@ -1,10 +1,147 @@
+<script lang="ts">
+import { ref } from "vue";
+import type { QueryOutcome } from "../types";
+
+interface QueryErrorView {
+  message: string;
+  code: string | null;
+  suggestion: string | null;
+}
+
+interface Tab {
+  id: string;
+  title: string;
+  sql: string;
+  baseline: string;
+  outcome: QueryOutcome | null;
+  running: boolean;
+  executionId: string;
+  error: QueryErrorView | null;
+}
+
+interface QueryTabsSnapshot {
+  tabs: Tab[];
+  activeId: string;
+  counter: number;
+}
+
+const DEFAULT_SQL = "select 1";
+const MAX_TABS = 6;
+const TAB_STORAGE_KEY = "dbcanon.v3.queryTabs";
+
+let tabCounter = 1;
+
+function createTab(sql = DEFAULT_SQL): Tab {
+  const seq = tabCounter++;
+  return {
+    id: `tab-${seq}`,
+    title: `query-${seq}`,
+    sql,
+    baseline: sql,
+    outcome: null,
+    running: false,
+    executionId: "",
+    error: null,
+  };
+}
+
+function isDirtyTab(tab: Tab): boolean {
+  return tab.sql !== tab.baseline;
+}
+
+function tabStorage(): Storage | null {
+  try {
+    if (typeof sessionStorage !== "undefined") return sessionStorage;
+    return typeof window === "undefined" ? null : window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+function loadTabsSnapshot(): QueryTabsSnapshot {
+  const empty: QueryTabsSnapshot = { tabs: [], activeId: "", counter: tabCounter };
+  const storage = tabStorage();
+  if (!storage) return empty;
+  try {
+    const raw = storage.getItem(TAB_STORAGE_KEY);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw) as Partial<QueryTabsSnapshot> | null;
+    if (!parsed || !Array.isArray(parsed.tabs)) return empty;
+    const restored: Tab[] = [];
+    for (const item of parsed.tabs as Partial<Tab>[]) {
+      if (!item || typeof item.id !== "string" || typeof item.sql !== "string") continue;
+      restored.push({
+        id: item.id,
+        title: typeof item.title === "string" && item.title ? item.title : item.id,
+        sql: item.sql,
+        baseline: typeof item.baseline === "string" ? item.baseline : item.sql,
+        outcome: null,
+        running: false,
+        executionId: "",
+        error: null,
+      });
+    }
+    if (!restored.length) return empty;
+    const restoredTabs = restored.slice(0, MAX_TABS);
+    let maxSeq = 0;
+    for (const tab of restoredTabs) {
+      const match = /^tab-(\d+)$/.exec(tab.id);
+      if (match) maxSeq = Math.max(maxSeq, Number(match[1]));
+    }
+    const storedCounter = Number(parsed.counter);
+    tabCounter = Math.max(maxSeq + 1, Number.isFinite(storedCounter) ? storedCounter : 1);
+    const activeTab = restoredTabs.find((tab) => tab.id === parsed.activeId);
+    return {
+      tabs: restoredTabs,
+      activeId: activeTab ? activeTab.id : restoredTabs[0].id,
+      counter: tabCounter,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+function saveTabsSnapshot(snapshot: QueryTabsSnapshot): void {
+  const storage = tabStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(
+      TAB_STORAGE_KEY,
+      JSON.stringify({
+        activeId: snapshot.activeId,
+        counter: snapshot.counter,
+        tabs: snapshot.tabs.map((tab) => ({
+          id: tab.id,
+          title: tab.title,
+          sql: tab.sql,
+          baseline: tab.baseline,
+        })),
+      }),
+    );
+  } catch {
+  }
+}
+
+const tabStore: QueryTabsSnapshot = loadTabsSnapshot();
+
+const tabs = ref<Tab[]>(tabStore.tabs);
+const activeId = ref(tabStore.activeId);
+if (!tabs.value.length) {
+  const first = createTab();
+  tabs.value = [first];
+  activeId.value = first.id;
+}
+tabStore.tabs = tabs.value;
+tabStore.activeId = activeId.value;
+</script>
+
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, watch } from "vue";
 import Icon from "./Icon.vue";
 import { copyText } from "./clipboard";
 import { tauriQueryBackend } from "../api/query-backend";
 import { validateSql } from "../ipc";
-import type { ConnectionTarget, QueryOutcome, QueryHistoryListResult, SavedSqlEntry, TruncationReason } from "../types";
+import type { ConnectionTarget, QueryHistoryListResult, SavedSqlEntry, TruncationReason } from "../types";
 import { catalogFields, type CatalogColumn } from "./api";
 import { activeConnection, detail, overview, prefs, projectRoot, state, t, toast } from "./state";
 import { formatStamp } from "./time";
@@ -19,36 +156,32 @@ import {
 } from "./sqlCompletion";
 import { highlightText, type SqlTokenKind } from "./sqlHighlight";
 
-interface Tab {
-  id: string;
-  title: string;
-  sql: string;
-  outcome: QueryOutcome | null;
-  running: boolean;
-  executionId: string;
-}
-
-interface QueryErrorView {
-  message: string;
-  code: string | null;
-  suggestion: string | null;
-}
-
-let counter = 1;
-
-function newTab(sql = "select 1"): Tab {
-  return { id: `tab-${counter++}`, title: `query-${counter}`, sql, outcome: null, running: false, executionId: "" };
-}
-
-const tabs = ref<Tab[]>([newTab()]);
-const activeId = ref(tabs.value[0].id);
 const limit = ref(prefs.defaultLimit);
 const timeout = ref(prefs.defaultTimeout);
 const history = ref<QueryHistoryListResult | null>(null);
 const saved = ref<SavedSqlEntry[]>([]);
-const error = ref<QueryErrorView | null>(null);
+const closePending = ref<Tab | null>(null);
+
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+
+function persistTabs(): void {
+  tabStore.tabs = tabs.value;
+  tabStore.activeId = activeId.value;
+  saveTabsSnapshot({ tabs: tabs.value, activeId: activeId.value, counter: tabCounter });
+}
+
+function persistTabsSoon(): void {
+  if (persistTimer !== null) clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    persistTabs();
+  }, 250);
+}
+
+watch(tabs, () => persistTabsSoon(), { deep: true });
 
 const active = computed(() => tabs.value.find((tab) => tab.id === activeId.value) ?? tabs.value[0]);
+const error = computed(() => active.value?.error ?? null);
 
 const validation = computed(() => validateSql(active.value?.sql ?? ""));
 
@@ -271,24 +404,26 @@ async function run(): Promise<void> {
   const tab = active.value;
   if (!tab || !validation.value.ok || tab.running) return;
   if (!activeConnection.value) {
-    error.value = { message: t("emptyTitle"), code: null, suggestion: null };
+    tab.error = { message: t("emptyTitle"), code: null, suggestion: null };
     return;
   }
+  const sql = tab.sql;
   tab.running = true;
-  error.value = null;
+  tab.error = null;
   tab.executionId = `exec-${Date.now()}`;
   try {
     tab.outcome = await tauriQueryBackend.execute({
       execution_id: tab.executionId,
       target: target(),
-      sql: tab.sql,
+      sql,
       limits: { max_rows: limit.value, timeout_seconds: timeout.value, max_result_bytes: 1048576 },
       source: "adhoc",
       project_root: projectRoot.value || null,
       sql_file: null,
     });
+    tab.baseline = sql;
     if (tab.outcome.status !== "succeeded" && tab.outcome.error) {
-      error.value = {
+      tab.error = {
         message: tab.outcome.error.message,
         code: tab.outcome.error.code ?? null,
         suggestion: tab.outcome.error.suggestion ?? null,
@@ -296,7 +431,7 @@ async function run(): Promise<void> {
     }
     await loadHistory();
   } catch (reason) {
-    error.value = { message: String(reason), code: null, suggestion: null };
+    tab.error = { message: String(reason), code: null, suggestion: null };
   } finally {
     tab.running = false;
   }
@@ -332,12 +467,14 @@ async function saveSql(): Promise<void> {
   const root = projectRoot.value;
   const tab = active.value;
   if (!root || !tab) return;
+  const sql = tab.sql;
   try {
-    await tauriQueryBackend.savedSave(root, target(), tab.sql, false, null);
+    await tauriQueryBackend.savedSave(root, target(), sql, false, null);
+    tab.baseline = sql;
     await loadSaved();
     toast(t("savedToast"));
   } catch (reason) {
-    error.value = { message: String(reason), code: null, suggestion: null };
+    tab.error = { message: String(reason), code: null, suggestion: null };
   }
 }
 
@@ -348,40 +485,79 @@ async function openSaved(path: string): Promise<void> {
   addTab(entry.title, entry.sql);
 }
 
-function addTab(title = "", sql = "select 1"): void {
-  if (tabs.value.length >= 6) return;
-  const tab = newTab(sql);
+function addTab(title = "", sql = DEFAULT_SQL): void {
+  if (tabs.value.length >= MAX_TABS) return;
+  const tab = createTab(sql);
   tab.title = title || tab.title;
   tabs.value.push(tab);
   activeId.value = tab.id;
+  persistTabs();
+}
+
+function selectTab(id: string): void {
+  if (activeId.value === id) return;
+  activeId.value = id;
+  persistTabs();
 }
 
 function closeTab(id: string): void {
-  if (tabs.value.length === 1) return;
+  if (tabs.value.length <= 1) return;
+  const tab = tabs.value.find((item) => item.id === id);
+  if (!tab) return;
+  if (isDirtyTab(tab)) {
+    closePending.value = tab;
+    return;
+  }
+  removeTab(id);
+}
+
+function confirmCloseTab(): void {
+  const pending = closePending.value;
+  closePending.value = null;
+  if (pending) removeTab(pending.id);
+}
+
+function removeTab(id: string): void {
+  if (tabs.value.length <= 1) return;
   tabs.value = tabs.value.filter((tab) => tab.id !== id);
   if (activeId.value === id) activeId.value = tabs.value[0].id;
+  if (closePending.value?.id === id) closePending.value = null;
+  persistTabs();
 }
 
 function resultView() {
   return active.value?.outcome?.result ?? null;
 }
 
-function cell(value: unknown): string {
-  if (value === null || value === undefined) return "—";
+function isNullCell(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value === "object") return (value as { kind?: string }).kind === "null";
+  return false;
+}
+
+function rawCell(value: unknown): string {
+  if (isNullCell(value)) return "";
   if (typeof value === "object") {
     const tagged = value as { kind?: string; value?: unknown };
-    if (tagged.kind === "null") return "—";
-    if (tagged.kind) return String(tagged.value);
+    if (tagged.kind) return String(tagged.value ?? "");
   }
   return String(value);
+}
+
+function displayCell(value: unknown): string {
+  return isNullCell(value) ? t("queryCellNull") : rawCell(value);
+}
+
+function mdCell(text: string): string {
+  return text.replace(/\|/g, "\\|").replace(/\r?\n/g, "<br>");
 }
 
 function markdown(): string {
   const result = resultView();
   if (!result) return "";
-  const head = `| ${result.columns.map((column) => column.name).join(" | ")} |`;
+  const head = `| ${result.columns.map((column) => mdCell(column.name)).join(" | ")} |`;
   const sep = `| ${result.columns.map(() => "---").join(" | ")} |`;
-  const body = result.rows.map((row) => `| ${row.map((value) => cell(value)).join(" | ")} |`);
+  const body = result.rows.map((row) => `| ${row.map((value) => mdCell(rawCell(value))).join(" | ")} |`);
   return [head, sep, ...body].join("\n");
 }
 
@@ -390,14 +566,18 @@ async function copyMarkdown(): Promise<void> {
   toast(t("toastCopied"));
 }
 
+function csvCell(text: string): string {
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
 function downloadCsv(): void {
   const result = resultView();
   if (!result) return;
-  const lines = [result.columns.map((column) => column.name).join(",")];
+  const lines = [result.columns.map((column) => csvCell(column.name)).join(",")];
   for (const row of result.rows) {
-    lines.push(row.map((value) => `"${cell(value).replace(/"/g, '""')}"`).join(","));
+    lines.push(row.map((value) => csvCell(rawCell(value))).join(","));
   }
-  const blob = new Blob([lines.join("\n")], { type: "text/csv" });
+  const blob = new Blob([`\ufeff${lines.join("\n")}`], { type: "text/csv" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
@@ -440,7 +620,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="canvas-container fluid-wide">
+  <div class="canvas-container fluid-wide query-page">
     <div class="page-title-row">
       <div class="page-title-main">
         <h1 class="page-h1">{{ t("queryTitle") }}</h1>
@@ -453,16 +633,23 @@ onMounted(() => {
 
     <div class="query-workspace">
       <div class="query-toolbar">
-        <div class="tabs-line query-tabs">
-          <button
+        <div class="tabs-line query-tabs" role="tablist" :aria-label="t('queryTabsLabel')">
+          <div
             v-for="tab in tabs"
             :key="tab.id"
-            type="button"
             class="tab-line"
             :class="{ active: tab.id === activeId }"
-            @click="activeId = tab.id"
+            @click="selectTab(tab.id)"
           >
-            <span class="mono">{{ tab.title }}</span>
+            <div
+              role="tab"
+              tabindex="0"
+              :aria-selected="tab.id === activeId"
+              @keydown.enter.prevent="selectTab(tab.id)"
+              @keydown.space.prevent="selectTab(tab.id)"
+            >
+              <span class="mono">{{ tab.title }}</span>
+            </div>
             <button
               v-if="tabs.length > 1"
               type="button"
@@ -472,7 +659,7 @@ onMounted(() => {
             >
               ×
             </button>
-          </button>
+          </div>
         </div>
         <div class="query-limits">
           <label class="query-limit-field">
@@ -503,7 +690,7 @@ onMounted(() => {
       <div class="sql-editor-card" :class="{ invalid: !validation.ok }">
         <div class="sql-editor-head">
           <div class="sql-editor-meta">
-            <span class="sql-editor-readonly">{{ t("queryReadonlyBadge") }}</span>
+            <span class="sql-editor-readonly dc-badge">{{ t("queryReadonlyBadge") }}</span>
             <span class="sql-editor-dot"></span>
             <span class="sql-editor-lines">{{ t("queryLineCount", sqlLineCount) }}</span>
           </div>
@@ -613,7 +800,14 @@ onMounted(() => {
             </thead>
             <tbody>
               <tr v-for="(row, index) in resultView()?.rows ?? []" :key="index">
-                <td v-for="(value, cellIndex) in row" :key="cellIndex" class="mono tabular" style="font-size: 12px">{{ cell(value) }}</td>
+                <td
+                  v-for="(value, cellIndex) in row"
+                  :key="cellIndex"
+                  class="mono tabular"
+                  :class="{ 'cell-null': isNullCell(value) }"
+                >
+                  {{ displayCell(value) }}
+                </td>
               </tr>
             </tbody>
           </table>
@@ -655,6 +849,36 @@ onMounted(() => {
           >
             <span class="mono query-saved-title">{{ entry.title }}</span>
             <span class="section-note query-saved-time">{{ formatStamp(entry.updated_at, state.lang) }}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+    <div v-if="closePending" class="backdrop" @click.self="closePending = null">
+      <div
+        class="modal-sheet"
+        role="alertdialog"
+        aria-modal="true"
+        :aria-label="t('queryCloseConfirmTitle')"
+      >
+        <div class="modal-head">
+          <div class="modal-title">{{ t("queryCloseConfirmTitle") }}</div>
+          <button
+            type="button"
+            class="btn btn-sm modal-close"
+            :aria-label="t('cancel')"
+            @click="closePending = null"
+          >
+            <Icon name="close" :size="15" />
+          </button>
+        </div>
+        <div class="modal-body">
+          <p>{{ t("queryCloseConfirmBody", closePending.title) }}</p>
+          <p class="section-note">{{ t("queryCloseConfirmHint") }}</p>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" @click="closePending = null">{{ t("cancel") }}</button>
+          <button type="button" class="btn btn-danger" @click="confirmCloseTab()">
+            {{ t("queryCloseConfirmRun") }}
           </button>
         </div>
       </div>

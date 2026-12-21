@@ -88,7 +88,8 @@ const groupRow = {
   severity: "high",
 };
 
-function makeInvoke() {
+function makeInvoke(options = {}) {
+  let hasKey = options.hasKey === true;
   const calls = [];
   const payloads = [];
   let drafted = false;
@@ -141,21 +142,26 @@ function makeInvoke() {
         kind: "ollama",
         base_url: "http://127.0.0.1:11434",
         model: "qwen2.5",
-        has_key: false,
+        has_key: hasKey,
+        key_hint: hasKey ? "••••abcd" : "",
         lineage_enabled: false,
       };
     }
     if (command === "ai_config_save") {
+      if (args.input.api_key === "") hasKey = false;
+      else if (args.input.api_key) hasKey = true;
       return {
         feature_enabled: false,
         kind: args.input.kind,
         base_url: args.input.base_url,
         model: args.input.model,
-        has_key: false,
+        has_key: hasKey,
+        key_hint: hasKey ? "••••abcd" : "",
         lineage_enabled: args.input.lineage_enabled === true,
       };
     }
-    if (command === "ai_probe") return { ok: true, provider: "ollama", model: "qwen2.5", latency_ms: 42, reply: "可用" };
+    if (command === "ai_models") return { models: ["qwen2.5", "qwen2.5-coder"], provider: "ollama" };
+    if (command === "ai_probe_draft") return { ok: true, provider: "ollama", model: "qwen2.5-coder", latency_ms: 42, reply: "可用" };
     if (command === "ai_draft_comments") {
       drafted = true;
       return {
@@ -239,11 +245,11 @@ test("settings ai pane loads config, saves without leaking the key, and probes",
     const nav = [...ui.host.querySelectorAll(".settings-nav-btn")].find((item) => item.textContent.trim() === "AI 协作");
     nav.click();
     await waitFor(() => ui.text().includes("仅发送表结构元数据"));
-    assert.ok(ui.text().includes("当前构建未启用 AI 协作"));
+    assert.ok(ui.text().includes("当前版本未包含 AI 协作"));
 
     const inputs = [...ui.host.querySelectorAll(".settings-pane input")];
-    setInput(ui.window, inputs[1], "qwen2.5-coder");
-    setInput(ui.window, inputs[2], "sk-should-not-persist");
+    setInput(ui.window, inputs[1], "sk-should-not-persist");
+    setInput(ui.window, inputs[2], "qwen2.5-coder");
     await new Promise((resolve) => setTimeout(resolve, 40));
     buttonByText(ui, "保存配置").click();
     await waitFor(() => invoke.count("ai_config_save") === 1);
@@ -257,10 +263,75 @@ test("settings ai pane loads config, saves without leaking the key, and probes",
       const probe = buttonByText(ui, "测试连接");
       return probe !== undefined && !probe.disabled;
     });
+    const savesBeforeProbe = invoke.count("ai_config_save");
     buttonByText(ui, "测试连接").click();
-    await waitFor(() => invoke.count("ai_probe") === 1);
+    await waitFor(() => invoke.count("ai_probe_draft") === 1);
     await waitFor(() => ui.text().includes("连通正常"));
     assert.ok(ui.text().includes("42 ms"));
+    const draft = invoke.last("ai_probe_draft").input;
+    assert.equal(draft.kind, "ollama");
+    assert.equal(draft.model, "qwen2.5-coder");
+    assert.equal(invoke.count("ai_config_save"), savesBeforeProbe);
+    assert.equal(invoke.count("ai_probe"), 0);
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+function focusSpy(ui) {
+  const proto = ui.window.HTMLElement.prototype;
+  const original = proto.focus;
+  const calls = [];
+  proto.focus = function patchedFocus() {
+    calls.push(this);
+    return original.call(this);
+  };
+  return {
+    wasFocused: (element) =>
+      element !== undefined &&
+      calls.some((item) => item === element || item.isSameNode?.(element) === true),
+    restore: () => {
+      proto.focus = original;
+    },
+  };
+}
+
+
+test("clearing a saved api key needs a red confirmation and sends an empty key", { timeout: 20000 }, async () => {
+  const invoke = makeInvoke({ hasKey: true });
+  const ui = await mountApp(invoke);
+  try {
+    await waitFor(() => ui.host.querySelector(".footer-action") !== null);
+    ui.host.querySelector(".footer-action").click();
+    await waitFor(() => invoke.count("ai_config_get") >= 2);
+    const nav = [...ui.host.querySelectorAll(".settings-nav-btn")].find(
+      (item) => item.textContent.trim() === "AI 协作",
+    );
+    nav.click();
+    await waitFor(() => ui.text().includes("当前已保存密钥"));
+
+    const spy = focusSpy(ui);
+    try {
+      const clear = buttonByText(ui, "清除密钥");
+      assert.ok(clear, "a saved key should expose a clear-key button");
+      assert.ok(clear.classList.contains("btn-danger"));
+      clear.click();
+
+      await waitFor(() => ui.host.querySelector(".setting-confirm-sheet") !== null);
+      const cancel = buttonByText(ui, "取消");
+      await waitFor(() => spy.wasFocused(cancel));
+      assert.equal(invoke.count("ai_config_save"), 0);
+
+      buttonByText(ui, "确认清除").click();
+      await waitFor(() => invoke.count("ai_config_save") === 1);
+      const cleared = invoke.last("ai_config_save").input;
+      assert.equal(cleared.api_key, "");
+      assert.equal(cleared.kind, "ollama");
+      await waitFor(() => ui.text().includes("API 密钥已清除"));
+      assert.ok(!buttonByText(ui, "清除密钥"));
+    } finally {
+      spy.restore();
+    }
   } finally {
     await ui.cleanup();
   }
@@ -318,6 +389,10 @@ test("overview accepts every pending draft across the project", { timeout: 20000
   try {
     await waitFor(() => buttonByText(ui, "全部采纳（2）") !== undefined);
     buttonByText(ui, "全部采纳（2）").click();
+    await waitFor(() => ui.host.querySelector(".modal-sheet") !== null);
+    assert.ok(ui.text().includes("将把 2 条 AI 草稿写成已确认的业务说明"));
+    assert.ok(ui.text().includes("不会修改源库"));
+    buttonByText(ui, "确认采纳").click();
     await waitFor(() => invoke.count("ai_draft_accept_batch") === 1);
     assert.equal(invoke.last("ai_draft_accept_batch").input.table, undefined);
     await waitFor(() => ui.text().includes("已采纳 1 条 AI 草稿"));

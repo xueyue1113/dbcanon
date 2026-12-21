@@ -249,12 +249,12 @@ test("batch confirm dialog uses padded body and right-aligned footer actions", {
     await ui.clickLabel("问题清单");
     await waitFor(() => ui.text().includes("按字段名成组裁决"));
     const tabs = [...ui.host.querySelectorAll(".query-toolbar .seg-tab")];
-    const prefillTab = tabs.find((node) => (node.textContent || "").includes("有注释待确认"));
+    const prefillTab = tabs.find((node) => (node.textContent || "").includes("有依据可采纳"));
     assert.ok(prefillTab);
     prefillTab.click();
     await new Promise((resolve) => setTimeout(resolve, 60));
     const batchButton = [...ui.host.querySelectorAll("button")].find((node) =>
-      (node.textContent || "").includes("全部采纳"),
+      (node.textContent || "").includes("采纳已有注释"),
     );
     assert.ok(batchButton);
     assert.equal(batchButton.disabled, false);
@@ -264,15 +264,15 @@ test("batch confirm dialog uses padded body and right-aligned footer actions", {
     const body = sheet.querySelector(".modal-body");
     assert.ok(body);
     assert.ok(body.querySelector(".batch-lead").textContent.includes("1 组、2 个字段"));
-    assert.ok(sheet.querySelector(".modal-head .modal-title").textContent.includes("确认批量采纳"));
+    assert.ok(sheet.querySelector(".modal-head .modal-title").textContent.includes("确认采纳已有注释"));
     const close = sheet.querySelector(".modal-head .modal-close");
     assert.ok(close);
     assert.ok(close.getAttribute("aria-label"));
     const foot = sheet.querySelector(".modal-foot");
     assert.ok(foot);
     const footButtons = [...foot.querySelectorAll("button")].map((node) => node.textContent.trim());
-    assert.deepEqual(footButtons, ["取消", "开始采纳"]);
-    const start = [...foot.querySelectorAll("button")].find((node) => node.textContent.trim() === "开始采纳");
+    assert.deepEqual(footButtons, ["取消", "开始采纳已有注释"]);
+    const start = [...foot.querySelectorAll("button")].find((node) => node.textContent.trim() === "开始采纳已有注释");
     start.click();
     await waitFor(() => ui.host.querySelector(".modal-sheet.batch-sheet") === null);
   } finally {
@@ -535,21 +535,22 @@ test("semantic check tab configures sampling, shows checklist rows and copy acti
   const ui = await mountApp(invoke);
   try {
     await waitFor(() => ui.text().includes("数据资产总览"));
-    await ui.clickLabel("语义核对");
-    await waitFor(() => ui.text().includes("设置检查范围后开始核对"));
+    await ui.clickLabel("语义检查");
+    await waitFor(() => ui.text().includes("设置检查范围后开始语义检查"));
     assert.equal(auditInputs.length, 0);
     assert.ok(ui.text().includes("共 2 张表"));
-    await ui.clickLabel("开始核对");
-    await waitFor(() => ui.text().includes("核对 3 个字段"));
+    await ui.clickLabel("开始语义检查");
+    await waitFor(() => ui.text().includes("检查 3 个字段"));
     assert.equal(auditInputs.length, 1);
     assert.equal(auditInputs[0].project_root, "E:/work/demo");
     assert.equal(auditInputs[0].driver, "sqlite");
     assert.equal(auditInputs[0].with_profile, false);
     assert.equal(auditInputs[0].sample_rows, 200);
-    assert.equal(auditInputs[0].max_tables, 30);
+    assert.equal(auditInputs[0].max_tables, 2);
+    assert.ok(ui.text().includes("共 2 张表，全部纳入检查"));
     assert.equal(auditInputs[0].tables, undefined);
 
-    assert.ok(ui.text().includes("注释外值 1"));
+    assert.ok(ui.text().includes("取值超出注释 1"));
     assert.ok(ui.text().includes("范围内 1"));
     assert.ok(ui.text().includes("仅采样 1"));
     assert.ok(ui.text().includes("每表最多采样 200 行"));
@@ -585,7 +586,7 @@ test("semantic check tab configures sampling, shows checklist rows and copy acti
     filterButtons.find((node) => node.textContent.includes("仅采样")).click();
     await waitFor(() => ui.host.querySelectorAll(".semantic-row").length === 1);
     assert.ok(ui.host.querySelector(".semantic-row").textContent.includes("orders.name"));
-    filterButtons.find((node) => node.textContent.includes("注释外值")).click();
+    filterButtons.find((node) => node.textContent.includes("取值超出注释")).click();
     await waitFor(() => ui.host.querySelectorAll(".semantic-row").length === 1);
     assert.ok(ui.host.querySelector(".semantic-row").textContent.includes("orders.status"));
 
@@ -641,7 +642,7 @@ test("semantic check tab picks prefixes and sample rows before querying", { time
   const ui = await mountApp(invoke);
   try {
     await waitFor(() => ui.text().includes("数据资产总览"));
-    await ui.clickLabel("语义核对");
+    await ui.clickLabel("语义检查");
     await waitFor(() => ui.text().includes("共 4 张表"));
     await ui.clickLabel("选择表 / 前缀");
     await waitFor(() => ui.text().includes("已选 0 / 200 张表"));
@@ -668,7 +669,7 @@ test("semantic check tab picks prefixes and sample rows before querying", { time
     assert.ok(sampleButton);
     sampleButton.click();
     assert.equal(auditInputs.length, 0);
-    await ui.clickLabel("开始核对");
+    await ui.clickLabel("开始语义检查");
     await waitFor(() => auditInputs.length === 1);
     assert.equal(auditInputs[0].sample_rows, 1000);
     assert.equal(auditInputs[0].max_tables, 2);
@@ -727,7 +728,7 @@ test("semantic check tab lets users pick fields per table before querying", { ti
   const ui = await mountApp(invoke);
   try {
     await waitFor(() => ui.text().includes("数据资产总览"));
-    await ui.clickLabel("语义核对");
+    await ui.clickLabel("语义检查");
     await waitFor(() => ui.text().includes("共 2 张表"));
     await ui.clickLabel("选择表 / 前缀");
     await waitFor(() => ui.text().includes("已选 0 / 200 张表"));
@@ -752,7 +753,7 @@ test("semantic check tab lets users pick fields per table before querying", { ti
     await waitFor(() => ui.text().includes("已选 2 / 3 个字段"));
     assert.ok(ui.text().includes("最多 8 条只读查询（2 张表 / 2 个字段）"));
 
-    await ui.clickLabel("开始核对");
+    await ui.clickLabel("开始语义检查");
     await waitFor(() => auditInputs.length === 1);
     assert.deepEqual(auditInputs[0].tables, ["ods_orders", "ods_users"]);
     assert.equal(auditInputs[0].max_tables, 2);
@@ -762,7 +763,7 @@ test("semantic check tab lets users pick fields per table before querying", { ti
     ]);
 
     await ui.clickLabel("仅选有校验规则的字段");
-    await ui.clickLabel("重新核对");
+    await ui.clickLabel("重新检查");
     await waitFor(() => auditInputs.length === 2);
     assert.deepEqual(auditInputs[1].fields, [
       { table: "ods_orders", column: "status" },
@@ -772,7 +773,7 @@ test("semantic check tab lets users pick fields per table before querying", { ti
     await ui.clickLabel("清空字段");
     await waitFor(() => ui.text().includes("已选 0 / 3 个字段"));
     const runButton = [...ui.host.querySelectorAll("button")].find((node) =>
-      node.textContent.includes("重新核对"),
+      node.textContent.includes("重新检查"),
     );
     assert.ok(runButton);
     assert.equal(runButton.disabled, true);
@@ -833,7 +834,7 @@ test("semantic check field filters narrow fields by type and rule", { timeout: 2
   const ui = await mountApp(invoke);
   try {
     await waitFor(() => ui.text().includes("数据资产总览"));
-    await ui.clickLabel("语义核对");
+    await ui.clickLabel("语义检查");
     await waitFor(() => ui.text().includes("共 2 张表"));
     await ui.clickLabel("选择表 / 前缀");
     await waitFor(() => ui.text().includes("已选 0 / 200 张表"));
@@ -862,7 +863,7 @@ test("semantic check field filters narrow fields by type and rule", { timeout: 2
     await waitFor(() => ui.text().includes("已选 0 / 3 个字段"));
     await ui.clickLabel("选中筛选结果（1）");
     await waitFor(() => ui.text().includes("已选 1 / 3 个字段"));
-    await ui.clickLabel("开始核对");
+    await ui.clickLabel("开始语义检查");
     await waitFor(() => auditInputs.length === 1);
     assert.deepEqual(auditInputs[0].fields, [{ table: "ods_orders", column: "status" }]);
 
@@ -933,12 +934,12 @@ test("semantic check reports sampling progress and can be stopped", { timeout: 2
   const ui = await mountApp(invoke);
   try {
     await waitFor(() => ui.text().includes("数据资产总览"));
-    await ui.clickLabel("语义核对");
+    await ui.clickLabel("语义检查");
     await waitFor(() => ui.text().includes("共 1 张表"));
-    await ui.clickLabel("开始核对");
+    await ui.clickLabel("开始语义检查");
     await waitFor(() => ui.host.querySelector(".semantic-audit-progress") !== null);
-    await ui.clickLabel("停止核对");
-    await waitFor(() => ui.text().includes("已停止核对"));
+    await ui.clickLabel("停止语义检查");
+    await waitFor(() => ui.text().includes("已停止语义检查"));
     assert.equal(ui.host.querySelector(".semantic-audit-progress"), null);
   } finally {
     await ui.cleanup();
@@ -965,7 +966,7 @@ test("semantic check remembers the selected scope when reopened", { timeout: 200
   const ui = await mountApp(invoke);
   try {
     await waitFor(() => ui.text().includes("数据资产总览"));
-    await ui.clickLabel("语义核对");
+    await ui.clickLabel("语义检查");
     await waitFor(() => ui.text().includes("共 1 张表"));
     await ui.clickLabel("选择表 / 前缀");
     await waitFor(() => ui.text().includes("已选 0 / 200 张表"));
@@ -983,7 +984,7 @@ test("semantic check remembers the selected scope when reopened", { timeout: 200
     await waitFor(() => ui.text().includes("已选 1 / 2 个字段"));
 
     await ui.clickLabel("数据资产总览");
-    await ui.clickLabel("语义核对");
+    await ui.clickLabel("语义检查");
     await waitFor(() => ui.text().includes("已选 1 / 2 个字段"));
     assert.ok(ui.text().includes("选择表 / 前缀"));
     const fieldExpandAgain = [...ui.host.querySelectorAll(".semantic-field-section button")].find((node) =>
@@ -1060,13 +1061,13 @@ test("semantic findings restore from project state and resolve into handled", { 
   const ui = await mountApp(invoke);
   try {
     await waitFor(() => ui.text().includes("数据资产总览"));
-    await ui.clickLabel("语义核对");
+    await ui.clickLabel("语义检查");
     await waitFor(() => ui.host.querySelectorAll(".semantic-row").length === 2);
-    assert.ok(ui.text().includes("较上次：新增 0 个注释外值、已消除 1 个"));
+    assert.ok(ui.text().includes("较上次：新增 0 个取值超出注释、已消除 1 个"));
     const first = ui.host.querySelectorAll(".semantic-row")[0];
     assert.ok(first.textContent.includes("orders.status"));
     const confirmButton = [...first.querySelectorAll(".semantic-row-resolve button")].find((node) =>
-      node.textContent.includes("人工核对，无问题"),
+      node.textContent.includes("人工复核"),
     );
     assert.ok(confirmButton);
     confirmButton.click();
@@ -1074,7 +1075,7 @@ test("semantic findings restore from project state and resolve into handled", { 
     assert.equal(resolvedInputs[0].action, "confirmed");
     await waitFor(() => ui.host.querySelectorAll(".semantic-row.is-resolved").length === 1);
     const reopenButton = [...ui.host.querySelectorAll(".semantic-row.is-resolved .semantic-row-resolve button")].find((node) =>
-      node.textContent.includes("恢复为待核对"),
+      node.textContent.includes("恢复为待复核"),
     );
     assert.ok(reopenButton);
     reopenButton.click();
@@ -1103,7 +1104,7 @@ test("semantic table search accepts comma separated tables and selects matches",
   const ui = await mountApp(invoke);
   try {
     await waitFor(() => ui.text().includes("数据资产总览"));
-    await ui.clickLabel("语义核对");
+    await ui.clickLabel("语义检查");
     await waitFor(() => ui.text().includes("共 4 张表"));
     await ui.clickLabel("选择表 / 前缀");
     await waitFor(() => ui.text().includes("已选 0 / 200 张表"));
@@ -1141,7 +1142,7 @@ test("semantic table search prefers exact table names over prefix lookalikes", {
   const ui = await mountApp(invoke);
   try {
     await waitFor(() => ui.text().includes("数据资产总览"));
-    await ui.clickLabel("语义核对");
+    await ui.clickLabel("语义检查");
     await waitFor(() => ui.text().includes("共 3 张表"));
     await ui.clickLabel("选择表 / 前缀");
     await waitFor(() => ui.text().includes("已选 0 / 200 张表"));
@@ -1218,14 +1219,14 @@ test("semantic check lets users pick full-table mode and performance settings", 
   const ui = await mountApp(invoke);
   try {
     await waitFor(() => ui.text().includes("数据资产总览"));
-    await ui.clickLabel("语义核对");
-    await waitFor(() => ui.text().includes("设置检查范围后开始核对"));
+    await ui.clickLabel("语义检查");
+    await waitFor(() => ui.text().includes("设置检查范围后开始语义检查"));
     await ui.clickLabel("全表去重");
     await ui.clickLabel("2 · 均衡");
     await ui.clickLabel("60 秒");
     await ui.clickLabel("40 个/查询");
     await ui.clickLabel("100 毫秒");
-    await ui.clickLabel("开始核对");
+    await ui.clickLabel("开始语义检查");
     await waitFor(() => auditInputs.length === 1);
     assert.equal(auditInputs[0].sample_rows, 0);
     assert.equal(auditInputs[0].concurrency, 2);
@@ -1235,7 +1236,7 @@ test("semantic check lets users pick full-table mode and performance settings", 
     await waitFor(() => ui.text().includes("全表去重统计"));
     assert.ok(ui.text().includes("并发 2 · 超时 60 秒 · 每批 40 字段 · 间隔 100 毫秒"));
     await ui.clickLabel("数据资产总览");
-    await ui.clickLabel("语义核对");
+    await ui.clickLabel("语义检查");
     await waitFor(() =>
       [...ui.host.querySelectorAll(".semantic-rows-tabs .seg-tab.active")].some(
         (node) => node.textContent.trim() === "全表去重",
@@ -1302,14 +1303,14 @@ test("semantic field picker skips primary key and uuid fields by default", { tim
   const ui = await mountApp(invoke);
   try {
     await waitFor(() => ui.text().includes("数据资产总览"));
-    await ui.clickLabel("语义核对");
+    await ui.clickLabel("语义检查");
     await waitFor(() => ui.text().includes("共 1 张表"));
     await ui.clickLabel("选择表 / 前缀");
     await waitFor(() => ui.text().includes("已选 0 / 200 张表"));
     ui.host.querySelector(".semantic-prefix-groups .semantic-prefix-select").click();
     await waitFor(() => ui.text().includes("已选 1 / 3 个字段"));
     assert.ok(ui.text().includes("已默认跳过 2 个标识 / 时间字段"));
-    await ui.clickLabel("开始核对");
+    await ui.clickLabel("开始语义检查");
     await waitFor(() => auditInputs.length === 1);
     assert.deepEqual(auditInputs[0].fields, [{ table: "orders", column: "status" }]);
     await waitFor(() => ui.text().includes("已默认跳过 2 个主键 / UUID / 时间类型字段"));
@@ -1332,7 +1333,7 @@ test("semantic field picker skips primary key and uuid fields by default", { tim
     idChip.click();
     await waitFor(() => ui.text().includes("已选 2 / 3 个字段"));
     assert.equal(idChip.getAttribute("aria-pressed"), "true");
-    await ui.clickLabel("重新核对");
+    await ui.clickLabel("重新检查");
     await waitFor(() => auditInputs.length === 2);
     assert.deepEqual(auditInputs[1].fields, [
       { table: "orders", column: "id" },
@@ -1426,7 +1427,7 @@ test("issue detail samples missing-comment members and shows evidence", { timeou
     await ui.clickLabel("问题清单");
     await waitFor(() => ui.host.querySelectorAll(".query-toolbar .seg-tab").length >= 5);
     const noneTab = [...ui.host.querySelectorAll(".query-toolbar .seg-tab")].find((node) =>
-      (node.textContent || "").includes("缺注释"),
+      (node.textContent || "").includes("无依据"),
     );
     assert.ok(noneTab);
     noneTab.click();
@@ -1454,6 +1455,96 @@ test("issue detail samples missing-comment members and shows evidence", { timeou
     assert.ok(custom);
     const input = custom.querySelector("input.input");
     assert.equal(input.disabled, false);
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test("issue confirm chord ignores guarded keys and stops after the page unmounts", { timeout: 20000 }, async () => {
+  const registry = makeRegistry();
+  registry.field_mappings.push(
+    {
+      field: { table: "orders", column: "code" },
+      concept_id: null,
+      status: "Inferred",
+      confidence: null,
+      evidence: [],
+      draft: { state: "prefill", rule: "source_comment", comment: "订单号", prefill: true, needs_translation: false },
+    },
+    {
+      field: { table: "order_items", column: "code" },
+      concept_id: null,
+      status: "Inferred",
+      confidence: null,
+      evidence: [],
+      draft: { state: "prefill", rule: "source_comment", comment: "商品编码", prefill: true, needs_translation: false },
+    },
+  );
+  const base = makeInvoke({ registry });
+  const batchable = { ...summary, group_facets: { ...summary.group_facets, prefill_groups: 1, prefill_fields: 4 } };
+  const invoke = async (command, args) => (command === "registry_summary" ? batchable : base(command, args));
+  invoke.confirmed = base.confirmed;
+  const ui = await mountApp(invoke);
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  try {
+    await waitFor(() => ui.text().includes("数据资产总览"));
+    await ui.clickLabel("问题清单");
+    await waitFor(() => ui.text().includes("按字段名成组裁决"));
+    const prefillTab = [...ui.host.querySelectorAll(".query-toolbar .seg-tab")].find((node) =>
+      (node.textContent || "").includes("有依据可采纳"),
+    );
+    assert.ok(prefillTab, "the prefill queue tab must exist");
+    prefillTab.click();
+    await waitFor(() => ui.host.querySelectorAll(".triage-item").length === 1);
+    const mac = /Mac|iPhone|iPad|iPod/i.test(ui.window.navigator.platform);
+    const chord = mac ? { metaKey: true } : { ctrlKey: true };
+    const pressEnter = (init, target = ui.window) =>
+      target.dispatchEvent(
+        new ui.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init }),
+      );
+    const radio = () => ui.host.querySelector(".meaning-option:not(.meaning-custom) .meaning-radio");
+    const pickFirstPreset = async () => {
+      await waitFor(radio);
+      radio().click();
+      await waitFor(() => ui.host.querySelector(".meaning-confirm-bar .btn")?.disabled === false);
+    };
+
+    await ui.clickLabel("下一条待确认");
+    await waitFor(() => ui.host.querySelector(".triage-item.active") !== null);
+    await pickFirstPreset();
+    pressEnter({});
+    pressEnter({ ...chord, isComposing: true });
+    pressEnter(chord, radio());
+    const handled = new ui.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...chord });
+    handled.preventDefault();
+    ui.window.dispatchEvent(handled);
+    await ui.clickLabel("采纳已有注释");
+    await waitFor(() => ui.host.querySelector(".modal-sheet.batch-sheet") !== null);
+    pressEnter(chord);
+    await pause(200);
+    assert.equal(invoke.confirmed.length, 0, "plain Enter, guarded keys and open dialogs must not confirm");
+    await ui.clickLabel("取消");
+    await waitFor(() => ui.host.querySelector(".modal-sheet.batch-sheet") === null);
+
+    pressEnter(chord);
+    await waitFor(() => invoke.confirmed.length === 1);
+    await waitFor(() => ui.host.querySelectorAll(".triage-item").length === 0);
+
+    const conflictTab = [...ui.host.querySelectorAll(".query-toolbar .seg-tab")].find((node) =>
+      (node.textContent || "").includes("冲突"),
+    );
+    assert.ok(conflictTab, "the conflict queue tab must exist");
+    conflictTab.click();
+    await waitFor(() => ui.host.querySelectorAll(".triage-item").length === 1);
+    await ui.clickLabel("下一条待确认");
+    await waitFor(() => ui.host.querySelector(".triage-item.active") !== null);
+    await pickFirstPreset();
+    await ui.clickLabel("数据资产总览");
+    await waitFor(() => ui.host.querySelector(".triage-item") === null);
+    const before = structuredClone(invoke.confirmed);
+    pressEnter(chord);
+    await pause(200);
+    assert.deepEqual(invoke.confirmed, before, "keydown after unmount must not confirm");
   } finally {
     await ui.cleanup();
   }

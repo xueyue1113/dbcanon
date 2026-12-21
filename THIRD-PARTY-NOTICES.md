@@ -24,3 +24,21 @@ Database network drivers (`dbcanon-driver-mysql`, `dbcanon-driver-postgres`, `db
 ## Synthetic Fixtures Only
 
 This repository contains no customer data, real schemas, column comments, snapshots, connection profiles, or credentials. `fixtures/messy-demo/` consists solely of synthetic data.
+
+## lineage-viewer
+
+- Project: [0verme/lineage-viewer](https://github.com/0verme/lineage-viewer) (npm package `lineage-viewer`, version 1.4.0)
+- License: Apache License 2.0
+- Copyright: Copyright 2026 0verme
+- Used by: `apps/desktop` (the data lineage workbench renders the lineage graph with this Web Component, loaded on demand)
+
+The package ships its own `LICENSE` (Apache License, Version 2.0) and `NOTICE`. Apache-2.0 Section 4 attribution and NOTICE propagation rules apply when redistributing the bundled desktop application. The NOTICE additionally records the MIT-licensed artwork noted below.
+
+## Magpie flight artwork (MIT)
+
+- Project: [yetone/magpie](https://github.com/yetone/magpie) (flight artwork and wingbeat motion only)
+- License: MIT License
+- Copyright (c) 2026 yetone
+- Upstream reference: `lineage-viewer` NOTICE, commit c2066d42768e7e87206bf2f0240009820499936d (`internal/gui/assets/plugins/routing/client.js` and `routing.css`)
+
+`lineage-viewer` adapts the flight carrier (flier silhouette, beak-held packet, arc-length sampling, tangent pose, eased arrival) and the wingbeat motion (shoulder pivot, far wing, belly and wing stripe). The MIT permission notice and copyright notice above must be retained in copies or substantial portions of that artwork.

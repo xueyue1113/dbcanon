@@ -10,6 +10,7 @@ pub mod drafts;
 pub mod gate;
 pub mod issue;
 pub mod kb_ingest;
+pub mod lineage;
 pub mod project;
 pub mod publish;
 pub mod reports;

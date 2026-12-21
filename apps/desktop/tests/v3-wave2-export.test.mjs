@@ -218,7 +218,7 @@ test("export sheet lists real artifacts and exports the whole matrix", { timeout
     assert.equal(invoke.count("export_artifact"), 0);
     await waitFor(() => ui.host.querySelector(".vim-mode") !== null);
     const vimViewer = ui.host.querySelector(".vim-viewer");
-    assert.ok(vimViewer.querySelector(".vim-mode").textContent.includes("NORMAL"));
+    assert.ok(vimViewer.querySelector(".vim-mode").textContent.includes("普通模式"));
     assert.ok(vimViewer.querySelector(".vim-status").textContent.includes("dictionary.html"));
     assert.ok(vimViewer.querySelectorAll(".vim-line").length >= 1);
   } finally {
@@ -232,8 +232,14 @@ test("issues remediation tab renders items and draft sql", { timeout: 20000 }, a
   try {
     await waitFor(() => ui.host.querySelectorAll(".rail-nav .nav-item").length >= 4);
     buttonByText(ui, "问题清单").click();
-    await waitFor(() => buttonByText(ui, "整改建议文档") !== undefined);
-    buttonByText(ui, "整改建议文档").click();
+    await waitFor(() => ui.host.querySelectorAll(".query-toolbar .seg-tab").length > 0);
+    const confirmedTab = [...ui.host.querySelectorAll(".query-toolbar .seg-tab")].find((node) =>
+      (node.textContent || "").includes("已确认"),
+    );
+    assert.ok(confirmedTab, "the confirmed queue tab must exist");
+    confirmedTab.click();
+    await waitFor(() => [...ui.host.querySelectorAll("button")].find((item) => (item.textContent || "").includes("整改建议文档")) !== undefined);
+    [...ui.host.querySelectorAll("button")].find((item) => (item.textContent || "").includes("整改建议文档")).click();
     await waitFor(() => invoke.count("remediation_preview") === 1);
     await waitFor(() => ui.text().includes("共 1 项"));
     assert.ok(ui.text().includes("补源库注释"));
@@ -251,11 +257,17 @@ test("issues resolved tab reports the rescan ledger honestly", { timeout: 20000 
   try {
     await waitFor(() => ui.host.querySelectorAll(".rail-nav .nav-item").length >= 4);
     buttonByText(ui, "问题清单").click();
-    await waitFor(() => buttonByText(ui, "源库已核销") !== undefined);
-    buttonByText(ui, "源库已核销").click();
+    await waitFor(() => ui.host.querySelectorAll(".query-toolbar .seg-tab").length > 0);
+    const confirmedTab = [...ui.host.querySelectorAll(".query-toolbar .seg-tab")].find((node) =>
+      (node.textContent || "").includes("已确认"),
+    );
+    assert.ok(confirmedTab, "the confirmed queue tab must exist");
+    confirmedTab.click();
+    await waitFor(() => [...ui.host.querySelectorAll("button")].find((item) => (item.textContent || "").includes("源库已解决")) !== undefined);
+    [...ui.host.querySelectorAll("button")].find((item) => (item.textContent || "").includes("源库已解决")).click();
     await waitFor(() => invoke.count("remediation_resolved_list") === 1);
     await waitFor(() => ui.text().includes("还没有上一次扫描留档"));
-    assert.ok(ui.text().includes("还没有复扫核销记录"));
+    assert.ok(ui.text().includes("还没有复扫解决记录"));
   } finally {
     await ui.cleanup();
   }

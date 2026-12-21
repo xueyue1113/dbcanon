@@ -1,0 +1,28 @@
+{
+  "scenario": "03-dynamic-doc",
+  "description": "动态 SQL 必须拒绝推断，通配符只保留表级关系，文档与 CSV 不产生关系边",
+  "node_ids": [
+    "t:ods_order",
+    "t:dw.dwd_static",
+    "t:dw.dwd_wildcard",
+    "t:etl_dynamic",
+    "t:orders",
+    "t:notes"
+  ],
+  "edges": [
+    "t:etl_dynamic|t:dw.dwd_static|||write",
+    "t:ods_order|t:dw.dwd_static|||read",
+    "t:ods_order|t:dw.dwd_static|id|order_id|rename",
+    "t:etl_dynamic|t:dw.dwd_wildcard|||write",
+    "t:ods_order|t:dw.dwd_wildcard|||read"
+  ],
+  "issues": [
+    "dynamic_sql",
+    "wildcard_select"
+  ],
+  "forbidden_edges": [
+    "dwd_dynamic",
+    "t:notes",
+    "t:orders"
+  ]
+}

@@ -299,13 +299,59 @@ export function exportInventory(projectRoot: string): Promise<ExportInventory> {
   return invoke<ExportInventory>("export_inventory", { input: { project_root: projectRoot } });
 }
 
+export type AiErrorCode =
+  | "canceled"
+  | "unauthorized"
+  | "forbidden"
+  | "not_found"
+  | "rate_limited"
+  | "timeout"
+  | "network"
+  | "bad_response"
+  | "rejected"
+  | "not_configured"
+  | "invalid_input"
+  | "feature_disabled"
+  | "request_failed"
+  | "internal";
+
+export interface AiErrorPayload {
+  code: AiErrorCode;
+  message: string;
+  hint_key: string;
+}
+
+export function parseAiError(reason: unknown): AiErrorPayload | null {
+  const raw =
+    typeof reason === "string" ? reason : reason instanceof Error ? reason.message : "";
+  const text = raw.trim();
+  if (!text.startsWith("{")) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(text) as Partial<AiErrorPayload>;
+    if (typeof parsed.code !== "string" || typeof parsed.message !== "string") {
+      return null;
+    }
+    return {
+      code: parsed.code as AiErrorCode,
+      message: parsed.message,
+      hint_key: typeof parsed.hint_key === "string" ? parsed.hint_key : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
 export interface AiConfigView {
   feature_enabled: boolean;
   kind: string;
   base_url: string | null;
   model: string | null;
   has_key: boolean;
+  key_hint: string;
   lineage_enabled: boolean;
+  config_warning: string | null;
 }
 
 export function aiConfigGet(): Promise<AiConfigView> {
@@ -341,6 +387,17 @@ export function aiModels(): Promise<AiModelsView> {
 
 export function aiProbe(): Promise<AiProbeView> {
   return invoke<AiProbeView>("ai_probe", {});
+}
+
+export interface AiProbeDraftInput {
+  kind: string;
+  base_url: string | null;
+  model: string | null;
+  api_key: string | null;
+}
+
+export function aiProbeDraft(input: AiProbeDraftInput): Promise<AiProbeView> {
+  return invoke<AiProbeView>("ai_probe_draft", { input });
 }
 
 export interface LineageEdgeView {
@@ -602,6 +659,7 @@ export interface SmtpView {
 }
 
 export interface WebhookView {
+  id: string | null;
   kind: string;
   name: string | null;
   url_masked: string;
@@ -630,7 +688,7 @@ export function notifyConfigSave(input: {
     password: string | null;
     clear: boolean;
   } | null;
-  webhooks: { kind: string; name: string | null; url: string | null; remove: boolean }[];
+  webhooks: { id: string | null; kind: string; name: string | null; url: string | null; remove: boolean }[];
   policy: TriggerPolicyView | null;
 }): Promise<NotifyView> {
   return invoke<NotifyView>("notify_config_save", { input });
@@ -733,4 +791,258 @@ export function connectionMetaSave(input: {
   excluded_tables: string[];
 }): Promise<ConnectionMetaView> {
   return invoke<ConnectionMetaView>("connection_meta_save", { input });
+}
+
+
+export type LineageFileKind = "sql" | "excel" | "csv" | "markdown" | "text" | "unsupported";
+
+export type LineageNodeKind = "table" | "view" | "dataset" | "file" | "report" | "job" | "custom";
+
+export type LineageFieldOrigin = "parsed" | "declared" | "unknown";
+
+export type LineageRelationType =
+  | "read"
+  | "write"
+  | "field_mapping"
+  | "rename"
+  | "transform"
+  | "aggregate"
+  | "join"
+  | "document_reference"
+  | "other";
+
+export type LineageTransformType = "passthrough" | "rename" | "transform" | "aggregate" | "unknown";
+
+export type LineageEvidenceType =
+  | "parser_ast"
+  | "formula_reference"
+  | "explicit_mapping"
+  | "document_reference"
+  | "ai_inference"
+  | "human_verified"
+  | "runtime_observation";
+
+export type LineageVerificationStatus =
+  | "parsed"
+  | "inferred"
+  | "review_required"
+  | "accepted"
+  | "rejected"
+  | "superseded";
+
+export type LineageConfidenceLevel = "high" | "medium" | "low";
+
+export type LineageIssueSeverity = "info" | "warning" | "error";
+
+export type LineageGraphStatus = "draft" | "saved";
+
+export type LineageStaleChange = "changed" | "missing";
+
+export type LineageReviewAction = "accept" | "reject" | "reopen";
+
+export interface LineageFileRef {
+  file_id: string;
+  name: string;
+  sha256: string;
+  chars: number;
+  kind: LineageFileKind;
+  parser: string;
+}
+
+export interface LineageField {
+  id: string;
+  name: string;
+  data_type: string | null;
+  description: string | null;
+  origin: LineageFieldOrigin;
+}
+
+export interface EvidenceRef {
+  file_id: string;
+  file_version: string;
+  start_line: number;
+  end_line: number;
+  quote: string;
+}
+
+export interface LineageNode {
+  id: string;
+  kind: LineageNodeKind;
+  name: string;
+  display_name: string | null;
+  schema: string | null;
+  description: string | null;
+  fields: LineageField[];
+  evidence_refs: EvidenceRef[];
+}
+
+export interface LineageEdge {
+  id: string;
+  source_node_id: string;
+  target_node_id: string;
+  source_field_id: string | null;
+  target_field_id: string | null;
+  relation_type: LineageRelationType;
+  transform_type: LineageTransformType | null;
+  expression: string | null;
+  evidence_type: LineageEvidenceType;
+  evidence_refs: EvidenceRef[];
+  source_expression: string | null;
+  parser_name: string | null;
+  parser_version: string | null;
+  ai_model: string | null;
+  analysis_run_id: string;
+  verification_status: LineageVerificationStatus;
+  inference_reason: string | null;
+  confidence_level: LineageConfidenceLevel;
+  created_at: string;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  review_note: string | null;
+}
+
+export interface LineageIssue {
+  id: string;
+  severity: LineageIssueSeverity;
+  code: string;
+  message: string;
+  file_id: string | null;
+  line: number | null;
+  edge_id: string | null;
+}
+
+export interface QualityReport {
+  files_total: number;
+  files_parsed: number;
+  files_unparsed: number;
+  edges_parsed: number;
+  edges_inferred: number;
+  edges_review_required: number;
+  edges_rejected: number;
+  issues_count: number;
+  conflicts: number;
+  ambiguities: number;
+  coverage_note: string;
+}
+
+export interface LineageGraph {
+  schema_version: string;
+  id: string;
+  name: string;
+  created_at: string;
+  updated_at: string;
+  analysis_run_id: string;
+  files: LineageFileRef[];
+  nodes: LineageNode[];
+  edges: LineageEdge[];
+  issues: LineageIssue[];
+  quality: QualityReport;
+  status: LineageGraphStatus;
+  kb_ref: string | null;
+}
+
+export interface LineageIndexFile {
+  name: string;
+  sha256: string;
+  kind: LineageFileKind;
+}
+
+export interface LineageIndexEntry {
+  id: string;
+  name: string;
+  created_at: string;
+  updated_at: string;
+  status: LineageGraphStatus;
+  files: LineageIndexFile[];
+  node_count: number;
+  edge_count: number;
+  issue_count: number;
+  edges_parsed: number;
+  edges_inferred: number;
+  edges_review_required: number;
+  coverage_note: string;
+  previous_id?: string | null;
+}
+
+export interface LineageFileChange {
+  name: string;
+  recorded_sha256: string;
+  current_sha256: string | null;
+  change: LineageStaleChange;
+}
+
+export interface LineageStaleInfo {
+  id: string;
+  name: string;
+  stale: boolean;
+  changed_files: LineageFileChange[];
+  checked_at: string;
+}
+
+export interface LineageFileInput {
+  name: string;
+  content: string;
+}
+
+export interface LineageAnalyzeInput {
+  project_root: string;
+  files: LineageFileInput[];
+  use_ai?: boolean;
+}
+
+export interface LineageAnalyzeView {
+  graph: LineageGraph;
+  ai_used: boolean;
+  ai_error: string | null;
+  ai_prompt_version: string | null;
+}
+
+export interface LineageSaveInput {
+  project_root: string;
+  name: string;
+  graph: LineageGraph;
+}
+
+export interface LineageReviewInput {
+  project_root: string;
+  id: string;
+  edge_id: string;
+  action: LineageReviewAction;
+  actor: string;
+  note?: string | null;
+  source_field?: string | null;
+  target_field?: string | null;
+  expression?: string | null;
+}
+
+export function lineageAnalyze(input: LineageAnalyzeInput): Promise<LineageAnalyzeView> {
+  return invoke<LineageAnalyzeView>("lineage_analyze", { input });
+}
+
+export function lineageSave(input: LineageSaveInput): Promise<LineageIndexEntry> {
+  return invoke<LineageIndexEntry>("lineage_save", { input });
+}
+
+export function lineageList(input: { project_root: string }): Promise<LineageIndexEntry[]> {
+  return invoke<LineageIndexEntry[]>("lineage_list", { input });
+}
+
+export function lineageGet(input: { project_root: string; id: string }): Promise<LineageGraph> {
+  return invoke<LineageGraph>("lineage_get", { input });
+}
+
+export function lineageDelete(input: { project_root: string; id: string }): Promise<boolean> {
+  return invoke<boolean>("lineage_delete", { input });
+}
+
+export function lineageReview(input: LineageReviewInput): Promise<LineageGraph> {
+  return invoke<LineageGraph>("lineage_review", { input });
+}
+
+export function lineageSearch(input: { project_root: string; query: string }): Promise<LineageIndexEntry[]> {
+  return invoke<LineageIndexEntry[]>("lineage_search", { input });
+}
+
+export function lineageStaleness(input: { project_root: string }): Promise<LineageStaleInfo[]> {
+  return invoke<LineageStaleInfo[]>("lineage_staleness", { input });
 }

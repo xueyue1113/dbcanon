@@ -1,5 +1,5 @@
-<script setup lang="ts">
-import { onBeforeUnmount, onMounted, watch } from "vue";
+<script lang="ts">
+import { defineComponent, onBeforeUnmount, onMounted, watch } from "vue";
 import {
   activeConnection,
   autoScanIntervalMs,
@@ -12,74 +12,77 @@ import {
   toast,
 } from "./state";
 
-let timer: number | null = null;
-let disposed = false;
-let ticking = false;
+export default defineComponent({
+  name: "AutoScan",
+  setup() {
+    let timer: number | null = null;
+    let disposed = false;
+    let ticking = false;
 
-function clearTimer(): void {
-  if (timer !== null) {
-    window.clearTimeout(timer);
-    timer = null;
-  }
-}
+    function clearTimer(): void {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    }
 
-function nextDelay(): number {
-  const last = Date.parse(scanStatus.lastScanAt || "");
-  if (!Number.isFinite(last)) return autoScanIntervalMs(prefs.autoScanInterval);
-  return Math.max(0, last + autoScanIntervalMs(prefs.autoScanInterval) - Date.now());
-}
+    function nextDelay(): number {
+      const last = Date.parse(scanStatus.lastScanAt || "");
+      if (!Number.isFinite(last)) return autoScanIntervalMs(prefs.autoScanInterval);
+      return Math.max(0, last + autoScanIntervalMs(prefs.autoScanInterval) - Date.now());
+    }
 
-function schedule(delayOverride?: number): void {
-  clearTimer();
-  if (disposed) return;
-  if (!prefs.autoScan || !activeConnection.value) {
-    saveScanStatus({ nextAutoScanAt: "" });
-    return;
-  }
-  const delay = Math.max(0, delayOverride ?? nextDelay());
-  saveScanStatus({ nextAutoScanAt: new Date(Date.now() + delay).toISOString() });
-  timer = window.setTimeout(() => {
-    void tick();
-  }, delay);
-}
+    function schedule(delayOverride?: number): void {
+      clearTimer();
+      if (disposed) return;
+      if (!prefs.autoScan || !activeConnection.value) {
+        saveScanStatus({ nextAutoScanAt: "" });
+        return;
+      }
+      const delay = Math.max(0, delayOverride ?? nextDelay());
+      saveScanStatus({ nextAutoScanAt: new Date(Date.now() + delay).toISOString() });
+      timer = window.setTimeout(() => {
+        void tick();
+      }, delay);
+    }
 
-async function tick(): Promise<void> {
-  timer = null;
-  if (disposed || !prefs.autoScan || !activeConnection.value) return;
-  if (state.busy) {
-    schedule(30_000);
-    return;
-  }
-  ticking = true;
-  const ok = await runScan("auto");
-  ticking = false;
-  if (disposed) return;
-  if (!ok && scanStatus.lastScanTrigger === "auto" && !scanStatus.lastScanOk) {
-    toast(t("autoScanFailed", scanStatus.lastScanError));
-  }
-  schedule();
-}
+    async function tick(): Promise<void> {
+      timer = null;
+      if (disposed || !prefs.autoScan || !activeConnection.value) return;
+      if (state.busy) {
+        schedule(30_000);
+        return;
+      }
+      ticking = true;
+      const ok = await runScan("auto");
+      ticking = false;
+      if (disposed) return;
+      if (!ok && scanStatus.lastScanTrigger === "auto" && !scanStatus.lastScanOk) {
+        toast(t("autoScanFailed", scanStatus.lastScanError));
+      }
+      schedule();
+    }
 
-watch(
-  () => [prefs.autoScan, prefs.autoScanInterval, activeConnection.value?.id],
-  () => schedule(),
-);
+    watch(
+      () => [prefs.autoScan, prefs.autoScanInterval, activeConnection.value?.id],
+      () => schedule(),
+    );
 
-watch(
-  () => scanStatus.lastScanAt,
-  () => {
-    if (!ticking) schedule();
+    watch(
+      () => scanStatus.lastScanAt,
+      () => {
+        if (!ticking) schedule();
+      },
+    );
+
+    onMounted(() => schedule());
+
+    onBeforeUnmount(() => {
+      disposed = true;
+      clearTimer();
+    });
+
+    return () => null;
   },
-);
-
-onMounted(() => schedule());
-
-onBeforeUnmount(() => {
-  disposed = true;
-  clearTimer();
 });
 </script>
-
-<template>
-  <span v-if="false"></span>
-</template>

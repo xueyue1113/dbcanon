@@ -1,9 +1,28 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import GovSwitch from "./GovSwitch.vue";
 import Icon from "./Icon.vue";
-import { copyText } from "./clipboard";
-import { aiLineageAnalyze, type AiLineageView } from "./api";
-import { aiConfig, lineageEnabled, state, t, toast } from "./state";
+import {
+  lineageAnalyze,
+  lineageDelete,
+  lineageGet,
+  lineageList,
+  lineageReview,
+  lineageSave,
+  lineageSearch,
+  lineageStaleness,
+  type EvidenceRef,
+  type LineageEdge,
+  type LineageGraph,
+  type LineageIndexEntry,
+  type LineageReviewAction,
+  type LineageStaleInfo,
+  type LineageVerificationStatus,
+} from "./api";
+import { mountLineageViewer, type LineageViewerHandle } from "./lineageViewer";
+import { aiConfig, describe, lineageEnabled, projectRoot, showToast, state, t } from "./state";
+import { formatStamp } from "./time";
+import { useModal } from "./useModal";
 
 interface InputFile {
   id: number;
@@ -13,25 +32,271 @@ interface InputFile {
 
 const MAX_FILES = 12;
 const MAX_FILE_BYTES = 1024 * 1024;
+const FALLBACK_LIMIT = 80;
+const REVIEWABLE: LineageVerificationStatus[] = ["inferred", "review_required", "accepted"];
+const STATUS_ICONS: Record<LineageVerificationStatus, string> = {
+  parsed: "check",
+  inferred: "sparkles",
+  review_required: "issue",
+  accepted: "check",
+  rejected: "close",
+  superseded: "close",
+};
+const REVIEW_TITLE_KEYS: Record<LineageReviewAction, string> = {
+  accept: "lineageReviewAcceptTitle",
+  reject: "lineageReviewRejectTitle",
+  reopen: "lineageReviewReopenTitle",
+};
+const REVIEW_CONFIRM_KEYS: Record<LineageReviewAction, string> = {
+  accept: "lineageReviewConfirmAccept",
+  reject: "lineageReviewConfirmReject",
+  reopen: "lineageReviewConfirmReopen",
+};
+const REVIEW_DONE_KEYS: Record<LineageReviewAction, string> = {
+  accept: "lineageReviewAccepted",
+  reject: "lineageReviewRejected",
+  reopen: "lineageReviewReopened",
+};
+const REVIEW_BODY_KEYS: Record<LineageReviewAction, string> = {
+  accept: "lineageReviewAcceptBody",
+  reject: "lineageReviewRejectBody",
+  reopen: "lineageReviewReopenBody",
+};
 
 const files = ref<InputFile[]>([]);
-let nextId = 1;
-const picker = ref<HTMLInputElement | null>(null);
-const pasteName = ref("");
-const pasteContent = ref("");
 const busy = ref(false);
 const error = ref("");
-const result = ref<AiLineageView | null>(null);
+const graph = ref<LineageGraph | null>(null);
+const aiUsed = ref(false);
+const aiError = ref("");
+const useAi = ref(true);
+const currentId = ref("");
+const saveName = ref("");
+const saved = ref<LineageIndexEntry[]>([]);
+const staleInfo = ref<LineageStaleInfo[]>([]);
+const savedQuery = ref("");
+const searchHits = ref<LineageIndexEntry[] | null>(null);
+const actor = ref(localStorage.getItem("dbcanon.v3.actor") ?? "");
+const selectedEdgeId = ref("");
+const selectedNodeId = ref("");
+const selectedFieldId = ref("");
+const issuesOpen = ref(false);
+const pasteName = ref("");
+const pasteContent = ref("");
+const reviewAction = ref<LineageReviewAction | "">("");
+const reviewNote = ref("");
+const reviewBusy = ref(false);
+const viewerHost = ref<HTMLElement | null>(null);
+const viewerFailed = ref(false);
+const picker = ref<HTMLInputElement | null>(null);
+
+const clearEl = ref<HTMLElement | null>(null);
+const clearOpen = ref(false);
+const saveEl = ref<HTMLElement | null>(null);
+const saveOpen = ref(false);
+const deleteEl = ref<HTMLElement | null>(null);
+const deleteOpen = ref(false);
+const deleteTarget = ref<LineageIndexEntry | null>(null);
+const reviewEl = ref<HTMLElement | null>(null);
+const reviewOpen = ref(false);
+
+let nextId = 1;
+let searchToken = 0;
+let viewerHandle: LineageViewerHandle | null = null;
+let viewerMounting = false;
+let viewerClosed = false;
+
+const clearModal = useModal({
+  open: clearOpen,
+  container: clearEl,
+  onClose: () => {
+    clearOpen.value = false;
+  },
+});
+
+const saveModal = useModal({
+  open: saveOpen,
+  container: saveEl,
+  onClose: () => {
+    saveOpen.value = false;
+  },
+});
+
+const deleteModal = useModal({
+  open: deleteOpen,
+  container: deleteEl,
+  onClose: () => {
+    deleteOpen.value = false;
+  },
+});
+
+const reviewModal = useModal({
+  open: reviewOpen,
+  container: reviewEl,
+  busy: reviewBusy,
+  onClose: () => {
+    if (reviewBusy.value) return;
+    reviewOpen.value = false;
+    reviewAction.value = "";
+  },
+});
 
 const providerReady = computed(() => Boolean(aiConfig.value && aiConfig.value.kind !== "disabled"));
+const root = computed(() => projectRoot.value);
+const quality = computed(() => graph.value?.quality ?? null);
+const edges = computed(() => graph.value?.edges ?? []);
+const issues = computed(() => graph.value?.issues ?? []);
+const selectedEdge = computed(() => edges.value.find((edge) => edge.id === selectedEdgeId.value) ?? null);
+const selectedNode = computed(() => graph.value?.nodes.find((node) => node.id === selectedNodeId.value) ?? null);
+const selectedField = computed(() => selectedNode.value?.fields.find((field) => field.id === selectedFieldId.value) ?? null);
+const canReview = computed(() => Boolean(graph.value && graph.value.status === "saved" && graph.value.id));
+const currentStale = computed(() => staleInfo.value.find((item) => item.id === currentId.value && item.stale) ?? null);
+const visibleSaved = computed(() => searchHits.value ?? saved.value);
+const fallbackEdges = computed(() => edges.value.slice(0, FALLBACK_LIMIT));
+
+const nodeNames = computed(() => {
+  const map = new Map<string, string>();
+  for (const node of graph.value?.nodes ?? []) map.set(node.id, node.name);
+  return map;
+});
+
+const fileNameById = computed(() => {
+  const map = new Map<string, string>();
+  for (const file of graph.value?.files ?? []) map.set(file.file_id, file.name);
+  return map;
+});
+
+const fieldFlows = computed(() => {
+  const node = selectedNode.value;
+  const field = selectedField.value;
+  if (!node || !field) return { upstream: 0, downstream: 0 };
+  let upstream = 0;
+  let downstream = 0;
+  for (const edge of edges.value) {
+    if (edge.target_node_id === node.id && edge.target_field_id === field.id) upstream += 1;
+    if (edge.source_node_id === node.id && edge.source_field_id === field.id) downstream += 1;
+  }
+  return { upstream, downstream };
+});
+
+const totalKb = computed(() => {
+  const chars = files.value.reduce((sum, file) => sum + file.content.length, 0);
+  return (chars / 1024).toFixed(1);
+});
+
+const runHint = computed(() => {
+  if (!files.value.length) return "";
+  return t("lineageRunHint", files.value.length, totalKb.value);
+});
+
+const aiNotice = computed(() => {
+  if (!graph.value) return "";
+  if (aiUsed.value) return "";
+  if (aiError.value) return t("lineageAiSkipped", aiError.value);
+  return "";
+});
+
+const reviewEdgeLabel = computed(() => {
+  const edge = selectedEdge.value;
+  if (!edge) return "";
+  return `${edgeEndLabel(edge, "source")} → ${edgeEndLabel(edge, "target")}`;
+});
+
+function keyOrRaw(prefix: string, value: string | null | undefined): string {
+  const raw = (value ?? "").trim();
+  if (!raw) return "—";
+  const key = `${prefix}_${raw.toLowerCase()}`;
+  const text = t(key);
+  return text === key ? raw : text;
+}
+
+function relationLabel(value: string): string {
+  return keyOrRaw("lineageRelation", value);
+}
+
+function transformLabel(value: string | null): string {
+  return keyOrRaw("lineageTransform", value ?? "unknown");
+}
+
+function evidenceLabel(value: string): string {
+  return keyOrRaw("lineageEvidence", value);
+}
+
+function confidenceLabel(value: string): string {
+  return keyOrRaw("lineageConfidence", value);
+}
+
+function statusLabel(value: LineageVerificationStatus): string {
+  return keyOrRaw("lineageStatus", value);
+}
+
+function kindLabel(value: string): string {
+  return keyOrRaw("lineageKind", value);
+}
+
+function originLabel(value: string): string {
+  return keyOrRaw("lineageOrigin", value);
+}
+
+function severityLabel(value: string): string {
+  return keyOrRaw("lineageSeverity", value);
+}
+
+function statusIcon(value: LineageVerificationStatus): string {
+  return STATUS_ICONS[value] ?? "dot";
+}
+
+function nodeName(id: string): string {
+  return nodeNames.value.get(id) ?? id;
+}
+
+function edgeEndLabel(edge: LineageEdge, side: "source" | "target"): string {
+  const nodeId = side === "source" ? edge.source_node_id : edge.target_node_id;
+  const fieldId = side === "source" ? edge.source_field_id : edge.target_field_id;
+  const base = nodeName(nodeId);
+  return fieldId ? `${base}.${fieldId}` : base;
+}
+
+function edgeSourceLabel(): string {
+  const edge = selectedEdge.value;
+  return edge ? edgeEndLabel(edge, "source") : "";
+}
+
+function edgeTargetLabel(): string {
+  const edge = selectedEdge.value;
+  return edge ? edgeEndLabel(edge, "target") : "";
+}
+
+function isReviewable(edge: LineageEdge): boolean {
+  return REVIEWABLE.includes(edge.verification_status);
+}
+
+function staleOf(id: string): LineageStaleInfo | null {
+  return staleInfo.value.find((item) => item.id === id && item.stale) ?? null;
+}
+
+function fileKb(content: string): string {
+  const kb = content.length / 1024;
+  return kb >= 1 ? kb.toFixed(1) : (kb).toFixed(2);
+}
+
+function evidenceRefLabel(ref: EvidenceRef): string {
+  const name = fileNameById.value.get(ref.file_id) ?? ref.file_id;
+  if (ref.end_line > ref.start_line) {
+    return t("lineageEvidenceRange", name, ref.start_line, ref.end_line);
+  }
+  return t("lineageEvidenceLine", name, ref.start_line);
+}
+
+function issueWhere(fileId: string | null, line: number | null): string {
+  if (!fileId) return "";
+  const name = fileNameById.value.get(fileId) ?? fileId;
+  if (line === null) return name;
+  return t("lineageIssueWhere", name, line);
+}
 
 function openSettings(): void {
   state.settingsOpen = true;
-}
-
-function clearResult(): void {
-  result.value = null;
-  error.value = "";
 }
 
 function readFileText(file: File): Promise<string> {
@@ -43,34 +308,43 @@ function readFileText(file: File): Promise<string> {
   });
 }
 
+function skippedItem(name: string, reasonKey: string, ...args: unknown[]): string {
+  return t("lineageSkippedItem", name, t(reasonKey, ...args));
+}
+
 async function onPick(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement;
   const picked = [...(input.files ?? [])];
   input.value = "";
   error.value = "";
-  for (const file of picked) {
+  const skipped: string[] = [];
+  for (const [index, file] of picked.entries()) {
     if (files.value.length >= MAX_FILES) {
-      error.value = t("lineageTooManyFiles", MAX_FILES);
+      for (const rest of picked.slice(index)) {
+        skipped.push(skippedItem(rest.name, "lineageSkipReasonTooMany", MAX_FILES));
+      }
       break;
     }
     if (file.size > MAX_FILE_BYTES) {
-      error.value = t("lineageFileTooLarge", file.name);
+      skipped.push(skippedItem(file.name, "lineageSkipReasonTooLarge"));
       continue;
     }
     let content = "";
     try {
       content = await readFileText(file);
     } catch {
-      error.value = t("lineageReadFailed", file.name);
+      skipped.push(skippedItem(file.name, "lineageSkipReasonReadFailed"));
       continue;
     }
     if (!content.trim()) {
-      error.value = t("lineageFileEmpty", file.name);
+      skipped.push(skippedItem(file.name, "lineageSkipReasonEmpty"));
       continue;
     }
     files.value.push({ id: nextId++, name: file.name, content });
   }
-  clearResult();
+  if (skipped.length) {
+    error.value = t("lineageSkippedSummary", skipped.length, skipped.join(t("lineageSkippedJoin")));
+  }
 }
 
 function addPasted(): void {
@@ -83,97 +357,296 @@ function addPasted(): void {
     error.value = t("lineageTooManyFiles", MAX_FILES);
     return;
   }
+  error.value = "";
   const name = pasteName.value.trim() || t("lineagePasteDefaultName");
   files.value.push({ id: nextId++, name, content });
   pasteName.value = "";
   pasteContent.value = "";
-  clearResult();
 }
 
 function removeFile(id: number): void {
   files.value = files.value.filter((file) => file.id !== id);
-  clearResult();
 }
 
-function clearFiles(): void {
+function requestClearFiles(): void {
+  if (!files.value.length) return;
+  clearOpen.value = true;
+}
+
+function confirmClearFiles(): void {
+  clearOpen.value = false;
   files.value = [];
-  clearResult();
 }
 
-async function analyze(): Promise<void> {
-  if (busy.value) return;
+function destroyViewer(): void {
+  if (viewerHandle) {
+    viewerHandle.destroy();
+    viewerHandle = null;
+  }
+  viewerFailed.value = false;
+}
+
+async function syncViewer(): Promise<void> {
+  const next = graph.value;
+  if (!next) {
+    destroyViewer();
+    return;
+  }
+  if (viewerHandle) {
+    viewerHandle.update(next);
+    return;
+  }
+  if (viewerMounting) return;
+  viewerMounting = true;
+  await nextTick();
+  const host = viewerHost.value;
+  if (!host || viewerClosed) {
+    viewerMounting = false;
+    return;
+  }
+  const handle = await mountLineageViewer(host, next, {
+    onEdgeClick: (detail) => {
+      selectedEdgeId.value = detail.edge.id ?? "";
+      selectedNodeId.value = "";
+      selectedFieldId.value = "";
+    },
+    onNodeClick: (detail) => {
+      selectedNodeId.value = detail.nodeId;
+      selectedFieldId.value = "";
+      selectedEdgeId.value = "";
+    },
+    onFieldClick: (detail) => {
+      selectedNodeId.value = detail.nodeId;
+      selectedFieldId.value = detail.fieldId;
+      selectedEdgeId.value = "";
+    },
+  });
+  viewerMounting = false;
+  if (viewerClosed || !graph.value) {
+    handle.destroy();
+    return;
+  }
+  viewerHandle = handle;
+  viewerFailed.value = handle.viewer === null;
+  if (graph.value !== next) handle.update(graph.value);
+}
+
+function applyGraph(next: LineageGraph): void {
+  graph.value = next;
+  if (selectedEdgeId.value && !next.edges.some((edge) => edge.id === selectedEdgeId.value)) {
+    selectedEdgeId.value = "";
+  }
+  if (selectedNodeId.value && !next.nodes.some((node) => node.id === selectedNodeId.value)) {
+    selectedNodeId.value = "";
+    selectedFieldId.value = "";
+  }
+  void syncViewer();
+}
+
+async function analyze(reuseId = ""): Promise<void> {
+  if (busy.value || !files.value.length) return;
   error.value = "";
-  if (!files.value.length) {
-    error.value = t("lineageNeedFiles");
-    return;
-  }
-  if (!providerReady.value) {
-    error.value = t("lineageNoProvider");
-    return;
-  }
   busy.value = true;
-  result.value = null;
+  state.busy = "lineage";
   try {
-    const view = await aiLineageAnalyze({
+    const view = await lineageAnalyze({
+      project_root: root.value,
       files: files.value.map((file) => ({ name: file.name, content: file.content })),
+      use_ai: useAi.value && providerReady.value,
     });
-    result.value = view;
-    toast(t("lineageDone", view.edges.length));
+    aiUsed.value = view.ai_used;
+    aiError.value = view.ai_error ?? "";
+    const next = reuseId ? { ...view.graph, id: reuseId } : view.graph;
+    currentId.value = next.id;
+    saveName.value = next.name || files.value[0]?.name || t("lineageDefaultName");
+    applyGraph(next);
+    showToast(t("lineageDone", next.edges.length), { tone: "success" });
   } catch (reason) {
-    error.value = String(reason);
+    error.value = describe(reason);
   } finally {
     busy.value = false;
+    if (state.busy === "lineage") state.busy = "";
   }
 }
 
-function providerLabel(code: string): string {
-  return t(`aiKind_${code}`);
-}
-
-function relationLabel(value: string): string {
-  const raw = value.trim();
-  if (!raw) return "—";
-  const key = `lineageRelation_${raw.toLowerCase()}`;
-  const text = t(key);
-  return text === key ? raw : text;
-}
-
-function roleLabel(value: string): string {
-  const raw = value.trim();
-  if (!raw) return "—";
-  const key = `lineageRole_${raw.toLowerCase()}`;
-  const text = t(key);
-  return text === key ? raw : text;
-}
-
-function confidenceText(value: number | null): string {
-  if (value === null || Number.isNaN(value)) return "—";
-  return `${Math.round(value * 100)}%`;
-}
-
-async function copyMarkdown(): Promise<void> {
-  const data = result.value;
-  if (!data) return;
-  const lines = [
-    `# ${t("lineageTitle")}`,
-    "",
-    data.summary,
-    "",
-    `## ${t("lineageEdgesTitle", data.edges.length)}`,
-    "",
-    "| source | relation | target | evidence | confidence |",
-    "| --- | --- | --- | --- | --- |",
-    ...data.edges.map(
-      (edge) =>
-        `| ${edge.source} | ${edge.relation} | ${edge.target} | ${edge.evidence.replace(/\|/g, "/")} | ${confidenceText(edge.confidence)} |`,
-    ),
-  ];
-  if (data.warnings.length) {
-    lines.push("", `## ${t("lineageWarningsTitle")}`, ...data.warnings.map((item) => `- ${item}`));
+async function refreshSaved(): Promise<void> {
+  if (!root.value) {
+    saved.value = [];
+    return;
   }
-  await copyText(lines.join("\n"));
-  toast(t("toastCopied"));
+  try {
+    saved.value = await lineageList({ project_root: root.value });
+  } catch {
+    saved.value = [];
+  }
 }
+
+async function refreshStale(): Promise<void> {
+  if (!root.value) {
+    staleInfo.value = [];
+    return;
+  }
+  try {
+    staleInfo.value = await lineageStaleness({ project_root: root.value });
+  } catch {
+    staleInfo.value = [];
+  }
+}
+
+async function runSearch(): Promise<void> {
+  const query = savedQuery.value.trim();
+  if (!query) {
+    searchHits.value = null;
+    return;
+  }
+  if (!root.value) return;
+  searchToken += 1;
+  const token = searchToken;
+  try {
+    const hits = await lineageSearch({ project_root: root.value, query });
+    if (token === searchToken) searchHits.value = hits;
+  } catch {
+    if (token === searchToken) searchHits.value = [];
+  }
+}
+
+function requestSave(): void {
+  const current = graph.value;
+  if (!current) return;
+  if (!root.value) {
+    error.value = t("lineageNeedProject");
+    return;
+  }
+  saveName.value = saveName.value.trim() || current.name || files.value[0]?.name || t("lineageDefaultName");
+  saveOpen.value = true;
+}
+
+async function confirmSave(): Promise<void> {
+  const current = graph.value;
+  if (!current || !root.value) return;
+  try {
+    const entry = await lineageSave({
+      project_root: root.value,
+      name: saveName.value.trim(),
+      graph: current,
+    });
+    currentId.value = entry.id;
+    graph.value = { ...current, id: entry.id, name: entry.name, status: "saved" };
+    saveModal.close();
+    showToast(t("lineageSaved", entry.name), { tone: "success" });
+    await refreshSaved();
+    await refreshStale();
+  } catch (reason) {
+    error.value = describe(reason);
+    saveModal.close();
+  }
+}
+
+async function openSaved(entry: LineageIndexEntry): Promise<void> {
+  if (!root.value) return;
+  error.value = "";
+  try {
+    const loaded = await lineageGet({ project_root: root.value, id: entry.id });
+    currentId.value = loaded.id;
+    saveName.value = loaded.name;
+    aiUsed.value = false;
+    aiError.value = "";
+    selectedEdgeId.value = "";
+    selectedNodeId.value = "";
+    selectedFieldId.value = "";
+    applyGraph(loaded);
+    await refreshStale();
+    showToast(t("lineageOpened", loaded.name), { tone: "success" });
+  } catch (reason) {
+    error.value = describe(reason);
+  }
+}
+
+function requestDelete(entry: LineageIndexEntry): void {
+  deleteTarget.value = entry;
+  deleteOpen.value = true;
+}
+
+async function confirmDelete(): Promise<void> {
+  const target = deleteTarget.value;
+  if (!target || !root.value) return;
+  try {
+    await lineageDelete({ project_root: root.value, id: target.id });
+    if (currentId.value === target.id) currentId.value = "";
+    deleteModal.close();
+    deleteTarget.value = null;
+    await refreshSaved();
+    await refreshStale();
+    showToast(t("lineageDeleted", target.name), { tone: "success" });
+  } catch (reason) {
+    error.value = describe(reason);
+    deleteModal.close();
+  }
+}
+
+function requestReview(edge: LineageEdge, action: LineageReviewAction): void {
+  if (!canReview.value) return;
+  selectedEdgeId.value = edge.id;
+  reviewAction.value = action;
+  reviewNote.value = "";
+  reviewOpen.value = true;
+}
+
+async function confirmReview(): Promise<void> {
+  const edge = selectedEdge.value;
+  const action = reviewAction.value;
+  const current = graph.value;
+  if (!edge || !action || !current || !current.id || !root.value) return;
+  reviewBusy.value = true;
+  const name = actor.value.trim();
+  try {
+    const next = await lineageReview({
+      project_root: root.value,
+      id: current.id,
+      edge_id: edge.id,
+      action,
+      actor: name || t("lineageReviewActorDefault"),
+      note: reviewNote.value.trim() || null,
+    });
+    if (name) localStorage.setItem("dbcanon.v3.actor", name);
+    reviewBusy.value = false;
+    reviewOpen.value = false;
+    reviewAction.value = "";
+    applyGraph(next);
+    await refreshSaved();
+    showToast(t(REVIEW_DONE_KEYS[action]), { tone: "success" });
+  } catch (reason) {
+    reviewBusy.value = false;
+    reviewOpen.value = false;
+    reviewAction.value = "";
+    error.value = describe(reason);
+  }
+}
+
+function selectEdge(id: string): void {
+  selectedEdgeId.value = id;
+  selectedNodeId.value = "";
+  selectedFieldId.value = "";
+}
+
+function toggleIssues(): void {
+  issuesOpen.value = !issuesOpen.value;
+}
+
+watch(root, () => {
+  void refreshSaved();
+  void refreshStale();
+});
+
+onMounted(() => {
+  void refreshSaved();
+  void refreshStale();
+});
+
+onBeforeUnmount(() => {
+  viewerClosed = true;
+  destroyViewer();
+});
 </script>
 
 <template>
@@ -181,7 +654,7 @@ async function copyMarkdown(): Promise<void> {
     <div class="page-title-row">
       <div class="page-title-main">
         <h1 class="page-h1">{{ t("lineageTitle") }}</h1>
-        <p class="page-subtitle">{{ t("lineageDesc") }}</p>
+        <p class="page-subtitle">{{ t("lineageDescEvidence") }}</p>
       </div>
     </div>
 
@@ -190,188 +663,606 @@ async function copyMarkdown(): Promise<void> {
         <strong>{{ t("lineageDisabledTitle") }}</strong>
         <p class="section-note">{{ t("lineageDisabledDesc") }}</p>
       </div>
-      <button class="btn btn-sm btn-teal" type="button" @click="openSettings">
+      <button class="btn btn-sm" type="button" @click="openSettings">
         {{ t("lineageOpenSettings") }}
       </button>
     </section>
 
-    <section v-else-if="!providerReady" class="lineage-notice">
-      <div>
-        <strong>{{ t("lineageProviderMissingTitle") }}</strong>
-        <p class="section-note">{{ t("lineageProviderMissing") }}</p>
-      </div>
-      <button class="btn btn-sm btn-teal" type="button" @click="openSettings">
-        {{ t("lineageOpenSettings") }}
-      </button>
-    </section>
-
-    <div v-else class="lineage-grid">
-      <section class="lineage-card">
-        <div class="lineage-card-head">
-          <div>
-            <h2 class="section-title">{{ t("lineageFilesTitle") }}</h2>
-            <p class="section-note">{{ t("lineageFilesHint") }}</p>
-          </div>
-          <div class="lineage-file-actions">
-            <input
-              ref="picker"
-              class="lineage-file-input"
-              type="file"
-              multiple
-              accept=".sql,.txt,.md,.csv,.json,.xml,.yaml,.yml,.prc,.fnc,.trg,.ddl"
-              @change="onPick"
-            />
-            <button class="btn btn-sm" type="button" :disabled="busy" @click="picker?.click()">
-              <Icon name="file" :size="13" />
-              <span>{{ t("lineagePickFiles") }}</span>
-            </button>
-            <button
-              v-if="files.length"
-              class="btn btn-sm btn-quiet"
-              type="button"
-              :disabled="busy"
-              @click="clearFiles"
-            >
-              {{ t("lineageClearFiles") }}
-            </button>
-          </div>
-        </div>
-        <p v-if="aiConfig" class="section-note lineage-provider-line">
-          {{ t("lineageProviderCurrent", t(`aiKind_${aiConfig.kind}`), aiConfig.model ?? "—") }}
-        </p>
-        <div v-if="files.length" class="lineage-file-list">
-          <div v-for="file in files" :key="file.id" class="lineage-file-chip">
-            <span class="mono lineage-file-name">{{ file.name }}</span>
-            <span class="section-note">{{ t("lineageFileChars", file.content.length) }}</span>
-            <button
-              type="button"
-              class="btn btn-sm btn-quiet"
-              :disabled="busy"
-              :aria-label="`${t('lineageRemoveFile')} ${file.name}`"
-              @click="removeFile(file.id)"
-            >
-              <Icon name="close" :size="12" />
-            </button>
-          </div>
-        </div>
-        <p v-else class="section-note lineage-file-empty">{{ t("lineageNeedFiles") }}</p>
-        <div class="lineage-paste">
-          <input
-            v-model="pasteName"
-            class="input"
-            type="text"
-            :placeholder="t('lineagePasteName')"
-            :aria-label="t('lineagePasteName')"
-            :disabled="busy"
-          />
-          <textarea
-            v-model="pasteContent"
-            class="input lineage-paste-area"
-            rows="5"
-            :placeholder="t('lineagePastePlaceholder')"
-            :aria-label="t('lineagePastePlaceholder')"
-            :disabled="busy"
-          ></textarea>
-          <div class="lineage-paste-foot">
-            <button
-              class="btn btn-sm"
-              type="button"
-              :disabled="busy || !pasteContent.trim()"
-              @click="addPasted"
-            >
-              {{ t("lineageAddPaste") }}
-            </button>
-          </div>
-        </div>
-        <p v-if="error" class="section-note lineage-error">{{ error }}</p>
-        <div class="lineage-run-bar">
-          <span class="section-note">
-            {{ files.length ? t("lineageFilesAnalyzed", files.length) : t("lineageNeedFiles") }}
+    <template v-else>
+      <section v-if="quality" class="lineage-report">
+        <p class="lineage-report-note">{{ quality.coverage_note }}</p>
+        <div class="lineage-report-chips">
+          <span class="badge lineage-chip">
+            <Icon name="file" :size="12" />
+            <span>{{ t("lineageQualityFiles", quality.files_parsed, quality.files_total) }}</span>
           </span>
-          <button
-            class="btn btn-teal"
-            type="button"
-            :disabled="busy || !files.length"
-            @click="analyze"
-          >
-            <Icon :name="busy ? 'scan' : 'play'" :size="13" />
-            <span>{{ busy ? t("lineageAnalyzing") : t("lineageAnalyze") }}</span>
-          </button>
+          <span v-if="quality.files_unparsed > 0" class="badge lineage-chip lineage-chip-warn">
+            <Icon name="alert" :size="12" />
+            <span>{{ t("lineageQualityUnparsed", quality.files_unparsed) }}</span>
+          </span>
+          <span class="badge lineage-chip lineage-chip-parsed">
+            <Icon name="check" :size="12" />
+            <span>{{ t("lineageQualityParsed", quality.edges_parsed) }}</span>
+          </span>
+          <span class="badge lineage-chip lineage-chip-inferred">
+            <Icon name="sparkles" :size="12" />
+            <span>{{ t("lineageQualityInferred", quality.edges_inferred) }}</span>
+          </span>
+          <span class="badge lineage-chip lineage-chip-review">
+            <Icon name="issue" :size="12" />
+            <span>{{ t("lineageQualityReview", quality.edges_review_required) }}</span>
+          </span>
+          <span v-if="quality.conflicts > 0" class="badge lineage-chip lineage-chip-warn">
+            <Icon name="alert" :size="12" />
+            <span>{{ t("lineageQualityConflicts", quality.conflicts) }}</span>
+          </span>
+          <span v-if="quality.ambiguities > 0" class="badge lineage-chip lineage-chip-warn">
+            <Icon name="alert" :size="12" />
+            <span>{{ t("lineageQualityAmbiguities", quality.ambiguities) }}</span>
+          </span>
+          <span v-if="quality.issues_count > 0" class="badge lineage-chip lineage-chip-warn">
+            <Icon name="issue" :size="12" />
+            <span>{{ t("lineageQualityIssues", quality.issues_count) }}</span>
+          </span>
         </div>
+        <p v-if="aiNotice" class="lineage-ai-notice" role="status">
+          <Icon name="alert" :size="12" />
+          <span>{{ aiNotice }}</span>
+        </p>
       </section>
 
-      <section class="lineage-card lineage-result-card">
-        <div v-if="!result" class="lineage-empty">
-          <Icon name="link" :size="22" />
-          <strong>{{ t("lineageEmptyTitle") }}</strong>
-          <p class="section-note">{{ t("lineageEmptyDesc") }}</p>
+      <section v-if="currentStale" class="lineage-stale" role="status">
+        <div class="lineage-stale-main">
+          <strong class="lineage-stale-title">
+            <Icon name="alert" :size="13" />
+            <span>{{ t("lineageStaleTitle") }}</span>
+          </strong>
+          <p class="section-note">{{ t("lineageStaleBody", currentStale.changed_files.length) }}</p>
+          <ul class="lineage-stale-list">
+            <li v-for="change in currentStale.changed_files" :key="change.name" class="lineage-stale-item">
+              <span class="mono">{{ change.name }}</span>
+              <span class="badge lineage-chip lineage-chip-warn">
+                <span>{{ change.change === "missing" ? t("lineageStaleMissing") : t("lineageStaleChanged") }}</span>
+              </span>
+            </li>
+          </ul>
+          <p class="section-note">{{ t("lineageStaleHint") }}</p>
         </div>
-        <template v-else>
-          <div class="lineage-result-head">
-            <div>
-              <h2 class="section-title">{{ t("lineageSummaryTitle") }}</h2>
-              <p class="lineage-summary">{{ result.summary }}</p>
+        <button class="btn btn-sm" type="button" :disabled="busy || !files.length" @click="analyze(currentId)">
+          <Icon name="scan" :size="12" />
+          <span>{{ t("lineageStaleReanalyze") }}</span>
+        </button>
+      </section>
+
+      <div class="lineage-work">
+        <aside class="lineage-side">
+          <section class="lineage-card">
+            <div class="lineage-card-head">
+              <div>
+                <h2 class="section-title">{{ t("lineageSourceFilesTitle") }}</h2>
+                <p class="section-note">{{ t("lineageSourceFilesHint") }}</p>
+              </div>
+              <div class="lineage-file-actions">
+                <input
+                  ref="picker"
+                  class="lineage-file-input"
+                  type="file"
+                  multiple
+                  accept=".sql,.csv,.markdown,.md,.txt,.xlsx"
+                  @change="onPick"
+                />
+                <button class="btn btn-sm" type="button" :disabled="busy" @click="picker?.click()">
+                  <Icon name="file" :size="13" />
+                  <span>{{ t("lineagePickFiles") }}</span>
+                </button>
+                <button
+                  v-if="files.length"
+                  class="btn btn-sm btn-quiet"
+                  type="button"
+                  :disabled="busy"
+                  @click="requestClearFiles"
+                >
+                  {{ t("lineageClearFiles") }}
+                </button>
+              </div>
             </div>
-            <button class="btn btn-sm" type="button" @click="copyMarkdown">
-              <Icon name="copy" :size="12" />
-              <span>{{ t("lineageCopyMarkdown") }}</span>
-            </button>
-          </div>
-          <div class="lineage-result-meta">
-            <span class="badge">{{ t("lineageFilesAnalyzed", result.files.length) }}</span>
-            <span class="badge">{{ t("lineageResultBy", providerLabel(result.provider), result.model) }}</span>
-            <span v-if="result.truncated" class="badge issue">{{ t("lineageTruncated") }}</span>
-          </div>
-          <section class="lineage-block">
-            <h3 class="lineage-block-title">{{ t("lineageEdgesTitle", result.edges.length) }}</h3>
-            <p v-if="!result.edges.length" class="section-note">{{ t("lineageEmptyEdges") }}</p>
-            <div v-else class="table-wrap lineage-table-wrap">
-              <table class="precision-table lineage-table">
-                <thead>
-                  <tr>
-                    <th>{{ t("lineageColSource") }}</th>
-                    <th>{{ t("lineageColRelation") }}</th>
-                    <th>{{ t("lineageColTarget") }}</th>
-                    <th>{{ t("lineageColEvidence") }}</th>
-                    <th>{{ t("lineageColConfidence") }}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="(edge, index) in result.edges" :key="index" class="lineage-edge-row">
-                    <td class="mono">
-                      {{ edge.source || "—" }}
-                      <span v-if="edge.note" class="section-note lineage-note">{{ edge.note }}</span>
-                    </td>
-                    <td><span class="badge lineage-relation">{{ relationLabel(edge.relation) }}</span></td>
-                    <td class="mono">{{ edge.target || "—" }}</td>
-                    <td class="lineage-evidence">{{ edge.evidence || "—" }}</td>
-                    <td class="tabular">{{ confidenceText(edge.confidence) }}</td>
-                  </tr>
-                </tbody>
-              </table>
+            <div v-if="files.length" class="lineage-file-list">
+              <div v-for="file in files" :key="file.id" class="lineage-file-chip">
+                <span class="mono lineage-file-name">{{ file.name }}</span>
+                <span class="section-note lineage-file-meta">{{ t("lineageFileSize", fileKb(file.content)) }}</span>
+                <span class="section-note lineage-file-meta">{{ t("lineageFileChars", file.content.length) }}</span>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-quiet"
+                  :disabled="busy"
+                  :aria-label="`${t('lineageRemoveFile')} ${file.name}`"
+                  @click="removeFile(file.id)"
+                >
+                  <Icon name="close" :size="12" />
+                </button>
+              </div>
             </div>
-          </section>
-          <section v-if="result.nodes.length" class="lineage-block">
-            <h3 class="lineage-block-title">{{ t("lineageNodesTitle", result.nodes.length) }}</h3>
-            <div class="lineage-node-list">
-              <div v-for="node in result.nodes" :key="node.name" class="lineage-node">
-                <span class="mono">{{ node.name }}</span>
-                <span class="badge">{{ roleLabel(node.role) }}</span>
-                <span v-if="node.note" class="section-note">{{ node.note }}</span>
+            <p v-else class="section-note lineage-file-empty">{{ t("lineageNeedFiles") }}</p>
+            <div class="lineage-paste">
+              <input
+                v-model="pasteName"
+                class="input"
+                type="text"
+                :placeholder="t('lineagePasteName')"
+                :aria-label="t('lineagePasteName')"
+                :disabled="busy"
+              />
+              <textarea
+                v-model="pasteContent"
+                class="input lineage-paste-area"
+                rows="4"
+                :placeholder="t('lineagePastePlaceholder')"
+                :aria-label="t('lineagePastePlaceholder')"
+                :disabled="busy"
+              ></textarea>
+              <div class="lineage-paste-foot">
+                <button class="btn btn-sm" type="button" :disabled="busy || !pasteContent.trim()" @click="addPasted">
+                  {{ t("lineageAddPaste") }}
+                </button>
               </div>
             </div>
           </section>
-          <section v-if="result.warnings.length" class="lineage-block">
-            <h3 class="lineage-block-title">{{ t("lineageWarningsTitle") }}</h3>
-            <ul class="lineage-warnings">
-              <li v-for="(item, index) in result.warnings" :key="index">{{ item }}</li>
-            </ul>
+
+          <section class="lineage-card">
+            <GovSwitch
+              v-model="useAi"
+              :label="t('lineageUseAi')"
+              :aria-label="t('lineageUseAi')"
+              :disabled="busy || !providerReady"
+            />
+            <p class="section-note">{{ providerReady ? t("lineageAiOnHint") : t("lineageAiNoProviderHint") }}</p>
+            <p v-if="error" class="section-note lineage-error" role="alert">
+              <Icon name="alert" :size="13" />
+              <span>{{ error }}</span>
+            </p>
+            <div class="lineage-run-bar">
+              <span class="lineage-run-hint">{{ runHint }}</span>
+              <button class="btn btn-primary" type="button" :disabled="busy || !files.length" @click="analyze()">
+                <Icon :name="busy ? 'scan' : 'play'" :size="13" />
+                <span>{{ busy ? t("lineageAnalyzingShort") : t("lineageAnalyze") }}</span>
+              </button>
+            </div>
           </section>
-          <p class="section-note lineage-files-meta">
-            {{ result.files.map((file) => `${file.name}${file.truncated ? " *" : ""}`).join(" · ") }}
+
+          <section class="lineage-card">
+            <div class="lineage-card-head">
+              <div>
+                <h2 class="section-title">{{ t("lineageSavedTitle") }}</h2>
+                <p class="section-note">{{ t("lineageSavedHint") }}</p>
+              </div>
+            </div>
+            <input
+              v-model="savedQuery"
+              class="input"
+              type="search"
+              :placeholder="t('lineageSavedSearch')"
+              :aria-label="t('lineageSavedSearch')"
+              @input="runSearch"
+            />
+            <p v-if="!visibleSaved.length" class="section-note lineage-file-empty">{{ t("lineageSavedEmpty") }}</p>
+            <div v-else class="lineage-saved-list">
+              <article
+                v-for="entry in visibleSaved"
+                :key="entry.id"
+                class="lineage-saved-item"
+                :class="{ active: entry.id === currentId }"
+              >
+                <div class="lineage-saved-head">
+                  <strong class="mono lineage-saved-name">{{ entry.name }}</strong>
+                  <span v-if="staleOf(entry.id)" class="badge lineage-chip lineage-chip-warn">
+                    <Icon name="alert" :size="12" />
+                    <span>{{ t("lineageStaleBadge") }}</span>
+                  </span>
+                </div>
+                <p class="section-note lineage-saved-meta">
+                  {{ formatStamp(entry.updated_at, state.lang) }} ·
+                  {{ t("lineageSavedCounts", entry.node_count, entry.edge_count) }}
+                </p>
+                <div class="lineage-saved-actions">
+                  <button class="btn btn-sm" type="button" :disabled="busy" @click="openSaved(entry)">
+                    {{ t("lineageSavedOpen") }}
+                  </button>
+                  <button class="btn btn-sm btn-quiet" type="button" :disabled="busy" @click="requestDelete(entry)">
+                    <Icon name="trash" :size="12" />
+                    <span>{{ t("lineageSavedDelete") }}</span>
+                  </button>
+                </div>
+              </article>
+            </div>
+          </section>
+        </aside>
+
+        <section class="lineage-main">
+          <div class="lineage-main-head">
+            <div class="lineage-main-title">
+              <h2 class="section-title">{{ graph ? graph.name : t("lineageGraphTitle") }}</h2>
+              <p class="section-note">
+                {{ graph ? t("lineageGraphMeta", graph.nodes.length, graph.edges.length) : t("lineageGraphIdle") }}
+              </p>
+            </div>
+            <button class="btn btn-sm" type="button" :disabled="!graph || busy" @click="requestSave">
+              <Icon name="download" :size="12" />
+              <span>{{ t("lineageSave") }}</span>
+            </button>
+          </div>
+
+          <div v-if="!graph" class="lineage-empty">
+            <Icon name="link" :size="22" />
+            <strong>{{ t("lineageEmptyTitle") }}</strong>
+            <p class="section-note">{{ t("lineageEmptyDescEvidence") }}</p>
+          </div>
+
+          <template v-else>
+            <div ref="viewerHost" class="lineage-viewer-host"></div>
+            <template v-if="viewerFailed">
+              <p class="section-note lineage-viewer-fallback" role="status">
+                <Icon name="alert" :size="12" />
+                <span>{{ t("lineageViewerFallback") }}</span>
+              </p>
+              <div class="lineage-edge-fallback">
+                <button
+                  v-for="edge in fallbackEdges"
+                  :key="edge.id"
+                  type="button"
+                  class="lineage-edge-row"
+                  :class="{ active: edge.id === selectedEdgeId }"
+                  @click="selectEdge(edge.id)"
+                >
+                  <span class="mono">{{ edgeEndLabel(edge, "source") }}</span>
+                  <Icon name="arrowRight" :size="12" />
+                  <span class="mono">{{ edgeEndLabel(edge, "target") }}</span>
+                  <span class="badge lineage-chip" :class="`lineage-chip-${edge.verification_status}`">
+                    <Icon :name="statusIcon(edge.verification_status)" :size="12" />
+                    <span>{{ statusLabel(edge.verification_status) }}</span>
+                  </span>
+                </button>
+              </div>
+            </template>
+
+            <section v-if="issues.length" class="lineage-issues">
+              <button
+                class="lineage-issues-toggle"
+                :class="{ open: issuesOpen }"
+                type="button"
+                :aria-expanded="issuesOpen"
+                @click="toggleIssues"
+              >
+                <Icon name="chevron" :size="13" />
+                <span>{{ t("lineageIssuesTitle", issues.length) }}</span>
+              </button>
+              <ul v-if="issuesOpen" class="lineage-issues-list">
+                <li v-for="issue in issues" :key="issue.id" class="lineage-issue">
+                  <span class="badge lineage-chip" :class="`lineage-severity-${issue.severity}`">
+                    <Icon :name="issue.severity === 'error' ? 'alert' : 'issue'" :size="12" />
+                    <span>{{ severityLabel(issue.severity) }}</span>
+                  </span>
+                  <div class="lineage-issue-main">
+                    <p class="lineage-issue-message">{{ issue.message }}</p>
+                    <p class="section-note lineage-issue-meta">
+                      <span class="mono">{{ issue.code }}</span>
+                      <span v-if="issueWhere(issue.file_id, issue.line)">
+                        · {{ issueWhere(issue.file_id, issue.line) }}
+                      </span>
+                    </p>
+                  </div>
+                </li>
+              </ul>
+            </section>
+          </template>
+        </section>
+
+        <aside class="lineage-detail">
+          <h2 class="section-title lineage-detail-title">{{ t("lineageDetailTitle") }}</h2>
+
+          <template v-if="selectedEdge">
+            <div class="lineage-detail-block">
+              <div class="lineage-detail-pair">
+                <span class="mono">{{ edgeSourceLabel() }}</span>
+                <Icon name="arrowRight" :size="13" />
+                <span class="mono">{{ edgeTargetLabel() }}</span>
+              </div>
+              <span class="badge lineage-chip" :class="`lineage-chip-${selectedEdge.verification_status}`">
+                <Icon :name="statusIcon(selectedEdge.verification_status)" :size="12" />
+                <span>{{ statusLabel(selectedEdge.verification_status) }}</span>
+              </span>
+            </div>
+
+            <dl class="lineage-facts">
+              <div class="lineage-fact">
+                <dt>{{ t("lineageDetailRelation") }}</dt>
+                <dd>{{ relationLabel(selectedEdge.relation_type) }}</dd>
+              </div>
+              <div class="lineage-fact">
+                <dt>{{ t("lineageDetailTransform") }}</dt>
+                <dd>{{ transformLabel(selectedEdge.transform_type) }}</dd>
+              </div>
+              <div v-if="selectedEdge.expression" class="lineage-fact">
+                <dt>{{ t("lineageDetailExpression") }}</dt>
+                <dd class="mono">{{ selectedEdge.expression }}</dd>
+              </div>
+              <div class="lineage-fact">
+                <dt>{{ t("lineageDetailEvidenceType") }}</dt>
+                <dd>{{ evidenceLabel(selectedEdge.evidence_type) }}</dd>
+              </div>
+              <div class="lineage-fact">
+                <dt>{{ t("lineageDetailConfidence") }}</dt>
+                <dd>{{ confidenceLabel(selectedEdge.confidence_level) }}</dd>
+              </div>
+              <div v-if="selectedEdge.inference_reason" class="lineage-fact">
+                <dt>{{ t("lineageDetailReason") }}</dt>
+                <dd>{{ selectedEdge.inference_reason }}</dd>
+              </div>
+              <div v-if="selectedEdge.ai_model" class="lineage-fact">
+                <dt>{{ t("lineageDetailModel") }}</dt>
+                <dd class="mono">{{ selectedEdge.ai_model }}</dd>
+              </div>
+              <div v-if="selectedEdge.parser_name" class="lineage-fact">
+                <dt>{{ t("lineageDetailParser") }}</dt>
+                <dd class="mono">{{ selectedEdge.parser_name }} {{ selectedEdge.parser_version }}</dd>
+              </div>
+              <div v-if="selectedEdge.source_expression" class="lineage-fact">
+                <dt>{{ t("lineageDetailSourceExpression") }}</dt>
+                <dd class="mono">{{ selectedEdge.source_expression }}</dd>
+              </div>
+              <div v-if="selectedEdge.reviewed_by" class="lineage-fact">
+                <dt>{{ t("lineageDetailReview") }}</dt>
+                <dd>
+                  {{ t("lineageDetailReviewedBy", selectedEdge.reviewed_by, formatStamp(selectedEdge.reviewed_at, state.lang)) }}
+                </dd>
+              </div>
+              <div v-if="selectedEdge.review_note" class="lineage-fact">
+                <dt>{{ t("lineageDetailNote") }}</dt>
+                <dd>{{ selectedEdge.review_note }}</dd>
+              </div>
+            </dl>
+
+            <section class="lineage-detail-block">
+              <h3 class="lineage-block-title">{{ t("lineageDetailEvidenceRefs") }}</h3>
+              <p v-if="!selectedEdge.evidence_refs.length" class="section-note">
+                {{ t("lineageDetailNoEvidence") }}
+              </p>
+              <div v-for="(item, index) in selectedEdge.evidence_refs" :key="index" class="lineage-evidence-item">
+                <p class="section-note lineage-evidence-where">{{ evidenceRefLabel(item) }}</p>
+                <pre class="lineage-quote">{{ item.quote }}</pre>
+              </div>
+            </section>
+
+            <section v-if="isReviewable(selectedEdge)" class="lineage-detail-block">
+              <label class="section-note lineage-actor-label" for="lineage-actor">{{ t("actorLabel") }}</label>
+              <input
+                id="lineage-actor"
+                v-model="actor"
+                class="input"
+                type="text"
+                :placeholder="t('lineageReviewActorDefault')"
+                :disabled="reviewBusy"
+              />
+              <p v-if="!canReview" class="section-note lineage-hint">{{ t("lineageReviewNeedSave") }}</p>
+              <div class="lineage-detail-actions">
+                <button
+                  v-if="selectedEdge.verification_status !== 'accepted'"
+                  class="btn btn-sm"
+                  type="button"
+                  :disabled="!canReview || reviewBusy"
+                  @click="requestReview(selectedEdge, 'accept')"
+                >
+                  <Icon name="check" :size="12" />
+                  <span>{{ t("lineageReviewAccept") }}</span>
+                </button>
+                <button
+                  v-if="selectedEdge.verification_status !== 'rejected'"
+                  class="btn btn-sm btn-quiet"
+                  type="button"
+                  :disabled="!canReview || reviewBusy"
+                  @click="requestReview(selectedEdge, 'reject')"
+                >
+                  <Icon name="close" :size="12" />
+                  <span>{{ t("lineageReviewReject") }}</span>
+                </button>
+                <button
+                  v-if="selectedEdge.verification_status === 'accepted'"
+                  class="btn btn-sm btn-quiet"
+                  type="button"
+                  :disabled="!canReview || reviewBusy"
+                  @click="requestReview(selectedEdge, 'reopen')"
+                >
+                  <Icon name="arrowLeft" :size="12" />
+                  <span>{{ t("lineageReviewReopen") }}</span>
+                </button>
+              </div>
+            </section>
+          </template>
+
+          <template v-else-if="selectedNode">
+            <div class="lineage-detail-block">
+              <div class="lineage-detail-pair">
+                <strong class="mono">{{ selectedNode.name }}</strong>
+                <span class="badge lineage-chip">
+                  <Icon name="table" :size="12" />
+                  <span>{{ kindLabel(selectedNode.kind) }}</span>
+                </span>
+              </div>
+              <p v-if="selectedNode.schema" class="section-note">{{ t("lineageNodeSchema", selectedNode.schema) }}</p>
+              <p v-if="selectedNode.description" class="section-note">{{ selectedNode.description }}</p>
+            </div>
+
+            <section v-if="selectedField" class="lineage-detail-block">
+              <h3 class="lineage-block-title">{{ t("lineageFieldTitle") }}</h3>
+              <div class="lineage-detail-pair">
+                <strong class="mono">{{ selectedField.name }}</strong>
+                <span v-if="selectedField.data_type" class="mono section-note">{{ selectedField.data_type }}</span>
+              </div>
+              <p v-if="selectedField.description" class="section-note">{{ selectedField.description }}</p>
+              <div class="lineage-field-flows">
+                <span class="badge lineage-chip lineage-chip-parsed">
+                  <Icon name="arrowLeft" :size="12" />
+                  <span>{{ t("lineageFieldUpstream", fieldFlows.upstream) }}</span>
+                </span>
+                <span class="badge lineage-chip lineage-chip-parsed">
+                  <Icon name="arrowRight" :size="12" />
+                  <span>{{ t("lineageFieldDownstream", fieldFlows.downstream) }}</span>
+                </span>
+              </div>
+            </section>
+
+            <section class="lineage-detail-block">
+              <h3 class="lineage-block-title">{{ t("lineageNodeFields", selectedNode.fields.length) }}</h3>
+              <p v-if="!selectedNode.fields.length" class="section-note">{{ t("lineageNodeNoFields") }}</p>
+              <div v-else class="lineage-field-table">
+                <div class="lineage-field-head">
+                  <span>{{ t("lineageFieldColName") }}</span>
+                  <span>{{ t("lineageFieldColType") }}</span>
+                  <span>{{ t("lineageFieldColOrigin") }}</span>
+                </div>
+                <button
+                  v-for="field in selectedNode.fields"
+                  :key="field.id"
+                  type="button"
+                  class="lineage-field-row"
+                  :class="{ active: field.id === selectedFieldId }"
+                  @click="selectedFieldId = field.id"
+                >
+                  <span class="mono">{{ field.name }}</span>
+                  <span class="mono section-note">{{ field.data_type ?? "—" }}</span>
+                  <span class="section-note">{{ originLabel(field.origin) }}</span>
+                </button>
+              </div>
+            </section>
+          </template>
+
+          <p v-else class="section-note lineage-detail-empty">{{ t("lineageDetailEmpty") }}</p>
+        </aside>
+      </div>
+    </template>
+
+    <div v-if="clearOpen" class="backdrop" @click.self="clearModal.closeFromOverlay()">
+      <div
+        ref="clearEl"
+        class="modal-sheet setting-confirm-sheet"
+        role="alertdialog"
+        aria-modal="true"
+        aria-describedby="lineage-clear-body"
+        :aria-label="t('lineageClearConfirmTitle')"
+      >
+        <div class="modal-head">
+          <div class="modal-title">{{ t("lineageClearConfirmTitle") }}</div>
+          <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="clearModal.close()">
+            <Icon name="close" :size="15" />
+          </button>
+        </div>
+        <div class="modal-body">
+          <p id="lineage-clear-body">{{ t("lineageClearConfirmBody", files.length) }}</p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" @click="clearModal.close()">{{ t("cancel") }}</button>
+          <button class="btn btn-danger" @click="confirmClearFiles">{{ t("lineageClearConfirm") }}</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="saveOpen" class="backdrop" @click.self="saveModal.closeFromOverlay()">
+      <div
+        ref="saveEl"
+        class="modal-sheet setting-confirm-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-describedby="lineage-save-body"
+        :aria-label="t('lineageSaveTitle')"
+      >
+        <div class="modal-head">
+          <div class="modal-title">{{ t("lineageSaveTitle") }}</div>
+          <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="saveModal.close()">
+            <Icon name="close" :size="15" />
+          </button>
+        </div>
+        <div class="modal-body lineage-modal-body">
+          <p id="lineage-save-body">
+            {{ t("lineageSaveBody", graph?.nodes.length ?? 0, graph?.edges.length ?? 0) }}
           </p>
-        </template>
-      </section>
+          <p class="section-note">{{ t("lineageSaveEvidence") }}</p>
+          <p class="section-note mono">{{ t("lineageSavePath", root) }}</p>
+          <label class="section-note lineage-actor-label" for="lineage-save-name">{{ t("lineageSaveName") }}</label>
+          <input id="lineage-save-name" v-model="saveName" class="input" type="text" />
+        </div>
+        <div class="modal-foot">
+          <button class="btn" @click="saveModal.close()">{{ t("cancel") }}</button>
+          <button class="btn btn-primary" @click="confirmSave()">{{ t("lineageSaveConfirm") }}</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="deleteOpen" class="backdrop" @click.self="deleteModal.closeFromOverlay()">
+      <div
+        ref="deleteEl"
+        class="modal-sheet setting-confirm-sheet"
+        role="alertdialog"
+        aria-modal="true"
+        aria-describedby="lineage-delete-body"
+        :aria-label="t('lineageDeleteTitle')"
+      >
+        <div class="modal-head">
+          <div class="modal-title">{{ t("lineageDeleteTitle") }}</div>
+          <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="deleteModal.close()">
+            <Icon name="close" :size="15" />
+          </button>
+        </div>
+        <div class="modal-body">
+          <p id="lineage-delete-body">{{ t("lineageDeleteBody", deleteTarget?.name ?? "") }}</p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" @click="deleteModal.close()">{{ t("cancel") }}</button>
+          <button class="btn btn-danger" @click="confirmDelete()">{{ t("lineageDeleteConfirm") }}</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="reviewOpen" class="backdrop" @click.self="reviewModal.closeFromOverlay()">
+      <div
+        ref="reviewEl"
+        class="modal-sheet setting-confirm-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-describedby="lineage-review-body"
+        :aria-label="reviewAction ? t(REVIEW_TITLE_KEYS[reviewAction]) : t('lineageDetailReview')"
+      >
+        <div class="modal-head">
+          <div class="modal-title">
+            {{ reviewAction ? t(REVIEW_TITLE_KEYS[reviewAction]) : t("lineageDetailReview") }}
+          </div>
+          <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="reviewModal.close()">
+            <Icon name="close" :size="15" />
+          </button>
+        </div>
+        <div class="modal-body lineage-modal-body">
+          <p id="lineage-review-body">
+            {{ reviewAction ? t(REVIEW_BODY_KEYS[reviewAction], reviewEdgeLabel) : "" }}
+          </p>
+          <label class="section-note lineage-actor-label" for="lineage-review-note">{{ t("lineageReviewNote") }}</label>
+          <textarea
+            id="lineage-review-note"
+            v-model="reviewNote"
+            class="input lineage-paste-area"
+            rows="3"
+            :disabled="reviewBusy"
+          ></textarea>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" :disabled="reviewBusy" @click="reviewModal.close()">{{ t("cancel") }}</button>
+          <button
+            class="btn"
+            :class="reviewAction === 'accept' ? 'btn-primary' : 'btn-danger'"
+            :disabled="reviewBusy"
+            @click="confirmReview()"
+          >
+            {{ reviewAction ? t(REVIEW_CONFIRM_KEYS[reviewAction]) : t("lineageReviewConfirm") }}
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 </template>

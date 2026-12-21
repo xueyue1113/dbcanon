@@ -143,6 +143,15 @@ async function openExport(ui, invoke) {
   await waitFor(() => ui.host.querySelectorAll(".export-prefix-list button").length === 3);
 }
 
+async function confirmOverwrite(ui) {
+  await waitFor(() => ui.host.querySelector(".setting-confirm-sheet") !== null);
+  const confirm = [...ui.host.querySelectorAll(".setting-confirm-sheet button")].find(
+    (item) => item.textContent.trim() === "覆盖并导出",
+  );
+  assert.ok(confirm, "the overwrite confirmation is missing");
+  confirm.click();
+}
+
 test("export sheet lists prefix groups with counts and defaults to selecting every group", { timeout: 20000 }, async () => {
   const invoke = makeInvoke();
   const ui = await mountApp(invoke);
@@ -156,6 +165,7 @@ test("export sheet lists prefix groups with counts and defaults to selecting eve
     assert.ok(ui.text().includes("1 张表 · 4 个字段"));
     assert.ok(ui.text().includes("无前缀"));
     buttonByText(ui, "导出全部").click();
+    await confirmOverwrite(ui);
     await waitFor(() => invoke.count("export_bundle") === 1);
     assert.equal(invoke.last("export_bundle").input.prefixes, null);
     await waitFor(() => ui.text().includes("已导出 3 个文件"));
@@ -172,11 +182,13 @@ test("unchecking a prefix group sends only the selected prefixes to bundle and s
     groupChip(ui, "ods_").click();
     await waitFor(() => ui.text().includes("已选 2 / 3 个分组"));
     buttonByText(ui, "导出全部").click();
+    await confirmOverwrite(ui);
     await waitFor(() => invoke.count("export_bundle") === 1);
     const sent = invoke.last("export_bundle").input.prefixes;
     assert.deepEqual([...sent].sort(), ["", "dwd_"]);
     await waitFor(() => invoke.count("export_bundle") === 1);
     buttonByText(ui, "导出此件").click();
+    await confirmOverwrite(ui);
     await waitFor(() => invoke.count("export_artifact") === 1);
     assert.deepEqual([...invoke.last("export_artifact").input.prefixes].sort(), ["", "dwd_"]);
     assert.equal(invoke.last("export_artifact").input.key, "dictionary");
@@ -207,6 +219,7 @@ test("clearing the selection blocks export with a clear message and select all r
     await waitFor(() => ui.text().includes("已选 3 / 3 个分组"));
     assert.ok(!ui.text().includes("至少选择一个分组才能导出"));
     buttonByText(ui, "导出全部").click();
+    await confirmOverwrite(ui);
     await waitFor(() => invoke.count("export_bundle") === 1);
     assert.equal(invoke.last("export_bundle").input.prefixes, null);
   } finally {

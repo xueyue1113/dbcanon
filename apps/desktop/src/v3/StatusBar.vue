@@ -1,38 +1,68 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { activeConnection, go, overview, state, t } from "./state";
+import { htmlLang } from "./i18n";
+import { activeConnection, go, overview, state, t, workload } from "./state";
 
 const counts = computed(() => overview.value?.counts ?? null);
 
+const driver = computed(() => activeConnection.value?.type_key ?? "—");
+
+const decideGroups = computed(() => workload.value?.decide ?? 0);
+
+function formatCount(value: number): string {
+  return new Intl.NumberFormat(htmlLang(state.lang)).format(value);
+}
+
 const objects = computed(() => {
-  if (!counts.value) return "—";
-  return `${counts.value.tables + counts.value.views} · ${counts.value.fields}`;
+  const value = counts.value;
+  if (!value) return "";
+  const total = value.tables + value.views;
+  return t("statusObjects", formatCount(total), formatCount(value.tables), formatCount(value.views));
 });
 
-const driver = computed(() => activeConnection.value?.type_key ?? "—");
+const fields = computed(() => {
+  const value = counts.value;
+  if (!value) return "";
+  return t("statusFields", formatCount(value.fields));
+});
 </script>
 
 <template>
-  <footer class="desktop-statusbar" aria-label="Workspace Status Bar">
+  <footer class="desktop-statusbar dc-statusbar" :aria-label="t('statusbarLabel')">
     <div class="statusbar-group">
       <span class="dot-indicator dot-teal"></span>
       <span>{{ t("readonly") }}</span>
-      <span>·</span>
-      <span>{{ activeConnection?.name ?? "—" }} · {{ driver }}</span>
-      <span>·</span>
-      <span>{{ objects }}</span>
+      <span class="statusbar-sep">·</span>
+      <span class="mono">{{ activeConnection?.name ?? "—" }}</span>
+      <span class="statusbar-sep">·</span>
+      <span>{{ driver }}</span>
+      <template v-if="objects">
+        <span class="statusbar-sep">·</span>
+        <span class="dc-num">{{ objects }}</span>
+      </template>
+      <template v-if="fields">
+        <span class="statusbar-sep">·</span>
+        <span class="dc-num">{{ fields }}</span>
+      </template>
     </div>
     <div class="statusbar-group">
       <button
         class="status-link"
-        :class="{ alert: (counts?.issues ?? 0) > 0 }"
-        :aria-label="t('issuesShort')"
+        :class="{ alert: decideGroups > 0 }"
+        :aria-label="t('statusDecideGroups', decideGroups)"
         @click="go('issues')"
       >
-        {{ t("issuesShort") }}: {{ counts?.issues ?? 0 }}
+        {{ t("statusDecideGroups", decideGroups) }}
       </button>
-      <span>·</span>
-      <button class="status-link" :aria-label="t('shortcutHint')" @click="state.cmdkOpen = true">{{ t("shortcutHint") }}</button>
+      <span class="statusbar-sep">·</span>
+      <button
+        class="status-link"
+        :title="t('searchShortcut')"
+        :aria-label="t('searchShortcut')"
+        @click="state.cmdkOpen = true"
+      >
+        {{ t("shortcutHint") }}
+      </button>
     </div>
   </footer>
 </template>

@@ -10,11 +10,14 @@ export async function copyText(text: string): Promise<void> {
   area.select();
   let copied = false;
   try {
-    copied = document.execCommand("copy");
+    copied = typeof document.execCommand === "function" ? document.execCommand("copy") : false;
+  } catch {
+    copied = false;
   } finally {
     area.remove();
   }
-  if (!copied) {
-    await navigator.clipboard.writeText(text);
-  }
+  if (copied) return;
+  const clipboard = window.navigator?.clipboard;
+  if (!clipboard) throw new Error("clipboard unavailable");
+  await clipboard.writeText(text);
 }

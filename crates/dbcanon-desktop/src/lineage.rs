@@ -1,0 +1,494 @@
+use std::path::Path;
+
+#[cfg(feature = "ai")]
+use dbcanon_core::lineage::AiCandidateEdge;
+use dbcanon_core::lineage::{
+    LineageGraph, LineageIndexEntry, LineageInputFile, LineageReview, LineageReviewAction,
+    LineageStaleInfo,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::command_result;
+
+#[cfg(feature = "ai")]
+const LINEAGE_DEADLINE_SECS: u64 = 120;
+
+#[cfg(feature = "ai")]
+const AI_DIGEST_MAX_CHARS: usize = 24_000;
+
+#[cfg(not(feature = "ai"))]
+const AI_DISABLED_TEXT: &str = "当前版本未包含 AI 协作";
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LineageFileInput {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LineageAnalyzeInput {
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub project_root: String,
+    #[serde(default)]
+    pub files: Vec<LineageFileInput>,
+    #[serde(default)]
+    pub use_ai: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LineageAnalyzeView {
+    pub graph: LineageGraph,
+    pub ai_used: bool,
+    pub ai_error: Option<String>,
+    pub ai_prompt_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LineageSaveInput {
+    pub project_root: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub graph: LineageGraph,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LineageProjectInput {
+    pub project_root: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LineageIdInput {
+    pub project_root: String,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LineageReviewInput {
+    pub project_root: String,
+    pub id: String,
+    pub edge_id: String,
+    pub action: String,
+    pub actor: String,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub source_field: Option<String>,
+    #[serde(default)]
+    pub target_field: Option<String>,
+    #[serde(default)]
+    pub expression: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LineageSearchInput {
+    pub project_root: String,
+    #[serde(default)]
+    pub query: String,
+}
+
+struct LineageAiOutcome {
+    prompt_version: String,
+}
+
+#[tauri::command]
+pub async fn lineage_analyze(input: LineageAnalyzeInput) -> Result<LineageAnalyzeView, String> {
+    let inputs: Vec<LineageInputFile> = input
+        .files
+        .iter()
+        .map(|file| LineageInputFile::new(file.name.clone(), file.content.clone()))
+        .collect();
+    let mut graph = dbcanon_core::lineage::analyze_files(&inputs);
+    let mut ai_used = false;
+    let mut ai_error = None;
+    let mut ai_prompt_version = None;
+    if input.use_ai {
+        match analyze_with_ai(&inputs, &mut graph).await {
+            Ok(outcome) => {
+                ai_used = true;
+                ai_prompt_version = Some(outcome.prompt_version);
+            }
+            Err(message) => ai_error = Some(message),
+        }
+    }
+    Ok(LineageAnalyzeView {
+        graph,
+        ai_used,
+        ai_error,
+        ai_prompt_version,
+    })
+}
+
+#[tauri::command]
+pub fn lineage_save(input: LineageSaveInput) -> Result<LineageIndexEntry, String> {
+    let mut graph = input.graph;
+    command_result(|| {
+        dbcanon_core::lineage::save_graph(Path::new(&input.project_root), &input.name, &mut graph)
+    })
+}
+
+#[tauri::command]
+pub fn lineage_list(input: LineageProjectInput) -> Result<Vec<LineageIndexEntry>, String> {
+    command_result(|| dbcanon_core::lineage::list_graphs(Path::new(&input.project_root)))
+}
+
+#[tauri::command]
+pub fn lineage_get(input: LineageIdInput) -> Result<LineageGraph, String> {
+    command_result(|| dbcanon_core::lineage::load_graph(Path::new(&input.project_root), &input.id))
+}
+
+#[tauri::command]
+pub fn lineage_delete(input: LineageIdInput) -> Result<bool, String> {
+    command_result(|| {
+        dbcanon_core::lineage::delete_graph(Path::new(&input.project_root), &input.id)
+    })
+}
+
+#[tauri::command]
+pub fn lineage_review(input: LineageReviewInput) -> Result<LineageGraph, String> {
+    let action = LineageReviewAction::parse(&input.action).ok_or_else(|| {
+        format!(
+            "未知的血缘审核动作：{}（可用 accept、reject、reopen）",
+            input.action
+        )
+    })?;
+    let review = LineageReview {
+        edge_id: input.edge_id,
+        action,
+        actor: input.actor,
+        note: input.note,
+        source_field: input.source_field,
+        target_field: input.target_field,
+        expression: input.expression,
+    };
+    command_result(|| {
+        dbcanon_core::lineage::review_edge(Path::new(&input.project_root), &input.id, &review)
+    })
+}
+
+#[tauri::command]
+pub fn lineage_search(input: LineageSearchInput) -> Result<Vec<LineageIndexEntry>, String> {
+    command_result(|| {
+        dbcanon_core::lineage::search_graphs(Path::new(&input.project_root), &input.query)
+    })
+}
+
+#[tauri::command]
+pub fn lineage_staleness(input: LineageProjectInput) -> Result<Vec<LineageStaleInfo>, String> {
+    command_result(|| dbcanon_core::lineage::staleness(Path::new(&input.project_root)))
+}
+
+#[cfg(feature = "ai")]
+fn clipped_digest(digest: String) -> String {
+    if digest.chars().count() <= AI_DIGEST_MAX_CHARS {
+        return digest;
+    }
+    let mut clipped: String = digest.chars().take(AI_DIGEST_MAX_CHARS).collect();
+    clipped.push_str("\n[digest truncated]\n");
+    clipped
+}
+
+#[cfg(feature = "ai")]
+fn read_ai_config() -> Result<AiStoredConfig, String> {
+    let path = crate::connections::app_data_dir().join(crate::ai::AI_CONFIG_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(_) => return Ok(AiStoredConfig::default()),
+    };
+    serde_json::from_str::<AiStoredConfig>(&text)
+        .map_err(|error| format!("AI 配置解析失败：{error}"))
+}
+
+#[cfg(feature = "ai")]
+#[derive(Debug, Clone, Deserialize)]
+struct AiStoredConfig {
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    base_url: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    lineage_enabled: bool,
+}
+
+#[cfg(feature = "ai")]
+impl Default for AiStoredConfig {
+    fn default() -> Self {
+        Self {
+            kind: "disabled".to_string(),
+            base_url: None,
+            model: None,
+            lineage_enabled: false,
+        }
+    }
+}
+
+#[cfg(feature = "ai")]
+fn ai_client(stored: &AiStoredConfig) -> Result<dbcanon_ai::client::AiClient, String> {
+    use dbcanon_ai::provider::{ProviderConfig, ProviderKind};
+    use dbcanon_ai::secret::{KeyringSecretStore, DEFAULT_KEYRING_SERVICE};
+
+    let kind = ProviderKind::parse(&stored.kind)
+        .ok_or_else(|| format!("未知的 AI 提供方：{}", stored.kind))?;
+    let config = ProviderConfig {
+        kind,
+        base_url: stored.base_url.clone(),
+        model: stored.model.clone(),
+        api_key_account: Some(crate::ai::AI_KEY_ACCOUNT.to_string()),
+    };
+    config
+        .validate()
+        .map_err(|error| format!("AI 未配置或配置不完整：{error}"))?;
+    let store = KeyringSecretStore::new(DEFAULT_KEYRING_SERVICE);
+    dbcanon_ai::client::AiClient::from_config(&config, &store)
+        .map_err(|error| format!("AI 客户端不可用：{error}"))
+}
+
+#[cfg(feature = "ai")]
+async fn call_model<T: Send + 'static>(
+    secs: u64,
+    future: impl std::future::Future<Output = Result<T, dbcanon_ai::ModelError>> + Send + 'static,
+) -> Result<T, String> {
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::time::Duration;
+
+    let (sender, receiver) = channel();
+    std::thread::spawn(move || {
+        let outcome = tauri::async_runtime::block_on(future);
+        let _ = sender.send(outcome);
+    });
+    let waited = tauri::async_runtime::spawn_blocking(move || {
+        receiver.recv_timeout(Duration::from_secs(secs))
+    })
+    .await;
+    match waited {
+        Ok(Ok(Ok(value))) => Ok(value),
+        Ok(Ok(Err(error))) => Err(format!("AI 分析失败：{error}")),
+        Ok(Err(RecvTimeoutError::Timeout)) => Err(format!("AI 分析超时（{secs} 秒）")),
+        Ok(Err(RecvTimeoutError::Disconnected)) => Err("AI 分析已取消".to_string()),
+        Err(_) => Err("AI 分析已取消".to_string()),
+    }
+}
+
+#[cfg(feature = "ai")]
+async fn analyze_with_ai(
+    inputs: &[LineageInputFile],
+    graph: &mut LineageGraph,
+) -> Result<LineageAiOutcome, String> {
+    let stored = read_ai_config()?;
+    if !stored.lineage_enabled {
+        return Err("数据血缘 AI 分析未开启，请在「设置 → AI 协作」中开启后再试".to_string());
+    }
+    let client = ai_client(&stored)?;
+    let model_name = client.identity().model.clone();
+    let files: Vec<dbcanon_ai::lineage::LineageFile> = inputs
+        .iter()
+        .map(|file| dbcanon_ai::lineage::LineageFile {
+            name: file.name.clone(),
+            content: file.content.clone(),
+        })
+        .collect();
+    let digest = clipped_digest(dbcanon_core::lineage::build_ai_digest(inputs, graph));
+    let model = client.configured().model();
+    let analysis = call_model(LINEAGE_DEADLINE_SECS, async move {
+        dbcanon_ai::lineage::analyze_lineage_with_evidence(model.as_ref(), &files, &digest).await
+    })
+    .await?;
+    let candidates: Vec<AiCandidateEdge> = analysis
+        .edges
+        .iter()
+        .map(|edge| AiCandidateEdge {
+            source: edge.source.clone(),
+            target: edge.target.clone(),
+            source_field: edge.source_field.clone(),
+            target_field: edge.target_field.clone(),
+            relation_type: edge.relation_type.clone(),
+            transform_type: edge.transform_type.clone(),
+            expression: edge.expression.clone(),
+            evidence_file: edge.evidence_file.clone(),
+            evidence_quote: edge.evidence_quote.clone(),
+            reason: edge.reason.clone(),
+            confidence: edge.confidence,
+        })
+        .collect();
+    dbcanon_core::lineage::apply_ai_candidates(inputs, graph, &candidates, &model_name, true);
+    Ok(LineageAiOutcome {
+        prompt_version: analysis.prompt_version,
+    })
+}
+
+#[cfg(not(feature = "ai"))]
+async fn analyze_with_ai(
+    inputs: &[LineageInputFile],
+    graph: &mut LineageGraph,
+) -> Result<LineageAiOutcome, String> {
+    let _ = (inputs, graph);
+    Err(AI_DISABLED_TEXT.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+
+    const ETL: &str = "INSERT INTO dw.dwd_order (order_id, total)\nSELECT o.id, SUM(o.amount)\nFROM ods_order o\nGROUP BY o.id;\n";
+
+    fn temp_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "dbcanon-desktop-lineage-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn analyze_input(use_ai: bool) -> LineageAnalyzeInput {
+        LineageAnalyzeInput {
+            project_root: String::new(),
+            files: vec![LineageFileInput {
+                name: "etl_order.sql".to_string(),
+                content: ETL.to_string(),
+            }],
+            use_ai,
+        }
+    }
+
+    fn run_analyze(input: LineageAnalyzeInput) -> LineageAnalyzeView {
+        tauri::async_runtime::block_on(lineage_analyze(input)).unwrap()
+    }
+
+    #[test]
+    fn analyze_without_ai_returns_the_parsed_graph() {
+        let view = run_analyze(analyze_input(false));
+        assert!(!view.ai_used);
+        assert!(view.ai_error.is_none());
+        assert!(view.ai_prompt_version.is_none());
+        assert_eq!(view.graph.files.len(), 1);
+        assert!(view
+            .graph
+            .edges
+            .iter()
+            .any(|edge| edge.id == "t:ods_order|t:dw.dwd_order|amount|total|aggregate"));
+    }
+
+    #[cfg(not(feature = "ai"))]
+    #[test]
+    fn analyze_with_ai_keeps_the_deterministic_graph_when_ai_is_absent() {
+        let deterministic = run_analyze(analyze_input(false));
+        let view = run_analyze(analyze_input(true));
+        assert!(!view.ai_used);
+        assert_eq!(view.ai_error.as_deref(), Some(AI_DISABLED_TEXT));
+        assert!(view.ai_prompt_version.is_none());
+        assert_eq!(view.graph.edges, deterministic.graph.edges);
+        assert_eq!(view.graph.nodes, deterministic.graph.nodes);
+        assert_eq!(
+            view.graph.quality.coverage_note,
+            deterministic.graph.quality.coverage_note
+        );
+    }
+
+    #[test]
+    fn save_list_get_delete_round_trip() {
+        let root = temp_root("store");
+        let project_root = root.to_string_lossy().into_owned();
+        let view = run_analyze(analyze_input(false));
+        let entry = lineage_save(LineageSaveInput {
+            project_root: project_root.clone(),
+            name: "订单血缘".to_string(),
+            graph: view.graph,
+        })
+        .unwrap();
+        assert!(entry.id.starts_with("lg-"));
+        assert!(entry.edge_count > 0);
+
+        let listed = lineage_list(LineageProjectInput {
+            project_root: project_root.clone(),
+        })
+        .unwrap();
+        assert_eq!(listed.len(), 1);
+
+        let loaded = lineage_get(LineageIdInput {
+            project_root: project_root.clone(),
+            id: entry.id.clone(),
+        })
+        .unwrap();
+        assert_eq!(loaded.id, entry.id);
+        assert_eq!(loaded.name, "订单血缘");
+
+        let found = lineage_search(LineageSearchInput {
+            project_root: project_root.clone(),
+            query: "dwd_order".to_string(),
+        })
+        .unwrap();
+        assert_eq!(found.len(), 1);
+
+        let stale = lineage_staleness(LineageProjectInput {
+            project_root: project_root.clone(),
+        })
+        .unwrap();
+        assert_eq!(stale.len(), 1);
+        assert!(stale[0].stale);
+
+        assert!(lineage_delete(LineageIdInput {
+            project_root: project_root.clone(),
+            id: entry.id.clone(),
+        })
+        .unwrap());
+        assert!(lineage_list(LineageProjectInput { project_root })
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn review_accepts_only_known_actions() {
+        let root = temp_root("review");
+        let project_root = root.to_string_lossy().into_owned();
+        let view = run_analyze(analyze_input(false));
+        let edge_id = view.graph.edges[0].id.clone();
+        let entry = lineage_save(LineageSaveInput {
+            project_root: project_root.clone(),
+            name: "订单血缘".to_string(),
+            graph: view.graph,
+        })
+        .unwrap();
+
+        let error = lineage_review(LineageReviewInput {
+            project_root: project_root.clone(),
+            id: entry.id.clone(),
+            edge_id: edge_id.clone(),
+            action: "approve".to_string(),
+            actor: "alice".to_string(),
+            note: None,
+            source_field: None,
+            target_field: None,
+            expression: None,
+        })
+        .unwrap_err();
+        assert!(error.contains("approve"), "{error}");
+
+        let reviewed = lineage_review(LineageReviewInput {
+            project_root: project_root.clone(),
+            id: entry.id.clone(),
+            edge_id,
+            action: "reject".to_string(),
+            actor: "alice".to_string(),
+            note: Some("口径待确认".to_string()),
+            source_field: None,
+            target_field: None,
+            expression: None,
+        })
+        .unwrap();
+        assert_eq!(
+            reviewed.edges[0].verification_status,
+            dbcanon_core::lineage::VerificationStatus::Rejected
+        );
+        assert_eq!(reviewed.edges[0].reviewed_by.as_deref(), Some("alice"));
+        assert_eq!(reviewed.edges[0].review_note.as_deref(), Some("口径待确认"));
+    }
+}

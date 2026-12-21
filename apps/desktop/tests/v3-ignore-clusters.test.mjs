@@ -304,7 +304,7 @@ test("missing-comment groups can be ignored one by one or in batch and restored 
   const invoke = makeInvoke();
   const ui = await mountApp(invoke);
   try {
-    await openIssues(ui, "缺注释");
+    await openIssues(ui, "无依据");
     await waitFor(() => ui.host.querySelectorAll(".triage-item").length === 3);
     await waitFor(() => ui.host.querySelector(".group-detail-actions button") !== null);
     const ignoreButton = [...ui.host.querySelectorAll(".group-detail-actions button")].find((node) =>
@@ -322,7 +322,7 @@ test("missing-comment groups can be ignored one by one or in batch and restored 
     await waitFor(() => ui.host.querySelector(".ignore-sheet") !== null);
     const modal = ui.host.querySelector(".ignore-sheet");
     assert.ok(modal.textContent.includes("2 组、2 个字段"));
-    modal.querySelector(".modal-foot .btn-teal").click();
+    modal.querySelector(".modal-foot .btn-danger").click();
     await waitFor(() => invoke.ignored.size === 3);
     await waitFor(() => ui.host.querySelectorAll(".triage-item").length === 0);
     assert.equal(ui.host.querySelector(".ignore-sheet"), null);
@@ -369,7 +369,7 @@ test("similar missing-comment fields are clustered and a cluster can be ignored 
   const invoke = makeInvoke();
   const ui = await mountApp(invoke);
   try {
-    await openIssues(ui, "缺注释");
+    await openIssues(ui, "无依据");
     await waitFor(() => ui.host.querySelectorAll(".triage-item").length === 3);
     const toggle = [...ui.host.querySelectorAll("button")].find((node) =>
       node.textContent.includes("相似字段归堆"),
@@ -407,7 +407,7 @@ test("issue checklist tab renders the semantic checklist as a table", { timeout:
   try {
     await openIssues(ui);
     const tab = [...ui.host.querySelectorAll(".tabs-line .tab-line")].find((node) =>
-      node.textContent.includes("核对清单"),
+      node.textContent.includes("语义检查"),
     );
     assert.ok(tab);
     tab.click();
@@ -442,7 +442,7 @@ test("layout splitters support keyboard resize and double-click reset on issues,
     await delay(40);
     assert.ok(split.style.gridTemplateColumns.includes("520px"));
 
-    await ui.clickLabel("语义核对");
+    await ui.clickLabel("语义检查");
     await waitFor(() => ui.host.querySelector(".semantic-split-resizer") !== null);
     const semanticSplit = ui.host.querySelector(".semantic-split");
     const semanticResizer = ui.host.querySelector(".semantic-split-resizer");
@@ -502,7 +502,7 @@ test("similar field references fill the custom meaning input before confirmation
   };
   const ui = await mountApp(invoke);
   try {
-    await openIssues(ui, "缺注释");
+    await openIssues(ui, "无依据");
     await waitFor(() => ui.host.querySelectorAll(".triage-item").length === 3);
     const targetRow = [...ui.host.querySelectorAll(".triage-item")].find((node) =>
       node.textContent.includes("pay_amount_60d"),
