@@ -1498,7 +1498,10 @@ onMounted(() => {
   <div class="canvas-container semantic-page">
     <div class="page-title-row">
       <div class="page-title-main">
-        <h1 class="page-h1">{{ t("semanticTitle") }}</h1>
+        <div class="title-line">
+          <Icon name="semantic" :size="16" class="semantic-title-icon" />
+          <h1 class="page-h1">{{ t("semanticTitle") }}</h1>
+        </div>
         <p class="page-subtitle">{{ t("semanticDesc") }}</p>
       </div>
     </div>
@@ -1956,7 +1959,10 @@ onMounted(() => {
 
     <template v-if="result && !auditing">
       <div class="semantic-result-head">
-        <h2 class="semantic-result-title">{{ t("semanticResultTitle") }}</h2>
+        <h2 class="semantic-result-title">
+          <Icon name="scan" :size="13" />
+          <span>{{ t("semanticResultTitle") }}</span>
+        </h2>
         <div class="tabs-line semantic-filter-tabs" role="tablist" :aria-label="t('semanticResultTitle')">
           <button
             v-for="key in RESULT_FILTERS"
@@ -2259,6 +2265,7 @@ onMounted(() => {
     </template>
 
     <section v-else class="well semantic-idle">
+      <Icon name="semantic" :size="22" class="semantic-idle-icon" />
       <div class="semantic-idle-title">{{ t("semanticIdleTitle") }}</div>
       <p class="section-note semantic-idle-note">{{ t("semanticIdleDesc") }}</p>
     </section>
