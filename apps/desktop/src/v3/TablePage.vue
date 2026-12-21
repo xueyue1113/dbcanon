@@ -94,6 +94,24 @@ const pagedColumns = computed(() => {
 const issues = computed(() => detail.value?.issues ?? []);
 const issueExpanded = ref(false);
 
+const coveragePct = computed(() => {
+  const list = columns.value;
+  if (!list.length) return 0;
+  const covered = list.filter(
+    (row) => (row.source_comment ?? "").trim() !== "" || (row.confirmed_note ?? "").trim() !== "",
+  ).length;
+  return Math.round((covered / list.length) * 100);
+});
+
+const coverageFill = computed(() => {
+  if (coveragePct.value >= 80) return "dc-bar__fill--ok";
+  if (coveragePct.value >= 50) return "dc-bar__fill--warn";
+  return "dc-bar__fill--danger";
+});
+
+const confirmedCount = computed(() => columns.value.filter((row) => row.status === "confirmed").length);
+const inferredCount = computed(() => columns.value.filter((row) => row.status === "inferred").length);
+
 const drawerOpen = computed({
   get: () => drawer.value !== null,
   set: (open: boolean) => {
@@ -169,11 +187,11 @@ function statusLabel(row: CatalogColumn): string {
   return t("statusPending");
 }
 
-function statusClass(row: CatalogColumn): string {
-  if (row.status === "confirmed") return "confirmed";
-  if (row.status === "conflict") return "issue";
-  if (row.status === "inferred") return "inferred";
-  return "pending";
+function statusTone(row: CatalogColumn): string {
+  if (row.status === "confirmed") return "dc-status--confirmed";
+  if (row.status === "conflict") return "dc-status--conflict";
+  if (row.status === "inferred") return "dc-status--draft";
+  return "dc-status--pending";
 }
 
 function keysOf(row: CatalogColumn): string[] {
@@ -214,7 +232,7 @@ async function copyForAi(): Promise<void> {
 }
 
 function quoteIdent(name: string, driver: string): string {
-  if (driver === "mysql" || driver === "doris") return `\`${name.replace(/`/g, "``")}\``;
+  if (driver === "mysql" || driver === "doris") return `\`${name.replace(/\`/g, "\`\`")}\``;
   if (driver === "sqlserver" || driver === "mssql") return `[${name.replace(/]/g, "]]")}]`;
   return `"${name.replace(/"/g, '""')}"`;
 }
@@ -241,30 +259,58 @@ function openIssues(): void {
 </script>
 
 <template>
-  <div class="canvas-container fluid-wide">
+  <div class="canvas-container fluid-wide table-page">
     <div v-if="detailLoading" class="section-note table-loading">{{ t("loading") }}</div>
     <div v-else-if="detailError" class="well table-error-well" role="alert">
       <p class="section-note">{{ detailError }}</p>
-      <button class="btn" :disabled="!state.table" @click="retryTable()">{{ t("retry") }}</button>
-      <button class="btn btn-quiet" @click="go('overview')">{{ t("tableBackToOverview") }}</button>
+      <button class="dc-btn" :disabled="!state.table" @click="retryTable()">{{ t("retry") }}</button>
+      <button class="dc-btn dc-btn--ghost" @click="go('overview')">{{ t("tableBackToOverview") }}</button>
     </div>
     <template v-else-if="table">
-      <div class="page-title-row">
-        <div class="page-title-main">
-          <div class="title-line">
-            <h1 class="page-h1 mono">{{ table.schema }}.{{ table.name }}</h1>
-            <span class="kind-text">{{ t(objectKindKey(table.kind)) }}</span>
-            <span class="section-note tabular">{{ table.column_count }} {{ t("tablePart") }}</span>
+      <header class="table-head">
+        <div class="page-title-row table-head-top">
+          <div class="page-title-main">
+            <div class="title-line">
+              <h1 class="page-h1 mono">{{ table.schema }}.{{ table.name }}</h1>
+              <span class="dc-badge table-kind-badge">{{ t(objectKindKey(table.kind)) }}</span>
+              <span class="section-note tabular">{{ table.column_count }} {{ t("tablePart") }}</span>
+            </div>
+            <p class="page-subtitle">{{ table.comment || t("tableMissing") }}</p>
           </div>
-          <p class="page-subtitle">{{ table.comment || t("tableMissing") }}</p>
+          <div class="title-actions">
+            <button class="dc-btn" @click="copyForAi()">
+              <Icon name="copy" :size="13" />
+              <span>{{ t("copyForAi") }}</span>
+            </button>
+          </div>
         </div>
-        <div class="title-actions">
-          <button class="btn" @click="copyForAi()">
-            <Icon name="copy" :size="13" />
-            <span>{{ t("copyForAi") }}</span>
-          </button>
+
+        <div v-if="columns.length" class="table-health">
+          <div class="table-health__cell">
+            <span class="table-health__label">{{ t("tableHealthFields") }}</span>
+            <span class="table-health__value tabular">{{ columns.length }}</span>
+          </div>
+          <div class="table-health__cell table-health__cell--bar">
+            <span class="table-health__label">{{ t("tableHealthCoverage") }}</span>
+            <span class="dc-bar table-health__bar">
+              <span class="dc-bar__fill" :class="coverageFill" :style="{ width: `${coveragePct}%` }"></span>
+            </span>
+            <span class="table-health__value tabular">{{ coveragePct }}%</span>
+          </div>
+          <div class="table-health__cell">
+            <span class="table-health__label">{{ t("tableHealthConfirmed") }}</span>
+            <span class="table-health__value tabular">{{ confirmedCount }}</span>
+          </div>
+          <div class="table-health__cell">
+            <span class="table-health__label">{{ t("tableHealthInferred") }}</span>
+            <span class="table-health__value tabular">{{ inferredCount }}</span>
+          </div>
+          <div class="table-health__cell" :class="{ 'is-alert': issues.length > 0 }">
+            <span class="table-health__label">{{ t("tableHealthIssues") }}</span>
+            <span class="table-health__value tabular">{{ issues.length }}</span>
+          </div>
         </div>
-      </div>
+      </header>
 
       <div v-if="issues.length" class="issue-callout">
         <div class="issue-callout-top">
@@ -285,11 +331,11 @@ function openIssues(): void {
             </div>
           </div>
           <div class="issue-actions">
-            <button class="btn btn-sm" @click="issueExpanded = !issueExpanded">
+            <button class="dc-btn dc-btn--sm" @click="issueExpanded = !issueExpanded">
               {{ issueExpanded ? t("issueCollapse") : t("issueExpand") }}
             </button>
-            <button class="btn btn-sm" @click="openIssues()">{{ t("tableIssueOpen") }}</button>
-            <button class="btn btn-sm" @click="verifySql()">
+            <button class="dc-btn dc-btn--sm" @click="openIssues()">{{ t("tableIssueOpen") }}</button>
+            <button class="dc-btn dc-btn--sm" @click="verifySql()">
               <Icon name="terminal" :size="13" />
               <span>{{ t("verifySql") }}</span>
             </button>
@@ -340,7 +386,7 @@ function openIssues(): void {
               v-for="row in pagedColumns"
               :key="row.name"
               class="clickable-row"
-              :class="{ 'is-focused': highlightColumn === row.name }"
+              :class="{ 'is-focused': highlightColumn === row.name, 'is-selected': drawer?.name === row.name }"
               tabindex="0"
               @click="openDrawer(row)"
               @keydown.enter.prevent="openDrawer(row)"
@@ -350,7 +396,7 @@ function openIssues(): void {
                 <div class="col-name-cell">
                   <div class="col-name-line">
                     <span class="col-ident">{{ row.name }}</span>
-                    <span v-for="key in keysOf(row)" :key="key" class="key-tag" :class="{ pk: key === 'PK' }">{{ key }}</span>
+                    <span v-for="key in keysOf(row)" :key="key" class="key-tag dc-key" :class="{ pk: key === 'PK' }">{{ key }}</span>
                   </div>
                 </div>
               </td>
@@ -378,8 +424,8 @@ function openIssues(): void {
                     </span>
                   </div>
                   <div class="provenance-row">
-                    <span class="status-mark" :class="statusClass(row)">
-                      <Icon v-if="row.status === 'confirmed'" name="check" :size="11" />
+                    <span class="status-mark dc-status" :class="statusTone(row)">
+                      <span class="dc-status__dot"></span>
                       <span>{{ statusLabel(row) }}</span>
                     </span>
                   </div>
@@ -391,9 +437,9 @@ function openIssues(): void {
       </div>
     </template>
     <div v-if="fieldPages > 1" class="pager-row">
-      <button class="btn btn-sm" :disabled="fieldPage === 0" @click="fieldPage -= 1">{{ t("pagePrev") }}</button>
+      <button class="dc-btn dc-btn--sm" :disabled="fieldPage === 0" @click="fieldPage -= 1">{{ t("pagePrev") }}</button>
       <span class="mono tabular section-note">{{ t("pageOf", fieldPage + 1, fieldPages, pagedColumns.length) }}</span>
-      <button class="btn btn-sm" :disabled="fieldPage + 1 >= fieldPages" @click="fieldPage += 1">{{ t("pageNext") }}</button>
+      <button class="dc-btn dc-btn--sm" :disabled="fieldPage + 1 >= fieldPages" @click="fieldPage += 1">{{ t("pageNext") }}</button>
     </div>
   </div>
 
@@ -420,29 +466,38 @@ function openIssues(): void {
         @keydown="keyDrawerResize"
         @dblclick="resetDrawerResize"
       ></div>
-      <div class="modal-head">
-        <div>
+      <div class="modal-head table-drawer-head">
+        <div class="table-drawer-ident">
           <div id="table-drawer-title" class="modal-title mono">{{ drawer.table }}.{{ drawer.name }}</div>
           <div class="section-note">{{ drawer.data_type }} · {{ drawer.nullable ? t("nullable") : t("nonNull") }}</div>
         </div>
-        <button class="btn btn-sm" :aria-label="t('close')" @click="closeDrawer()">
+        <button class="dc-btn dc-btn--icon dc-btn--sm" :aria-label="t('close')" @click="closeDrawer()">
           <Icon name="close" :size="14" />
         </button>
       </div>
-      <div class="modal-body">
-        <div class="section-head"><h2 class="section-title">{{ t("colComment") }}</h2></div>
-        <p class="drawer-copy">
-          {{ commentOf(drawer) || "—" }}
-          <span v-if="commentIsDraft(drawer)" class="badge comment-draft-badge">
-            {{ t("sourceDraft") }}
+      <div class="modal-body table-drawer-body">
+        <section class="table-drawer-section">
+          <div class="section-head"><h2 class="section-title">{{ t("colComment") }}</h2></div>
+          <p class="drawer-copy">
+            {{ commentOf(drawer) || "—" }}
+            <span v-if="commentIsDraft(drawer)" class="badge comment-draft-badge">
+              {{ t("sourceDraft") }}
+            </span>
+          </p>
+        </section>
+        <section class="table-drawer-section">
+          <div class="section-head"><h2 class="section-title">{{ t("colMeaning") }}</h2></div>
+          <p class="drawer-copy">{{ businessOf(drawer) || "—" }}</p>
+          <p class="section-note">{{ t("businessEditHint") }}</p>
+        </section>
+        <section class="table-drawer-section">
+          <div class="section-head"><h2 class="section-title">{{ t("colStatus") }}</h2></div>
+          <span class="status-mark dc-status" :class="statusTone(drawer)">
+            <span class="dc-status__dot"></span>
+            <span>{{ statusLabel(drawer) }}</span>
           </span>
-        </p>
-        <div class="section-head"><h2 class="section-title">{{ t("colMeaning") }}</h2></div>
-        <p class="drawer-copy">{{ businessOf(drawer) || "—" }}</p>
-        <p class="section-note">{{ t("businessEditHint") }}</p>
-        <div class="section-head"><h2 class="section-title">{{ t("colStatus") }}</h2></div>
-        <span class="status-mark" :class="statusClass(drawer)">{{ statusLabel(drawer) }}</span>
-        <p v-if="drawer.concept_name" class="section-note drawer-concept">{{ drawer.concept_name }}</p>
+          <p v-if="drawer.concept_name" class="section-note drawer-concept">{{ drawer.concept_name }}</p>
+        </section>
       </div>
     </aside>
   </div>
