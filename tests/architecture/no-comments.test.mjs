@@ -16,6 +16,7 @@ const skippedDirectories = new Set([
   ".idea",
   ".vscode",
   "deliverables",
+  "design-demo",
   "scratch",
   ".alma-snapshots",
   ".zcode",
