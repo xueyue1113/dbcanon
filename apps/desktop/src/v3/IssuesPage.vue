@@ -2,6 +2,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import VimViewer from "./VimViewer.vue";
+import SegmentedTabs, { type SegmentedTabItem } from "./SegmentedTabs.vue";
+import GovSwitch from "./GovSwitch.vue";
+import { useModal } from "./useModal";
 import {
   confirmGroup,
   confirmPrefillBatch,
@@ -27,6 +30,7 @@ import {
   prefs,
   projectRoot,
   savePrefs,
+  showToast,
   state,
   t,
   toast,
@@ -53,7 +57,9 @@ import {
   type SemanticFieldStats,
 } from "../api";
 
-type Facet = "all" | "prefill" | "suggest" | "none" | "ignored" | "confirmed";
+type Queue = "conflict" | "prefill" | "suggest" | "none" | "ignored" | "confirmed";
+type ConfirmedView = "fields" | "remediation" | "resolved";
+type IssueTab = "open" | "semantic";
 
 interface Member {
   table: string;
@@ -66,9 +72,30 @@ interface Member {
   evidence: { kind: string; summary: string }[];
 }
 
+interface QueueEntry {
+  key: string;
+  name: string;
+  row: RegistryRow;
+  variants: string[];
+}
+
 type MeaningChoice = number | "custom" | null;
 
-type IssueTab = "open" | "remediation" | "resolved" | "semantic";
+const QUEUES: { value: Queue; label: string }[] = [
+  { value: "conflict", label: "queueConflict" },
+  { value: "prefill", label: "queuePrefill" },
+  { value: "suggest", label: "queueSuggest" },
+  { value: "none", label: "queueNone" },
+  { value: "ignored", label: "queueIgnored" },
+  { value: "confirmed", label: "queueConfirmed" },
+];
+
+const CONFIRMED_VIEWS: { value: ConfirmedView; label: string }[] = [
+  { value: "fields", label: "queueConfirmedFields" },
+  { value: "remediation", label: "issueTabRemediation" },
+  { value: "resolved", label: "issueTabResolved" },
+];
+
 const tab = ref<IssueTab>("open");
 const semanticView = ref<SemanticAuditView | null>(null);
 const semanticBusy = ref(false);
@@ -164,22 +191,41 @@ function semanticMarkClass(status: string): string {
   return "missing";
 }
 
-const facet = ref<Facet>("prefill");
-const facetGuideOpen = ref(false);
+const queue = ref<Queue>("conflict");
+const confirmedView = ref<ConfirmedView>("fields");
+const queueModel = computed({
+  get: () => queue.value,
+  set: (value: string) => {
+    queue.value = value as Queue;
+  },
+});
+const confirmedViewModel = computed({
+  get: () => confirmedView.value,
+  set: (value: string) => {
+    confirmedView.value = value as ConfirmedView;
+  },
+});
+const caseSensitive = ref(false);
+const guideSeen = ref(localStorage.getItem("dbcanon.v3.guideSeen") === "1");
+const facetGuideOpen = ref(!guideSeen.value);
 const summary = ref<RegistrySummary | null>(null);
 const rows = ref<RegistryRow[]>([]);
 const matched = ref(0);
+const rawLoaded = ref(0);
 const loading = ref(false);
 const error = ref("");
 const selected = ref<RegistryRow | null>(null);
 const members = ref<Member[]>([]);
 const membersBusy = ref(false);
+const MEMBER_PAGE = 50;
+const memberLimit = ref(MEMBER_PAGE);
 const choice = ref<MeaningChoice>(null);
 const expandedTables = ref<Record<string, boolean>>({});
 const samples = ref<Record<string, SemanticCheckRow>>({});
 const sampleBusy = ref(false);
 const sampleError = ref("");
 const memberQuery = ref("");
+const listEl = ref<HTMLElement | null>(null);
 let groupSeq = 0;
 const TABLE_CHIP_LIMIT = 6;
 const undoTarget = ref(false);
@@ -191,8 +237,11 @@ const batchRunning = ref(false);
 const batchDone = ref(0);
 const batchTotal = ref(0);
 const batchUndoable = ref(false);
+const batchError = ref("");
+const batchEl = ref<HTMLElement | null>(null);
 const ignoreBusy = ref(false);
 const ignoreConfirmOpen = ref(false);
+const ignoreEl = ref<HTMLElement | null>(null);
 const clustersMode = ref(false);
 const clustersLoading = ref(false);
 const clustersError = ref("");
@@ -207,6 +256,26 @@ const remediationError = ref("");
 const explainBusy = ref(false);
 const explainView = ref<AiExplainView | null>(null);
 const explainError = ref("");
+
+const ignoreModal = useModal({
+  open: ignoreConfirmOpen,
+  container: ignoreEl,
+  busy: ignoreBusy,
+  onClose: () => {
+    ignoreConfirmOpen.value = false;
+  },
+});
+
+const batchModal = useModal({
+  open: batchOpen,
+  container: batchEl,
+  busy: batchRunning,
+  onClose: () => {
+    if (batchRunning.value) return;
+    batchOpen.value = false;
+    batchError.value = "";
+  },
+});
 
 async function explainIssue(): Promise<void> {
   const root = projectRoot.value;
@@ -288,9 +357,13 @@ async function copyDraftSql(): Promise<void> {
   toast(t("toastCopied"));
 }
 
+watch([queue, confirmedView], () => {
+  if (queue.value !== "confirmed") return;
+  if (confirmedView.value === "remediation" && !remediation.value) void loadRemediation();
+  if (confirmedView.value === "resolved" && !resolved.value) void loadResolved();
+});
+
 watch(tab, (value) => {
-  if (value === "remediation" && !remediation.value) void loadRemediation();
-  if (value === "resolved" && !resolved.value) void loadResolved();
   if (value === "semantic") void loadSemantic();
 });
 
@@ -299,33 +372,80 @@ let loadSeq = 0;
 
 const facets = computed(() => summary.value?.group_facets ?? null);
 
-const FACETS: { key: Facet; label: string }[] = [
-  { key: "all", label: "facetAll" },
-  { key: "prefill", label: "facetPrefill" },
-  { key: "suggest", label: "facetSuggest" },
-  { key: "none", label: "facetNone" },
-  { key: "ignored", label: "facetIgnored" },
-  { key: "confirmed", label: "facetConfirmed" },
-];
-
-function facetCount(key: Facet, kind: "groups" | "fields"): number {
+function facetCount(key: Queue): number {
   const value = facets.value;
   if (!value) return 0;
-  if (key === "all") return kind === "groups" ? value.all_groups : value.all_fields;
   const record = value as unknown as Record<string, number>;
-  if (key === "prefill") {
-    return (record[`prefill_${kind}`] ?? 0) + (record[`conflict_${kind}`] ?? 0);
+  return record[`${key}_groups`] ?? 0;
+}
+
+function facetFieldCount(key: Queue): number {
+  const value = facets.value;
+  if (!value) return 0;
+  const record = value as unknown as Record<string, number>;
+  return record[`${key}_fields`] ?? 0;
+}
+
+const queueItems = computed<SegmentedTabItem[]>(() =>
+  QUEUES.map((item) => ({
+    value: item.value,
+    label: t(item.label),
+    count: facetCount(item.value),
+  })),
+);
+
+const confirmedItems = computed<SegmentedTabItem[]>(() =>
+  CONFIRMED_VIEWS.map((item) => ({
+    value: item.value,
+    label: t(item.label),
+    count:
+      item.value === "fields"
+        ? facetCount("confirmed")
+        : item.value === "remediation"
+          ? remediation.value?.total ?? 0
+          : resolved.value?.items.length ?? 0,
+  })),
+);
+
+const batchTarget = computed<"prefill" | "suggest">(() => (queue.value === "suggest" ? "suggest" : "prefill"));
+
+const batchGroups = computed(() => facetCount(batchTarget.value));
+
+const batchFields = computed(() => facetFieldCount(batchTarget.value));
+
+const canBatch = computed(() => (queue.value === "prefill" || queue.value === "suggest") && batchGroups.value > 0);
+
+const conflictGroups = computed(() => facetCount("conflict"));
+
+const queueTotal = computed(() => {
+  if (search.value.trim()) return rows.value.length;
+  return facetCount(queue.value);
+});
+
+const queueEntries = computed<QueueEntry[]>(() => {
+  const out: QueueEntry[] = [];
+  const index = new Map<string, number>();
+  for (const row of rows.value) {
+    const name = row.name ?? "";
+    const key = caseSensitive.value ? name : name.toLowerCase();
+    const at = index.get(key);
+    if (at === undefined) {
+      index.set(key, out.length);
+      out.push({ key, name, row, variants: [name] });
+    } else if (!out[at].variants.includes(name)) {
+      out[at].variants.push(name);
+    }
   }
-  return record[`${key}_${kind}`] ?? 0;
-}
+  return out;
+});
 
-function batchFacetCount(kind: "groups" | "fields"): number {
-  const value = facets.value;
-  if (!value) return 0;
-  if (facet.value !== "prefill") return facetCount(facet.value, kind);
-  const record = value as unknown as Record<string, number>;
-  return record[`prefill_${kind}`] ?? 0;
-}
+const selectedEntry = computed(() =>
+  queueEntries.value.find((entry) => entry.row.name === selected.value?.name) ?? null,
+);
+
+const selectedEntryIndex = computed(() =>
+  queueEntries.value.findIndex((entry) => entry.row.name === selected.value?.name),
+);
 
 async function loadSummary(): Promise<void> {
   const root = projectRoot.value;
@@ -338,27 +458,37 @@ async function loadSummary(): Promise<void> {
   }
 }
 
-async function loadPage(reset: boolean): Promise<void> {
+async function loadPage(reset: boolean, preferIndex = -1): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
   const seq = ++loadSeq;
   loading.value = true;
   try {
     await ensureRegistry(root);
-    const offset = reset ? 0 : rows.value.length;
+    const offset = reset ? 0 : rawLoaded.value;
     const page = await registryPage({
       project_root: root,
       view: "groups",
       q: search.value.trim(),
-      facet: facet.value === "all" ? "" : facet.value,
+      facet: queue.value,
       offset,
       limit: PAGE,
       lang: state.lang,
     });
     if (seq !== loadSeq) return;
-    rows.value = reset ? page.rows : rows.value.concat(page.rows);
+    const incoming = page.rows ?? [];
+    rawLoaded.value = reset ? incoming.length : rawLoaded.value + incoming.length;
     matched.value = page.matched;
-    if (rows.value[0] && !selected.value) void select(rows.value[0]);
+    const kept =
+      queue.value === "prefill"
+        ? incoming.filter((row) => (row.status ?? "").toLowerCase() === "prefill")
+        : incoming;
+    rows.value = reset ? kept : rows.value.concat(kept);
+    if (reset) selected.value = null;
+    if (!selected.value && rows.value.length) {
+      const index = preferIndex >= 0 ? Math.min(preferIndex, rows.value.length - 1) : 0;
+      void select(rows.value[index]);
+    }
   } catch (reason) {
     if (seq === loadSeq) error.value = String(reason);
   } finally {
@@ -372,6 +502,7 @@ async function select(row: RegistryRow): Promise<void> {
   explainView.value = null;
   explainError.value = "";
   members.value = [];
+  memberLimit.value = MEMBER_PAGE;
   samples.value = {};
   sampleBusy.value = false;
   sampleError.value = "";
@@ -521,6 +652,14 @@ const visibleMembers = computed(() => {
   );
 });
 
+const shownMembers = computed(() => visibleMembers.value.slice(0, memberLimit.value));
+
+const restMembers = computed(() => Math.max(0, visibleMembers.value.length - memberLimit.value));
+
+function showRestMembers(): void {
+  memberLimit.value += MEMBER_PAGE;
+}
+
 const detailEl = ref<HTMLElement | null>(null);
 const triageLeft = ref(prefs.triageLeft);
 const TRIAGE_MIN = 260;
@@ -612,6 +751,16 @@ const manualStamp = computed(() => {
   return "";
 });
 
+const manualStampText = computed(() => {
+  const raw = manualStamp.value.trim();
+  if (!raw) return "";
+  return raw
+    .split("·")
+    .map((part) => formatStamp(part.trim(), state.lang))
+    .filter(Boolean)
+    .join(" · ");
+});
+
 const meaningOptions = computed(() => {
   const options = (selected.value?.meaning_forms ?? []).map((form) => ({
     forms: form.forms,
@@ -679,6 +828,11 @@ const chosenMeaning = computed(() => {
   return "";
 });
 
+const confirmReason = computed(() => {
+  if (!selected.value || isConfirmedGroup.value || isIgnoredGroup.value) return "";
+  return chosenMeaning.value ? "" : t("confirmNeedChoice");
+});
+
 function isPresetDisabled(index: number): boolean {
   if (isConfirmedGroup.value) return true;
   return choice.value !== null && choice.value !== index;
@@ -730,18 +884,33 @@ function rememberActor(): void {
   localStorage.setItem("dbcanon.v3.actor", actor.value.trim());
 }
 
+function undoToast(name: string, fields: number): void {
+  showToast(t("confirmDoneToast", name, fields), {
+    tone: "success",
+    action: {
+      label: t("undo"),
+      onClick: () => {
+        void undo();
+      },
+    },
+  });
+}
+
 async function applyDecision(): Promise<void> {
   const root = projectRoot.value;
   const row = selected.value;
   const text = chosenMeaning.value;
   if (!root || !row || isConfirmedGroup.value) return;
   if (!text) {
-    toast(t("evidenceEmpty"));
+    toast(t("confirmNeedChoice"));
     return;
   }
+  const index = selectedEntryIndex.value;
+  const fields = members.value.length;
+  const name = row.name ?? "";
   rememberActor();
   try {
-    summary.value = await confirmGroup(root, row.name ?? "", text, actor.value.trim());
+    summary.value = await confirmGroup(root, name, text, actor.value.trim());
     undoTarget.value = true;
     if (undoTimer.value !== null) window.clearTimeout(undoTimer.value);
     undoTimer.value = window.setTimeout(() => {
@@ -749,21 +918,29 @@ async function applyDecision(): Promise<void> {
     }, 10000);
     selected.value = null;
     await loadSummary();
-    await loadPage(true);
+    await loadPage(true, index);
     void loadOverview();
-    toast(t("queueFresh"));
+    undoToast(name, fields);
   } catch (reason) {
     error.value = String(reason);
   }
 }
 
+function openBatch(): void {
+  batchError.value = "";
+  batchDone.value = 0;
+  batchTotal.value = batchGroups.value;
+  batchOpen.value = true;
+}
+
 async function runBatch(): Promise<void> {
   const root = projectRoot.value;
   if (!root || batchRunning.value) return;
-  const target = facet.value === "suggest" ? "suggest" : "prefill";
+  const target = batchTarget.value;
   rememberActor();
   batchRunning.value = true;
-  batchTotal.value = facetCount(target, "groups");
+  batchError.value = "";
+  batchTotal.value = facetCount(target);
   batchDone.value = 0;
   let fields = 0;
   try {
@@ -781,7 +958,10 @@ async function runBatch(): Promise<void> {
     void loadOverview();
     toast(t("batchDone", batchDone.value, fields));
   } catch (reason) {
-    error.value = String(reason);
+    batchError.value = String(reason);
+    await loadSummary();
+    await loadPage(true);
+    void loadOverview();
   } finally {
     batchRunning.value = false;
   }
@@ -793,11 +973,13 @@ async function revertBatch(): Promise<void> {
   try {
     summary.value = await undoBatch(root);
     batchUndoable.value = false;
+    batchError.value = "";
+    batchOpen.value = false;
     selected.value = null;
     await loadSummary();
     await loadPage(true);
     void loadOverview();
-    toast(t("undo"));
+    toast(t("undoDone"));
   } catch (reason) {
     error.value = String(reason);
   }
@@ -806,17 +988,23 @@ async function revertBatch(): Promise<void> {
 async function undo(): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
-  const result = await registryUndo(root);
-  if (result.ok) {
-    if (result.summary) summary.value = result.summary;
-    undoTarget.value = false;
-    selected.value = null;
-    await loadSummary();
-    await loadPage(true);
-    void loadOverview();
-    toast(t("undo"));
-  } else {
-    error.value = result.reason ?? "";
+  try {
+    const result = await registryUndo(root);
+    if (result.ok) {
+      if (result.summary) summary.value = result.summary;
+      undoTarget.value = false;
+      selected.value = null;
+      await loadSummary();
+      await loadPage(true);
+      void loadOverview();
+      toast(t("undoDone"));
+    } else {
+      error.value = result.reason ?? "";
+      toast(t("undoFailed", result.reason ?? ""));
+    }
+  } catch (reason) {
+    error.value = String(reason);
+    toast(t("undoFailed", String(reason)));
   }
 }
 
@@ -825,7 +1013,7 @@ async function refreshAfterIgnore(): Promise<void> {
   selected.value = null;
   await loadPage(true);
   void loadOverview();
-  if (clustersMode.value && facet.value === "none") void loadClusters();
+  if (clustersMode.value && queue.value === "none") void loadClusters();
 }
 
 async function ignoreGroups(payload: {
@@ -855,15 +1043,15 @@ async function ignoreSelectedGroup(ignored: boolean): Promise<void> {
 }
 
 async function confirmIgnoreMissing(): Promise<void> {
-  const groups = facetCount("none", "groups");
-  const fields = facetCount("none", "fields");
+  const groups = facetCount("none");
+  const fields = facetFieldCount("none");
   ignoreConfirmOpen.value = false;
   await ignoreGroups({ facet: "none", ignored: true });
   toast(t("ignoreMissingDone", groups, fields));
 }
 
 async function restoreAllIgnored(): Promise<void> {
-  const groups = facetCount("ignored", "groups");
+  const groups = facetCount("ignored");
   await ignoreGroups({ facet: "ignored", ignored: false });
   toast(t("ignoreRestoredAll", groups));
 }
@@ -899,8 +1087,8 @@ function openGroupFromCluster(name: string): void {
   search.value = name;
 }
 
-function statusKey(value: string): Facet {
-  if (value === "conflict") return "prefill";
+function statusKey(value: string): string {
+  if (value === "conflict") return "conflict";
   if (value === "prefill") return "prefill";
   if (value === "suggest") return "suggest";
   if (value === "ignored") return "ignored";
@@ -911,21 +1099,63 @@ function statusKey(value: string): Facet {
 function statusLabel(value: string): string {
   const key = statusKey(value);
   if (key === "ignored") return t("statusIgnored");
-  return t(key === "none" ? "statusNone" : key === "prefill" ? "statusPrefill" : key === "suggest" ? "statusSuggest" : "statusConfirmed");
+  if (key === "none") return t("statusNone");
+  if (key === "prefill") return t("statusPrefill");
+  if (key === "suggest") return t("statusSuggest");
+  if (key === "conflict") return t("statusConflict");
+  return t("statusConfirmed");
+}
+
+function statusMarkClass(value: string): string {
+  const key = statusKey(value);
+  return key === "conflict" ? "issue" : key;
+}
+
+function statusIcon(value: string): string {
+  const key = statusKey(value);
+  if (key === "confirmed") return "check";
+  if (key === "conflict") return "alert";
+  if (key === "suggest") return "sparkles";
+  return "dot";
 }
 
 function selectNextPending(): void {
-  const list = rows.value;
+  const list = queueEntries.value;
   if (!list.length) return;
-  const index = selected.value ? list.indexOf(selected.value) : -1;
+  const index = selectedEntryIndex.value;
   for (let step = 1; step <= list.length; step += 1) {
-    const row = list[(index + step) % list.length];
-    if ((row.status ?? "none").toLowerCase() !== "confirmed") {
-      void select(row);
+    const entry = list[(index + step) % list.length];
+    if ((entry.row.status ?? "none").toLowerCase() !== "confirmed") {
+      void select(entry.row);
       return;
     }
   }
   toast(t("issueAllConfirmed"));
+}
+
+function toggleGuide(): void {
+  facetGuideOpen.value = !facetGuideOpen.value;
+  if (facetGuideOpen.value && !guideSeen.value) {
+    guideSeen.value = true;
+    localStorage.setItem("dbcanon.v3.guideSeen", "1");
+  }
+}
+
+function scrollEntryIntoView(key: string): void {
+  void nextTick(() => {
+    const node = listEl.value?.querySelector<HTMLElement>(`[data-entry="${key}"]`);
+    if (!node) return;
+    if (typeof node.scrollIntoView === "function") node.scrollIntoView({ block: "nearest" });
+  });
+}
+
+async function pageForward(): Promise<void> {
+  const before = rows.value.length;
+  await loadPage(false);
+  const entry = queueEntries.value[before];
+  if (!entry) return;
+  await select(entry.row);
+  scrollEntryIntoView(entry.key);
 }
 
 const KEY_GUARD_TAGS = ["INPUT", "TEXTAREA", "SELECT", "BUTTON", "A"];
@@ -942,31 +1172,54 @@ function onKey(event: KeyboardEvent): void {
   if (event.defaultPrevented || event.isComposing) return;
   if (batchOpen.value || ignoreConfirmOpen.value) return;
   if (isKeyGuardedTarget(event.target)) return;
-  const list = rows.value;
-  if (tab.value !== "open" || !list.length) return;
-  const index = selected.value ? list.indexOf(selected.value) : -1;
+  if (tab.value !== "open") return;
+  if (event.key === "u") {
+    if (undoTarget.value) void undo();
+    return;
+  }
+  const list = queueEntries.value;
+  if (!list.length) return;
+  const index = selectedEntryIndex.value;
   if (event.key === "j") {
-    const next = list[Math.min(list.length - 1, index + 1)];
-    if (next) void select(next);
-  } else if (event.key === "k") {
-    const previous = list[Math.max(0, index - 1)];
-    if (previous) void select(previous);
-  } else if (
+    if (index + 1 >= list.length) {
+      if (rawLoaded.value < matched.value) void pageForward();
+      return;
+    }
+    const entry = list[index + 1];
+    void select(entry.row);
+    scrollEntryIntoView(entry.key);
+    return;
+  }
+  if (event.key === "k") {
+    const entry = list[Math.max(0, index - 1)];
+    void select(entry.row);
+    scrollEntryIntoView(entry.key);
+    return;
+  }
+  if (/^[1-9]$/.test(event.key)) {
+    const slot = Number(event.key) - 1;
+    if (slot < meaningOptions.value.length) pickPreset(slot);
+    else if (slot === meaningOptions.value.length) pickCustom();
+    return;
+  }
+  if (
     event.key === "Enter" &&
     (confirmKeyUsesMeta ? event.metaKey : event.ctrlKey) &&
     selected.value &&
     !isConfirmedGroup.value &&
+    !isIgnoredGroup.value &&
     chosenMeaning.value
   ) {
     void applyDecision();
   }
 }
 
-watch(facet, () => {
+watch(queue, () => {
   selected.value = null;
-  if (facet.value !== "none") clustersMode.value = false;
+  rawLoaded.value = 0;
+  if (queue.value !== "none") clustersMode.value = false;
   void loadPage(true);
-  if (clustersMode.value && facet.value === "none") void loadClusters();
+  if (clustersMode.value && queue.value === "none") void loadClusters();
 });
 
 let searchTimer: number | undefined;
@@ -974,8 +1227,15 @@ watch(search, () => {
   if (searchTimer !== undefined) window.clearTimeout(searchTimer);
   searchTimer = window.setTimeout(() => {
     selected.value = null;
+    rawLoaded.value = 0;
     void loadPage(true);
   }, 220);
+});
+
+watch(caseSensitive, () => {
+  if (selected.value) return;
+  const first = queueEntries.value[0];
+  if (first) void select(first.row);
 });
 
 onMounted(() => {
@@ -1002,13 +1262,12 @@ onBeforeUnmount(() => {
           class="btn btn-sm"
           :disabled="!rows.length"
           :title="t('issueNextPending')"
-          :aria-label="t('issueNextPending')"
           @click="selectNextPending()"
         >
           {{ t("issueNextPending") }}
         </button>
         <button v-if="batchUndoable" class="btn btn-sm" @click="revertBatch()">{{ t("batchUndo") }}</button>
-        <button v-if="undoTarget" class="btn btn-sm" @click="undo()">{{ t("undo") }}</button>
+        <button v-if="undoTarget" class="btn btn-sm" @click="undo()">{{ t("undoLastGroup") }}</button>
         <span v-if="undoTarget" class="section-note">{{ t("undoHint") }}</span>
       </div>
     </div>
@@ -1016,97 +1275,182 @@ onBeforeUnmount(() => {
     <div class="tabs-line" role="tablist">
       <button class="tab-line" :class="{ active: tab === 'open' }" @click="tab = 'open'">{{ t("issueTabOpen") }}</button>
       <button class="tab-line" :class="{ active: tab === 'semantic' }" @click="tab = 'semantic'">{{ t("issueTabSemantic") }}</button>
-      <button class="tab-line" :class="{ active: tab === 'remediation' }" @click="tab = 'remediation'">{{ t("issueTabRemediation") }}</button>
-      <button class="tab-line" :class="{ active: tab === 'resolved' }" @click="tab = 'resolved'">{{ t("issueTabResolved") }}</button>
     </div>
 
     <template v-if="tab === 'open'">
-      <div class="query-toolbar" style="margin: 14px 0 10px">
-        <div class="seg-tabs" style="padding: 2px; flex-wrap: wrap">
-          <button
-            v-for="item in FACETS"
-            :key="item.key"
-            class="seg-tab"
-            :class="{ active: facet === item.key }"
-            style="padding: 4px 9px; font-size: 11.5px"
-            @click="facet = item.key"
-          >
-            {{ t(item.label) }}
-            <span class="mono tabular" style="color: var(--ink-3)">{{ facetCount(item.key, "groups") }}</span>
-          </button>
+      <div class="query-toolbar triage-toolbar">
+        <div class="triage-toolbar-row">
+          <div class="triage-toolbar-group">
+            <SegmentedTabs v-model="queueModel" :items="queueItems" :aria-label="t('issueTitle')" />
+          </div>
+          <div class="triage-toolbar-group">
+            <input v-model="search" class="input triage-search" type="text" :placeholder="t('searchShortcut')" />
+            <GovSwitch v-model="caseSensitive" :label="t('queueCaseToggle')" />
+          </div>
         </div>
-        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
-          <button
-            v-if="(facet === 'prefill' && batchFacetCount('groups') > 0) || facet === 'suggest'"
-            class="btn btn-sm btn-teal"
-            :disabled="batchRunning || batchFacetCount('groups') === 0"
-            @click="batchOpen = true"
-          >
-            {{ t("facetBatch") }} · {{ t("facetBatchHint", batchFacetCount("groups"), batchFacetCount("fields")) }}
-          </button>
-          <button
-            v-if="facet === 'none' && facetCount('none', 'groups') > 0"
-            class="btn btn-sm"
-            :disabled="ignoreBusy"
-            @click="ignoreConfirmOpen = true"
-          >
-            {{ t("facetIgnoreAll") }} · {{ t("facetBatchHint", facetCount("none", "groups"), facetCount("none", "fields")) }}
-          </button>
-          <button
-            v-if="facet === 'none'"
-            class="btn btn-sm"
-            :class="{ 'btn-teal': clustersMode }"
-            :aria-pressed="clustersMode"
-            @click="toggleClusters()"
-          >
-            {{ clustersMode ? t("clusterToggleOff") : t("clusterToggle") }}
-          </button>
-          <button
-            v-if="facet === 'ignored' && facetCount('ignored', 'groups') > 0"
-            class="btn btn-sm"
-            :disabled="ignoreBusy"
-            @click="restoreAllIgnored()"
-          >
-            {{ t("facetRestoreAll") }} · {{ t("facetBatchHint", facetCount("ignored", "groups"), facetCount("ignored", "fields")) }}
-          </button>
-          <input v-model="search" class="input" style="width: 180px" type="text" :placeholder="t('searchShortcut')" />
-          <span class="mono tabular" style="font-size: 12px; color: var(--ink-3)">
-            {{ t("issueQueue") }} {{ matched }} {{ t("issueGroups") }}
+        <div class="triage-toolbar-row">
+          <div class="triage-toolbar-group">
+            <button
+              v-if="canBatch"
+              class="btn btn-sm"
+              :disabled="batchRunning"
+              @click="openBatch()"
+            >
+              {{ t("facetBatch") }}
+            </button>
+            <button
+              v-if="queue === 'none' && facetCount('none') > 0"
+              class="btn btn-sm"
+              :disabled="ignoreBusy"
+              @click="ignoreConfirmOpen = true"
+            >
+              {{ t("facetIgnoreAll") }}
+            </button>
+            <button
+              v-if="queue === 'none'"
+              class="btn btn-sm"
+              :class="{ 'btn-teal-soft': clustersMode }"
+              :aria-pressed="clustersMode"
+              @click="toggleClusters()"
+            >
+              {{ clustersMode ? t("clusterToggleOff") : t("clusterToggle") }}
+            </button>
+            <button
+              v-if="queue === 'ignored' && facetCount('ignored') > 0"
+              class="btn btn-sm"
+              :disabled="ignoreBusy"
+              @click="restoreAllIgnored()"
+            >
+              {{ t("facetRestoreAll") }}
+            </button>
+          </div>
+          <span class="mono tabular triage-count">
+            {{ t("issueQueue") }} {{ queueTotal }} {{ t("issueGroups") }}
           </span>
         </div>
       </div>
+
       <div class="facet-guide">
         <div class="facet-guide-head">
-          <button type="button" class="btn btn-sm btn-quiet" :aria-expanded="facetGuideOpen" @click="facetGuideOpen = !facetGuideOpen">
+          <button type="button" class="btn btn-sm btn-quiet" :aria-expanded="facetGuideOpen" @click="toggleGuide()">
             {{ facetGuideOpen ? t("facetGuideCollapse") : t("facetGuideExpand") }}
           </button>
         </div>
         <div v-if="facetGuideOpen" class="facet-guide-body">
           <div class="facet-guide-item">
-            <span class="status-mark confirmed">{{ t("facetPrefill") }}</span>
+            <span class="status-mark issue">{{ t("queueConflict") }}</span>
+            <span>{{ t("facetGuideConflict") }}</span>
+          </div>
+          <div class="facet-guide-item">
+            <span class="status-mark confirmed">{{ t("queuePrefill") }}</span>
             <span>{{ t("facetGuidePrefill") }}</span>
           </div>
           <div class="facet-guide-item">
-            <span class="status-mark pending">{{ t("facetSuggest") }}</span>
+            <span class="status-mark pending">{{ t("queueSuggest") }}</span>
             <span>{{ t("facetGuideSuggest") }}</span>
           </div>
           <div class="facet-guide-item">
-            <span class="status-mark missing">{{ t("facetNone") }}</span>
+            <span class="status-mark missing">{{ t("queueNone") }}</span>
             <span>{{ t("facetGuideNone") }}</span>
           </div>
           <div class="facet-guide-item">
-            <span class="status-mark ignored">{{ t("facetIgnored") }}</span>
+            <span class="status-mark ignored">{{ t("queueIgnored") }}</span>
             <span>{{ t("facetGuideIgnored") }}</span>
           </div>
           <div class="facet-guide-item">
-            <span class="status-mark confirmed">{{ t("facetConfirmed") }}</span>
+            <span class="status-mark confirmed">{{ t("queueConfirmed") }}</span>
             <span>{{ t("facetGuideConfirmed") }}</span>
           </div>
-          <p class="facet-guide-note">{{ t("facetGuidePriority") }} {{ t("facetCountHint") }}</p>
+          <p class="facet-guide-note">{{ t("facetGuidePriority") }}</p>
         </div>
       </div>
 
-      <div v-if="clustersMode && facet === 'none'" class="cluster-panel">
+      <template v-if="queue === 'confirmed'">
+        <div class="section-gap">
+          <SegmentedTabs v-model="confirmedViewModel" :items="confirmedItems" mode="filter" size="sm" :aria-label="t('queueConfirmed')" />
+        </div>
+      </template>
+
+      <div v-if="queue === 'confirmed' && confirmedView === 'remediation'" class="well panel-pad panel-gap">
+        <div class="panel-head">
+          <h2 class="section-title">{{ t("issueTabRemediation") }}</h2>
+          <div class="panel-head-actions">
+            <button class="btn btn-sm" :disabled="remediationBusy" @click="loadRemediation()">{{ t("remedRefresh") }}</button>
+            <button class="btn btn-sm" :disabled="!remediation" @click="copyDraftSql()">{{ t("remedCopySql") }}</button>
+            <button class="btn btn-sm" :disabled="remediationBusy" @click="exportRemediation()">{{ t("remedExport") }}</button>
+          </div>
+        </div>
+        <p v-if="remediation" class="section-note section-gap">
+          {{ t("remedSummary", remediation.total, remediation.supplement, remediation.resolutions, remediation.cleanup) }}
+        </p>
+        <p v-if="remediationBusy" class="section-note">{{ t("loading") }}</p>
+        <p v-if="!remediation && !remediationBusy" class="section-note">
+          <button class="btn btn-sm" @click="loadRemediation()">{{ t("remedGenerate") }}</button>
+        </p>
+        <div v-if="remediation && remediation.items.length" class="triage-list scroll-list section-gap">
+          <div v-for="item in remediation.items" :key="item.id" class="triage-item">
+            <div class="queue-item-main">
+              <span class="status-mark pending">{{ kindLabel(item.kind) }}</span>
+              <span class="mono queue-item-name">{{ item.table }}<span v-if="item.column">.{{ item.column }}</span></span>
+            </div>
+            <div class="queue-item-meta">
+              <span>{{ actionLabel(item.suggestion) }}</span>
+              <span v-if="item.local_text" class="mono">{{ item.local_text }}</span>
+            </div>
+          </div>
+        </div>
+        <p v-else-if="remediation" class="section-note">{{ t("remedNoItems") }}</p>
+        <div v-if="remediation" class="code-well section-gap">
+          <div class="code-well-head export-preview-head">
+            <span class="mono export-preview-title">{{ t("remedMarkdown") }}</span>
+            <span class="mono tabular export-file-size">{{ formatStamp(remediation.generated_at, state.lang) }}</span>
+          </div>
+          <VimViewer :text="remediation.markdown" filename="remediation.md" max-height="260px" />
+        </div>
+        <div v-if="remediation" class="code-well section-gap">
+          <div class="code-well-head export-preview-head">
+            <span class="mono export-preview-title">{{ t("remedDraftSql") }}</span>
+            <span class="mono section-note">{{ t("remedTarget") }}: {{ projectRoot || "—" }}</span>
+          </div>
+          <VimViewer :text="remediation.sql_draft" filename="draft.sql" max-height="220px" />
+        </div>
+      </div>
+
+      <div v-else-if="queue === 'confirmed' && confirmedView === 'resolved'" class="well panel-pad panel-gap">
+        <div class="panel-head">
+          <h2 class="section-title">{{ t("issueTabResolved") }}</h2>
+          <div class="panel-head-actions">
+            <button class="btn btn-sm" :disabled="resolvedBusy" @click="loadResolved()">{{ t("remedRefresh") }}</button>
+          </div>
+        </div>
+        <p v-if="resolvedBusy" class="section-note">{{ t("loading") }}</p>
+        <p v-if="resolved && !resolved.has_previous" class="section-note">{{ resolved.note }}</p>
+        <p v-else-if="resolved" class="section-note section-gap">
+          {{ t("remedResolvedHint", resolved.items.length) }}
+        </p>
+        <div v-if="resolved && resolved.items.length" class="triage-list scroll-list section-gap">
+          <div v-for="item in resolved.items" :key="item.id" class="triage-item">
+            <div class="queue-item-main">
+              <span class="status-mark confirmed"><Icon name="check" :size="11" /><span>{{ t("statusConfirmed") }}</span></span>
+              <span class="mono queue-item-name">{{ item.table }}<span v-if="item.column">.{{ item.column }}</span></span>
+            </div>
+            <div class="queue-item-meta">
+              <span>{{ reasonLabel(item.reason) }}</span>
+              <span v-if="item.verified_at" class="mono">{{ t("remedVerifiedAt", item.verified_at) }}</span>
+            </div>
+          </div>
+        </div>
+        <p v-else-if="resolved" class="section-note">{{ t("remedResolvedEmpty") }}</p>
+        <p v-if="remediationError" class="section-note issue-error-text">{{ remediationError }}</p>
+        <div v-if="resolved && resolved.markdown" class="code-well section-gap">
+          <div class="code-well-head export-preview-head">
+            <span class="mono export-preview-title">{{ t("remedMarkdown") }}</span>
+          </div>
+          <VimViewer :text="resolved.markdown" filename="resolved.md" max-height="260px" />
+        </div>
+      </div>
+
+      <div v-else-if="clustersMode && queue === 'none'" class="cluster-panel">
         <div class="cluster-panel-head">
           <div>
             <strong>{{ t("clusterTitle") }}</strong>
@@ -1117,9 +1461,9 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <p v-if="clustersLoading" class="section-note">{{ t("loading") }}</p>
-        <p v-else-if="clustersError" class="section-note" style="color: var(--issue)">{{ clustersError }}</p>
+        <p v-else-if="clustersError" class="section-note issue-error-text">{{ clustersError }}</p>
         <p v-else-if="!clusters.length" class="section-note">{{ t("clusterEmpty") }}</p>
-        <div v-else class="cluster-list">
+        <div v-else class="cluster-list scroll-list">
           <div v-for="cluster in clusters" :key="cluster.key" class="well cluster-card">
             <div class="cluster-card-head">
               <div class="cluster-card-title">
@@ -1157,29 +1501,46 @@ onBeforeUnmount(() => {
         class="triage-split"
         :style="{ gridTemplateColumns: `${triageLeft}px 8px minmax(0, 1fr)` }"
       >
-        <div class="triage-list">
+        <div class="triage-list" ref="listEl">
           <button
-            v-for="row in rows"
-            :key="row.key ?? row.name"
+            v-for="entry in queueEntries"
+            :key="entry.key"
+            :data-entry="entry.key"
             class="triage-item"
-            :class="{ active: selected?.key === row.key }"
-            @click="select(row)"
+            :class="{ active: selectedEntry?.key === entry.key }"
+            @click="select(entry.row)"
           >
-            <span style="display: flex; align-items: center; gap: 8px; min-width: 0">
-              <span class="status-mark" :class="statusKey(row.status ?? 'none')">{{ statusLabel(row.status ?? "none") }}</span>
-              <span class="mono" style="font-weight: 600">{{ row.name }}</span>
+            <span class="queue-item-main">
+              <span class="status-mark" :class="statusMarkClass(entry.row.status ?? 'none')">
+                <Icon :name="statusIcon(entry.row.status ?? 'none')" :size="11" />
+                <span>{{ statusLabel(entry.row.status ?? "none") }}</span>
+              </span>
+              <span class="mono queue-item-name">{{ entry.name }}</span>
             </span>
-            <span style="display: flex; align-items: center; gap: 10px; color: var(--ink-3); font-size: 11.5px">
-              <span class="mono">{{ row.table_count ?? 0 }} {{ t("ledgerTables") }}</span>
-              <span class="mono">{{ row.field_count ?? 0 }} {{ t("ledgerFields") }}</span>
-              <span :title="`${row.comment_forms ?? 0}`">{{ t("colGroupForms", row.meanings ?? 0) }}</span>
+            <span class="queue-item-meta">
+              <span class="mono">{{ entry.row.table_count ?? 0 }} {{ t("ledgerTables") }}</span>
+              <span class="mono">{{ entry.row.field_count ?? 0 }} {{ t("ledgerFields") }}</span>
+              <span :title="`${entry.row.comment_forms ?? 0}`">{{ t("colGroupForms", entry.row.meanings ?? 0) }}</span>
+              <span v-if="entry.variants.length > 1" class="queue-item-variants">
+                <span v-for="variant in entry.variants" :key="variant" class="variant-chip mono">{{ variant }}</span>
+              </span>
             </span>
           </button>
-          <div v-if="loading" class="section-note" style="padding: 10px">{{ t("loading") }}</div>
-          <button v-if="rows.length < matched" class="btn btn-sm" style="margin: 8px" @click="loadPage(false)">
+          <div v-if="loading && !rows.length" class="queue-skeleton">
+            <span class="queue-skeleton-row"></span>
+            <span class="queue-skeleton-row is-short"></span>
+            <span class="queue-skeleton-row"></span>
+          </div>
+          <p v-else-if="loading" class="section-note queue-empty">{{ t("loading") }}</p>
+          <p v-else-if="!queueEntries.length" class="queue-empty">{{ t("queueEmpty") }}</p>
+          <button
+            v-if="rows.length < matched"
+            class="btn btn-sm queue-foot"
+            @click="loadPage(false)"
+          >
             {{ t("loadMore") }} · {{ t("loadedOf", rows.length, matched) }}
           </button>
-          <p v-if="error" class="section-note" role="alert" style="color: var(--issue)">{{ error }}</p>
+          <p v-if="error" class="section-note queue-empty issue-error-text" role="alert">{{ error }}</p>
         </div>
 
         <div
@@ -1198,40 +1559,32 @@ onBeforeUnmount(() => {
         ></div>
 
         <div class="triage-detail" ref="detailEl">
-          <h2 class="section-title" style="margin-bottom: 8px">{{ t("evidenceTitle") }}</h2>
+          <h2 class="section-title section-gap">{{ t("evidenceTitle") }}</h2>
           <template v-if="selected">
             <div class="group-detail-head">
               <div class="section-note">
                 <span class="mono">{{ selected.name }}</span> ·
                 {{ selected.caliber || (isIgnoredGroup ? t("statusIgnored") : t("statusNone")) }}
               </div>
-              <div class="group-detail-actions">
-                <button
-                  v-if="canIgnoreSelected"
-                  type="button"
-                  class="btn btn-sm"
-                  :disabled="ignoreBusy"
-                  @click="ignoreSelectedGroup(true)"
-                >
-                  {{ t("groupIgnore") }}
-                </button>
-                <button
-                  v-if="isIgnoredGroup"
-                  type="button"
-                  class="btn btn-sm btn-teal"
-                  :disabled="ignoreBusy"
-                  @click="ignoreSelectedGroup(false)"
-                >
-                  {{ t("groupRestore") }}
-                </button>
-              </div>
+            </div>
+            <div v-if="selectedEntry && selectedEntry.variants.length > 1" class="group-detail-variants">
+              <span class="section-note">{{ t("queueCaseVariants", selectedEntry.variants.length) }}</span>
+              <button
+                v-for="variant in selectedEntry.variants"
+                :key="variant"
+                type="button"
+                class="variant-chip mono"
+                @click="select(queueEntries.find((item) => item.name === variant)?.row ?? selected)"
+              >
+                {{ variant }}
+              </button>
             </div>
             <p v-if="isIgnoredGroup" class="section-note group-ignored-note">{{ t("ignoredNote") }}</p>
             <div class="well issue-evidence">
               <div class="issue-evidence-head">
                 <div>
                   <strong class="issue-evidence-title">
-                    {{ t("memberEvidenceTitle", visibleMembers.length, members.length) }}
+                    {{ t("memberEvidenceTitle", shownMembers.length, members.length) }}
                   </strong>
                   <div class="section-note">{{ t("memberEvidenceHint") }}</div>
                 </div>
@@ -1247,7 +1600,7 @@ onBeforeUnmount(() => {
                   <button
                     v-if="visibleMembers.length"
                     type="button"
-                    class="btn btn-sm btn-teal issue-evidence-load"
+                    class="btn btn-sm issue-evidence-load"
                     :disabled="sampleBusy || membersBusy"
                     @click="startGroupSamples"
                   >
@@ -1263,7 +1616,7 @@ onBeforeUnmount(() => {
                 {{ t("memberEvidenceIdle") }}
               </p>
               <p v-if="membersBusy" class="section-note">{{ t("loading") }}</p>
-              <div v-else-if="visibleMembers.length" class="table-wrap issue-evidence-wrap">
+              <div v-else-if="shownMembers.length" class="table-wrap issue-evidence-wrap">
                 <table class="precision-table issue-evidence-table">
                   <thead>
                     <tr>
@@ -1275,7 +1628,7 @@ onBeforeUnmount(() => {
                     </tr>
                   </thead>
                   <tbody>
-                    <tr v-for="member in visibleMembers" :key="memberKey(member)" class="issue-member-row">
+                    <tr v-for="member in shownMembers" :key="memberKey(member)" class="issue-member-row">
                       <td>
                         <span class="mono issue-member-field">{{ member.table }}.{{ member.column }}</span>
                       </td>
@@ -1297,6 +1650,9 @@ onBeforeUnmount(() => {
                 </table>
               </div>
               <p v-else-if="!membersBusy" class="section-note">{{ t("evidenceEmpty") }}</p>
+              <button v-if="restMembers > 0" type="button" class="btn btn-sm section-gap" @click="showRestMembers()">
+                {{ t("memberShowRest", restMembers) }}
+              </button>
             </div>
             <div
               v-if="!isIgnoredGroup && !isConfirmedGroup && similarRefs.length"
@@ -1321,167 +1677,196 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </div>
-            <div v-if="manualNote" class="well" style="padding: 10px; margin-bottom: 8px">
-              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-                <span class="badge teal">{{ t("manualBadge") }}</span>
-                <span class="section-note">{{ manualStamp }}</span>
-              </div>
-              <div style="font-size: 12.5px; margin-top: 4px">{{ manualNote }}</div>
+            <div v-if="manualNote" class="group-manual-line">
+              <span class="badge teal">{{ t("manualBadge") }}</span>
+              <span v-if="manualStampText" class="section-note">{{ t("manualConfirmedAt", manualStampText) }}</span>
             </div>
             <template v-if="!isIgnoredGroup">
-            <p class="section-note" style="margin: 0 0 8px">{{ t("meaningChoiceHint") }}</p>
-            <div v-if="membersBusy" class="section-note">{{ t("loading") }}</div>
-            <div class="meaning-choice-list" role="radiogroup" :aria-label="t('meaningChoices')">
-              <label
-                v-for="(option, index) in meaningOptions"
-                :key="index"
-                class="well meaning-option"
-                :class="{
-                  selected: activeChoice === index,
-                  muted: activeChoice !== null && activeChoice !== index,
-                  locked: isConfirmedGroup,
-                }"
-              >
-                <input
-                  class="meaning-radio"
-                  type="radio"
-                  name="dbcanon-meaning-choice"
-                  :value="index"
-                  :checked="activeChoice === index"
-                  :disabled="isPresetDisabled(index)"
-                  @change="pickPreset(index)"
-                  @click="pickPreset(index)"
-                />
-                <span class="meaning-option-main">
-                  <span class="meaning-option-head">
-                    <span style="font-size: 12.5px; font-weight: 600">{{ option.forms[0] }}</span>
-                    <span v-if="isConfirmedGroup && activeChoice === index" class="badge teal">{{ t("statusConfirmed") }}</span>
-                  </span>
-                  <span class="section-note">{{ t("meaningFields", option.fields) }}</span>
-                  <span v-if="option.forms.length > 1" class="section-note">{{ option.forms.join(" · ") }}</span>
-                  <span v-if="optionTables(option).length" class="meaning-tables">
-                    <span class="meaning-tables-label">{{ t("meaningFromTables") }}</span>
-                    <span
-                      v-for="table in visibleTables(optionTables(option), `option:${index}`)"
-                      :key="table"
-                      class="table-chip mono"
-                    >{{ table }}</span>
-                    <button
-                      v-if="optionTables(option).length > TABLE_CHIP_LIMIT"
-                      type="button"
-                      class="meaning-tables-toggle"
-                      :aria-expanded="tablesExpanded(`option:${index}`)"
-                      @click.stop.prevent="toggleTables(`option:${index}`)"
-                    >
-                      {{
-                        tablesExpanded(`option:${index}`)
-                          ? t("meaningTablesCollapse")
-                          : t("meaningTablesExpand", optionTables(option).length - TABLE_CHIP_LIMIT)
-                      }}
-                    </button>
-                  </span>
-                </span>
-              </label>
-
-              <label
-                class="well meaning-option meaning-custom"
-                :class="{
-                  selected: activeChoice === 'custom',
-                  muted: activeChoice !== null && activeChoice !== 'custom',
-                  locked: isConfirmedGroup,
-                }"
-              >
-                <input
-                  class="meaning-radio"
-                  type="radio"
-                  name="dbcanon-meaning-choice"
-                  value="custom"
-                  :checked="activeChoice === 'custom'"
-                  :disabled="isCustomDisabled()"
-                  @change="pickCustom()"
-                  @click="pickCustom()"
-                />
-                <span class="meaning-option-main">
-                  <span class="meaning-option-head">
-                    <span style="font-size: 12.5px; font-weight: 600">{{ t("customMeaning") }}</span>
-                    <span v-if="isConfirmedGroup && activeChoice === 'custom'" class="badge teal">{{ t("statusConfirmed") }}</span>
-                  </span>
+              <p class="section-note meaning-hint">{{ t("meaningChoiceHint") }}</p>
+              <div v-if="membersBusy" class="section-note">{{ t("loading") }}</div>
+              <div class="meaning-choice-list" role="radiogroup" :aria-label="t('meaningChoices')">
+                <label
+                  v-for="(option, index) in meaningOptions"
+                  :key="index"
+                  class="well meaning-option"
+                  :class="{
+                    selected: activeChoice === index,
+                    muted: activeChoice !== null && activeChoice !== index,
+                    locked: isConfirmedGroup,
+                  }"
+                >
                   <input
-                    class="input"
-                    style="width: 100%; margin-top: 8px"
-                    type="text"
-                    :placeholder="t('customMeaningHint')"
-                    :value="customFieldValue"
-                    :disabled="isConfirmedGroup || activeChoice !== 'custom'"
-                    @input="onCustomInput"
+                    class="meaning-radio"
+                    type="radio"
+                    name="dbcanon-meaning-choice"
+                    :value="index"
+                    :checked="activeChoice === index"
+                    :disabled="isPresetDisabled(index)"
+                    @click="pickPreset(index)"
                   />
-                  <span v-if="groupTables.length" class="meaning-tables">
-                    <span class="meaning-tables-label">{{ t("meaningAppliesTables") }}</span>
-                    <span
-                      v-for="table in visibleTables(groupTables, 'custom')"
-                      :key="table"
-                      class="table-chip mono"
-                    >{{ table }}</span>
-                    <button
-                      v-if="groupTables.length > TABLE_CHIP_LIMIT"
-                      type="button"
-                      class="meaning-tables-toggle"
-                      :aria-expanded="tablesExpanded('custom')"
-                      @click.stop.prevent="toggleTables('custom')"
-                    >
-                      {{
-                        tablesExpanded("custom")
-                          ? t("meaningTablesCollapse")
-                          : t("meaningTablesExpand", groupTables.length - TABLE_CHIP_LIMIT)
-                      }}
-                    </button>
+                  <span class="meaning-option-main">
+                    <span class="meaning-option-head">
+                      <span class="meaning-option-name">{{ option.forms[0] }}</span>
+                      <span v-if="isConfirmedGroup && activeChoice === index" class="badge teal">{{ t("statusConfirmed") }}</span>
+                    </span>
+                    <span class="section-note">{{ t("meaningFields", option.fields) }}</span>
+                    <span v-if="option.forms.length > 1" class="section-note">{{ option.forms.join(" · ") }}</span>
+                    <span v-if="optionTables(option).length" class="meaning-tables">
+                      <span class="meaning-tables-label">{{ t("meaningFromTables") }}</span>
+                      <span
+                        v-for="table in visibleTables(optionTables(option), `option:${index}`)"
+                        :key="table"
+                        class="table-chip mono"
+                      >{{ table }}</span>
+                      <button
+                        v-if="optionTables(option).length > TABLE_CHIP_LIMIT"
+                        type="button"
+                        class="meaning-tables-toggle"
+                        :aria-expanded="tablesExpanded(`option:${index}`)"
+                        @click.stop.prevent="toggleTables(`option:${index}`)"
+                      >
+                        {{
+                          tablesExpanded(`option:${index}`)
+                            ? t("meaningTablesCollapse")
+                            : t("meaningTablesExpand", optionTables(option).length - TABLE_CHIP_LIMIT)
+                        }}
+                      </button>
+                    </span>
                   </span>
-                </span>
-              </label>
-            </div>
+                </label>
 
-            <div v-if="!isConfirmedGroup" class="well meaning-confirm-bar">
-              <input v-model="actor" class="input" style="width: 140px" type="text" :placeholder="t('actorLabel')" />
-              <button class="btn btn-sm btn-teal" :disabled="!chosenMeaning" @click="applyDecision()">
-                {{ t("confirmChoice") }}
-              </button>
-            </div>
+                <label
+                  class="well meaning-option meaning-custom"
+                  :class="{
+                    selected: activeChoice === 'custom',
+                    muted: activeChoice !== null && activeChoice !== 'custom',
+                    locked: isConfirmedGroup,
+                  }"
+                >
+                  <input
+                    class="meaning-radio"
+                    type="radio"
+                    name="dbcanon-meaning-choice"
+                    value="custom"
+                    :checked="activeChoice === 'custom'"
+                    :disabled="isCustomDisabled()"
+                    @click="pickCustom()"
+                  />
+                  <span class="meaning-option-main">
+                    <span class="meaning-option-head">
+                      <span class="meaning-option-name">{{ t("customMeaning") }}</span>
+                      <span v-if="isConfirmedGroup && activeChoice === 'custom'" class="badge teal">{{ t("statusConfirmed") }}</span>
+                    </span>
+                    <input
+                      class="input meaning-custom-input"
+                      type="text"
+                      :placeholder="t('customMeaningHint')"
+                      :value="customFieldValue"
+                      :disabled="isConfirmedGroup || activeChoice !== 'custom'"
+                      @input="onCustomInput"
+                    />
+                    <span v-if="groupTables.length" class="meaning-tables">
+                      <span class="meaning-tables-label">{{ t("meaningAppliesTables") }}</span>
+                      <span
+                        v-for="table in visibleTables(groupTables, 'custom')"
+                        :key="table"
+                        class="table-chip mono"
+                      >{{ table }}</span>
+                      <button
+                        v-if="groupTables.length > TABLE_CHIP_LIMIT"
+                        type="button"
+                        class="meaning-tables-toggle"
+                        :aria-expanded="tablesExpanded('custom')"
+                        @click.stop.prevent="toggleTables('custom')"
+                      >
+                        {{
+                          tablesExpanded("custom")
+                            ? t("meaningTablesCollapse")
+                            : t("meaningTablesExpand", groupTables.length - TABLE_CHIP_LIMIT)
+                        }}
+                      </button>
+                    </span>
+                  </span>
+                </label>
+              </div>
             </template>
-
           </template>
           <p v-else class="section-note">{{ t("evidenceEmpty") }}</p>
-          <div class="well" style="margin-top: 12px; padding: 12px">
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
+
+          <div class="well ai-explain-panel">
+            <div class="ai-explain-head">
               <span class="section-note">{{ t("aiExplainEmpty") }}</span>
               <button class="btn btn-sm" :disabled="explainBusy || !selected" @click="explainIssue()">
                 <span>{{ explainBusy ? t("aiExplainBusy") : t("issueExplain") }}</span>
               </button>
             </div>
-            <p v-if="explainView" style="font-size: 12.5px; margin-top: 8px">{{ explainView.explanation }}</p>
-            <p v-if="explainView" class="section-note" style="margin-top: 6px">
+            <p v-if="explainView" class="ai-explain-text">{{ explainView.explanation }}</p>
+            <p v-if="explainView" class="section-note ai-explain-action">
               <strong>{{ t("aiSuggestedAction") }}：</strong>{{ explainView.suggested_action }}
             </p>
-            <p v-if="explainView?.confidence !== null && explainView" class="mono section-note" style="margin-top: 4px">
+            <p v-if="explainView?.confidence !== null && explainView" class="mono section-note ai-explain-meta">
               {{ t("aiConfidence", explainView.confidence) }} · {{ explainView.provider }} · {{ explainView.model }}
             </p>
-            <p v-if="explainError" class="section-note" style="margin-top: 6px; color: var(--issue)">{{ explainError }}</p>
+            <p v-if="explainError" class="section-note ai-explain-error">{{ explainError }}</p>
+          </div>
+
+          <div v-if="selected && !isConfirmedGroup" class="well meaning-confirm-bar triage-sticky">
+            <div class="triage-sticky-left">
+              <span v-if="confirmReason" class="triage-sticky-reason">{{ confirmReason }}</span>
+              <label class="triage-sticky-label" for="triage-actor">{{ t("actorLabel") }}</label>
+              <input
+                id="triage-actor"
+                v-model="actor"
+                class="input triage-sticky-actor"
+                type="text"
+                :placeholder="t('actorLabel')"
+              />
+            </div>
+            <div class="triage-sticky-actions group-detail-actions">
+              <button
+                v-if="!isIgnoredGroup"
+                class="btn btn-primary"
+                :disabled="!chosenMeaning"
+                @click="applyDecision()"
+              >
+                {{ t("confirmAndNext") }}
+              </button>
+              <button
+                v-if="canIgnoreSelected"
+                type="button"
+                class="btn btn-sm btn-danger-quiet"
+                :disabled="ignoreBusy"
+                @click="ignoreSelectedGroup(true)"
+              >
+                {{ t("groupIgnore") }}
+              </button>
+              <button
+                v-if="isIgnoredGroup"
+                type="button"
+                class="btn btn-sm"
+                :disabled="ignoreBusy"
+                @click="ignoreSelectedGroup(false)"
+              >
+                {{ t("groupRestore") }}
+              </button>
+            </div>
           </div>
         </div>
       </div>
     </template>
 
-    <div v-else-if="tab === 'semantic'" class="well semantic-issue-panel" style="padding: 18px; margin-top: 18px">
-      <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px">
+    <div v-else class="well semantic-issue-panel panel-pad panel-gap">
+      <div class="panel-head">
         <div>
           <h2 class="section-title">{{ t("issueTabSemantic") }}</h2>
           <p class="section-note">{{ t("issueSemanticHint") }}</p>
         </div>
-        <div style="display: flex; gap: 8px">
+        <div class="panel-head-actions">
           <button class="btn btn-sm" :disabled="semanticBusy" @click="loadSemantic()">{{ t("remedRefresh") }}</button>
-          <button class="btn btn-sm btn-teal" @click="go('semantic')">{{ t("issueSemanticRun") }}</button>
+          <button class="btn btn-sm" @click="go('semantic')">{{ t("issueSemanticRun") }}</button>
         </div>
       </div>
-      <p v-if="semanticError" class="section-note" style="color: var(--issue)">{{ semanticError }}</p>
+      <p v-if="semanticError" class="section-note issue-error-text">{{ semanticError }}</p>
       <p v-else-if="!semanticFindings.length" class="section-note">{{ t("issueSemanticEmpty") }}</p>
       <div v-else class="table-wrap semantic-table-wrap">
         <table class="precision-table semantic-table">
@@ -1569,119 +1954,53 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div v-else-if="tab === 'remediation'" class="well" style="padding: 18px; margin-top: 18px">
-      <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px">
-        <h2 class="section-title">{{ t("issueTabRemediation") }}</h2>
-        <div style="display: flex; gap: 8px">
-          <button class="btn btn-sm" :disabled="remediationBusy" @click="loadRemediation()">{{ t("remedRefresh") }}</button>
-          <button class="btn btn-sm" :disabled="!remediation" @click="copyDraftSql()">{{ t("remedCopySql") }}</button>
-          <button class="btn btn-sm btn-teal" :disabled="remediationBusy" @click="exportRemediation()">{{ t("remedExport") }}</button>
-        </div>
-      </div>
-      <p v-if="remediation" class="section-note" style="margin: 8px 0">
-        {{ t("remedSummary", remediation.total, remediation.supplement, remediation.resolutions, remediation.cleanup) }}
-      </p>
-      <p v-if="remediationBusy" class="section-note">{{ t("loading") }}</p>
-      <p v-if="!remediation && !remediationBusy" class="section-note">
-        <button class="btn btn-sm" @click="loadRemediation()">{{ t("remedGenerate") }}</button>
-      </p>
-      <div v-if="remediation && remediation.items.length" class="triage-list" style="margin-top: 10px">
-        <div v-for="item in remediation.items" :key="item.id" class="triage-item" style="cursor: default">
-          <span style="display: flex; align-items: center; gap: 8px; min-width: 0">
-            <span class="status-mark pending">{{ kindLabel(item.kind) }}</span>
-            <span class="mono" style="font-weight: 600">{{ item.table }}<span v-if="item.column">.{{ item.column }}</span></span>
-          </span>
-          <span style="display: flex; align-items: center; gap: 10px; color: var(--ink-3); font-size: 11.5px">
-            <span>{{ actionLabel(item.suggestion) }}</span>
-            <span v-if="item.local_text" class="mono">{{ item.local_text }}</span>
-          </span>
-        </div>
-      </div>
-      <p v-else-if="remediation" class="section-note">{{ t("remedNoItems") }}</p>
-      <div v-if="remediation" class="code-well" style="margin-top: 12px">
-        <div class="code-well-head">
-          <span class="mono" style="font-weight: 600">{{ t("remedMarkdown") }}</span>
-          <span class="mono tabular" style="font-size: 11.5px; color: var(--ink-3)">{{ formatStamp(remediation.generated_at, state.lang) }}</span>
-        </div>
-        <VimViewer :text="remediation.markdown" filename="remediation.md" max-height="260px" />
-      </div>
-      <div v-if="remediation" class="code-well" style="margin-top: 10px">
-        <div class="code-well-head">
-          <span class="mono" style="font-weight: 600">{{ t("remedDraftSql") }}</span>
-          <span class="mono section-note">{{ t("remedTarget") }}: {{ projectRoot || "—" }}</span>
-        </div>
-        <VimViewer :text="remediation.sql_draft" filename="draft.sql" max-height="220px" />
-      </div>
-    </div>
-
-    <div v-else class="well" style="padding: 18px; margin-top: 18px">
-      <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px">
-        <h2 class="section-title">{{ t("issueTabResolved") }}</h2>
-        <button class="btn btn-sm" :disabled="resolvedBusy" @click="loadResolved()">{{ t("remedRefresh") }}</button>
-      </div>
-      <p v-if="resolvedBusy" class="section-note">{{ t("loading") }}</p>
-      <p v-if="resolved && !resolved.has_previous" class="section-note">{{ resolved.note }}</p>
-      <p v-else-if="resolved" class="section-note" style="margin: 8px 0">
-        {{ t("remedResolvedHint", resolved.items.length) }}
-      </p>
-      <div v-if="resolved && resolved.items.length" class="triage-list" style="margin-top: 10px">
-        <div v-for="item in resolved.items" :key="item.id" class="triage-item" style="cursor: default">
-          <span style="display: flex; align-items: center; gap: 8px; min-width: 0">
-            <span class="status-mark confirmed"><Icon name="check" :size="11" /><span>{{ t("statusConfirmed") }}</span></span>
-            <span class="mono" style="font-weight: 600">{{ item.table }}<span v-if="item.column">.{{ item.column }}</span></span>
-          </span>
-          <span style="display: flex; align-items: center; gap: 10px; color: var(--ink-3); font-size: 11.5px">
-            <span>{{ reasonLabel(item.reason) }}</span>
-            <span v-if="item.verified_at" class="mono">{{ t("remedVerifiedAt", item.verified_at) }}</span>
-          </span>
-        </div>
-      </div>
-      <p v-else-if="resolved" class="section-note">{{ t("remedResolvedEmpty") }}</p>
-      <p v-if="remediationError" class="section-note" style="color: var(--issue)">{{ remediationError }}</p>
-      <div v-if="resolved && resolved.markdown" class="code-well" style="margin-top: 12px">
-        <div class="code-well-head">
-          <span class="mono" style="font-weight: 600">{{ t("remedMarkdown") }}</span>
-        </div>
-        <VimViewer :text="resolved.markdown" filename="resolved.md" max-height="260px" />
-      </div>
-    </div>
-
-    <div v-if="ignoreConfirmOpen" class="backdrop" @click.self="ignoreConfirmOpen = false">
-      <div class="modal-sheet ignore-sheet" role="dialog" aria-modal="true" aria-labelledby="ignore-confirm-title">
+    <div v-if="ignoreConfirmOpen" class="backdrop" @click.self="ignoreModal.closeFromOverlay()">
+      <div
+        ref="ignoreEl"
+        class="modal-sheet ignore-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="ignore-confirm-title"
+      >
         <div class="modal-head">
-          <div>
-            <h2 id="ignore-confirm-title" class="modal-title">{{ t("ignoreConfirmTitle") }}</h2>
-          </div>
-          <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="ignoreConfirmOpen = false">
+          <h2 id="ignore-confirm-title" class="modal-title">{{ t("ignoreConfirmTitle") }}</h2>
+          <button class="btn btn-sm modal-close" :disabled="ignoreBusy" :aria-label="t('cancel')" @click="ignoreModal.close()">
             <Icon name="close" :size="15" />
           </button>
         </div>
         <div class="modal-body">
           <p class="batch-lead">
-            {{ t("ignoreConfirmBody", facetCount("none", "groups"), facetCount("none", "fields")) }}
+            {{ t("ignoreConfirmBody", facetCount("none"), facetFieldCount("none")) }}
           </p>
           <p class="section-note">{{ t("ignoreConfirmHint") }}</p>
         </div>
         <div class="modal-foot">
-          <button class="btn" @click="ignoreConfirmOpen = false">{{ t("cancel") }}</button>
-          <button class="btn btn-teal" :disabled="ignoreBusy" @click="confirmIgnoreMissing()">{{ t("ignoreConfirmRun") }}</button>
+          <button class="btn" :disabled="ignoreBusy" @click="ignoreModal.close()">{{ t("cancel") }}</button>
+          <button class="btn btn-danger" :disabled="ignoreBusy" @click="confirmIgnoreMissing()">{{ t("ignoreConfirmRun") }}</button>
         </div>
       </div>
     </div>
 
-    <div v-if="batchOpen" class="backdrop" @click.self="batchRunning || (batchOpen = false)">
-      <div class="modal-sheet batch-sheet" role="dialog" aria-modal="true" aria-labelledby="batch-confirm-title">
+    <div v-if="batchOpen" class="backdrop" @click.self="batchModal.closeFromOverlay()">
+      <div
+        ref="batchEl"
+        class="modal-sheet batch-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="batch-confirm-title"
+      >
         <div class="modal-head">
-          <div>
-            <h2 id="batch-confirm-title" class="modal-title">{{ t("batchConfirmTitle") }}</h2>
-          </div>
-          <button class="btn btn-sm modal-close" :disabled="batchRunning" :aria-label="t('cancel')" @click="batchOpen = false">
+          <h2 id="batch-confirm-title" class="modal-title">{{ t("batchConfirmTitle") }}</h2>
+          <button class="btn btn-sm modal-close" :disabled="batchRunning" :aria-label="t('cancel')" @click="batchModal.close()">
             <Icon name="close" :size="15" />
           </button>
         </div>
         <div class="modal-body">
           <p class="batch-lead">
-            {{ t("batchConfirmBody", batchFacetCount("groups"), batchFacetCount("fields")) }}
+            {{ t("batchConfirmBody", batchGroups, batchFields) }}
+          </p>
+          <p v-if="conflictGroups > 0" class="batch-note">
+            {{ t("batchConflictNote", conflictGroups) }}
           </p>
           <div v-if="batchRunning" class="batch-progress">
             <span>{{ t("batchWorking", batchDone, batchTotal) }}</span>
@@ -1692,10 +2011,19 @@ onBeforeUnmount(() => {
               ></span>
             </div>
           </div>
+          <div v-if="batchError" class="batch-error" role="alert">
+            <span>{{ t("batchStopped", batchDone, batchTotal, batchError) }}</span>
+            <div class="batch-error-actions">
+              <button class="btn btn-sm" :disabled="batchRunning" @click="runBatch()">{{ t("batchRetry") }}</button>
+              <button v-if="batchUndoable" class="btn btn-sm" :disabled="batchRunning" @click="revertBatch()">
+                {{ t("batchUndo") }}
+              </button>
+            </div>
+          </div>
         </div>
         <div class="modal-foot">
-          <button class="btn" :disabled="batchRunning" @click="batchOpen = false">{{ t("cancel") }}</button>
-          <button class="btn btn-teal" :disabled="batchRunning" @click="runBatch()">{{ t("batchRun") }}</button>
+          <button class="btn" :disabled="batchRunning" @click="batchModal.close()">{{ t("cancel") }}</button>
+          <button class="btn btn-primary" :disabled="batchRunning" @click="runBatch()">{{ t("batchRun") }}</button>
         </div>
       </div>
     </div>

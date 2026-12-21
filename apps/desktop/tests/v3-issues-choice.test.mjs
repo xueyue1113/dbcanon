@@ -249,7 +249,7 @@ test("batch confirm dialog uses padded body and right-aligned footer actions", {
     await ui.clickLabel("问题清单");
     await waitFor(() => ui.text().includes("按字段名成组裁决"));
     const tabs = [...ui.host.querySelectorAll(".query-toolbar .seg-tab")];
-    const prefillTab = tabs.find((node) => (node.textContent || "").includes("有注释待确认"));
+    const prefillTab = tabs.find((node) => (node.textContent || "").includes("有依据可采纳"));
     assert.ok(prefillTab);
     prefillTab.click();
     await new Promise((resolve) => setTimeout(resolve, 60));
@@ -546,7 +546,8 @@ test("semantic check tab configures sampling, shows checklist rows and copy acti
     assert.equal(auditInputs[0].driver, "sqlite");
     assert.equal(auditInputs[0].with_profile, false);
     assert.equal(auditInputs[0].sample_rows, 200);
-    assert.equal(auditInputs[0].max_tables, 30);
+    assert.equal(auditInputs[0].max_tables, 2);
+    assert.ok(ui.text().includes("共 2 张表，全部纳入检查"));
     assert.equal(auditInputs[0].tables, undefined);
 
     assert.ok(ui.text().includes("取值超出注释 1"));
@@ -1426,7 +1427,7 @@ test("issue detail samples missing-comment members and shows evidence", { timeou
     await ui.clickLabel("问题清单");
     await waitFor(() => ui.host.querySelectorAll(".query-toolbar .seg-tab").length >= 5);
     const noneTab = [...ui.host.querySelectorAll(".query-toolbar .seg-tab")].find((node) =>
-      (node.textContent || "").includes("缺注释"),
+      (node.textContent || "").includes("无依据"),
     );
     assert.ok(noneTab);
     noneTab.click();
@@ -1480,7 +1481,7 @@ test("issue confirm chord ignores guarded keys and stops after the page unmounts
     },
   );
   const base = makeInvoke({ registry });
-  const batchable = { ...summary, group_facets: { ...summary.group_facets, prefill_groups: 2, prefill_fields: 4 } };
+  const batchable = { ...summary, group_facets: { ...summary.group_facets, prefill_groups: 1, prefill_fields: 4 } };
   const invoke = async (command, args) => (command === "registry_summary" ? batchable : base(command, args));
   invoke.confirmed = base.confirmed;
   const ui = await mountApp(invoke);
@@ -1489,7 +1490,12 @@ test("issue confirm chord ignores guarded keys and stops after the page unmounts
     await waitFor(() => ui.text().includes("数据资产总览"));
     await ui.clickLabel("问题清单");
     await waitFor(() => ui.text().includes("按字段名成组裁决"));
-    await waitFor(() => ui.host.querySelectorAll(".triage-item").length === 2);
+    const prefillTab = [...ui.host.querySelectorAll(".query-toolbar .seg-tab")].find((node) =>
+      (node.textContent || "").includes("有依据可采纳"),
+    );
+    assert.ok(prefillTab, "the prefill queue tab must exist");
+    prefillTab.click();
+    await waitFor(() => ui.host.querySelectorAll(".triage-item").length === 1);
     const mac = /Mac|iPhone|iPad|iPod/i.test(ui.window.navigator.platform);
     const chord = mac ? { metaKey: true } : { ctrlKey: true };
     const pressEnter = (init, target = ui.window) =>
@@ -1522,8 +1528,14 @@ test("issue confirm chord ignores guarded keys and stops after the page unmounts
 
     pressEnter(chord);
     await waitFor(() => invoke.confirmed.length === 1);
-    await waitFor(() => ui.host.querySelectorAll(".triage-item").length === 1);
+    await waitFor(() => ui.host.querySelectorAll(".triage-item").length === 0);
 
+    const conflictTab = [...ui.host.querySelectorAll(".query-toolbar .seg-tab")].find((node) =>
+      (node.textContent || "").includes("冲突"),
+    );
+    assert.ok(conflictTab, "the conflict queue tab must exist");
+    conflictTab.click();
+    await waitFor(() => ui.host.querySelectorAll(".triage-item").length === 1);
     await ui.clickLabel("下一条待确认");
     await waitFor(() => ui.host.querySelector(".triage-item.active") !== null);
     await pickFirstPreset();

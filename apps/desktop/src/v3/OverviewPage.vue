@@ -2,6 +2,8 @@
 import { computed, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import VimViewer from "./VimViewer.vue";
+import SegmentedTabs, { type SegmentedTabItem } from "./SegmentedTabs.vue";
+import { useModal } from "./useModal";
 import {
   activeConnection,
   fieldPage,
@@ -74,9 +76,33 @@ function gateCheckLabel(check: { id: string; actual: string; required: string })
   return t("gateCheckLine", t(key), check.actual, check.required);
 }
 
-const tab = ref<"overview" | "dictionary" | "exports">("overview");
+const tab = ref<string>("overview");
+const tabItems = computed<SegmentedTabItem[]>(() => [
+  { value: "overview", label: t("tabOverview") },
+  { value: "dictionary", label: t("tabDictionary") },
+  { value: "exports", label: t("tabExports") },
+]);
+
 const acceptingDrafts = ref(false);
 const draftingProject = ref(false);
+const draftConfirmOpen = ref(false);
+const draftConfirmEl = ref<HTMLElement | null>(null);
+
+const draftModal = useModal({
+  open: draftConfirmOpen,
+  container: draftConfirmEl,
+  busy: acceptingDrafts,
+  onClose: () => {
+    draftConfirmOpen.value = false;
+  },
+});
+
+const draftsPending = computed(() => overview.value?.counts?.drafts_pending ?? 0);
+
+function openDraftConfirm(): void {
+  if (draftsPending.value <= 0) return;
+  draftConfirmOpen.value = true;
+}
 
 async function draftForProject(): Promise<void> {
   const root = projectRoot.value;
@@ -104,6 +130,7 @@ async function acceptAllProjectDrafts(): Promise<void> {
   acceptingDrafts.value = true;
   try {
     const result = await aiDraftAcceptBatch({ project_root: root });
+    draftConfirmOpen.value = false;
     await loadOverview();
     toast(t("aiDraftAcceptedAll", result.accepted));
   } catch (reason) {
@@ -112,6 +139,7 @@ async function acceptAllProjectDrafts(): Promise<void> {
     acceptingDrafts.value = false;
   }
 }
+
 const prefixFilter = ref("all");
 const tableQuery = ref("");
 const expanded = ref<Record<string, boolean>>({});
@@ -122,6 +150,8 @@ const dictPage = ref(0);
 const dictQuery = ref("");
 const dictStatus = ref("all");
 const dictBusy = ref(false);
+const dictError = ref("");
+let dictSeq = 0;
 const artifactKey = ref("");
 const artifacts = ref<ArtifactInfo[]>([]);
 const artifactDir = ref("");
@@ -141,6 +171,10 @@ const viewport = ref<HTMLDivElement | null>(null);
 
 const counts = computed(() => overview.value?.counts ?? null);
 const tables = computed(() => overview.value?.tables ?? []);
+
+const objectTotal = computed(() => (counts.value?.tables ?? 0) + (counts.value?.views ?? 0));
+
+const pendingGroups = computed(() => workload.value?.decide ?? 0);
 
 const prefixes = computed(() => {
   const set = new Set<string>();
@@ -174,16 +208,32 @@ const nextTask = computed(() => {
   const drafts = metrics?.drafts_pending ?? 0;
   const coverage = metrics?.coverage_pct ?? 0;
   if (issues > 0) {
-    return { key: "workIssues", value: String(issues), action: () => go("issues") };
+    return {
+      key: "workIssues",
+      hint: "workIssuesHint",
+      value: String(issues),
+      action: () => go("issues"),
+    };
   }
   if (drafts > 0) {
-    return { key: "workDrafts", value: String(drafts), action: () => void acceptAllProjectDrafts() };
+    return {
+      key: "workDrafts",
+      hint: "workDraftsHint",
+      value: String(drafts),
+      action: () => openDraftConfirm(),
+    };
   }
   if (coverage < 100) {
-    return { key: "workSemantic", value: "", action: () => go("semantic") };
+    return {
+      key: "workSemantic",
+      hint: "workSemanticHint",
+      value: "",
+      action: () => go("semantic"),
+    };
   }
   return {
     key: "workExport",
+    hint: "workExportHint",
     value: "",
     action: () => {
       state.exportOpen = true;
@@ -247,12 +297,12 @@ async function openArtifactDir(): Promise<void> {
 }
 
 async function loadDict(page = dictPage.value): Promise<void> {
-  if (dictBusy.value) return;
   const root = projectRoot.value;
   if (!root) return;
+  const seq = (dictSeq += 1);
   dictBusy.value = true;
+  dictError.value = "";
   try {
-    dictPage.value = page;
     const result = await fieldPage({
       project_root: root,
       q: dictQuery.value.trim(),
@@ -260,15 +310,17 @@ async function loadDict(page = dictPage.value): Promise<void> {
       offset: page * PAGE,
       limit: PAGE,
     });
+    if (seq !== dictSeq) return;
+    dictPage.value = page;
     dictRows.value = result.rows;
     dictTotal.value = result.total;
     dictMatched.value = result.matched;
+  } catch (reason) {
+    if (seq === dictSeq) dictError.value = String(reason);
   } finally {
-    dictBusy.value = false;
+    if (seq === dictSeq) dictBusy.value = false;
   }
 }
-
-
 
 let dictTimer: number | undefined;
 
@@ -280,12 +332,25 @@ watch([dictQuery, dictStatus], () => {
   }, 220);
 });
 
-watch(tab, (value) => {
-  if (value === "dictionary" && dictRows.value.length === 0) void loadDict(0);
-  if (value === "exports" && artifacts.value.length === 0) void loadArtifacts();
+watch(projectRoot, () => {
+  dictSeq += 1;
+  dictRows.value = [];
+  dictTotal.value = 0;
+  dictMatched.value = 0;
+  dictPage.value = 0;
+  dictError.value = "";
+  dictBusy.value = false;
+  artifacts.value = [];
+  artifactDir.value = "";
+  artifactKey.value = "";
+  if (tab.value === "dictionary") void loadDict(0);
+  if (tab.value === "exports") void loadArtifacts();
 });
 
-
+watch(tab, (value) => {
+  if (value === "dictionary") void loadDict(0);
+  if (value === "exports" && artifacts.value.length === 0) void loadArtifacts();
+});
 
 function statusLabel(value: string): string {
   if (value === "confirmed") return t("statusConfirmed");
@@ -306,6 +371,11 @@ function meaningLabel(row: CatalogColumn): string {
   if (row.draft_state === "translation_pending" && row.source_comment) return row.source_comment;
   return t("statusMissing");
 }
+
+function tableCoverage(table: { column_count: number; missing_count: number }): number {
+  if (!table.column_count) return 0;
+  return Math.round(((table.column_count - table.missing_count) / table.column_count) * 100);
+}
 </script>
 
 <template>
@@ -317,11 +387,11 @@ function meaningLabel(row: CatalogColumn): string {
       </div>
     </div>
 
-    <div v-if="!activeConnection" class="setup-grid" style="margin-top: 26px">
-      <div class="well" style="padding: 18px">
+    <div v-if="!activeConnection" class="setup-grid overview-page-gap">
+      <div class="well overview-well-pad">
         <h2 class="section-title">{{ t("emptyTitle") }}</h2>
         <p class="section-note">{{ t("emptyHint") }}</p>
-        <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px">
+        <div class="overview-row-actions">
           <button class="btn btn-primary" @click="state.connEditId = ''; state.connOpen = true">{{ t("emptyConnect") }}</button>
           <button class="btn" @click="runDemo()">{{ t("emptyDemo") }}</button>
         </div>
@@ -333,47 +403,50 @@ function meaningLabel(row: CatalogColumn): string {
       </div>
     </div>
 
-    <div v-else-if="overviewLoading" class="section-note" style="margin-top: 24px">{{ t("loading") }}</div>
+    <div v-else-if="overviewLoading" class="section-note overview-loading">{{ t("loading") }}</div>
 
-    <div v-else-if="overview && !overview.ready" class="well" style="padding: 18px; margin-top: 24px">
+    <div v-else-if="overview && !overview.ready" class="well overview-well-pad overview-page-gap">
       <h2 class="section-title">{{ t("emptyTitle") }}</h2>
       <p class="section-note">{{ overview.message }}</p>
-      <div style="display: flex; gap: 8px; margin-top: 12px">
+      <div class="overview-row-actions">
         <button class="btn btn-primary" @click="state.exportOpen = true">{{ t("export") }}</button>
       </div>
     </div>
 
     <template v-if="overview && overview.ready">
       <section class="overview-summary">
-        <div class="kpi-grid">
-          <div class="kpi-card">
-            <span class="kpi-label">{{ t("kpiObjects") }}</span>
-            <strong class="kpi-value tabular">{{ (counts?.tables ?? 0) + (counts?.views ?? 0) }}</strong>
-            <div class="kpi-breakdown">
-              <span>{{ t("kpiTables", counts?.tables ?? 0) }}</span>
-              <span>{{ t("kpiViews", counts?.views ?? 0) }}</span>
-              <span>{{ t("kpiFields", counts?.fields ?? 0) }}</span>
-            </div>
+        <div class="overview-ledger">
+          <div class="ledger-cell">
+            <span class="ledger-cell-label">{{ t("kpiObjects") }}</span>
+            <strong class="ledger-cell-value tabular">{{ objectTotal }}</strong>
+            <span class="ledger-cell-sub">{{ t("kpiTables", counts?.tables ?? 0) }}</span>
+            <span class="ledger-cell-sub">{{ t("kpiViews", counts?.views ?? 0) }}</span>
           </div>
-          <div class="kpi-card">
-            <span class="kpi-label">{{ t("ledgerCoverageLabel") }}</span>
-            <strong class="kpi-value kpi-teal tabular">{{ counts?.coverage_pct ?? 0 }}%</strong>
-            <div class="coverage-track big kpi-track">
-              <span class="coverage-fill" :style="{ width: `${counts?.coverage_pct ?? 0}%` }"></span>
-            </div>
-            <span class="kpi-sub">{{ t("summaryDescribed", counts?.covered_fields ?? 0) }}</span>
+          <div class="ledger-cell">
+            <span class="ledger-cell-label">{{ t("ledgerCoverageLabel") }}</span>
+            <strong class="ledger-cell-value tabular">{{ counts?.coverage_pct ?? 0 }}%</strong>
+            <span class="ledger-cell-track">
+              <span class="ledger-cell-fill" :style="{ width: `${counts?.coverage_pct ?? 0}%` }"></span>
+            </span>
+            <span class="ledger-cell-sub">{{ t("summaryDescribed", counts?.covered_fields ?? 0) }}</span>
+            <span class="ledger-cell-sub">{{ t("kpiFields", counts?.fields ?? 0) }}</span>
           </div>
-          <div class="kpi-card kpi-card-issue">
-            <span class="kpi-label">{{ t("kpiIssues") }}</span>
-            <strong class="kpi-value kpi-issue-value tabular">{{ counts?.issues ?? 0 }}</strong>
-            <span class="kpi-sub">{{ t("summaryIssuesTail") }}</span>
+          <div class="ledger-cell">
+            <span class="ledger-cell-label">{{ t("overviewLedgerPending") }}</span>
+            <strong class="ledger-cell-value is-issue tabular">{{ counts?.issues ?? 0 }}</strong>
+            <span class="ledger-cell-sub">
+              {{ t("overviewLedgerPendingValue", pendingGroups, counts?.issues ?? 0) }}
+            </span>
           </div>
-          <div class="kpi-card">
-            <span class="kpi-label">{{ t("ledgerTitle") }}</span>
-            <div class="kpi-ledger-head">
-              <strong class="kpi-value tabular">
-                {{ ledgerLatest ? `${ledgerLatest.comment_coverage_pct.toFixed(1)}%` : "—" }}
-              </strong>
+          <div class="ledger-cell">
+            <span class="ledger-cell-label">{{ t("ledgerConfirmed") }}</span>
+            <strong class="ledger-cell-value tabular">{{ counts?.confirmed_fields ?? 0 }}</strong>
+            <span class="ledger-cell-sub">
+              {{ t("overviewLedgerConfirmedValue", counts?.confirmed_fields ?? 0) }}
+            </span>
+            <div class="ledger-cell-foot">
+              <span class="section-note">{{ t("ledgerTitle") }}</span>
+              <strong class="tabular">{{ ledgerLatest ? `${ledgerLatest.comment_coverage_pct.toFixed(1)}%` : "—" }}</strong>
               <span v-if="ledgerDelta !== null" :class="ledgerDelta >= 0 ? 'ledger-up' : 'ledger-down'">
                 {{ t("ledgerDelta", ledgerDelta >= 0 ? `+${ledgerDelta}` : `${ledgerDelta}`) }}
               </span>
@@ -387,35 +460,42 @@ function meaningLabel(row: CatalogColumn): string {
             >
               <polyline :points="ledgerSpark" fill="none" stroke="currentColor" stroke-width="1.8" />
             </svg>
-            <div class="kpi-meta">
+            <div class="ledger-cell-foot">
               <span v-if="ledgerLatest" class="section-note">{{ t("ledgerMissing", ledgerLatest.missing_columns) }}</span>
               <span v-if="ledgerLatest && ledgerLatest.open_issues !== null" class="section-note">
                 {{ t("ledgerOpenIssues", ledgerLatest.open_issues) }}
               </span>
               <span class="section-note">{{ t("ledgerPoints", ledger.length) }}</span>
             </div>
-            <button v-if="ledgerLatest" class="btn btn-sm btn-quiet kpi-link" @click="go('patrol')">
+            <button v-if="ledgerLatest" class="btn btn-sm btn-quiet" @click="go('patrol')">
               {{ t("ledgerGoPatrol") }}
             </button>
           </div>
         </div>
-        <div class="overview-summary-row">
-          <div v-if="workload" class="summary-workrow">
-            <span class="workload-line">{{ t("workloadLine", workload.decide + workload.prefill, workload.none) }}</span>
-            <span class="section-note" :title="t('workloadHint')">{{ t("workloadHintShort") }}</span>
+
+        <div class="next-action-bar">
+          <div class="next-action-main">
+            <span class="next-action-title">{{ t("overviewNextAction") }}</span>
+            <span id="overview-next-hint" class="next-action-note">{{ t(nextTask.hint) }}</span>
+            <span v-if="workload" class="section-note" :title="t('workloadHint')">
+              {{ t("workloadLine", workload.decide + workload.prefill, workload.none) }}
+            </span>
           </div>
-          <div class="summary-actions">
-            <button class="btn btn-teal" :aria-label="t(nextTask.key, nextTask.value)" @click="nextTask.action()">
-              {{ t("workbenchContinue") }}
-            </button>
-            <span class="summary-next">{{ t(nextTask.key, nextTask.value) }}</span>
+          <div class="next-action-actions">
             <button
-              v-if="(counts?.drafts_pending ?? 0) > 0"
-              class="btn btn-sm btn-teal-soft"
-              :disabled="acceptingDrafts"
-              @click="acceptAllProjectDrafts()"
+              class="btn btn-primary"
+              aria-describedby="overview-next-hint"
+              @click="nextTask.action()"
             >
-              {{ t("aiDraftAcceptAll", counts?.drafts_pending ?? 0) }}
+              {{ t(nextTask.key, nextTask.value) }}
+            </button>
+            <button
+              v-if="draftsPending > 0"
+              class="btn btn-sm"
+              :disabled="acceptingDrafts"
+              @click="openDraftConfirm()"
+            >
+              {{ t("aiDraftAcceptAll", draftsPending) }}
             </button>
             <button
               class="btn btn-sm btn-quiet"
@@ -428,6 +508,7 @@ function meaningLabel(row: CatalogColumn): string {
           </div>
         </div>
       </section>
+
       <div
         v-if="gateReport"
         class="gate-strip"
@@ -440,11 +521,7 @@ function meaningLabel(row: CatalogColumn): string {
         </span>
       </div>
 
-      <div class="tabs-line" role="tablist">
-        <button class="tab-line" :class="{ active: tab === 'overview' }" @click="tab = 'overview'">{{ t("tabOverview") }}</button>
-        <button class="tab-line" :class="{ active: tab === 'dictionary' }" @click="tab = 'dictionary'">{{ t("tabDictionary") }}</button>
-        <button class="tab-line" :class="{ active: tab === 'exports' }" @click="tab = 'exports'">{{ t("tabExports") }}</button>
-      </div>
+      <SegmentedTabs v-model="tab" :items="tabItems" :aria-label="t('dossierTitle')" />
 
       <template v-if="tab === 'overview'">
         <div class="section-head">
@@ -461,13 +538,15 @@ function meaningLabel(row: CatalogColumn): string {
           >
             <div class="issue-list-main">
               <div class="issue-list-title">
-                <span class="issue-count tabular">{{ table.issue_count }}</span>
+                <span class="issue-count tabular">{{ t("overviewIssueUnit", table.issue_count) }}</span>
                 <strong class="mono">{{ table.name }}</strong>
                 <span class="kind-text">{{ table.kind }}</span>
               </div>
               <div class="issue-list-note">{{ table.comment ?? t("tableMissing") }}</div>
             </div>
-            <span class="row-action">{{ t("openTable") }} →</span>
+            <span class="issue-list-chevron" aria-hidden="true">
+              <Icon name="arrowRight" :size="13" />
+            </span>
           </button>
         </div>
         <p v-else class="section-note">{{ t("issueEmpty") }}</p>
@@ -536,10 +615,10 @@ function meaningLabel(row: CatalogColumn): string {
                       <span class="coverage-track">
                         <span
                           class="coverage-fill"
-                          :style="{ width: `${table.column_count ? Math.round(((table.column_count - table.missing_count) / table.column_count) * 100) : 0}%` }"
+                          :style="{ width: `${tableCoverage(table)}%` }"
                         ></span>
                       </span>
-                      <span class="tabular">{{ table.column_count ? Math.round(((table.column_count - table.missing_count) / table.column_count) * 100) : 0 }}%</span>
+                      <span class="tabular">{{ tableCoverage(table) }}%</span>
                     </span>
                   </td>
                   <td class="overview-cell-comment">{{ table.comment ?? "—" }}</td>
@@ -565,20 +644,20 @@ function meaningLabel(row: CatalogColumn): string {
       </template>
 
       <template v-else-if="tab === 'dictionary'">
-        <div class="query-toolbar" style="margin: 14px 0">
-          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
-            <div class="seg-tabs" style="padding: 2px">
-              <button class="seg-tab" :class="{ active: dictStatus === 'all' }" style="padding: 4px 9px; font-size: 11.5px" @click="dictStatus = 'all'">{{ t("dictFilterAll") }}</button>
-              <button class="seg-tab" :class="{ active: dictStatus === 'missing' }" style="padding: 4px 9px; font-size: 11.5px" @click="dictStatus = 'missing'">{{ t("dictFilterMissing") }}</button>
-              <button class="seg-tab" :class="{ active: dictStatus === 'issues' }" style="padding: 4px 9px; font-size: 11.5px" @click="dictStatus = 'issues'">{{ t("dictFilterIssues") }}</button>
-              <button class="seg-tab" :class="{ active: dictStatus === 'confirmed' }" style="padding: 4px 9px; font-size: 11.5px" @click="dictStatus = 'confirmed'">{{ t("dictFilterConfirmed") }}</button>
+        <div class="dict-toolbar">
+          <div class="dict-toolbar-left">
+            <div class="seg-tabs dict-status-tabs" role="group">
+              <button class="seg-tab" :class="{ active: dictStatus === 'all' }" @click="dictStatus = 'all'">{{ t("dictFilterAll") }}</button>
+              <button class="seg-tab" :class="{ active: dictStatus === 'missing' }" @click="dictStatus = 'missing'">{{ t("dictFilterMissing") }}</button>
+              <button class="seg-tab" :class="{ active: dictStatus === 'issues' }" @click="dictStatus = 'issues'">{{ t("dictFilterIssues") }}</button>
+              <button class="seg-tab" :class="{ active: dictStatus === 'confirmed' }" @click="dictStatus = 'confirmed'">{{ t("dictFilterConfirmed") }}</button>
             </div>
-            <input v-model="dictQuery" class="input" style="width: 240px" type="text" :placeholder="t('dictSearch')" />
+            <input v-model="dictQuery" class="input dict-search" type="text" :placeholder="t('dictSearch')" />
           </div>
-          <span class="mono tabular" style="font-size: 12px; color: var(--ink-3)">{{ dictMatched }} / {{ dictTotal }}</span>
+          <span class="mono tabular dict-count">{{ dictMatched }} / {{ dictTotal }}</span>
         </div>
 
-        <div class="table-wrap" style="height: calc(100vh - 420px); min-height: 320px; overflow: auto" ref="viewport">
+        <div class="table-wrap dict-scroll" ref="viewport">
           <table class="precision-table">
             <thead>
               <tr>
@@ -592,15 +671,15 @@ function meaningLabel(row: CatalogColumn): string {
             </thead>
             <tbody>
               <tr v-for="entry in dictRows" :key="`${entry.table}.${entry.name}`">
-                <td class="mono" style="font-size: 12px; color: var(--ink-2)">{{ entry.table }}</td>
-                <td class="mono" style="font-weight: 600">
+                <td class="mono dict-cell-table">{{ entry.table }}</td>
+                <td class="mono dict-cell-name">
                   {{ entry.name }}
                   <span v-if="entry.primary_key" class="key-tag pk">PK</span>
                   <span v-else-if="entry.unique" class="key-tag">UK</span>
                 </td>
-                <td class="mono" style="font-size: 12px; color: var(--ink-2)">{{ entry.data_type }}</td>
-                <td style="font-size: 12px; color: var(--ink-3)">{{ entry.source_comment ?? "—" }}</td>
-                <td style="font-size: 12.5px">{{ meaningLabel(entry) }}</td>
+                <td class="mono dict-cell-table">{{ entry.data_type }}</td>
+                <td class="dict-cell-muted">{{ entry.source_comment ?? "—" }}</td>
+                <td class="dict-cell-meaning">{{ meaningLabel(entry) }}</td>
                 <td>
                   <span class="status-mark" :class="statusClass(entry.status)">
                     <Icon v-if="entry.status === 'confirmed'" name="check" :size="11" />
@@ -610,7 +689,11 @@ function meaningLabel(row: CatalogColumn): string {
               </tr>
             </tbody>
           </table>
-          <div v-if="dictBusy" class="section-note" style="padding: 10px">{{ t("loading") }}</div>
+          <p v-if="dictError" class="section-note dict-state issue-error-text" role="alert">
+            {{ t("dictError", dictError) }}
+          </p>
+          <p v-else-if="dictBusy" class="section-note dict-state">{{ t("loading") }}</p>
+          <p v-else-if="!dictRows.length" class="section-note dict-state">{{ t("dictEmpty") }}</p>
         </div>
         <div v-if="dictPages > 1" class="pager-row">
           <button class="btn btn-sm" :disabled="dictPage === 0" @click="loadDict(dictPage - 1)">{{ t("pagePrev") }}</button>
@@ -620,9 +703,9 @@ function meaningLabel(row: CatalogColumn): string {
       </template>
 
       <template v-else>
-        <div class="export-split" style="grid-template-columns: 290px 1fr; margin-top: 16px">
+        <div class="export-split export-split-tight">
           <div class="export-sidebar">
-            <div style="font-size: 12px; font-weight: 600; margin: 2px 0 6px">
+            <div class="export-side-head">
               {{ t("exportAllFiles", artifacts.length) }}
             </div>
             <button
@@ -632,23 +715,23 @@ function meaningLabel(row: CatalogColumn): string {
               :class="{ active: selectedArtifact?.key === file.key }"
               @click="artifactKey = file.key"
             >
-              <span style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-                <span style="display: flex; align-items: center; gap: 6px; min-width: 0">
+              <span class="export-file-row">
+                <span class="export-file-main">
                   <span class="mono export-folder-tag" :class="{ knowledge: file.group === 'knowledge' }">{{ folderOf(file) }}</span>
-                  <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ artifactLabel(file.key) }}</span>
+                  <span class="export-file-name">{{ artifactLabel(file.key) }}</span>
                 </span>
-                <span class="mono tabular" style="font-size: 10.5px; color: var(--ink-3)">
+                <span class="mono tabular export-file-size">
                   {{ file.exists ? `${(file.bytes / 1024).toFixed(1)} KB` : t("exportMissing") }}
                 </span>
               </span>
             </button>
           </div>
-          <div class="code-well" style="display: flex; flex-direction: column">
-            <div class="code-well-head">
-              <span class="mono" style="font-weight: 600">{{ selectedArtifact?.relative ?? t("exportSelect") }}</span>
-              <div style="display: flex; gap: 6px">
+          <div class="code-well export-preview-well">
+            <div class="code-well-head export-preview-head">
+              <span class="mono export-preview-title">{{ selectedArtifact?.relative ?? t("exportSelect") }}</span>
+              <div class="export-preview-actions">
                 <button class="btn btn-sm" :disabled="!selectedArtifact" @click="openArtifactDir()">{{ t("exportOpenDir") }}</button>
-                <button class="btn btn-sm btn-teal" :disabled="artifactBusy" @click="exportAll()">{{ t("exportAll") }}</button>
+                <button class="btn btn-sm" :disabled="artifactBusy" @click="exportAll()">{{ t("exportAll") }}</button>
               </div>
             </div>
             <VimViewer
@@ -656,12 +739,40 @@ function meaningLabel(row: CatalogColumn): string {
               :filename="selectedArtifact?.relative"
               :placeholder="t('exportEmpty')"
               max-height="460px"
-              style="flex: 1"
+              class="export-preview-body"
             />
           </div>
         </div>
-        <p class="mono section-note" style="margin-top: 10px">{{ artifactDir }}</p>
+        <p class="mono section-note export-dir">{{ artifactDir }}</p>
       </template>
     </template>
+
+    <div v-if="draftConfirmOpen" class="backdrop" @click.self="draftModal.closeFromOverlay()">
+      <div
+        ref="draftConfirmEl"
+        class="modal-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="draft-confirm-title"
+      >
+        <div class="modal-head">
+          <h2 id="draft-confirm-title" class="modal-title">{{ t("aiDraftConfirmTitle") }}</h2>
+          <button class="btn btn-sm modal-close" :disabled="acceptingDrafts" :aria-label="t('cancel')" @click="draftModal.close()">
+            <Icon name="close" :size="15" />
+          </button>
+        </div>
+        <div class="modal-body">
+          <p class="batch-lead">{{ t("aiDraftConfirmBody", draftsPending) }}</p>
+          <p class="section-note">{{ t("aiDraftConfirmWhere") }}</p>
+          <p class="section-note">{{ t("aiDraftConfirmUndo") }}</p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" :disabled="acceptingDrafts" @click="draftModal.close()">{{ t("aiDraftConfirmCancel") }}</button>
+          <button class="btn btn-primary" :disabled="acceptingDrafts" @click="acceptAllProjectDrafts()">
+            {{ t("aiDraftConfirmRun") }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>

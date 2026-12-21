@@ -389,6 +389,10 @@ test("overview accepts every pending draft across the project", { timeout: 20000
   try {
     await waitFor(() => buttonByText(ui, "全部采纳（2）") !== undefined);
     buttonByText(ui, "全部采纳（2）").click();
+    await waitFor(() => ui.host.querySelector(".modal-sheet") !== null);
+    assert.ok(ui.text().includes("将把 2 条 AI 草稿写成已确认的业务说明"));
+    assert.ok(ui.text().includes("不会修改源库"));
+    buttonByText(ui, "确认采纳").click();
     await waitFor(() => invoke.count("ai_draft_accept_batch") === 1);
     assert.equal(invoke.last("ai_draft_accept_batch").input.table, undefined);
     await waitFor(() => ui.text().includes("已采纳 1 条 AI 草稿"));

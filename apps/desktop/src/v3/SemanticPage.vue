@@ -25,7 +25,7 @@ import {
   type SemanticFieldRef,
   type SemanticFieldStats,
 } from "../api";
-import type { CatalogTable } from "./api";
+import { parseAiError, type CatalogTable } from "./api";
 import {
   activeConnection,
   loadOverview,
@@ -43,6 +43,8 @@ import {
   toast,
 } from "./state";
 import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
+import SegmentedTabs, { type SegmentedTabItem } from "./SegmentedTabs.vue";
+import { semanticSkipKey } from "./i18n";
 
 type ScopeMode = "all" | "pick";
 type ResultFilter = "all" | "mismatch" | "partial" | "ok" | "info" | "other";
@@ -54,8 +56,10 @@ const TIMEOUT_OPTIONS = [10, 30, 60, 120];
 const BATCH_OPTIONS = [20, 40, 60];
 const PAUSE_OPTIONS = [0, 100, 300];
 const RESULT_FILTERS: ResultFilter[] = ["all", "mismatch", "partial", "ok", "info", "other"];
-const ALL_TABLES_CAP = 30;
 const MAX_SELECTED_TABLES = 200;
+const FULL_TABLE_RISK_TABLES = 10;
+const ROW_KEY_SEP = "\u001f";
+const TABLE_FOCUS_KEY = "dbcanon.v3.tableFocus";
 const PAGE_SIZE = 50;
 
 const sampleRows = ref(200);
@@ -82,9 +86,99 @@ const auditProgress = ref<SemanticAuditProgress | null>(null);
 const progressEl = ref<HTMLElement | null>(null);
 const canceling = ref(false);
 const error = ref("");
+const cancelNotice = ref("");
+const progressError = ref("");
 const result = ref<SemanticAuditResult | null>(null);
 const filter = ref<ResultFilter>("all");
 const visibleCount = ref(PAGE_SIZE);
+
+const sampleTabs = computed<SegmentedTabItem[]>(() => [
+  ...SAMPLE_OPTIONS.map((option) => ({
+    value: String(option),
+    label: String(option),
+    disabled: busy.value,
+  })),
+  { value: String(FULL_TABLE_SAMPLE), label: t("semanticFullTable"), disabled: busy.value },
+]);
+const sampleValue = computed({
+  get: () => String(sampleRows.value),
+  set: (value: string) => {
+    sampleRows.value = Number(value);
+  },
+});
+const scopeTabs = computed<SegmentedTabItem[]>(() => [
+  { value: "all", label: t("semanticScopeAll"), disabled: busy.value },
+  { value: "pick", label: t("semanticScopePick"), disabled: busy.value },
+]);
+const scopeValue = computed({
+  get: () => scopeMode.value,
+  set: (value: string) => {
+    scopeMode.value = value === "pick" ? "pick" : "all";
+  },
+});
+const concurrencyTabs = computed<SegmentedTabItem[]>(() =>
+  CONCURRENCY_OPTIONS.map((option) => ({
+    value: String(option),
+    label:
+      option === 1
+        ? t("semanticConcurrencySafe")
+        : option === 2
+          ? t("semanticConcurrencyBalanced")
+          : t("semanticConcurrencyFast"),
+    disabled: busy.value,
+  })),
+);
+const concurrencyValue = computed({
+  get: () => String(concurrency.value),
+  set: (value: string) => {
+    concurrency.value = Number(value);
+  },
+});
+const timeoutTabs = computed<SegmentedTabItem[]>(() =>
+  TIMEOUT_OPTIONS.map((option) => ({
+    value: String(option),
+    label: t("semanticTimeoutOption", option),
+    disabled: busy.value,
+  })),
+);
+const timeoutValue = computed({
+  get: () => String(timeoutSeconds.value),
+  set: (value: string) => {
+    timeoutSeconds.value = Number(value);
+  },
+});
+const batchTabs = computed<SegmentedTabItem[]>(() =>
+  BATCH_OPTIONS.map((option) => ({
+    value: String(option),
+    label: t("semanticBatchOption", option),
+    disabled: busy.value,
+  })),
+);
+const batchValue = computed({
+  get: () => String(batchColumns.value),
+  set: (value: string) => {
+    batchColumns.value = Number(value);
+  },
+});
+const pauseTabs = computed<SegmentedTabItem[]>(() =>
+  PAUSE_OPTIONS.map((option) => ({
+    value: String(option),
+    label: option === 0 ? t("semanticPauseNone") : t("semanticPauseOption", option),
+    disabled: busy.value,
+  })),
+);
+const pauseValue = computed({
+  get: () => String(pauseMs.value),
+  set: (value: string) => {
+    pauseMs.value = Number(value);
+  },
+});
+const fullTableRisk = computed(
+  () =>
+    scopeMode.value === "all" &&
+    sampleRows.value === FULL_TABLE_SAMPLE &&
+    tables.value.length > FULL_TABLE_RISK_TABLES,
+);
 
 const tables = computed<CatalogTable[]>(() =>
   (overview.value?.tables ?? []).filter((item) => item.kind === "table"),
@@ -100,6 +194,7 @@ const snapshotStale = computed(() => {
   return Date.now() - time > 24 * 60 * 60 * 1000;
 });
 const rescanning = ref(false);
+const scanning = computed(() => rescanning.value || state.busy === "scan");
 const SEMANTIC_MIN = 320;
 const SEMANTIC_MAX_LIMIT = 760;
 const SEMANTIC_DEFAULT = 440;
@@ -236,7 +331,7 @@ const fieldsByTable = computed(() => {
 });
 
 function fieldKey(table: string, column: string): string {
-  return `${table}.${column}`;
+  return `${table}${ROW_KEY_SEP}${column}`;
 }
 
 function isFieldExcluded(table: string, column: string): boolean {
@@ -244,7 +339,7 @@ function isFieldExcluded(table: string, column: string): boolean {
 }
 
 function fieldSkipReason(field: SemanticFieldPreview): string {
-  return field.skip_reason ? t(`semanticSkip_${field.skip_reason}`) : "";
+  return field.skip_reason ? t(semanticSkipKey(field.skip_reason)) : "";
 }
 
 function applyDefaultSkips(): void {
@@ -293,7 +388,7 @@ const activeTableCount = computed(() => {
 });
 
 const queriesEstimate = computed(() => {
-  if (scopeMode.value === "all") return Math.min(ALL_TABLES_CAP, tables.value.length);
+  if (scopeMode.value === "all") return tables.value.length;
   if (!selectedFieldsKnown.value) return selectedCount.value;
   let queries = 0;
   for (const name of selectedNames.value) {
@@ -497,6 +592,11 @@ function selectShown(): void {
   }
   selected.value = {};
   setTables(wanted, true);
+}
+
+function onTableSearchEnter(): void {
+  if (!tableQuery.value.trim()) return;
+  selectShown();
 }
 
 function clearAll(): void {
@@ -741,18 +841,23 @@ async function run(): Promise<void> {
   state.busy = "semantic";
   canceling.value = false;
   error.value = "";
+  cancelNotice.value = "";
+  progressError.value = "";
   auditProgress.value = { phase: "prepare", current: 0, total: 0, percent: 1, detail: null };
   void nextTick(() => progressEl.value?.scrollIntoView({ block: "nearest" }));
   let polling = true;
   const poll = async (): Promise<void> => {
     try {
       const next = await semanticAuditProgress();
-      if (polling && next) auditProgress.value = next;
-    } catch {
-      undefined;
+      if (!polling) return;
+      progressError.value = "";
+      if (next) auditProgress.value = next;
+    } catch (reason) {
+      if (!polling) return;
+      progressError.value = t("semanticProgressStale", String(reason));
     }
   };
-  const timer = window.setInterval(() => void poll(), 120);
+  const timer = window.setInterval(() => void poll(), 400);
   try {
     const tuning = {
       sampleRows: sampleRows.value,
@@ -771,10 +876,11 @@ async function run(): Promise<void> {
           }
         : {
             ...tuning,
-            maxTables: ALL_TABLES_CAP,
+            maxTables: tables.value.length,
             tables: null,
           };
     const next = await semanticAudit(form, connection.id, options);
+    checklistCache.value = null;
     result.value = next;
     filter.value = "all";
     visibleCount.value = PAGE_SIZE;
@@ -782,8 +888,13 @@ async function run(): Promise<void> {
     toast(t("semanticDoneToast", next.report.checked_fields));
     void loadOverview();
   } catch (reason) {
-    const text = String(reason);
-    error.value = text.includes("canceled") ? t("semanticCanceled") : text;
+    const parsed = parseAiError(reason);
+    if (parsed?.code === "canceled" || String(reason).includes("canceled")) {
+      cancelNotice.value = t("semanticCanceled");
+      toast(t("semanticCanceled"));
+    } else {
+      error.value = parsed?.message ?? String(reason);
+    }
   } finally {
     polling = false;
     window.clearInterval(timer);
@@ -798,8 +909,9 @@ async function cancelAudit(): Promise<void> {
   canceling.value = true;
   try {
     await semanticAuditCancel();
-  } catch {
+  } catch (reason) {
     canceling.value = false;
+    toast(t("semanticCancelFailed", String(reason)));
   }
 }
 
@@ -814,6 +926,7 @@ async function loadPersisted(): Promise<void> {
   try {
     const view = await semanticReport(connection.project_root);
     if (!view || result.value) return;
+    checklistCache.value = null;
     result.value = {
       report: view.report,
       markdown: "",
@@ -828,6 +941,7 @@ async function loadPersisted(): Promise<void> {
     try {
       const text = await semanticChecklistText(connection.project_root);
       if (result.value && !result.value.markdown) {
+        checklistCache.value = { markdown: text.markdown, csv: text.csv, ai_prompt: text.ai_prompt };
         result.value = {
           ...result.value,
           markdown: text.markdown,
@@ -857,8 +971,9 @@ async function resolveRow(row: SemanticCheckRow, action: "confirmed" | "ignored"
     });
     applyView(view);
     unselectRow(row);
+    toast(t(action === "confirmed" ? "semanticRowConfirmedToast" : "semanticRowIgnoredToast"));
   } catch (reason) {
-    error.value = String(reason);
+    toast(String(reason));
   }
 }
 
@@ -873,8 +988,9 @@ async function reopenRow(row: SemanticCheckRow): Promise<void> {
     });
     applyView(view);
     unselectRow(row);
+    toast(t("semanticRowReopenedToast"));
   } catch (reason) {
-    error.value = String(reason);
+    toast(String(reason));
   }
 }
 
@@ -992,7 +1108,7 @@ const batchBusy = ref(false);
 const selectedMap = ref<Record<string, boolean>>({});
 
 function rowKey(row: SemanticCheckRow): string {
-  return `${row.table}.${row.column}`;
+  return `${row.table}${ROW_KEY_SEP}${row.column}`;
 }
 
 function isRowSelected(row: SemanticCheckRow): boolean {
@@ -1076,7 +1192,7 @@ async function resolveSelected(action: "confirmed" | "ignored"): Promise<void> {
       ),
     );
   } catch (reason) {
-    error.value = String(reason);
+    toast(String(reason));
   } finally {
     batchBusy.value = false;
   }
@@ -1096,7 +1212,7 @@ async function reopenSelected(): Promise<void> {
     clearSelection();
     toast(t("semanticBatchDoneReopen", list.length));
   } catch (reason) {
-    error.value = String(reason);
+    toast(String(reason));
   } finally {
     batchBusy.value = false;
   }
@@ -1191,19 +1307,20 @@ function markClass(status: string): string {
   return "missing";
 }
 
+const checklistCache = ref<{ markdown: string; csv: string; ai_prompt: string } | null>(null);
+
 async function ensureChecklistText(): Promise<{
   markdown: string;
   csv: string;
   ai_prompt: string;
 } | null> {
   if (!result.value) return null;
-  if (result.value.markdown && result.value.ai_prompt) {
-    return { markdown: result.value.markdown, csv: "", ai_prompt: result.value.ai_prompt };
-  }
+  if (checklistCache.value) return checklistCache.value;
   const root = projectRoot.value;
   if (!root) return null;
   try {
     const text = await semanticChecklistText(root);
+    checklistCache.value = { markdown: text.markdown, csv: text.csv, ai_prompt: text.ai_prompt };
     result.value = {
       ...result.value,
       markdown: text.markdown,
@@ -1212,7 +1329,7 @@ async function ensureChecklistText(): Promise<{
       markdown_path: text.markdown_path,
       csv_path: text.csv_path,
     };
-    return { markdown: text.markdown, csv: text.csv, ai_prompt: text.ai_prompt };
+    return checklistCache.value;
   } catch (reason) {
     toast(String(reason));
     return null;
@@ -1229,15 +1346,10 @@ async function copyList(): Promise<void> {
 
 async function copyCsv(): Promise<void> {
   if (!result.value) return;
-  const root = projectRoot.value;
-  if (!root) return;
-  try {
-    const text = await semanticChecklistText(root);
-    await copyText(text.csv);
-    toast(t("toastCopied"));
-  } catch (reason) {
-    toast(String(reason));
-  }
+  const text = await ensureChecklistText();
+  if (!text) return;
+  await copyText(text.csv);
+  toast(t("toastCopied"));
 }
 
 async function copyPrompt(): Promise<void> {
@@ -1250,7 +1362,7 @@ async function copyPrompt(): Promise<void> {
 
 async function copyRow(row: SemanticCheckRow): Promise<void> {
   const lines = [
-    `${row.table}.${row.column} · ${statusLabel(row.status)} · ${t("semanticAiTitle")}`,
+    `${row.table}.${row.column} · ${statusLabel(row.status)}`,
     `${t("semanticComment")}：${row.comment}`,
     `${t("semanticHintRulesLabel")}：${ruleLabels(row.rules ?? []) || "—"}`,
     `${t("semanticDeclared")}：${mappingText(row) || "—"}`,
@@ -1262,6 +1374,22 @@ async function copyRow(row: SemanticCheckRow): Promise<void> {
 
 function openRowTable(row: SemanticCheckRow): void {
   void openTable(row.table);
+}
+
+function openFieldInDictionary(row: SemanticCheckRow): void {
+  try {
+    localStorage.setItem(
+      TABLE_FOCUS_KEY,
+      JSON.stringify({ table: row.table, column: row.column }),
+    );
+  } catch {
+    undefined;
+  }
+  void openTable(row.table);
+}
+
+function isAbnormalRow(row: SemanticCheckRow): boolean {
+  return row.status === "mismatch" || row.status === "partial" || row.status === "error";
 }
 
 async function openFolder(): Promise<void> {
@@ -1329,7 +1457,10 @@ watch(
 );
 
 watch(connectionKey, () => {
+  checklistCache.value = null;
   result.value = null;
+  cancelNotice.value = "";
+  progressError.value = "";
   error.value = "";
   selected.value = {};
   expandedPrefixes.value = {};
@@ -1386,10 +1517,10 @@ onMounted(() => {
       <button
         class="btn btn-sm"
         :class="{ 'btn-teal': snapshotStale }"
-        :disabled="busy"
+        :disabled="busy || scanning"
         @click="rescanFromSemantic()"
       >
-        {{ state.busy === "scan" ? t("semanticRescanning") : t("semanticRescan") }}
+        {{ scanning ? t("semanticRescanning") : t("semanticRescan") }}
       </button>
     </div>
 
@@ -1398,61 +1529,42 @@ onMounted(() => {
     <section class="well semantic-config-card">
       <div class="semantic-config-row">
         <span class="semantic-config-label">{{ t("semanticRowsLabel") }}</span>
-        <div class="seg-tabs semantic-rows-tabs" role="group" :aria-label="t('semanticRowsLabel')">
-          <button
-            v-for="option in SAMPLE_OPTIONS"
-            :key="option"
-            class="seg-tab"
-            :class="{ active: sampleRows === option }"
-            :disabled="busy"
-            @click="sampleRows = option"
-          >
-            {{ option }}
-          </button>
-          <button
-            class="seg-tab"
-            :class="{ active: sampleRows === FULL_TABLE_SAMPLE }"
-            :disabled="busy"
-            @click="sampleRows = FULL_TABLE_SAMPLE"
-          >
-            {{ t("semanticFullTable") }}
-          </button>
-        </div>
+        <SegmentedTabs
+          v-model="sampleValue"
+          class="semantic-rows-tabs"
+          mode="filter"
+          size="sm"
+          :items="sampleTabs"
+          :aria-label="t('semanticRowsLabel')"
+        />
       </div>
       <p class="section-note semantic-config-note">
         {{ sampleRows === FULL_TABLE_SAMPLE ? t("semanticFullTableNote") : t("semanticRowsNote") }}
       </p>
+      <p v-if="fullTableRisk" class="section-note semantic-risk-note">
+        {{ t("semanticFullTableRisk", tables.length) }}
+      </p>
 
       <div class="semantic-config-row">
         <span class="semantic-config-label">{{ t("semanticScopeLabel") }}</span>
-        <div class="seg-tabs" role="group" :aria-label="t('semanticScopeLabel')">
-          <button
-            class="seg-tab"
-            :class="{ active: scopeMode === 'all' }"
-            :disabled="busy"
-            @click="scopeMode = 'all'"
-          >
-            {{ t("semanticScopeAll") }}
-          </button>
-          <button
-            class="seg-tab"
-            :class="{ active: scopeMode === 'pick' }"
-            :disabled="busy"
-            @click="scopeMode = 'pick'"
-          >
-            {{ t("semanticScopePick") }}
-          </button>
-        </div>
+        <SegmentedTabs
+          v-model="scopeValue"
+          class="semantic-scope-tabs"
+          mode="filter"
+          size="sm"
+          :items="scopeTabs"
+          :aria-label="t('semanticScopeLabel')"
+        />
         <span v-if="scopeMode === 'pick'" class="section-note">
           {{ t("semanticScopePickNote", selectedCount, MAX_SELECTED_TABLES) }}
         </span>
       </div>
 
       <p v-if="!tables.length" class="section-note semantic-config-note">
-        {{ overviewLoading ? t("semanticLoading") : t("semanticNoTables") }}
+        {{ overviewLoading ? t("semanticTablesLoading") : t("semanticNoTables") }}
       </p>
       <p v-else-if="scopeMode === 'all'" class="section-note semantic-config-note">
-        {{ t("semanticScopeAllNote", tables.length, ALL_TABLES_CAP) }}
+        {{ t("semanticScopeAllNote", tables.length) }}
       </p>
 
       <template v-if="scopeMode === 'pick' && tables.length">
@@ -1463,7 +1575,7 @@ onMounted(() => {
             type="text"
             :placeholder="t('semanticTableSearch')"
             :aria-label="t('semanticTableSearch')"
-            @keydown.enter.prevent="selectShown()"
+            @keydown.enter.prevent="onTableSearchEnter()"
           />
           <button
             class="btn btn-sm"
@@ -1552,7 +1664,12 @@ onMounted(() => {
           </span>
           <span v-if="fieldsLoading" class="section-note">{{ t("semanticFieldsLoading") }}</span>
         </div>
-        <p v-if="fieldsError" class="section-note semantic-error">{{ fieldsError }}</p>
+        <div v-if="fieldsError" class="semantic-inline-error">
+          <span class="section-note semantic-error">{{ fieldsError }}</span>
+          <button class="btn btn-sm" :disabled="fieldsLoading" @click="loadFields()">
+            {{ t("retry") }}
+          </button>
+        </div>
         <template v-else-if="!fieldsLoading && selectedFieldTotal > 0">
           <div class="semantic-pick-toolbar">
             <input
@@ -1696,81 +1813,70 @@ onMounted(() => {
         <p v-else-if="!fieldsLoading" class="section-note">{{ t("semanticFieldsEmpty") }}</p>
       </div>
 
-      <div class="semantic-tuning">
-        <div class="semantic-tuning-head">
-          <span class="semantic-config-label">{{ t("semanticTuningLabel") }}</span>
+      <details class="semantic-tuning">
+        <summary class="semantic-tuning-head">
+          <span class="semantic-config-label">{{ t("semanticTuningAdvanced") }}</span>
           <span class="section-note">{{ t("semanticTuningNote") }}</span>
-        </div>
+        </summary>
         <div class="semantic-tuning-grid">
-          <div class="semantic-config-row">
+          <div class="semantic-tuning-row">
             <span class="semantic-tuning-label">{{ t("semanticConcurrencyLabel") }}</span>
-            <div class="seg-tabs" role="group" :aria-label="t('semanticConcurrencyLabel')">
-              <button
-                v-for="option in CONCURRENCY_OPTIONS"
-                :key="option"
-                class="seg-tab"
-                :class="{ active: concurrency === option }"
-                :disabled="busy"
-                :aria-label="`${t('semanticConcurrencyLabel')} ${option}`"
-                @click="concurrency = option"
-              >
-                {{
-                  option === 1
-                    ? t("semanticConcurrencySafe")
-                    : option === 2
-                      ? t("semanticConcurrencyBalanced")
-                      : t("semanticConcurrencyFast")
-                }}
-              </button>
-            </div>
+            <SegmentedTabs
+              v-model="concurrencyValue"
+              class="semantic-tuning-tabs"
+              mode="filter"
+              size="sm"
+              :items="concurrencyTabs"
+              :aria-label="t('semanticConcurrencyLabel')"
+            />
+            <span class="section-note semantic-tuning-impact">
+              {{ t("semanticTuningImpactConcurrency") }}
+            </span>
           </div>
-          <div class="semantic-config-row">
+          <div class="semantic-tuning-row">
             <span class="semantic-tuning-label">{{ t("semanticTimeoutLabel") }}</span>
-            <div class="seg-tabs" role="group" :aria-label="t('semanticTimeoutLabel')">
-              <button
-                v-for="option in TIMEOUT_OPTIONS"
-                :key="option"
-                class="seg-tab"
-                :class="{ active: timeoutSeconds === option }"
-                :disabled="busy"
-                @click="timeoutSeconds = option"
-              >
-                {{ t("semanticTimeoutOption", option) }}
-              </button>
-            </div>
+            <SegmentedTabs
+              v-model="timeoutValue"
+              class="semantic-tuning-tabs"
+              mode="filter"
+              size="sm"
+              :items="timeoutTabs"
+              :aria-label="t('semanticTimeoutLabel')"
+            />
+            <span class="section-note semantic-tuning-impact">
+              {{ t("semanticTuningImpactTimeout") }}
+            </span>
           </div>
-          <div class="semantic-config-row">
+          <div class="semantic-tuning-row">
             <span class="semantic-tuning-label">{{ t("semanticBatchLabel") }}</span>
-            <div class="seg-tabs" role="group" :aria-label="t('semanticBatchLabel')">
-              <button
-                v-for="option in BATCH_OPTIONS"
-                :key="option"
-                class="seg-tab"
-                :class="{ active: batchColumns === option }"
-                :disabled="busy"
-                @click="batchColumns = option"
-              >
-                {{ t("semanticBatchOption", option) }}
-              </button>
-            </div>
+            <SegmentedTabs
+              v-model="batchValue"
+              class="semantic-tuning-tabs"
+              mode="filter"
+              size="sm"
+              :items="batchTabs"
+              :aria-label="t('semanticBatchLabel')"
+            />
+            <span class="section-note semantic-tuning-impact">
+              {{ t("semanticTuningImpactBatch") }}
+            </span>
           </div>
-          <div class="semantic-config-row">
+          <div class="semantic-tuning-row">
             <span class="semantic-tuning-label">{{ t("semanticPauseLabel") }}</span>
-            <div class="seg-tabs" role="group" :aria-label="t('semanticPauseLabel')">
-              <button
-                v-for="option in PAUSE_OPTIONS"
-                :key="option"
-                class="seg-tab"
-                :class="{ active: pauseMs === option }"
-                :disabled="busy"
-                @click="pauseMs = option"
-              >
-                {{ option === 0 ? t("semanticPauseNone") : t("semanticPauseOption", option) }}
-              </button>
-            </div>
+            <SegmentedTabs
+              v-model="pauseValue"
+              class="semantic-tuning-tabs"
+              mode="filter"
+              size="sm"
+              :items="pauseTabs"
+              :aria-label="t('semanticPauseLabel')"
+            />
+            <span class="section-note semantic-tuning-impact">
+              {{ t("semanticTuningImpactPause") }}
+            </span>
           </div>
         </div>
-      </div>
+      </details>
 
       <div class="semantic-run-bar">
         <span class="section-note">{{ estimateLabel }}</span>
@@ -1789,7 +1895,7 @@ onMounted(() => {
           <span>
             {{
               auditing
-                ? t("semanticLoading")
+                ? t("semanticChecking")
                 : busy
                   ? t("semanticBusyOther")
                   : result
@@ -1799,6 +1905,9 @@ onMounted(() => {
           </span>
         </button>
       </div>
+      <p v-if="cancelNotice" class="section-note semantic-info-note" role="status">
+        {{ cancelNotice }}
+      </p>
       <p v-if="error" class="section-note semantic-error">{{ error }}</p>
     </section>
       </div>
@@ -1817,7 +1926,7 @@ onMounted(() => {
         @dblclick="resetSemanticResize"
       ></div>
       <div class="semantic-pane-right">
-    <section v-if="auditing" ref="progressEl" class="well semantic-loading">
+    <section v-if="auditing" ref="progressEl" class="well semantic-loading" aria-live="polite">
       <span class="semantic-spinner"></span>
       <span>{{ auditProgress ? t(`semanticPhase_${auditProgress.phase}`) : t("semanticLoading") }}</span>
       <span v-if="auditProgress?.detail" class="mono">{{ auditProgress.detail }}</span>
@@ -1828,21 +1937,22 @@ onMounted(() => {
       <button class="btn btn-sm" :disabled="canceling" @click="cancelAudit()">
         {{ canceling ? t("semanticStopping") : t("semanticStop") }}
       </button>
+      <div
+        v-if="auditProgress"
+        class="semantic-audit-progress"
+        role="progressbar"
+        :aria-valuenow="auditProgress.percent"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        :aria-label="t('semanticAuditProgressLabel')"
+      >
+        <span :style="{ width: `${auditProgress.percent}%` }"></span>
+      </div>
+      <p v-if="progressError" class="section-note semantic-loading-note">{{ progressError }}</p>
     </section>
     <section v-else-if="busy" class="well semantic-loading">
       <span>{{ t("semanticBusyOther") }}</span>
     </section>
-    <div
-      v-if="auditing && auditProgress"
-      class="semantic-audit-progress"
-      role="progressbar"
-      :aria-valuenow="auditProgress.percent"
-      aria-valuemin="0"
-      aria-valuemax="100"
-      :aria-label="t('semanticAuditProgressLabel')"
-    >
-      <span :style="{ width: `${auditProgress.percent}%` }"></span>
-    </div>
 
     <template v-if="result && !auditing">
       <div class="semantic-result-head">
@@ -2029,7 +2139,7 @@ onMounted(() => {
             <tbody>
               <tr
                 v-for="row in pagedRows"
-                :key="`${row.table}.${row.column}`"
+                :key="rowKey(row)"
                 class="semantic-row"
                 :class="[`status-${row.status}`, { 'is-resolved': Boolean(row.resolved) }]"
               >
@@ -2061,10 +2171,10 @@ onMounted(() => {
                       {{ issue }}
                     </span>
                     <span v-if="row.unexpected.length" class="badge issue">
-                      {{ t("semanticUnexpected", row.unexpected.join("、")) }}
+                      {{ t("semanticUnexpected", row.unexpected.join(t("listSep"))) }}
                     </span>
                     <span v-if="row.missing.length" class="badge">
-                      {{ t("semanticMissing", row.missing.join("、")) }}
+                      {{ t("semanticMissing", row.missing.join(t("listSep"))) }}
                     </span>
                     <span v-if="row.note" class="section-note">{{ row.note }}</span>
                   </div>
@@ -2123,6 +2233,18 @@ onMounted(() => {
                       {{ t("semanticReopen") }}
                     </button>
                   </div>
+                  <div v-if="isAbnormalRow(row)" class="semantic-row-fix">
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-quiet"
+                      :disabled="busy"
+                      :aria-label="`${t('semanticFixInDictionary')} ${row.table}.${row.column}`"
+                      @click="openFieldInDictionary(row)"
+                    >
+                      <Icon name="pencil" :size="12" />
+                      <span>{{ t("semanticFixInDictionary") }}</span>
+                    </button>
+                  </div>
                 </td>
               </tr>
             </tbody>
@@ -2138,7 +2260,7 @@ onMounted(() => {
 
     <section v-else class="well semantic-idle">
       <div class="semantic-idle-title">{{ t("semanticIdleTitle") }}</div>
-      <p class="section-note" style="margin: 0">{{ t("semanticIdleDesc") }}</p>
+      <p class="section-note semantic-idle-note">{{ t("semanticIdleDesc") }}</p>
     </section>
       </div>
     </div>

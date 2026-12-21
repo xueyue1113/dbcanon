@@ -78,7 +78,8 @@ test("interface copy uses task language for statuses and workload", () => {
 test("overview drops the five-column KPI row and repeated readonly pill", () => {
   const overview = readFileSync(path.join(root, "src", "v3", "OverviewPage.vue"), "utf8");
   assert.ok(overview.includes('class="overview-summary"'));
-  assert.ok(overview.includes('class="tabs-line"'));
+  assert.ok(overview.includes("<SegmentedTabs"));
+  assert.equal(overview.includes("workbenchContinue"), false);
   assert.equal(overview.includes("editorial-ledger"), false);
   assert.equal(overview.includes("workbench-kicker"), false);
   assert.equal(overview.includes("emptyPaste"), false);

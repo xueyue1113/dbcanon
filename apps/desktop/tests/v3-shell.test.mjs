@@ -246,7 +246,7 @@ test("v3 shell issues page shows facets from the summary and confirms a meaning"
     await waitFor(ui, "数据资产总览");
     await ui.clickLabel("问题清单");
     await waitFor(ui, "按字段名成组裁决");
-    assert.ok(ui.text().includes("有注释待确认"));
+    assert.ok(ui.text().includes("有依据可采纳"));
     const facets = ui.host.querySelectorAll(".seg-tab");
     assert.ok(facets.length >= 5);
   } finally {
@@ -280,7 +280,7 @@ test("v3 shell facets come from the backend filter and keep the page small", asy
     await ui.clickLabel("问题清单");
     await waitFor(ui, "按字段名成组裁决");
     const tabs = Array.from(ui.host.querySelectorAll(".query-toolbar .seg-tab"));
-    const prefill = tabs.find((node) => (node.textContent || "").includes("有注释待确认"));
+    const prefill = tabs.find((node) => (node.textContent || "").includes("有依据可采纳"));
     prefill.click();
     await new Promise((resolve) => setTimeout(resolve, 60));
     const rows = Array.from(ui.host.querySelectorAll(".triage-item")).map((node) => node.textContent || "");
@@ -300,7 +300,7 @@ test("v3 shell writes a custom meaning through the single-select confirm bar", a
     await ui.clickLabel("问题清单");
     await waitFor(ui, "按字段名成组裁决");
     const tabs = Array.from(ui.host.querySelectorAll(".query-toolbar .seg-tab"));
-    const prefill = tabs.find((node) => (node.textContent || "").includes("有注释待确认"));
+    const prefill = tabs.find((node) => (node.textContent || "").includes("有依据可采纳"));
     prefill.click();
     await new Promise((resolve) => setTimeout(resolve, 80));
     const first = ui.host.querySelector(".triage-item");
@@ -323,7 +323,7 @@ test("v3 shell writes a custom meaning through the single-select confirm bar", a
     assert.ok(otherRadios.every((item) => item.disabled));
     assert.ok([...ui.host.querySelectorAll(".meaning-option:not(.meaning-custom)")].every((item) => item.classList.contains("muted")));
     const save = Array.from(ui.host.querySelectorAll(".meaning-confirm-bar .btn")).find((node) =>
-      (node.textContent || "").includes("确认口径"),
+      (node.textContent || "").includes("确认并下一条"),
     );
     assert.ok(save);
     save.click();
@@ -345,7 +345,7 @@ test("v3 shell issue meanings are single-select and lock the other options", asy
     await ui.clickLabel("问题清单");
     await waitFor(ui, "按字段名成组裁决");
     const tabs = Array.from(ui.host.querySelectorAll(".query-toolbar .seg-tab"));
-    const prefill = tabs.find((node) => (node.textContent || "").includes("有注释待确认"));
+    const prefill = tabs.find((node) => (node.textContent || "").includes("有依据可采纳"));
     prefill.click();
     await new Promise((resolve) => setTimeout(resolve, 80));
     const first = ui.host.querySelector(".triage-item");
@@ -458,7 +458,7 @@ test("overview suggests the next task using existing issue data", { timeout: 200
   try {
     await waitFor(ui, "数据资产总览");
     await waitFor(ui, "处理 1 个待定口径");
-    await ui.clickLabel("继续处理");
+    await ui.clickLabel("处理 1 个待定口径");
     await waitFor(ui, "按字段名成组裁决");
   } finally {
     await ui.cleanup();

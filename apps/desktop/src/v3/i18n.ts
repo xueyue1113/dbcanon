@@ -355,8 +355,8 @@ const ZH: Dict = {
   semanticScopeLabel: "检查范围",
   semanticScopeAll: "全部表",
   semanticScopePick: "选择表 / 前缀",
-  semanticScopeAllNote: (n: unknown, cap: unknown) =>
-    `共 ${n} 张表；默认检查前 ${cap} 张有注释的表，超出时会提示未采样字段数。`,
+  semanticScopeAllNote: (n: unknown) =>
+    `共 ${n} 张表，全部纳入检查；不会静默截断，仅在超过后端上限时提示未采样字段数。`,
   semanticScopePickNote: (n: unknown, max: unknown) =>
     `已选 ${n} / ${max} 张表；点击前缀可整组勾选（如 ods_）。`,
   semanticTableSearch: "表名或前缀，多个用逗号分隔，回车选中（覆盖当前选择）…",
@@ -1122,6 +1122,59 @@ const ZH: Dict = {
   vimPosition: (line: unknown, total: unknown) => `第 ${line} / ${total} 行`,
   vimLinesTotal: (n: unknown) => `· 共 ${n} 行`,
   copyForAiBusinessNote: (note: unknown) => `；业务说明：${note}`,
+  semanticTablesLoading: "正在读取库表列表…",
+  semanticChecking: "检查中…",
+  semanticTuningAdvanced: "高级设置",
+  semanticTuningImpactConcurrency:
+    "生产库影响：并发越高越占连接与 IO，建议从 1 开始，确认稳定后再提高。",
+  semanticTuningImpactTimeout:
+    "生产库影响：超时太短会把慢表误判为失败，太长会长时间占住连接。",
+  semanticTuningImpactBatch:
+    "生产库影响：单条查询字段越多越重，宽表建议减小每批字段数。",
+  semanticTuningImpactPause: "生产库影响：查询间隔能错开峰值，降低对生产库的瞬时冲击。",
+  semanticFullTableRisk: (n: unknown) =>
+    `全表去重会对 ${n} 张表逐字段分组统计，请在低峰期执行并确认可以接受这份负载。`,
+  semanticProgressStale: (msg: unknown) => `进度同步失败：${msg}`,
+  semanticCancelFailed: (msg: unknown) => `停止失败：${msg}`,
+  semanticRowConfirmedToast: "已标记为已复核",
+  semanticRowIgnoredToast: "已标记为忽略",
+  semanticRowReopenedToast: "已恢复为待复核",
+  semanticFixInDictionary: "在表字典中修正",
+  overviewLedgerPending: "待裁决",
+  overviewLedgerPendingValue: (groups: unknown, fields: unknown) => `${groups} 组 · ${fields} 问题字段`,
+  overviewLedgerConfirmedValue: (n: unknown) => `${n} 个字段`,
+  overviewNextAction: "下一步行动",
+  overviewIssueUnit: (n: unknown) => `${n} 问题`,
+  aiDraftConfirmTitle: "确认采纳 AI 草稿",
+  aiDraftConfirmBody: (n: unknown) => `将把 ${n} 条 AI 草稿写成已确认的业务说明。`,
+  aiDraftConfirmWhere: "写入位置：本地字典 registry 的字段映射，不会修改源库。",
+  aiDraftConfirmUndo: "不可自动撤销：采纳后需要时请在表字典里逐字段修改。",
+  aiDraftConfirmRun: "确认采纳",
+  aiDraftConfirmCancel: "先不采纳",
+  dictError: (reason: unknown) => `字典加载失败：${reason}`,
+  dictEmpty: "没有符合条件的字段。",
+  queueConflict: "冲突",
+  queuePrefill: "有依据可采纳",
+  queueSuggest: "建议",
+  queueNone: "无依据",
+  queueIgnored: "已忽略",
+  queueConfirmed: "已确认",
+  queueConfirmedFields: "已确认字段",
+  queueEmpty: "当前队列没有分组。",
+  queueCaseToggle: "区分大小写",
+  queueCaseVariants: (n: unknown) => `${n} 种写法`,
+  batchConflictNote: (n: unknown) => `另有 ${n} 个冲突组不会被批量采纳，需要逐组选择含义。`,
+  batchStopped: (done: unknown, total: unknown, reason: unknown) =>
+    `已采纳 ${done} / ${total} 组后中断：${reason}`,
+  batchRetry: "重试",
+  confirmAndNext: "确认并下一条",
+  confirmNeedChoice: "先选择一种含义",
+  confirmDoneToast: (name: unknown, fields: unknown) => `已确认 ${name}（${fields} 字段）`,
+  undoLastGroup: "撤销上一组",
+  undoDone: "已撤销",
+  undoFailed: (reason: unknown) => `撤销失败：${reason}`,
+  manualConfirmedAt: (stamp: unknown) => `人工确认于 ${stamp}`,
+  memberShowRest: (n: unknown) => `显示其余 ${n} 行`
 };
 
 const EN: Dict = {
@@ -1469,8 +1522,8 @@ const EN: Dict = {
   semanticScopeLabel: "Scope",
   semanticScopeAll: "All tables",
   semanticScopePick: "Pick tables / prefixes",
-  semanticScopeAllNote: (n: unknown, cap: unknown) =>
-    `${n} tables in total; the first ${cap} tables with comments are checked and skipped fields are reported.`,
+  semanticScopeAllNote: (n: unknown) =>
+    `${n} tables in total; all of them are checked — nothing is silently capped, and skipped fields are reported only when the backend limit is hit.`,
   semanticScopePickNote: (n: unknown, max: unknown) =>
     `${n} / ${max} tables selected; click a prefix to toggle the whole group (e.g. ods_).`,
   semanticTableSearch: "Tables or prefixes, comma-separated; Enter selects (replaces current selection)…",
@@ -2237,6 +2290,60 @@ const EN: Dict = {
   vimPosition: (line: unknown, total: unknown) => `Ln ${line} / ${total}`,
   vimLinesTotal: (n: unknown) => `· ${n} lines total`,
   copyForAiBusinessNote: (note: unknown) => `; Business note: ${note}`,
+  semanticTablesLoading: "Loading table list…",
+  semanticChecking: "Checking…",
+  semanticTuningAdvanced: "Advanced settings",
+  semanticTuningImpactConcurrency:
+    "Production impact: higher concurrency holds more connections and I/O; start at 1 and raise it only after it proves stable.",
+  semanticTuningImpactTimeout:
+    "Production impact: a short timeout fails slow tables; a long one holds connections longer.",
+  semanticTuningImpactBatch:
+    "Production impact: more fields per query means a heavier statement; lower it for wide tables.",
+  semanticTuningImpactPause:
+    "Production impact: a pause spaces out queries and smooths peaks on the source database.",
+  semanticFullTableRisk: (n: unknown) =>
+    `Full-table distinct groups every field across ${n} tables; run it off-peak and confirm the load is acceptable.`,
+  semanticProgressStale: (msg: unknown) => `Progress sync failed: ${msg}`,
+  semanticCancelFailed: (msg: unknown) => `Stop failed: ${msg}`,
+  semanticRowConfirmedToast: "Marked as reviewed",
+  semanticRowIgnoredToast: "Marked as ignored",
+  semanticRowReopenedToast: "Reopened for review",
+  semanticFixInDictionary: "Fix in table dictionary",
+  overviewLedgerPending: "To decide",
+  overviewLedgerPendingValue: (groups: unknown, fields: unknown) => `${groups} groups · ${fields} fields`,
+  overviewLedgerConfirmedValue: (n: unknown) => `${n} fields`,
+  overviewNextAction: "Next action",
+  overviewIssueUnit: (n: unknown) => `${n} issues`,
+  aiDraftConfirmTitle: "Confirm accepting AI drafts",
+  aiDraftConfirmBody: (n: unknown) => `Write ${n} AI drafts as confirmed business notes.`,
+  aiDraftConfirmWhere: "Writes to: field_mappings in the local registry. The source database is not touched.",
+  aiDraftConfirmUndo: "Not auto-undoable: after accepting, edit the field in the table dictionary if needed.",
+  aiDraftConfirmRun: "Accept drafts",
+  aiDraftConfirmCancel: "Not now",
+  dictError: (reason: unknown) => `Dictionary failed to load: ${reason}`,
+  dictEmpty: "No fields match this filter.",
+  queueConflict: "Conflicts",
+  queuePrefill: "Ready to adopt",
+  queueSuggest: "Suggested",
+  queueNone: "No basis",
+  queueIgnored: "Ignored",
+  queueConfirmed: "Confirmed",
+  queueConfirmedFields: "Confirmed fields",
+  queueEmpty: "This queue has no groups.",
+  queueCaseToggle: "Case sensitive",
+  queueCaseVariants: (n: unknown) => `${n} spellings`,
+  batchConflictNote: (n: unknown) => `${n} conflict groups are not batch-adopted; pick their meaning one by one.`,
+  batchStopped: (done: unknown, total: unknown, reason: unknown) =>
+    `Stopped after ${done} / ${total} groups: ${reason}`,
+  batchRetry: "Retry",
+  confirmAndNext: "Confirm and next",
+  confirmNeedChoice: "Pick a meaning first",
+  confirmDoneToast: (name: unknown, fields: unknown) => `Confirmed ${name} (${fields} fields)`,
+  undoLastGroup: "Undo last group",
+  undoDone: "Undone",
+  undoFailed: (reason: unknown) => `Undo failed: ${reason}`,
+  manualConfirmedAt: (stamp: unknown) => `Manually confirmed at ${stamp}`,
+  memberShowRest: (n: unknown) => `Show ${n} more rows`
 };
 
 const DICTS: Record<Lang, Dict> = { zh: ZH, en: EN };
