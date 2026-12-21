@@ -4,6 +4,7 @@ mod catalog;
 mod confirm;
 mod connections;
 mod ignore;
+mod lineage;
 mod notify;
 mod patrol;
 mod query;
@@ -57,6 +58,10 @@ use crate::connections::{
     ConnectionStore, PASSWORD_KEY,
 };
 use crate::connections::{connection_meta_list, connection_meta_save};
+use crate::lineage::{
+    lineage_analyze, lineage_delete, lineage_get, lineage_list, lineage_review, lineage_save,
+    lineage_search, lineage_staleness,
+};
 use crate::notify::{
     notify_config_get, notify_config_save, notify_preview_digest, notify_send_test,
 };
@@ -3276,6 +3281,14 @@ pub fn run() {
             ai_probe,
             ai_models,
             ai_lineage_analyze,
+            lineage_analyze,
+            lineage_save,
+            lineage_list,
+            lineage_get,
+            lineage_delete,
+            lineage_review,
+            lineage_search,
+            lineage_staleness,
             ai_explain_issue,
             ai_draft_comments,
             ai_draft_accept,
