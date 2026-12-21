@@ -20,9 +20,7 @@ Open Source · Local-First · Read-Only by Construction · Zero-Credential MCP D
 
 ## Screenshots
 
-![dbcanon desktop — Data Assets overview](docs/assets/workbench-overview-en.png)
 
-![dbcanon desktop — Issue List](docs/assets/workbench-issues-en.png)
 
 There is no hosted demo to go stale: the single-file offline data dictionary is built by the app or by one CLI command (`dbcanon report`) from your own database or from the bundled fixture below, and opens straight from disk with no server or network.
 
