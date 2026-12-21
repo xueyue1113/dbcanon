@@ -690,6 +690,7 @@ const ZH: Dict = {
   workExport: "导出交付物",
   workExportHint: "字段口径已经齐备，可以导出字典、上下文和 AI 提示。",
   gateFailed: "导出检查未通过",
+  gateHint: "只是提示，导出不会被阻断",
   gateCoverage: (value: unknown) => `字段说明 ${value}%`,
   gateCheckLine: (label: unknown, actual: unknown, required: unknown) =>
     `${label} ${actual}（要求 ${required}）`,
@@ -2077,6 +2078,7 @@ const EN: Dict = {
   workExport: "Export deliverables",
   workExportHint: "Meanings are ready; export the dictionary, context and AI prompt.",
   gateFailed: "Export checks failed",
+  gateHint: "Advisory only, exports are not blocked",
   gateCoverage: (value: unknown) => `field descriptions ${value}%`,
   gateCheckLine: (label: unknown, actual: unknown, required: unknown) =>
     `${label} ${actual} (required ${required})`,

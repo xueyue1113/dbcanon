@@ -67,13 +67,22 @@ const ledgerSpark = computed(() => {
     .join(" ");
 });
 
-const failedChecks = computed(() =>
-  (gateReport.value?.checks ?? []).filter((check) => !check.passed),
-);
+const gateChecks = computed(() => gateReport.value?.checks ?? []);
+const failedChecks = computed(() => gateChecks.value.filter((check) => !check.passed));
+
+function gateCheckName(check: { id: string }): string {
+  return t(GATE_LABELS[check.id] ?? check.id);
+}
 
 function gateCheckLabel(check: { id: string; actual: string; required: string }): string {
-  const key = GATE_LABELS[check.id] ?? check.id;
-  return t("gateCheckLine", t(key), check.actual, check.required);
+  return t("gateCheckLine", gateCheckName(check), check.actual, check.required);
+}
+
+function gateCheckValue(check: { id: string; passed: boolean; actual: string; required: string }): string {
+  if (check.passed) return check.actual;
+  const name = gateCheckName(check);
+  const line = gateCheckLabel(check);
+  return line.startsWith(name) ? line.slice(name.length).trim() : check.actual;
 }
 
 const tab = ref<string>("overview");
@@ -173,6 +182,29 @@ const counts = computed(() => overview.value?.counts ?? null);
 const tables = computed(() => overview.value?.tables ?? []);
 
 const objectTotal = computed(() => (counts.value?.tables ?? 0) + (counts.value?.views ?? 0));
+
+const coveragePct = computed(() => counts.value?.coverage_pct ?? 0);
+
+const statusDist = computed(() => {
+  let confirmed = 0;
+  let commented = 0;
+  let missing = 0;
+  for (const table of tables.value) {
+    const total = table.column_count;
+    const ok = Math.max(0, Math.min(table.confirmed_count, total));
+    const gap = Math.max(0, Math.min(table.missing_count, total - ok));
+    confirmed += ok;
+    missing += gap;
+    commented += total - ok - gap;
+  }
+  return { confirmed, commented, missing, total: confirmed + commented + missing };
+});
+
+function distShare(value: number): number {
+  const total = statusDist.value.total;
+  if (!total) return 0;
+  return Math.round((value / total) * 1000) / 10;
+}
 
 const pendingGroups = computed(() => workload.value?.decide ?? 0);
 
@@ -379,7 +411,7 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
 </script>
 
 <template>
-  <div class="canvas-container" :class="tab === 'overview' ? 'reading-narrow' : 'fluid-wide'">
+  <div class="canvas-container ov-page" :class="tab === 'overview' ? 'reading-narrow' : 'fluid-wide'">
     <div class="page-title-row">
       <div class="page-title-main">
         <h1 class="page-h1">{{ t("dossierTitle") }}</h1>
@@ -392,8 +424,8 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
         <h2 class="section-title">{{ t("emptyTitle") }}</h2>
         <p class="section-note">{{ t("emptyHint") }}</p>
         <div class="overview-row-actions">
-          <button class="btn btn-primary" @click="state.connEditId = ''; state.connOpen = true">{{ t("emptyConnect") }}</button>
-          <button class="btn" @click="runDemo()">{{ t("emptyDemo") }}</button>
+          <button class="dc-btn dc-btn--primary" @click="state.connEditId = ''; state.connOpen = true">{{ t("emptyConnect") }}</button>
+          <button class="dc-btn" @click="runDemo()">{{ t("emptyDemo") }}</button>
         </div>
         <div class="onboarding-steps">
           <div><span class="onboarding-step">1</span><span>{{ t("onboardingStep1") }}</span></div>
@@ -409,47 +441,72 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
       <h2 class="section-title">{{ t("emptyTitle") }}</h2>
       <p class="section-note">{{ overview.message }}</p>
       <div class="overview-row-actions">
-        <button class="btn btn-primary" @click="state.exportOpen = true">{{ t("export") }}</button>
+        <button class="dc-btn dc-btn--primary" @click="state.exportOpen = true">{{ t("export") }}</button>
       </div>
     </div>
 
     <template v-if="overview && overview.ready">
+      <section v-if="gateReport" class="gate-strip" :class="gateReport.passed ? 'passed' : 'failed'">
+        <div class="gate-lead">
+          <span class="gate-dot"></span>
+          <strong class="gate-title">{{ gateReport.passed ? t("gatePassed") : t("gateFailed") }}</strong>
+          <span v-if="!gateReport.passed" class="gate-ratio tabular">{{ failedChecks.length }} / {{ gateChecks.length }}</span>
+          <span class="gate-hint">{{ t("gateHint") }}</span>
+        </div>
+        <ul class="gate-checks">
+          <li
+            v-for="check in gateChecks"
+            :key="check.id"
+            class="gate-check"
+            :class="check.passed ? 'is-pass' : 'is-fail'"
+          >
+            <span class="gate-check-label">{{ gateCheckName(check) }}</span> <span class="gate-check-value tabular">{{ gateCheckValue(check) }}</span>
+          </li>
+        </ul>
+      </section>
+
       <section class="overview-summary">
-        <div class="overview-ledger">
-          <div class="ledger-cell">
-            <span class="ledger-cell-label">{{ t("kpiObjects") }}</span>
-            <strong class="ledger-cell-value tabular">{{ objectTotal }}</strong>
-            <span class="ledger-cell-sub">{{ t("kpiTables", counts?.tables ?? 0) }}</span>
-            <span class="ledger-cell-sub">{{ t("kpiViews", counts?.views ?? 0) }}</span>
-          </div>
-          <div class="ledger-cell">
-            <span class="ledger-cell-label">{{ t("ledgerCoverageLabel") }}</span>
-            <strong class="ledger-cell-value tabular">{{ counts?.coverage_pct ?? 0 }}%</strong>
-            <span class="ledger-cell-track">
-              <span class="ledger-cell-fill" :style="{ width: `${counts?.coverage_pct ?? 0}%` }"></span>
-            </span>
-            <span class="ledger-cell-sub">{{ t("summaryDescribed", counts?.covered_fields ?? 0) }}</span>
-            <span class="ledger-cell-sub">{{ t("kpiFields", counts?.fields ?? 0) }}</span>
-          </div>
-          <div class="ledger-cell">
-            <span class="ledger-cell-label">{{ t("overviewLedgerPending") }}</span>
-            <strong class="ledger-cell-value is-issue tabular">{{ counts?.issues ?? 0 }}</strong>
-            <span class="ledger-cell-sub">
-              {{ t("overviewLedgerPendingValue", pendingGroups, counts?.issues ?? 0) }}
-            </span>
-          </div>
-          <div class="ledger-cell">
-            <span class="ledger-cell-label">{{ t("ledgerConfirmed") }}</span>
-            <strong class="ledger-cell-value tabular">{{ counts?.confirmed_fields ?? 0 }}</strong>
-            <span class="ledger-cell-sub">
-              {{ t("overviewLedgerConfirmedValue", counts?.confirmed_fields ?? 0) }}
-            </span>
-            <div class="ledger-cell-foot">
-              <span class="section-note">{{ t("ledgerTitle") }}</span>
-              <strong class="tabular">{{ ledgerLatest ? `${ledgerLatest.comment_coverage_pct.toFixed(1)}%` : "—" }}</strong>
-              <span v-if="ledgerDelta !== null" :class="ledgerDelta >= 0 ? 'ledger-up' : 'ledger-down'">
-                {{ t("ledgerDelta", ledgerDelta >= 0 ? `+${ledgerDelta}` : `${ledgerDelta}`) }}
+        <div class="overview-figures">
+          <div class="ov-figure ov-figure--lead">
+            <span class="ov-label">{{ t("ledgerCoverageLabel") }}</span>
+            <div class="ov-lead-row">
+              <span class="ov-big tabular">{{ coveragePct }}<span class="ov-pct">%</span></span>
+              <span class="ov-lead-stack">
+                <span class="ov-lead-bar">
+                  <span class="ov-lead-fill" :style="{ width: `${coveragePct}%` }"></span>
+                </span>
+                <span class="ov-lead-note tabular">{{ counts?.covered_fields ?? 0 }} / {{ counts?.fields ?? 0 }} {{ t("ledgerFields") }}</span>
               </span>
+            </div>
+          </div>
+
+          <div class="ov-figure">
+            <span class="ov-label">{{ t("kpiObjects") }}</span>
+            <span class="ov-value tabular">{{ objectTotal }}</span>
+            <span class="ov-note">{{ t("kpiTables", counts?.tables ?? 0) }} · {{ t("kpiViews", counts?.views ?? 0) }}</span>
+          </div>
+
+          <div class="ov-figure">
+            <span class="ov-label">{{ t("overviewLedgerPending") }}</span>
+            <span class="ov-value is-pending tabular">{{ counts?.issues ?? 0 }}</span>
+            <span class="ov-note">{{ t("overviewLedgerPendingValue", pendingGroups, counts?.issues ?? 0) }}</span>
+          </div>
+
+          <div class="ov-figure">
+            <span class="ov-label">{{ t("ledgerConfirmed") }}</span>
+            <span class="ov-value tabular">{{ counts?.confirmed_fields ?? 0 }}</span>
+            <span class="ov-note">{{ t("overviewLedgerConfirmedValue", counts?.confirmed_fields ?? 0) }}</span>
+          </div>
+
+          <div class="ov-figure ov-figure--progress">
+            <div class="ov-figure-head">
+              <span class="ov-label">{{ t("ledgerTitle") }}</span>
+              <strong class="ov-progress-value tabular">{{ ledgerLatest ? `${ledgerLatest.comment_coverage_pct.toFixed(1)}%` : "—" }}</strong>
+              <span
+                v-if="ledgerDelta !== null"
+                class="ov-delta"
+                :class="ledgerDelta >= 0 ? 'is-up' : 'is-down'"
+              >{{ t("ledgerDelta", ledgerDelta >= 0 ? `+${ledgerDelta}` : `${ledgerDelta}`) }}</span>
             </div>
             <svg
               v-if="ledgerSpark"
@@ -460,16 +517,32 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
             >
               <polyline :points="ledgerSpark" fill="none" stroke="currentColor" stroke-width="1.8" />
             </svg>
-            <div class="ledger-cell-foot">
-              <span v-if="ledgerLatest" class="section-note">{{ t("ledgerMissing", ledgerLatest.missing_columns) }}</span>
-              <span v-if="ledgerLatest && ledgerLatest.open_issues !== null" class="section-note">
+            <div class="ov-progress-meta">
+              <span v-if="ledgerLatest" class="ov-note">{{ t("ledgerMissing", ledgerLatest.missing_columns) }}</span>
+              <span v-if="ledgerLatest && ledgerLatest.open_issues !== null" class="ov-note">
                 {{ t("ledgerOpenIssues", ledgerLatest.open_issues) }}
               </span>
-              <span class="section-note">{{ t("ledgerPoints", ledger.length) }}</span>
+              <span class="ov-note">{{ t("ledgerPoints", ledger.length) }}</span>
             </div>
-            <button v-if="ledgerLatest" class="btn btn-sm btn-quiet" @click="go('patrol')">
+            <button v-if="ledgerLatest" class="dc-btn dc-btn--sm dc-btn--ghost ov-progress-btn" @click="go('patrol')">
               {{ t("ledgerGoPatrol") }}
             </button>
+          </div>
+
+          <div v-if="statusDist.total > 0" class="ov-figure ov-figure--dist">
+            <span class="ov-label">{{ t("colStatus") }}</span>
+            <div class="ov-dist">
+              <div class="ov-dist-bar">
+                <span class="ov-dist-seg is-confirmed" :style="{ width: `${distShare(statusDist.confirmed)}%` }"></span>
+                <span class="ov-dist-seg is-commented" :style="{ width: `${distShare(statusDist.commented)}%` }"></span>
+                <span class="ov-dist-seg is-missing" :style="{ width: `${distShare(statusDist.missing)}%` }"></span>
+              </div>
+              <ul class="ov-dist-legend">
+                <li :title="t('statusConfirmed')"><span class="ov-dot is-confirmed"></span>{{ statusDist.confirmed }}</li>
+                <li :title="t('statusPrefill')"><span class="ov-dot is-commented"></span>{{ statusDist.commented }}</li>
+                <li :title="t('statusMissing')"><span class="ov-dot is-missing"></span>{{ statusDist.missing }}</li>
+              </ul>
+            </div>
           </div>
         </div>
 
@@ -477,13 +550,13 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
           <div class="next-action-main">
             <span class="next-action-title">{{ t("overviewNextAction") }}</span>
             <span id="overview-next-hint" class="next-action-note">{{ t(nextTask.hint) }}</span>
-            <span v-if="workload" class="section-note" :title="t('workloadHint')">
+            <span v-if="workload" class="ov-note" :title="t('workloadHint')">
               {{ t("workloadLine", workload.decide + workload.prefill, workload.none) }}
             </span>
           </div>
           <div class="next-action-actions">
             <button
-              class="btn btn-primary"
+              class="dc-btn dc-btn--primary"
               aria-describedby="overview-next-hint"
               @click="nextTask.action()"
             >
@@ -491,14 +564,14 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
             </button>
             <button
               v-if="draftsPending > 0"
-              class="btn btn-sm"
+              class="dc-btn dc-btn--sm"
               :disabled="acceptingDrafts"
               @click="openDraftConfirm()"
             >
               {{ t("aiDraftAcceptAll", draftsPending) }}
             </button>
             <button
-              class="btn btn-sm btn-quiet"
+              class="dc-btn dc-btn--sm dc-btn--ghost"
               :disabled="draftingProject"
               :title="t('aiDraftProjectHint')"
               @click="draftForProject()"
@@ -509,138 +582,144 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
         </div>
       </section>
 
-      <div
-        v-if="gateReport"
-        class="gate-strip"
-        :class="gateReport.passed ? 'passed' : 'failed'"
-      >
-        <span class="gate-dot"></span>
-        <strong>{{ gateReport.passed ? t("gatePassed") : t("gateFailed") }}</strong>
-        <span v-for="check in gateReport.passed ? [] : failedChecks" :key="check.id" class="gate-check">
-          {{ gateCheckLabel(check) }}
-        </span>
-      </div>
-
       <SegmentedTabs v-model="tab" :items="tabItems" :aria-label="t('dossierTitle')" />
 
       <template v-if="tab === 'overview'">
-        <div class="section-head">
-          <h2 class="section-title">{{ t("issueSection") }}</h2>
-          <button class="btn btn-sm btn-quiet" @click="go('issues')">{{ t("navIssues") }}</button>
-        </div>
-        <div v-if="issueGroups.length">
-          <button
-            v-for="table in issueGroups"
-            :key="table.name"
-            type="button"
-            class="issue-list-row"
-            @click="openTable(table.name)"
-          >
-            <div class="issue-list-main">
-              <div class="issue-list-title">
-                <span class="issue-count tabular">{{ t("overviewIssueUnit", table.issue_count) }}</span>
-                <strong class="mono">{{ table.name }}</strong>
-                <span class="kind-text">{{ table.kind }}</span>
-              </div>
-              <div class="issue-list-note">{{ table.comment ?? t("tableMissing") }}</div>
+        <section class="dc-card">
+          <div class="dc-card__head">
+            <span class="dc-card__title">{{ t("issueSection") }}</span>
+            <span class="dc-card__hint tabular">{{ issueGroups.length }}</span>
+            <div class="dc-card__actions">
+              <button class="dc-btn dc-btn--sm dc-btn--ghost" @click="go('issues')">{{ t("navIssues") }}</button>
             </div>
-            <span class="issue-list-chevron" aria-hidden="true">
-              <Icon name="arrowRight" :size="13" />
-            </span>
-          </button>
-        </div>
-        <p v-else class="section-note">{{ t("issueEmpty") }}</p>
+          </div>
+          <div class="dc-card__body dc-card__body--flush">
+            <div v-if="issueGroups.length" class="ov-issue-list">
+              <button
+                v-for="table in issueGroups"
+                :key="table.name"
+                type="button"
+                class="issue-list-row"
+                @click="openTable(table.name)"
+              >
+                <div class="issue-list-main">
+                  <div class="issue-list-title">
+                    <span class="issue-count tabular">{{ t("overviewIssueUnit", table.issue_count) }}</span>
+                    <strong class="mono">{{ table.name }}</strong>
+                    <span class="kind-text">{{ table.kind }}</span>
+                  </div>
+                  <div class="issue-list-note">{{ table.comment ?? t("tableMissing") }}</div>
+                </div>
+                <span class="issue-list-chevron" aria-hidden="true">
+                  <Icon name="chevronRight" :size="13" />
+                </span>
+              </button>
+            </div>
+            <div v-else class="dc-empty">
+              <span class="dc-empty__title">{{ t("issueEmpty") }}</span>
+            </div>
+          </div>
+        </section>
 
-        <div class="section-head">
-          <h2 class="section-title">{{ t("objectSection") }}</h2>
-          <span class="section-note">{{ activeConnection?.project_root }}</span>
-        </div>
-
-        <div class="query-toolbar overview-toolbar">
-          <div class="filter-row">
-            <button class="filter-pill" :class="{ active: prefixFilter === 'all' }" @click="prefixFilter = 'all'">
-              {{ t("filterAll") }} <span class="tabular">{{ tables.length }}</span>
+        <section class="dc-card">
+          <div class="dc-card__head">
+            <span class="dc-card__title">{{ t("objectSection") }}</span>
+            <span class="dc-card__hint tabular">{{ filteredTables.length }} / {{ tables.length }}</span>
+            <div class="dc-card__actions">
+              <div class="dc-search ov-table-search">
+                <span class="dc-search__icon"><Icon name="search" :size="12" /></span>
+                <input v-model="tableQuery" class="dc-input dc-input--sm" type="text" :placeholder="t('searchTables')" />
+              </div>
+            </div>
+          </div>
+          <div class="dc-card__body dc-card__body--flush">
+            <div class="filter-row ov-prefix-row">
+              <button class="filter-pill" :class="{ active: prefixFilter === 'all' }" @click="prefixFilter = 'all'">
+                {{ t("filterAll") }} <span class="tabular">{{ tables.length }}</span>
+              </button>
+              <button
+                v-for="prefix in prefixes"
+                :key="prefix"
+                class="filter-pill mono"
+                :class="{ active: prefixFilter === prefix }"
+                @click="prefixFilter = prefix"
+              >
+                {{ prefix }}*
+              </button>
+            </div>
+            <div class="table-wrap ov-table-wrap">
+              <table class="precision-table">
+                <thead>
+                  <tr>
+                    <th>{{ t("objectCol") }}</th>
+                    <th>{{ t("schemaCol") }}</th>
+                    <th>{{ t("rowsCol") }}</th>
+                    <th>{{ t("coverageCol") }}</th>
+                    <th>{{ t("summaryCol") }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template v-for="table in pagedTables" :key="table.name">
+                    <tr class="clickable-row" @click="openTable(table.name)">
+                      <td>
+                        <div class="overview-object-name">
+                          <button
+                            class="dc-btn dc-btn--sm dc-btn--ghost overview-expand-btn"
+                            :aria-expanded="Boolean(expanded[table.name])"
+                            :aria-label="table.name"
+                            @click.stop="expanded[table.name] = !expanded[table.name]"
+                          >
+                            {{ expanded[table.name] ? '▾' : '▸' }}
+                          </button>
+                          <span class="col-ident">{{ table.name }}</span>
+                        </div>
+                      </td>
+                      <td class="kind-text">
+                        <span class="mono">{{ table.schema }}</span>
+                        <span class="summary-sep">·</span>
+                        <span>{{ table.kind }}</span>
+                      </td>
+                      <td class="mono tabular overview-cell-muted">{{ table.column_count }}</td>
+                      <td>
+                        <span class="dc-bar-row ov-table-bar">
+                          <span class="dc-bar">
+                            <span
+                              class="dc-bar__fill"
+                              :class="tableCoverage(table) >= 80 ? 'dc-bar__fill--ok' : tableCoverage(table) >= 50 ? 'dc-bar__fill--warn' : 'dc-bar__fill--danger'"
+                              :style="{ width: `${tableCoverage(table)}%` }"
+                            ></span>
+                          </span>
+                          <span class="dc-bar-row__value tabular">{{ tableCoverage(table) }}%</span>
+                        </span>
+                      </td>
+                      <td class="overview-cell-comment">{{ table.comment ?? "—" }}</td>
+                    </tr>
+                    <tr v-if="expanded[table.name]" class="dossier-expand-row">
+                      <td colspan="5" class="overview-expand-cell">
+                        <div class="overview-expand-meta">
+                          {{ table.column_count }} {{ t("tablePart") }} · {{ table.missing_count }} {{ t("tableMissing") }} ·
+                          {{ table.confirmed_count }} {{ t("statusConfirmed") }}
+                        </div>
+                        <button class="dc-btn dc-btn--sm overview-expand-open" @click.stop="openTable(table.name)">
+                          {{ t("openTable") }}
+                        </button>
+                      </td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div v-if="objectPages > 1" class="pager-row ov-pager">
+            <button class="dc-btn dc-btn--sm" :disabled="objectPage === 0" @click="objectPage -= 1">
+              {{ t("pagePrev") }}
             </button>
-            <button
-              v-for="prefix in prefixes"
-              :key="prefix"
-              class="filter-pill mono"
-              :class="{ active: prefixFilter === prefix }"
-              @click="prefixFilter = prefix"
-            >
-              {{ prefix }}*
+            <span class="mono tabular section-note">{{ t("pageOf", objectPage + 1, objectPages, pagedTables.length) }}</span>
+            <button class="dc-btn dc-btn--sm" :disabled="objectPage + 1 >= objectPages" @click="objectPage += 1">
+              {{ t("pageNext") }}
             </button>
           </div>
-          <div class="overview-toolbar-search">
-            <input v-model="tableQuery" class="input overview-table-search" type="text" :placeholder="t('searchTables')" />
-            <span class="mono tabular overview-table-count">{{ filteredTables.length }} / {{ tables.length }}</span>
-          </div>
-        </div>
-
-        <div class="table-wrap">
-          <table class="precision-table">
-            <thead>
-              <tr>
-                <th>{{ t("objectCol") }}</th>
-                <th>{{ t("schemaCol") }}</th>
-                <th>{{ t("rowsCol") }}</th>
-                <th>{{ t("coverageCol") }}</th>
-                <th>{{ t("summaryCol") }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <template v-for="table in pagedTables" :key="table.name">
-                <tr class="clickable-row" @click="openTable(table.name)">
-                  <td>
-                    <div class="overview-object-name">
-                      <button
-                        class="btn btn-sm btn-quiet overview-expand-btn"
-                        :aria-expanded="Boolean(expanded[table.name])"
-                        :aria-label="table.name"
-                        @click.stop="expanded[table.name] = !expanded[table.name]"
-                      >
-                        {{ expanded[table.name] ? '▾' : '▸' }}
-                      </button>
-                      <span class="col-ident">{{ table.name }}</span>
-                    </div>
-                  </td>
-                  <td class="kind-text">
-                    <span class="mono">{{ table.schema }}</span>
-                    <span class="summary-sep">·</span>
-                    <span>{{ table.kind }}</span>
-                  </td>
-                  <td class="mono tabular overview-cell-muted">{{ table.column_count }}</td>
-                  <td>
-                    <span class="coverage-bar-inline">
-                      <span class="coverage-track">
-                        <span
-                          class="coverage-fill"
-                          :style="{ width: `${tableCoverage(table)}%` }"
-                        ></span>
-                      </span>
-                      <span class="tabular">{{ tableCoverage(table) }}%</span>
-                    </span>
-                  </td>
-                  <td class="overview-cell-comment">{{ table.comment ?? "—" }}</td>
-                </tr>
-                <tr v-if="expanded[table.name]" class="dossier-expand-row">
-                  <td colspan="5" class="overview-expand-cell">
-                    <div class="overview-expand-meta">
-                      {{ table.column_count }} {{ t("tablePart") }} · {{ table.missing_count }} {{ t("tableMissing") }} ·
-                      {{ table.confirmed_count }} {{ t("statusConfirmed") }}
-                    </div>
-                    <button class="btn btn-sm overview-expand-open" @click.stop="openTable(table.name)">{{ t("openTable") }}</button>
-                  </td>
-                </tr>
-              </template>
-            </tbody>
-          </table>
-        </div>
-        <div v-if="objectPages > 1" class="pager-row">
-          <button class="btn btn-sm" :disabled="objectPage === 0" @click="objectPage -= 1">{{ t("pagePrev") }}</button>
-          <span class="mono tabular section-note">{{ t("pageOf", objectPage + 1, objectPages, pagedTables.length) }}</span>
-          <button class="btn btn-sm" :disabled="objectPage + 1 >= objectPages" @click="objectPage += 1">{{ t("pageNext") }}</button>
-        </div>
+        </section>
       </template>
 
       <template v-else-if="tab === 'dictionary'">
@@ -652,7 +731,7 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
               <button class="seg-tab" :class="{ active: dictStatus === 'issues' }" @click="dictStatus = 'issues'">{{ t("dictFilterIssues") }}</button>
               <button class="seg-tab" :class="{ active: dictStatus === 'confirmed' }" @click="dictStatus = 'confirmed'">{{ t("dictFilterConfirmed") }}</button>
             </div>
-            <input v-model="dictQuery" class="input dict-search" type="text" :placeholder="t('dictSearch')" />
+            <input v-model="dictQuery" class="dc-input dc-input--sm dict-search" type="text" :placeholder="t('dictSearch')" />
           </div>
           <span class="mono tabular dict-count">{{ dictMatched }} / {{ dictTotal }}</span>
         </div>
@@ -695,10 +774,14 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
           <p v-else-if="dictBusy" class="section-note dict-state">{{ t("loading") }}</p>
           <p v-else-if="!dictRows.length" class="section-note dict-state">{{ t("dictEmpty") }}</p>
         </div>
-        <div v-if="dictPages > 1" class="pager-row">
-          <button class="btn btn-sm" :disabled="dictPage === 0" @click="loadDict(dictPage - 1)">{{ t("pagePrev") }}</button>
+        <div v-if="dictPages > 1" class="pager-row ov-pager">
+          <button class="dc-btn dc-btn--sm" :disabled="dictPage === 0" @click="loadDict(dictPage - 1)">
+            {{ t("pagePrev") }}
+          </button>
           <span class="mono tabular section-note">{{ t("pageOf", dictPage + 1, dictPages, dictRows.length) }}</span>
-          <button class="btn btn-sm" :disabled="dictPage + 1 >= dictPages" @click="loadDict(dictPage + 1)">{{ t("pageNext") }}</button>
+          <button class="dc-btn dc-btn--sm" :disabled="dictPage + 1 >= dictPages" @click="loadDict(dictPage + 1)">
+            {{ t("pageNext") }}
+          </button>
         </div>
       </template>
 
@@ -730,8 +813,12 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
             <div class="code-well-head export-preview-head">
               <span class="mono export-preview-title">{{ selectedArtifact?.relative ?? t("exportSelect") }}</span>
               <div class="export-preview-actions">
-                <button class="btn btn-sm" :disabled="!selectedArtifact" @click="openArtifactDir()">{{ t("exportOpenDir") }}</button>
-                <button class="btn btn-sm" :disabled="artifactBusy" @click="exportAll()">{{ t("exportAll") }}</button>
+                <button class="dc-btn dc-btn--sm" :disabled="!selectedArtifact" @click="openArtifactDir()">
+                  {{ t("exportOpenDir") }}
+                </button>
+                <button class="dc-btn dc-btn--sm" :disabled="artifactBusy" @click="exportAll()">
+                  {{ t("exportAll") }}
+                </button>
               </div>
             </div>
             <VimViewer
@@ -757,7 +844,12 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
       >
         <div class="modal-head">
           <h2 id="draft-confirm-title" class="modal-title">{{ t("aiDraftConfirmTitle") }}</h2>
-          <button class="btn btn-sm modal-close" :disabled="acceptingDrafts" :aria-label="t('cancel')" @click="draftModal.close()">
+          <button
+            class="dc-btn dc-btn--sm dc-btn--icon modal-close"
+            :disabled="acceptingDrafts"
+            :aria-label="t('cancel')"
+            @click="draftModal.close()"
+          >
             <Icon name="close" :size="15" />
           </button>
         </div>
@@ -767,8 +859,8 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
           <p class="section-note">{{ t("aiDraftConfirmUndo") }}</p>
         </div>
         <div class="modal-foot">
-          <button class="btn" :disabled="acceptingDrafts" @click="draftModal.close()">{{ t("aiDraftConfirmCancel") }}</button>
-          <button class="btn btn-primary" :disabled="acceptingDrafts" @click="acceptAllProjectDrafts()">
+          <button class="dc-btn" :disabled="acceptingDrafts" @click="draftModal.close()">{{ t("aiDraftConfirmCancel") }}</button>
+          <button class="dc-btn dc-btn--primary" :disabled="acceptingDrafts" @click="acceptAllProjectDrafts()">
             {{ t("aiDraftConfirmRun") }}
           </button>
         </div>
