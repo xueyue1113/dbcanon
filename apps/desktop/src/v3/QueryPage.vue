@@ -620,7 +620,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="canvas-container fluid-wide">
+  <div class="canvas-container fluid-wide query-page">
     <div class="page-title-row">
       <div class="page-title-main">
         <h1 class="page-h1">{{ t("queryTitle") }}</h1>
@@ -690,7 +690,7 @@ onMounted(() => {
       <div class="sql-editor-card" :class="{ invalid: !validation.ok }">
         <div class="sql-editor-head">
           <div class="sql-editor-meta">
-            <span class="sql-editor-readonly">{{ t("queryReadonlyBadge") }}</span>
+            <span class="sql-editor-readonly dc-badge">{{ t("queryReadonlyBadge") }}</span>
             <span class="sql-editor-dot"></span>
             <span class="sql-editor-lines">{{ t("queryLineCount", sqlLineCount) }}</span>
           </div>
@@ -853,34 +853,34 @@ onMounted(() => {
         </div>
       </div>
     </div>
-  </div>
-  <div v-if="closePending" class="backdrop" @click.self="closePending = null">
-    <div
-      class="modal-sheet"
-      role="alertdialog"
-      aria-modal="true"
-      :aria-label="t('queryCloseConfirmTitle')"
-    >
-      <div class="modal-head">
-        <div class="modal-title">{{ t("queryCloseConfirmTitle") }}</div>
-        <button
-          type="button"
-          class="btn btn-sm modal-close"
-          :aria-label="t('cancel')"
-          @click="closePending = null"
-        >
-          <Icon name="close" :size="15" />
-        </button>
-      </div>
-      <div class="modal-body">
-        <p>{{ t("queryCloseConfirmBody", closePending.title) }}</p>
-        <p class="section-note">{{ t("queryCloseConfirmHint") }}</p>
-      </div>
-      <div class="modal-foot">
-        <button type="button" class="btn" @click="closePending = null">{{ t("cancel") }}</button>
-        <button type="button" class="btn btn-danger" @click="confirmCloseTab()">
-          {{ t("queryCloseConfirmRun") }}
-        </button>
+    <div v-if="closePending" class="backdrop" @click.self="closePending = null">
+      <div
+        class="modal-sheet"
+        role="alertdialog"
+        aria-modal="true"
+        :aria-label="t('queryCloseConfirmTitle')"
+      >
+        <div class="modal-head">
+          <div class="modal-title">{{ t("queryCloseConfirmTitle") }}</div>
+          <button
+            type="button"
+            class="btn btn-sm modal-close"
+            :aria-label="t('cancel')"
+            @click="closePending = null"
+          >
+            <Icon name="close" :size="15" />
+          </button>
+        </div>
+        <div class="modal-body">
+          <p>{{ t("queryCloseConfirmBody", closePending.title) }}</p>
+          <p class="section-note">{{ t("queryCloseConfirmHint") }}</p>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" @click="closePending = null">{{ t("cancel") }}</button>
+          <button type="button" class="btn btn-danger" @click="confirmCloseTab()">
+            {{ t("queryCloseConfirmRun") }}
+          </button>
+        </div>
       </div>
     </div>
   </div>
