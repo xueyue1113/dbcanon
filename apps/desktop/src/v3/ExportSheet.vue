@@ -6,12 +6,14 @@ import { copyText } from "./clipboard";
 import { openPath } from "../api";
 import { useModal } from "./useModal";
 import {
+  exportAiKb,
   exportArtifact,
   exportBundle,
   exportPrefixGroups,
   exportStandardContract,
   exportStatus,
   type ArtifactInfo,
+  type ExportAiKbResult,
   type ExportBundleResult,
   type ExportPrefixGroup,
   type ExportStandardContractResult,
@@ -359,6 +361,40 @@ async function openLastContract(): Promise<void> {
   }
 }
 
+const AI_KB_LEVELS: ("L1" | "L2" | "L3" | "L4")[] = ["L1", "L2", "L3", "L4"];
+const aiKbMaxLevel = ref<"L1" | "L2" | "L3" | "L4">("L2");
+const aiKbBusy = ref(false);
+const lastAiKb = ref<ExportAiKbResult | null>(null);
+
+async function runAiKbExport(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || aiKbBusy.value) return;
+  aiKbBusy.value = true;
+  error.value = "";
+  try {
+    const res = await exportAiKb({
+      project_root: root,
+      max_security_level: aiKbMaxLevel.value,
+      lang: state.lang === "zh" ? "zh" : "en",
+    });
+    lastAiKb.value = res;
+    toast(t("exportAiKbDone", res.total_chunks, res.eval_pair_count));
+  } catch (reason) {
+    error.value = String(reason);
+  } finally {
+    aiKbBusy.value = false;
+  }
+}
+
+async function openLastAiKbDir(): Promise<void> {
+  if (!lastAiKb.value?.output_dir) return;
+  try {
+    await openPath(lastAiKb.value.output_dir);
+  } catch (reason) {
+    error.value = String(reason);
+  }
+}
+
 async function copyCurrent(): Promise<void> {
   if (!current.value?.preview) return;
   await copyText(current.value.preview);
@@ -461,6 +497,54 @@ onMounted(() => {
             >
               {{ t("exportStandardOpen") }}
             </button>
+          </div>
+        </div>
+
+        <div class="export-aikb-bar">
+          <div class="export-aikb-top">
+            <div class="export-standards-head">
+              <span class="export-prefix-title">{{ t("exportAiKbTitle") }}</span>
+              <span class="section-note">{{ t("exportAiKbHint") }}</span>
+            </div>
+            <div class="export-aikb-controls">
+              <span class="section-note">{{ t("exportAiKbLevelLabel") }}</span>
+              <div class="export-aikb-levels" role="group" :aria-label="t('exportAiKbLevelLabel')">
+                <button
+                  v-for="lv in AI_KB_LEVELS"
+                  :key="lv"
+                  type="button"
+                  class="export-aikb-pill mono"
+                  :class="{ active: aiKbMaxLevel === lv }"
+                  :aria-pressed="aiKbMaxLevel === lv"
+                  :disabled="aiKbBusy"
+                  @click="aiKbMaxLevel = lv"
+                >
+                  {{ lv }}
+                </button>
+              </div>
+              <button
+                type="button"
+                class="btn btn-sm btn-primary"
+                :disabled="aiKbBusy"
+                @click="runAiKbExport()"
+              >
+                {{ t("exportAiKbRun") }}
+              </button>
+              <button
+                v-if="lastAiKb"
+                type="button"
+                class="btn btn-sm"
+                @click="openLastAiKbDir()"
+              >
+                {{ t("exportAiKbOpenDir") }}
+              </button>
+            </div>
+          </div>
+          <div v-if="lastAiKb" class="export-aikb-metrics mono tabular">
+            <span>{{ t("exportAiKbSummary", lastAiKb.total_chunks, lastAiKb.total_tokens, lastAiKb.eval_pair_count, lastAiKb.included_tables, lastAiKb.profiled_enum_columns, lastAiKb.metric_chunks, lastAiKb.lineage_linked_tables) }}</span>
+            <span v-if="lastAiKb.excluded_tables_by_security > 0" class="export-aikb-filtered">
+              {{ t("exportAiKbFiltered", lastAiKb.excluded_tables_by_security) }}
+            </span>
           </div>
         </div>
 

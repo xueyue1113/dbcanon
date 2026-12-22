@@ -50,9 +50,12 @@ use crate::ai::{
     ai_draft_reject, ai_explain_issue, ai_lineage_analyze, ai_models, ai_probe,
 };
 use crate::catalog::{
-    annotation_save as save_annotation, catalog_fields, catalog_overview, export_inventory,
+    annotation_save as save_annotation, catalog_fields, catalog_overview,
+    export_ai_kb as run_export_ai_kb, export_inventory,
     export_standard_contract as run_export_standard_contract, gate_status,
-    governance_audit as run_governance_audit, governance_prune_stale as run_governance_prune_stale,
+    governance_audit as run_governance_audit,
+    governance_batch_triage as run_governance_batch_triage,
+    governance_prune_stale as run_governance_prune_stale,
     governance_save_column as save_governance_column,
     governance_save_table as save_governance_table, project_status, relation_mark, table_detail,
 };
@@ -62,8 +65,8 @@ use crate::connections::{
 };
 use crate::connections::{connection_meta_list, connection_meta_save};
 use crate::lineage::{
-    lineage_analyze, lineage_delete, lineage_get, lineage_list, lineage_review, lineage_save,
-    lineage_search, lineage_staleness,
+    lineage_analyze, lineage_catalog_overview, lineage_delete, lineage_ego_graph, lineage_get,
+    lineage_list, lineage_review, lineage_save, lineage_search, lineage_staleness,
 };
 use crate::notify::{
     notify_config_get, notify_config_save, notify_preview_digest, notify_send_test,
@@ -1484,10 +1487,24 @@ fn governance_prune_stale(
 }
 
 #[tauri::command]
+fn governance_batch_triage(
+    input: crate::catalog::GovernanceBatchTriageInput,
+) -> Result<crate::catalog::GovernanceBatchTriageResult, String> {
+    run_governance_batch_triage(input)
+}
+
+#[tauri::command]
 fn export_standard_contract(
     input: crate::catalog::ExportStandardContractInput,
 ) -> Result<crate::catalog::ExportStandardContractResult, String> {
     run_export_standard_contract(input)
+}
+
+#[tauri::command]
+fn export_ai_kb(
+    input: crate::catalog::ExportAiKbInput,
+) -> Result<crate::catalog::ExportAiKbResult, String> {
+    run_export_ai_kb(input)
 }
 
 #[tauri::command]
@@ -3317,7 +3334,9 @@ pub fn run() {
             governance_save_column,
             governance_audit,
             governance_prune_stale,
+            governance_batch_triage,
             export_standard_contract,
+            export_ai_kb,
             agent_env,
             agent_config,
             connection_meta_list,
@@ -3335,6 +3354,8 @@ pub fn run() {
             lineage_review,
             lineage_search,
             lineage_staleness,
+            lineage_catalog_overview,
+            lineage_ego_graph,
             ai_explain_issue,
             ai_draft_comments,
             ai_draft_accept,

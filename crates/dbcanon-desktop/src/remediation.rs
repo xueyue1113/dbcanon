@@ -6,7 +6,7 @@ use dbcanon_export::context::{
     build_schema_document, render_agent_integration_files, render_llms_txt, render_traps_markdown,
     split_confirmed_schema, ContextExportInput, LlmsTxtOptions,
 };
-use dbcanon_export::dictionary::{render_dictionary_html, DictionaryOptions};
+use dbcanon_export::dictionary::{render_dictionary_html_with_governance, DictionaryOptions};
 use dbcanon_export::filter::{
     filter_downstream, filter_snapshot, parse_filter, prefix_groups, ExportFilter, PrefixGroup,
 };
@@ -324,11 +324,13 @@ impl Workspace {
     }
 
     fn dictionary(&self) -> String {
-        render_dictionary_html(
+        let governance = self.paths.load_governance().ok();
+        render_dictionary_html_with_governance(
             &self.snapshot,
             Some(&self.registry),
             Some(&self.downstream),
             &self.foreign_keys(),
+            governance.as_ref(),
             DictionaryOptions {
                 lang: self.lang,
                 generated_at: &self.generated_at,

@@ -1,4 +1,6 @@
 pub mod ai_assets;
+pub mod ai_kb;
+pub mod analyst;
 pub mod brand;
 pub mod confirmed;
 pub mod context;
@@ -279,11 +281,38 @@ pub fn write_text_atomic(path: &Path, content: &str) -> Result<(), DbCanonError>
         let _ = fs::remove_file(&temp);
         return Err(io_error(error));
     }
-    if let Err(error) = fs::rename(&temp, path) {
+    if let Err(error) = replace_file_atomic(&temp, path) {
         let _ = fs::remove_file(&temp);
         return Err(io_error(error));
     }
     Ok(())
+}
+
+fn replace_file_atomic(temp: &Path, target: &Path) -> std::io::Result<()> {
+    match fs::rename(temp, target) {
+        Ok(()) => Ok(()),
+        #[cfg(windows)]
+        Err(first_error) if target.exists() => {
+            let file_name = target
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            let backup = target.with_file_name(format!("{file_name}.{}.bak", unique_suffix()));
+            fs::rename(target, &backup).map_err(|_| first_error)?;
+            match fs::rename(temp, target) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&backup);
+                    Ok(())
+                }
+                Err(swap_error) => {
+                    let _ = fs::rename(&backup, target);
+                    Err(swap_error)
+                }
+            }
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn io_error(error: std::io::Error) -> DbCanonError {
@@ -571,6 +600,20 @@ mod tests {
         assert_eq!(read_registry_yaml(&path).unwrap(), registry);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_text_atomic_overwrites_existing_file() {
+        let root =
+            std::env::temp_dir().join(format!("dbcanon-atomic-overwrite-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let target = root.join("sample.txt");
+        write_text_atomic(&target, "v1").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "v1");
+        write_text_atomic(&target, "v2-updated").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "v2-updated");
+        let _ = fs::remove_dir_all(&root);
     }
 }
 

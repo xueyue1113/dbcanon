@@ -1,11 +1,16 @@
 use std::path::Path;
 
+use dbcanon_core::lineage::scale::{
+    build_catalog_lineage_overview, extract_ego_lineage, CatalogLineageOverview, EgoDirection,
+    EgoLineageOptions, EgoLineageResult,
+};
 #[cfg(feature = "ai")]
 use dbcanon_core::lineage::AiCandidateEdge;
 use dbcanon_core::lineage::{
     LineageGraph, LineageIndexEntry, LineageInputFile, LineageReview, LineageReviewAction,
     LineageStaleInfo,
 };
+use dbcanon_core::project::ProjectPaths;
 use serde::{Deserialize, Serialize};
 
 use crate::command_result;
@@ -30,12 +35,23 @@ pub struct LineageFileInput {
 #[derive(Debug, Clone, Deserialize)]
 pub struct LineageAnalyzeInput {
     #[serde(default)]
-    #[allow(dead_code)]
     pub project_root: String,
     #[serde(default)]
     pub files: Vec<LineageFileInput>,
     #[serde(default)]
     pub use_ai: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LineageEgoInput {
+    pub project_root: String,
+    pub focus_table: String,
+    #[serde(default)]
+    pub direction: Option<String>,
+    #[serde(default)]
+    pub max_depth: Option<usize>,
+    #[serde(default)]
+    pub max_nodes: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -106,7 +122,7 @@ pub async fn lineage_analyze(input: LineageAnalyzeInput) -> Result<LineageAnalyz
     let mut ai_error = None;
     let mut ai_prompt_version = None;
     if input.use_ai {
-        match analyze_with_ai(&inputs, &mut graph).await {
+        match analyze_with_ai(&input.project_root, &inputs, &mut graph).await {
             Ok(outcome) => {
                 ai_used = true;
                 ai_prompt_version = Some(outcome.prompt_version);
@@ -179,6 +195,95 @@ pub fn lineage_search(input: LineageSearchInput) -> Result<Vec<LineageIndexEntry
 #[tauri::command]
 pub fn lineage_staleness(input: LineageProjectInput) -> Result<Vec<LineageStaleInfo>, String> {
     command_result(|| dbcanon_core::lineage::staleness(Path::new(&input.project_root)))
+}
+
+fn load_saved_graphs_for_scale(root: &Path) -> Vec<LineageGraph> {
+    let entries = match dbcanon_core::lineage::list_graphs(root) {
+        Ok(list) => list,
+        Err(_) => return Vec::new(),
+    };
+    entries
+        .into_iter()
+        .take(50)
+        .filter_map(|entry| dbcanon_core::lineage::load_graph(root, &entry.id).ok())
+        .collect()
+}
+
+#[tauri::command]
+pub fn lineage_catalog_overview(
+    input: LineageProjectInput,
+) -> Result<CatalogLineageOverview, String> {
+    command_result(|| {
+        let root_text = input.project_root.trim();
+        let paths = ProjectPaths::new(root_text);
+        let snapshot = paths.annotated_snapshot()?;
+        let governance = paths.load_governance().ok();
+        let dialect = paths
+            .load_meta()
+            .map(|meta| meta.dialect_name().to_string())
+            .unwrap_or_else(|_| "sqlite".to_string());
+        let sql_docs = paths
+            .load_sql_documents()
+            .map(|stored| stored.documents)
+            .unwrap_or_default();
+        let downstream = dbcanon_export::impact::analyze_downstream(
+            &snapshot.catalog,
+            &snapshot.routines,
+            &dialect,
+            &sql_docs,
+        )
+        .ok();
+        let saved_graphs = load_saved_graphs_for_scale(&paths.root);
+        Ok(build_catalog_lineage_overview(
+            &snapshot,
+            governance.as_ref(),
+            downstream.as_ref(),
+            &saved_graphs,
+        ))
+    })
+}
+
+#[tauri::command]
+pub fn lineage_ego_graph(input: LineageEgoInput) -> Result<EgoLineageResult, String> {
+    command_result(|| {
+        let root_text = input.project_root.trim();
+        let paths = ProjectPaths::new(root_text);
+        let snapshot = paths.annotated_snapshot()?;
+        let governance = paths.load_governance().ok();
+        let dialect = paths
+            .load_meta()
+            .map(|meta| meta.dialect_name().to_string())
+            .unwrap_or_else(|_| "sqlite".to_string());
+        let sql_docs = paths
+            .load_sql_documents()
+            .map(|stored| stored.documents)
+            .unwrap_or_default();
+        let downstream = dbcanon_export::impact::analyze_downstream(
+            &snapshot.catalog,
+            &snapshot.routines,
+            &dialect,
+            &sql_docs,
+        )
+        .ok();
+        let saved_graphs = load_saved_graphs_for_scale(&paths.root);
+        let options = EgoLineageOptions {
+            focus_table: input.focus_table,
+            direction: input
+                .direction
+                .as_deref()
+                .map(EgoDirection::parse)
+                .unwrap_or_default(),
+            max_depth: input.max_depth.unwrap_or(2),
+            max_nodes: input.max_nodes.unwrap_or(60),
+        };
+        Ok(extract_ego_lineage(
+            &snapshot,
+            governance.as_ref(),
+            downstream.as_ref(),
+            &saved_graphs,
+            &options,
+        ))
+    })
 }
 
 #[cfg(feature = "ai")]
@@ -276,6 +381,7 @@ async fn call_model<T: Send + 'static>(
 
 #[cfg(feature = "ai")]
 async fn analyze_with_ai(
+    project_root: &str,
     inputs: &[LineageInputFile],
     graph: &mut LineageGraph,
 ) -> Result<LineageAiOutcome, String> {
@@ -292,7 +398,28 @@ async fn analyze_with_ai(
             content: file.content.clone(),
         })
         .collect();
-    let digest = clipped_digest(dbcanon_core::lineage::build_ai_digest(inputs, graph));
+    let mut raw_digest = dbcanon_core::lineage::build_ai_digest(inputs, graph);
+    let catalog_snapshot = if !project_root.trim().is_empty() {
+        let paths = ProjectPaths::new(project_root.trim());
+        let snapshot = paths.annotated_snapshot().ok();
+        if let Some(ref snap) = snapshot {
+            let gov = paths.load_governance().ok();
+            let registry = paths.load_registry().ok();
+            let grounding = dbcanon_core::lineage::scale::build_catalog_grounding_digest(
+                inputs,
+                graph,
+                snap,
+                gov.as_ref(),
+                registry.as_ref(),
+                6_000,
+            );
+            raw_digest.push_str(&grounding);
+        }
+        snapshot
+    } else {
+        None
+    };
+    let digest = clipped_digest(raw_digest);
     let model = client.configured().model();
     let analysis = call_model(LINEAGE_DEADLINE_SECS, async move {
         dbcanon_ai::lineage::analyze_lineage_with_evidence(model.as_ref(), &files, &digest).await
@@ -316,6 +443,9 @@ async fn analyze_with_ai(
         })
         .collect();
     dbcanon_core::lineage::apply_ai_candidates(inputs, graph, &candidates, &model_name, true);
+    if let Some(ref snap) = catalog_snapshot {
+        let _ = dbcanon_core::lineage::scale::verify_graph_against_catalog(graph, snap);
+    }
     Ok(LineageAiOutcome {
         prompt_version: analysis.prompt_version,
     })
@@ -323,10 +453,11 @@ async fn analyze_with_ai(
 
 #[cfg(not(feature = "ai"))]
 async fn analyze_with_ai(
+    project_root: &str,
     inputs: &[LineageInputFile],
     graph: &mut LineageGraph,
 ) -> Result<LineageAiOutcome, String> {
-    let _ = (inputs, graph);
+    let _ = (project_root, inputs, graph);
     Err(AI_DISABLED_TEXT.to_string())
 }
 

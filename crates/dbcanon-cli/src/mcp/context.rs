@@ -3,6 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dbcanon_core::governance::{load_governance, GOVERNANCE_FILE};
+use dbcanon_export::ai_kb::{
+    build_ai_kb_bundle_with_context, AiKbChunk, AiKbContext, AiKbOptions, CHUNKS_JSONL_FILE,
+};
 use dbcanon_export::knowledge::parse_knowledge;
 use dbcanon_export::markdown::{
     decode_cell, is_separator_row, parse_field_line, split_row, unescape_cell,
@@ -57,7 +60,16 @@ impl McpContext {
             )));
         }
 
+        let disk_ai_kb_chunks = load_ai_kb_chunks_if_present(dir);
+
         if let Some(schema) = schema_doc {
+            let ai_kb_chunks = if !disk_ai_kb_chunks.is_empty() {
+                disk_ai_kb_chunks
+            } else if let Some(ref snap) = snapshot {
+                synthesize_ai_kb_chunks(snap, &governance, registry.as_ref())
+            } else {
+                Vec::new()
+            };
             return Ok(Self {
                 tables: schema.tables,
                 concepts: schema.concepts,
@@ -68,6 +80,8 @@ impl McpContext {
                 llms_txt,
                 governance,
                 foreign_keys,
+                snapshot,
+                ai_kb_chunks,
             });
         }
 
@@ -86,6 +100,11 @@ impl McpContext {
 
         let tables = build_tables_from_snapshot_and_registry(&effective_snapshot, &reg);
         let traps = build_traps(&effective_snapshot, &reg, gaps.as_ref());
+        let ai_kb_chunks = if !disk_ai_kb_chunks.is_empty() {
+            disk_ai_kb_chunks
+        } else {
+            synthesize_ai_kb_chunks(&effective_snapshot, &governance, Some(&reg))
+        };
 
         Ok(Self {
             tables,
@@ -97,6 +116,8 @@ impl McpContext {
             llms_txt,
             governance,
             foreign_keys,
+            snapshot: Some(effective_snapshot),
+            ai_kb_chunks,
         })
     }
 }
@@ -385,4 +406,61 @@ pub(super) fn parse_single_table_markdown(content: &str, fallback_name: &str) ->
         comment,
         columns,
     }
+}
+
+fn load_ai_kb_chunks_if_present(dir: &Path) -> Vec<AiKbChunk> {
+    let mut candidates = vec![
+        dir.join("ai-kb").join(CHUNKS_JSONL_FILE),
+        dir.join(CHUNKS_JSONL_FILE),
+    ];
+    if matches!(
+        dir.file_name().and_then(|name| name.to_str()),
+        Some("knowledge") | Some("知识库")
+    ) {
+        if let Some(parent) = dir.parent() {
+            candidates.push(parent.join("ai-kb").join(CHUNKS_JSONL_FILE));
+        }
+    }
+    for path in candidates {
+        if path.is_file() {
+            if let Ok(text) = fs::read_to_string(&path) {
+                let chunks: Vec<AiKbChunk> = text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .filter_map(|line| serde_json::from_str::<AiKbChunk>(line).ok())
+                    .collect();
+                if !chunks.is_empty() {
+                    return chunks;
+                }
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn synthesize_ai_kb_chunks(
+    snapshot: &ScanSnapshot,
+    governance: &GovernanceDocument,
+    registry: Option<&RegistryDocument>,
+) -> Vec<AiKbChunk> {
+    build_ai_kb_bundle_with_context(
+        snapshot,
+        AiKbContext {
+            governance: Some(governance),
+            registry,
+            downstream: None,
+        },
+        AiKbOptions::default(),
+    )
+    .map(|bundle| {
+        bundle
+            .chunks_jsonl
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .filter_map(|line| serde_json::from_str::<AiKbChunk>(line).ok())
+            .collect()
+    })
+    .unwrap_or_default()
 }

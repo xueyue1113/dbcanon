@@ -10,6 +10,7 @@ pub mod model;
 pub mod parse_files;
 pub mod parse_sql;
 pub mod quality;
+pub mod scale;
 pub mod store;
 pub mod verify;
 

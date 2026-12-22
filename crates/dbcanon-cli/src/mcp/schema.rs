@@ -95,6 +95,35 @@ impl<'a> McpServer<'a> {
                     "additionalProperties": false
                 }
             }),
+            json!({
+                "name": "lineage_impact",
+                "description": "Inspect catalog-scale table lineage overview (domains and Top-30 blast-radius hubs) or extract a bounded N-hop ego-graph around one focus table.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "table": { "type": "string", "description": "Optional focus table name. Omit to get L0 domain clusters and Top-30 hub tables." },
+                        "direction": { "type": "string", "description": "Traversal direction for ego mode: both, upstream, or downstream (default both)." },
+                        "max_depth": { "type": "integer", "minimum": 1, "maximum": 4, "description": "Maximum hop depth in ego mode (default 2)." },
+                        "max_nodes": { "type": "integer", "minimum": 10, "maximum": 200, "description": "Node cap in ego mode for large catalogs (default 40)." }
+                    },
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "search_ai_kb",
+                "description": "Search security-filtered AI Knowledge Base 2.0 RAG chunks (table comments, top enum values, verified metrics, and lineage evidence).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Keyword or business term to search across AI KB chunks." },
+                        "tier": { "type": "string", "description": "Optional chunk tier filter: L0_index, L1_domain, L1_metric, or L2_table." },
+                        "max_security_level": { "type": "string", "description": "Maximum security level to include: L1, L2, L3, or L4 (default L4)." },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum ranked chunks to return (default 8)." }
+                    },
+                    "required": ["query"],
+                    "additionalProperties": false
+                }
+            }),
         ];
         if self.readonly.is_some() {
             tools.push(json!({

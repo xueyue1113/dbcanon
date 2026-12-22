@@ -1,6 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use dbcanon_types::governance::{
     effective_table_security_level, lookup_table_governance, resolve_column_governance,
@@ -83,6 +84,17 @@ pub fn load_governance(path: &Path) -> Result<GovernanceDocument, DbCanonError> 
     })
 }
 
+static GOV_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn unique_gov_suffix() -> String {
+    let seq = GOV_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("{}-{nanos}-{seq}", std::process::id())
+}
+
 pub fn save_governance(path: &Path, doc: &GovernanceDocument) -> Result<(), DbCanonError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| {
@@ -96,15 +108,31 @@ pub fn save_governance(path: &Path, doc: &GovernanceDocument) -> Result<(), DbCa
         .file_name()
         .and_then(|v| v.to_str())
         .unwrap_or(GOVERNANCE_FILE);
-    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
+    let suffix = unique_gov_suffix();
+    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{suffix}"));
     fs::write(&tmp_path, &body).map_err(|error| {
+        let _ = fs::remove_file(&tmp_path);
         DbCanonError::Io(format!("failed to write {}: {error}", tmp_path.display()))
     })?;
     if let Err(rename_err) = fs::rename(&tmp_path, path) {
-        if cfg!(windows) && path.exists() {
-            let _ = fs::remove_file(path);
-            if fs::rename(&tmp_path, path).is_ok() {
-                return Ok(());
+        #[cfg(windows)]
+        if path.exists() {
+            let backup = path.with_file_name(format!(".{file_name}.bak.{suffix}"));
+            if fs::rename(path, &backup).is_ok() {
+                match fs::rename(&tmp_path, path) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(&backup);
+                        return Ok(());
+                    }
+                    Err(swap_err) => {
+                        let _ = fs::rename(&backup, path);
+                        let _ = fs::remove_file(&tmp_path);
+                        return Err(DbCanonError::Io(format!(
+                            "failed to swap {}: {swap_err}",
+                            path.display()
+                        )));
+                    }
+                }
             }
         }
         let _ = fs::remove_file(&tmp_path);
@@ -199,15 +227,176 @@ pub fn upsert_column_governance(
     Ok(resolve_column_governance(table, column, Some(&doc)))
 }
 
-fn find_matching_table<'a>(tables: &'a [TableMeta], gov_key: &str) -> Option<&'a TableMeta> {
-    let gov_bare = gov_key.rsplit('.').next().unwrap_or(gov_key);
-    tables.iter().find(|t| {
-        let bare = t.name.rsplit('.').next().unwrap_or(t.name.as_str());
-        t.name == gov_key
-            || bare == gov_key
-            || t.name.eq_ignore_ascii_case(gov_key)
-            || bare.eq_ignore_ascii_case(gov_bare)
-    })
+struct TableLookupIndex<'a> {
+    exact: HashMap<&'a str, &'a TableMeta>,
+    lower: HashMap<String, &'a TableMeta>,
+    bare_lower: HashMap<String, Option<&'a TableMeta>>,
+}
+
+impl<'a> TableLookupIndex<'a> {
+    fn build(tables: &'a [TableMeta]) -> Self {
+        let mut exact = HashMap::with_capacity(tables.len());
+        let mut lower = HashMap::with_capacity(tables.len());
+        let mut bare_lower: HashMap<String, Option<&'a TableMeta>> =
+            HashMap::with_capacity(tables.len());
+        for table in tables {
+            exact.insert(table.name.as_str(), table);
+            lower
+                .entry(table.name.to_ascii_lowercase())
+                .or_insert(table);
+            let bare = table
+                .name
+                .rsplit('.')
+                .next()
+                .unwrap_or(table.name.as_str())
+                .to_ascii_lowercase();
+            bare_lower
+                .entry(bare)
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(table));
+        }
+        Self {
+            exact,
+            lower,
+            bare_lower,
+        }
+    }
+
+    fn find(&self, gov_key: &str) -> Option<&'a TableMeta> {
+        if let Some(t) = self.exact.get(gov_key) {
+            return Some(*t);
+        }
+        let key_lower = gov_key.to_ascii_lowercase();
+        if let Some(t) = self.lower.get(&key_lower) {
+            return Some(*t);
+        }
+        let bare = key_lower.rsplit('.').next().unwrap_or(&key_lower);
+        self.bare_lower.get(bare).and_then(|slot| *slot)
+    }
+}
+
+pub enum BatchGovernanceOp {
+    ConfirmPii {
+        table: String,
+        column: String,
+        security_level: Option<SecurityLevel>,
+        mask_policy: Option<MaskPolicy>,
+        reviewed_by: Option<String>,
+    },
+    DismissPii {
+        table: String,
+        column: String,
+        security_level: Option<SecurityLevel>,
+        reviewed_by: Option<String>,
+    },
+    PatchTable {
+        table: String,
+        security_level: Option<SecurityLevel>,
+        owner: Option<String>,
+        domain: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BatchGovernanceResult {
+    pub updated_columns: usize,
+    pub updated_tables: usize,
+}
+
+pub fn batch_upsert_governance(
+    path: &Path,
+    ops: &[BatchGovernanceOp],
+) -> Result<BatchGovernanceResult, DbCanonError> {
+    if ops.is_empty() {
+        return Ok(BatchGovernanceResult::default());
+    }
+    let mut doc = load_governance(path)?;
+    let now = now_iso8601();
+    let mut result = BatchGovernanceResult::default();
+    let mut dirty = false;
+
+    for op in ops {
+        match op {
+            BatchGovernanceOp::ConfirmPii {
+                table,
+                column,
+                security_level,
+                mask_policy,
+                reviewed_by,
+            } => {
+                let existing = resolve_column_governance(table, column, Some(&doc));
+                let table_entry = doc.tables.entry(table.clone()).or_default();
+                let col_entry = table_entry.columns.entry(column.clone()).or_default();
+                col_entry.pii_state = Some(PiiState::Confirmed);
+                if security_level.is_some() {
+                    col_entry.security_level = *security_level;
+                } else if col_entry.security_level.is_none() {
+                    col_entry.security_level = Some(SecurityLevel::L3);
+                }
+                if col_entry.pii_category.is_none() {
+                    col_entry.pii_category = existing.pii_category;
+                }
+                if mask_policy.is_some() {
+                    col_entry.mask_policy = *mask_policy;
+                } else if col_entry.mask_policy.is_none() {
+                    col_entry.mask_policy = Some(MaskPolicy::Partial);
+                }
+                let reviewer = clean_opt(reviewed_by.as_deref());
+                if reviewer.is_some() {
+                    col_entry.reviewed_by = reviewer;
+                }
+                col_entry.reviewed_at = Some(now.clone());
+                result.updated_columns += 1;
+                dirty = true;
+            }
+            BatchGovernanceOp::DismissPii {
+                table,
+                column,
+                security_level,
+                reviewed_by,
+            } => {
+                let table_entry = doc.tables.entry(table.clone()).or_default();
+                let col_entry = table_entry.columns.entry(column.clone()).or_default();
+                col_entry.pii_state = Some(PiiState::Dismissed);
+                col_entry.pii_category = None;
+                col_entry.mask_policy = Some(MaskPolicy::None);
+                if security_level.is_some() {
+                    col_entry.security_level = *security_level;
+                }
+                let reviewer = clean_opt(reviewed_by.as_deref());
+                if reviewer.is_some() {
+                    col_entry.reviewed_by = reviewer;
+                }
+                col_entry.reviewed_at = Some(now.clone());
+                result.updated_columns += 1;
+                dirty = true;
+            }
+            BatchGovernanceOp::PatchTable {
+                table,
+                security_level,
+                owner,
+                domain,
+            } => {
+                let table_entry = doc.tables.entry(table.clone()).or_default();
+                if security_level.is_some() {
+                    table_entry.security_level = *security_level;
+                }
+                if let Some(o) = clean_opt(owner.as_deref()) {
+                    table_entry.owner = Some(o);
+                }
+                if let Some(d) = clean_opt(domain.as_deref()) {
+                    table_entry.domain = Some(d);
+                }
+                result.updated_tables += 1;
+                dirty = true;
+            }
+        }
+    }
+
+    if dirty {
+        save_governance(path, &doc)?;
+    }
+    Ok(result)
 }
 
 pub fn audit_governance(
@@ -260,16 +449,18 @@ pub fn audit_governance(
         }
     }
 
+    let lookup_index = TableLookupIndex::build(&snapshot.catalog.tables);
     for (gov_table, table_gov) in &doc.tables {
-        match find_matching_table(&snapshot.catalog.tables, gov_table) {
+        match lookup_index.find(gov_table) {
             None => report.stale_tables.push(gov_table.clone()),
             Some(live_table) => {
+                let live_cols: HashSet<String> = live_table
+                    .columns
+                    .iter()
+                    .map(|c| c.name.to_ascii_lowercase())
+                    .collect();
                 for gov_col in table_gov.columns.keys() {
-                    let exists = live_table
-                        .columns
-                        .iter()
-                        .any(|c| c.name == *gov_col || c.name.eq_ignore_ascii_case(gov_col));
-                    if !exists {
+                    if !live_cols.contains(&gov_col.to_ascii_lowercase()) {
                         report.stale_columns.push(StaleColumnRef {
                             table: gov_table.clone(),
                             column: gov_col.clone(),
@@ -297,22 +488,23 @@ pub fn prune_stale_governance(
     let mut result = PruneStaleResult::default();
     let mut retained: BTreeMap<String, TableGovernance> = BTreeMap::new();
 
+    let lookup_index = TableLookupIndex::build(&snapshot.catalog.tables);
     for (gov_table, mut table_gov) in doc.tables {
-        match find_matching_table(&snapshot.catalog.tables, &gov_table) {
+        match lookup_index.find(&gov_table) {
             None => {
                 result.removed_tables.push(gov_table);
                 result.changed = true;
             }
             Some(live_table) => {
+                let live_cols: HashSet<String> = live_table
+                    .columns
+                    .iter()
+                    .map(|c| c.name.to_ascii_lowercase())
+                    .collect();
                 let stale_cols: Vec<String> = table_gov
                     .columns
                     .keys()
-                    .filter(|gov_col| {
-                        !live_table
-                            .columns
-                            .iter()
-                            .any(|c| c.name == **gov_col || c.name.eq_ignore_ascii_case(gov_col))
-                    })
+                    .filter(|gov_col| !live_cols.contains(&gov_col.to_ascii_lowercase()))
                     .cloned()
                     .collect();
                 for col in stale_cols {
@@ -479,6 +671,58 @@ mod tests {
             .tables
             .contains_key("sales.deleted_table"));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_upsert_preserves_existing_tags_and_pii_category() {
+        let dir =
+            std::env::temp_dir().join(format!("dbcanon-gov-batch-test-{}", std::process::id()));
+        let path = dir.join(GOVERNANCE_FILE);
+        let _ = fs::remove_file(&path);
+
+        upsert_table_governance(
+            &path,
+            "sales.orders",
+            Some(SecurityLevel::L3),
+            Some("old-owner"),
+            Some("Trading"),
+            vec!["core".to_string()],
+        )
+        .unwrap();
+
+        let res = batch_upsert_governance(
+            &path,
+            &[
+                BatchGovernanceOp::PatchTable {
+                    table: "sales.orders".to_string(),
+                    security_level: None,
+                    owner: Some("new-owner".to_string()),
+                    domain: None,
+                },
+                BatchGovernanceOp::ConfirmPii {
+                    table: "sales.orders".to_string(),
+                    column: "buyer_phone".to_string(),
+                    security_level: None,
+                    mask_policy: None,
+                    reviewed_by: Some("analyst".to_string()),
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(res.updated_tables, 1);
+        assert_eq!(res.updated_columns, 1);
+
+        let loaded = load_governance(&path).unwrap();
+        let t = &loaded.tables["sales.orders"];
+        assert_eq!(t.owner.as_deref(), Some("new-owner"));
+        assert_eq!(t.domain.as_deref(), Some("Trading"));
+        assert_eq!(t.security_level, Some(SecurityLevel::L3));
+        assert_eq!(t.tags, vec!["core"]);
+        let c = &t.columns["buyer_phone"];
+        assert_eq!(c.pii_state, Some(PiiState::Confirmed));
+        assert_eq!(c.pii_category, Some(PiiCategory::Phone));
+        assert_eq!(c.mask_policy, Some(MaskPolicy::Partial));
         let _ = fs::remove_dir_all(&dir);
     }
 }

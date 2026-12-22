@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use clap::Args;
 use dbcanon_driver::Driver;
+use dbcanon_export::ai_kb::AiKbChunk;
 use dbcanon_sql::dialect::SqlDialect;
 use dbcanon_types::governance::GovernanceDocument;
 use dbcanon_types::schema::{SchemaTable, SchemaTrap};
-use dbcanon_types::{Concept, ForeignKey, Metric};
+use dbcanon_types::{Concept, ForeignKey, Metric, ScanSnapshot};
 
 use crate::CliResult;
 
@@ -63,6 +64,8 @@ struct McpContext {
     llms_txt: Option<String>,
     governance: GovernanceDocument,
     foreign_keys: Vec<ForeignKey>,
+    snapshot: Option<ScanSnapshot>,
+    ai_kb_chunks: Vec<AiKbChunk>,
 }
 
 struct ReadonlyQueryEngine {

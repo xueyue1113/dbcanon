@@ -1,10 +1,15 @@
 use std::collections::BTreeMap;
 
 use dbcanon_types::assets::is_temporary_object;
+use dbcanon_types::governance::{
+    effective_table_security_level, lookup_table_governance, resolve_column_governance,
+    GovernanceDocument, MaskPolicy, PiiState,
+};
 use dbcanon_types::{AssetStatus, ExportLang, ScanSnapshot};
 use serde::Serialize;
 
-use crate::ai_assets::mask_pii_value;
+use crate::ai_assets::mask_value_with_governance;
+use crate::analyst::{analyze_table, classify_join_cardinality};
 use crate::impact::{DownstreamReport, CONSUMER_SQL_FILE, CONSUMER_VIEW};
 use crate::registry::RegistryDocument;
 use crate::relations::{
@@ -44,6 +49,34 @@ struct ProfileNode {
 }
 
 #[derive(Serialize)]
+struct AlertNode {
+    c: String,
+    s: String,
+    d: String,
+}
+
+#[derive(Serialize)]
+struct FilterHintNode {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sd: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    st: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tn: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tm: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct SqlSnippetNode {
+    pv: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    jn: Option<String>,
+}
+
+#[derive(Serialize)]
 struct ColumnNode {
     n: String,
     t: String,
@@ -56,6 +89,14 @@ struct ColumnNode {
     cp: Option<String>,
     p: Option<ProfileNode>,
     iss: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sec: Option<&'static str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pii: Option<&'static str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mask: Option<&'static str>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    al: Vec<AlertNode>,
 }
 
 #[derive(Serialize)]
@@ -64,6 +105,10 @@ struct RelNode {
     column: String,
     kind: &'static str,
     shared: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    card: Option<&'static str>,
+    #[serde(default)]
+    fo: bool,
 }
 
 #[derive(Serialize)]
@@ -93,6 +138,22 @@ struct TableNode {
     down: Vec<UseNode>,
     dcols: Vec<DcolNode>,
     pp: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sec: Option<&'static str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dom: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fh: Option<FilterHintNode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    al: Vec<AlertNode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sq: Option<SqlSnippetNode>,
 }
 
 #[derive(Serialize)]
@@ -122,6 +183,8 @@ struct Counts {
     mc: usize,
     mcv: usize,
     i: usize,
+    #[serde(default)]
+    al: usize,
 }
 
 #[derive(Serialize)]
@@ -145,7 +208,32 @@ pub fn render_dictionary_html(
     foreign_keys: &[ForeignKey],
     options: DictionaryOptions,
 ) -> String {
-    let data = build_data(snapshot, registry, downstream, foreign_keys, &options);
+    render_dictionary_html_with_governance(
+        snapshot,
+        registry,
+        downstream,
+        foreign_keys,
+        None,
+        options,
+    )
+}
+
+pub fn render_dictionary_html_with_governance(
+    snapshot: &ScanSnapshot,
+    registry: Option<&RegistryDocument>,
+    downstream: Option<&DownstreamReport>,
+    foreign_keys: &[ForeignKey],
+    governance: Option<&GovernanceDocument>,
+    options: DictionaryOptions,
+) -> String {
+    let data = build_data(
+        snapshot,
+        registry,
+        downstream,
+        foreign_keys,
+        governance,
+        &options,
+    );
     let json = serde_json::to_string(&data).unwrap_or_else(|_| "{}".to_string());
     let json = json.replace('<', "\\u003c");
     let zh = options.lang == ExportLang::Zh;
@@ -181,6 +269,7 @@ fn build_data(
     registry: Option<&RegistryDocument>,
     downstream: Option<&DownstreamReport>,
     foreign_keys: &[ForeignKey],
+    governance: Option<&GovernanceDocument>,
     options: &DictionaryOptions,
 ) -> Data {
     let relations = build_relations(&snapshot.catalog, downstream, foreign_keys);
@@ -246,6 +335,7 @@ fn build_data(
         mc: 0,
         mcv: 0,
         i: issues.len(),
+        al: 0,
     };
     let mut tables = Vec::with_capacity(snapshot.catalog.tables.len());
     for table in &snapshot.catalog.tables {
@@ -262,6 +352,15 @@ fn build_data(
         let profile_pending = profile.is_none_or(|profile| {
             profile.columns.is_empty() || profile.unavailable_reason.is_some()
         });
+        let insights = analyze_table(
+            table,
+            profile,
+            &snapshot.catalog.foreign_keys.constraints,
+            governance,
+        );
+        if !insights.alerts.is_empty() {
+            counts.al += 1;
+        }
         let mut columns = Vec::with_capacity(table.columns.len());
         for column in &table.columns {
             counts.f += 1;
@@ -280,6 +379,19 @@ fn build_data(
             let mut issue_list = column_issues.get(&key).cloned().unwrap_or_default();
             issue_list.sort_unstable();
             issue_list.dedup();
+            let col_gov = governance
+                .map(|doc| resolve_column_governance(&table.name, &column.name, Some(doc)));
+            let col_sec = col_gov
+                .as_ref()
+                .and_then(|eff| eff.security_level.map(|lvl| lvl.as_str()));
+            let col_pii = col_gov.as_ref().and_then(|eff| match eff.pii_state {
+                Some(PiiState::Confirmed) => Some("confirmed"),
+                Some(PiiState::Suspected) => Some("suspected"),
+                _ => None,
+            });
+            let col_mask = col_gov.as_ref().and_then(|eff| {
+                (eff.mask_policy != MaskPolicy::None).then_some(eff.mask_policy.as_str())
+            });
             columns.push(ColumnNode {
                 n: column.name.clone(),
                 t: column.data_type.clone(),
@@ -310,7 +422,9 @@ fn build_data(
                             entry
                                 .masked_common_values
                                 .iter()
-                                .map(|val| mask_pii_value(&column.name, val))
+                                .map(|val| {
+                                    mask_value_with_governance(&column.name, val, col_gov.as_ref())
+                                })
                                 .collect()
                         } else {
                             Vec::new()
@@ -320,7 +434,9 @@ fn build_data(
                                 .masked_common_values
                                 .iter()
                                 .take(6)
-                                .map(|val| mask_pii_value(&column.name, val))
+                                .map(|val| {
+                                    mask_value_with_governance(&column.name, val, col_gov.as_ref())
+                                })
                                 .collect()
                         } else {
                             Vec::new()
@@ -333,7 +449,11 @@ fn build_data(
                             .into_iter()
                             .take(12)
                             .map(|item| EnumCountNode {
-                                v: mask_pii_value(&column.name, &item.value),
+                                v: mask_value_with_governance(
+                                    &column.name,
+                                    &item.value,
+                                    col_gov.as_ref(),
+                                ),
                                 c: item.count,
                             })
                             .collect();
@@ -346,18 +466,35 @@ fn build_data(
                                 .as_deref()
                                 .map(str::trim)
                                 .filter(|value| !value.is_empty())
-                                .map(|val| mask_pii_value(&column.name, val)),
+                                .map(|val| {
+                                    mask_value_with_governance(&column.name, val, col_gov.as_ref())
+                                }),
                             max: entry
                                 .max_value
                                 .as_deref()
                                 .map(str::trim)
                                 .filter(|value| !value.is_empty())
-                                .map(|val| mask_pii_value(&column.name, val)),
+                                .map(|val| {
+                                    mask_value_with_governance(&column.name, val, col_gov.as_ref())
+                                }),
                             mv,
                             ec,
                         }
                     }),
                 iss: issue_list,
+                sec: col_sec,
+                pii: col_pii,
+                mask: col_mask,
+                al: insights
+                    .alerts
+                    .iter()
+                    .filter(|a| a.column.as_deref() == Some(column.name.as_str()))
+                    .map(|a| AlertNode {
+                        c: a.code.clone(),
+                        s: a.severity.clone(),
+                        d: a.detail.clone(),
+                    })
+                    .collect(),
             });
         }
         if table
@@ -388,11 +525,16 @@ fn build_data(
             let Some(target) = positions.get(&other.to_ascii_lowercase()) else {
                 continue;
             };
+            let other_table = &snapshot.catalog.tables[*target];
+            let (card, fo) =
+                classify_join_cardinality(table, &relation.column, other_table, &relation.column);
             rel.push(RelNode {
                 to: *target,
                 column: relation.column.clone(),
                 kind: relation_kind(&relation.kind),
                 shared: relation.shared_columns,
+                card: Some(card),
+                fo,
             });
         }
         let mut down = Vec::new();
@@ -439,6 +581,43 @@ fn build_data(
             down,
             dcols,
             pp: profile_pending,
+            sec: governance
+                .and_then(|doc| {
+                    let col_names: Vec<&str> =
+                        table.columns.iter().map(|c| c.name.as_str()).collect();
+                    effective_table_security_level(&table.name, &col_names, Some(doc))
+                })
+                .map(|lvl| lvl.as_str()),
+            owner: governance
+                .and_then(|doc| lookup_table_governance(doc, &table.name))
+                .and_then(|entry| entry.owner.clone())
+                .filter(|v| !v.trim().is_empty()),
+            dom: governance
+                .and_then(|doc| lookup_table_governance(doc, &table.name))
+                .and_then(|entry| entry.domain.clone())
+                .filter(|v| !v.trim().is_empty()),
+            role: Some(insights.role),
+            grain: Some(insights.grain),
+            fh: (!insights.filter_hints.is_empty()).then_some(FilterHintNode {
+                sd: insights.filter_hints.soft_delete,
+                st: insights.filter_hints.status_cols,
+                tn: insights.filter_hints.tenant_cols,
+                tm: insights.filter_hints.time_cols,
+            }),
+            al: insights
+                .alerts
+                .into_iter()
+                .map(|a| AlertNode {
+                    c: a.code,
+                    s: a.severity,
+                    d: a.detail,
+                })
+                .collect(),
+            sq: Some(SqlSnippetNode {
+                pv: insights.snippets.preview,
+                kp: insights.snippets.kpi_agg,
+                jn: insights.snippets.join_starter,
+            }),
         });
     }
     Data {
@@ -729,6 +908,7 @@ mod tests {
             Some(&registry()),
             None,
             &[],
+            None,
             &options(ExportLang::Zh),
         );
         let orders = &data.tables[0];
@@ -771,6 +951,7 @@ mod tests {
                 ref_table: "dim_shop".into(),
                 ref_column: "shop_id".into(),
             }],
+            None,
             &options(ExportLang::Zh),
         );
         let orders = &data.tables[0];
@@ -795,10 +976,24 @@ mod tests {
 
     #[test]
     fn profile_shows_only_when_it_was_collected() {
-        let pending = build_data(&snapshot(false), None, None, &[], &options(ExportLang::Zh));
+        let pending = build_data(
+            &snapshot(false),
+            None,
+            None,
+            &[],
+            None,
+            &options(ExportLang::Zh),
+        );
         assert!(pending.tables[0].pp);
         assert!(pending.tables[0].cs.iter().all(|column| column.p.is_none()));
-        let collected = build_data(&snapshot(true), None, None, &[], &options(ExportLang::Zh));
+        let collected = build_data(
+            &snapshot(true),
+            None,
+            None,
+            &[],
+            None,
+            &options(ExportLang::Zh),
+        );
         assert!(!collected.tables[0].pp);
         assert_eq!(collected.tables[0].cs[2].p.as_ref().unwrap().dc, Some(1200));
         assert!(
@@ -814,13 +1009,21 @@ mod tests {
 
     #[test]
     fn flags_report_what_was_and_was_not_provided() {
-        let bare = build_data(&snapshot(false), None, None, &[], &options(ExportLang::Zh));
+        let bare = build_data(
+            &snapshot(false),
+            None,
+            None,
+            &[],
+            None,
+            &options(ExportLang::Zh),
+        );
         assert!(!bare.flags.fk && !bare.flags.ds && !bare.flags.reg);
         let with = build_data(
             &snapshot(false),
             Some(&registry()),
             Some(&DownstreamReport::default()),
             &[],
+            None,
             &options(ExportLang::Zh),
         );
         assert!(with.flags.ds && with.flags.reg && !with.flags.fk);

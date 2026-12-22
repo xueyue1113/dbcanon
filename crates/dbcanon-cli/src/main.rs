@@ -1,3 +1,4 @@
+mod ai_kb_cmd;
 mod assets_cmd;
 mod connection_args;
 mod contract_cmd;
@@ -14,6 +15,7 @@ mod scan_cmd;
 
 use clap::{Parser, Subcommand};
 
+use ai_kb_cmd::AiKbArgs;
 use assets_cmd::AssetsCommand;
 use connection_args::{print_drivers, AskConnectionArgs, ScanConnectionArgs};
 use contract_cmd::ContractArgs;
@@ -136,6 +138,10 @@ enum Command {
         about = "Export governed catalog metadata as Open Data Contract Standard (ODCS v3.0.2) or dbt schema.yml."
     )]
     Contract(ContractArgs),
+    #[command(
+        about = "Export AI Knowledge Base 2.0: security-filtered NDJSON RAG chunks, L0 progressive map, golden Text-to-SQL eval pairs, and manifest."
+    )]
+    AiKb(AiKbArgs),
     #[command(
         about = "Manage table/column L1-L4 security levels, Data Owners, PII confirmations, and governance.yaml drift."
     )]
@@ -383,6 +389,7 @@ fn run() -> CliResult {
         }) => scan_cmd::report_command(&project, lang, for_targets, prefix.as_deref())?,
         Some(Command::Gate(args)) => gate_cmd::gate_command(&args)?,
         Some(Command::Contract(args)) => contract_cmd::contract_command(&args)?,
+        Some(Command::AiKb(args)) => ai_kb_cmd::ai_kb_command(&args)?,
         Some(Command::Policy { command }) => policy_cmd::policy_command(command)?,
         Some(Command::Doctor(args)) => doctor_cmd::doctor_command(&args)?,
         Some(Command::Concepts { project }) => scan_cmd::concepts_command(&project)?,
@@ -620,6 +627,27 @@ mod tests {
             Some(Command::Gate(args)) => {
                 assert_eq!(args.sarif.as_deref(), Some("out.sarif"));
                 assert!(args.markdown);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let ai_kb = Cli::try_parse_from([
+            "dbcanon",
+            "ai-kb",
+            "proj",
+            "--max-level",
+            "L2",
+            "--lang",
+            "zh",
+            "--json",
+        ])
+        .unwrap();
+        match ai_kb.command {
+            Some(Command::AiKb(args)) => {
+                assert_eq!(args.project, "proj");
+                assert_eq!(args.max_level, "L2");
+                assert_eq!(args.lang, "zh");
+                assert!(args.json);
             }
             other => panic!("unexpected command: {other:?}"),
         }

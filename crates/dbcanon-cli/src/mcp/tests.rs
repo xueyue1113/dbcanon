@@ -296,7 +296,9 @@ fn mcp_stdio_lifecycle_and_five_readonly_tools_work_without_credentials() {
             "get_traps",
             "get_metrics",
             "lint_sql_governance",
-            "find_join_path"
+            "find_join_path",
+            "lineage_impact",
+            "search_ai_kb"
         ]
     );
 
@@ -647,4 +649,53 @@ fn mcp_lint_sql_governance_and_find_join_path_work() {
         .contains("JOIN users ON orders.user_id = users.id"));
 
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn mcp_lineage_impact_and_search_ai_kb_work() {
+    let dir = temp_dir("lineage-and-kb");
+    fs::create_dir_all(&dir).unwrap();
+    let snapshot = sample_snapshot();
+    fs::write(
+        dir.join("snapshot.json"),
+        serde_json::to_string_pretty(&snapshot).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("registry.json"),
+        serde_json::to_string_pretty(&sample_registry()).unwrap(),
+    )
+    .unwrap();
+
+    let runtime = test_runtime();
+    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+
+    let overview_resp = server
+        .handle_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lineage_impact","arguments":{}}}"#,
+        )
+        .unwrap();
+    let overview_json = parse_tool_json(&overview_resp);
+    assert_eq!(overview_json["mode"], "catalog_overview");
+    assert_eq!(overview_json["total_tables"], 2);
+
+    let ego_resp = server
+        .handle_line(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"lineage_impact","arguments":{"table":"orders","max_depth":2,"max_nodes":20}}}"#,
+        )
+        .unwrap();
+    let ego_json = parse_tool_json(&ego_resp);
+    assert_eq!(ego_json["mode"], "ego");
+    assert_eq!(ego_json["focus_table"], "orders");
+
+    let kb_resp = server
+        .handle_line(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_ai_kb","arguments":{"query":"orders","max_security_level":"L4","limit":5}}}"#,
+        )
+        .unwrap();
+    let kb_json = parse_tool_json(&kb_resp);
+    assert!(kb_json["matched"].as_u64().unwrap() >= 1);
+    assert!(!kb_json["chunks"].as_array().unwrap().is_empty());
+
+    let _ = fs::remove_dir_all(&dir);
 }

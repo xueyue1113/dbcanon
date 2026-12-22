@@ -4,13 +4,17 @@ import GovSwitch from "./GovSwitch.vue";
 import Icon from "./Icon.vue";
 import {
   lineageAnalyze,
+  lineageCatalogOverview,
   lineageDelete,
+  lineageEgoGraph,
   lineageGet,
   lineageList,
   lineageReview,
   lineageSave,
   lineageSearch,
   lineageStaleness,
+  type CatalogLineageOverview,
+  type EgoLineageResult,
   type EvidenceRef,
   type LineageEdge,
   type LineageGraph,
@@ -81,7 +85,15 @@ const selectedEdgeId = ref("");
 const selectedNodeId = ref("");
 const selectedFieldId = ref("");
 const issuesOpen = ref(false);
-const sideTab = ref<"sources" | "saved">("sources");
+const sideTab = ref<"sources" | "saved" | "catalog">("sources");
+const catalogOverview = ref<CatalogLineageOverview | null>(null);
+const catalogBusy = ref(false);
+const egoFocusQuery = ref("");
+const egoDirection = ref<"both" | "upstream" | "downstream">("both");
+const egoDepth = ref<1 | 2 | 3>(2);
+const egoMaxNodes = ref<40 | 60 | 100>(60);
+const activeDomainFilter = ref("");
+const activeEgo = ref<EgoLineageResult | null>(null);
 const sideCollapsed = ref(false);
 const detailCollapsed = ref(false);
 const pasteName = ref("");
@@ -636,14 +648,71 @@ function toggleIssues(): void {
   issuesOpen.value = !issuesOpen.value;
 }
 
+const filteredHubTables = computed(() => {
+  const hubs = catalogOverview.value?.hub_tables ?? [];
+  const dom = activeDomainFilter.value;
+  const q = egoFocusQuery.value.trim().toLowerCase();
+  return hubs.filter((hub) => {
+    if (dom && hub.domain !== dom) return false;
+    if (q && !hub.table.toLowerCase().includes(q) && !(hub.comment ?? "").toLowerCase().includes(q)) return false;
+    return true;
+  });
+});
+
+async function refreshCatalogOverview(): Promise<void> {
+  if (!root.value) {
+    catalogOverview.value = null;
+    return;
+  }
+  catalogBusy.value = true;
+  try {
+    catalogOverview.value = await lineageCatalogOverview(root.value);
+  } catch {
+    catalogOverview.value = null;
+  } finally {
+    catalogBusy.value = false;
+  }
+}
+
+async function openEgoGraph(tableName: string): Promise<void> {
+  const target = tableName.trim();
+  if (!root.value || !target) return;
+  busy.value = true;
+  error.value = "";
+  try {
+    const res = await lineageEgoGraph({
+      project_root: root.value,
+      focus_table: target,
+      direction: egoDirection.value,
+      max_depth: egoDepth.value,
+      max_nodes: egoMaxNodes.value,
+    });
+    activeEgo.value = res;
+    egoFocusQuery.value = res.focus_table;
+    currentId.value = "";
+    aiUsed.value = false;
+    aiError.value = "";
+    selectedEdgeId.value = "";
+    selectedNodeId.value = "";
+    selectedFieldId.value = "";
+    applyGraph(res.graph);
+  } catch (reason) {
+    error.value = describe(reason);
+  } finally {
+    busy.value = false;
+  }
+}
+
 watch(root, () => {
   void refreshSaved();
   void refreshStale();
+  void refreshCatalogOverview();
 });
 
 onMounted(() => {
   void refreshSaved();
   void refreshStale();
+  void refreshCatalogOverview();
 });
 
 onBeforeUnmount(() => {
@@ -784,6 +853,17 @@ onBeforeUnmount(() => {
             >
               <span>{{ t("lineageTabSaved") }}</span>
               <span v-if="saved.length" class="lineage-tab-count">{{ saved.length }}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="lineage-side-tab"
+              :class="{ active: sideTab === 'catalog' }"
+              :aria-selected="sideTab === 'catalog'"
+              @click="sideTab = 'catalog'; if (!catalogOverview) void refreshCatalogOverview()"
+            >
+              <span>{{ t("lineageTabCatalog") }}</span>
+              <span v-if="catalogOverview?.total_tables" class="lineage-tab-count tabular">{{ catalogOverview.total_tables }}</span>
             </button>
           </div>
           <div v-show="sideTab === 'sources'" class="lineage-side-pane">
@@ -929,6 +1009,131 @@ onBeforeUnmount(() => {
             </div>
           </section>
           </div>
+
+          <div v-show="sideTab === 'catalog'" class="lineage-side-pane">
+            <section class="lineage-card">
+              <div class="lineage-card-head">
+                <div>
+                  <h2 class="section-title">{{ t("lineageCatalogTitle") }}</h2>
+                  <p v-if="catalogOverview" class="section-note tabular">
+                    {{ t("lineageCatalogMeta", catalogOverview.total_tables, catalogOverview.total_edges, catalogOverview.domains.length) }}
+                  </p>
+                </div>
+                <span v-if="catalogOverview?.is_large_catalog" class="badge lineage-chip lineage-chip-parsed">
+                  {{ t("lineageCatalogLargeBadge") }}
+                </span>
+              </div>
+
+              <div class="lineage-ego-controls">
+                <div class="lineage-ego-search-row">
+                  <input
+                    v-model="egoFocusQuery"
+                    class="input"
+                    type="search"
+                    :placeholder="t('lineageCatalogSearchPlaceholder')"
+                    @keydown.enter="openEgoGraph(egoFocusQuery)"
+                  />
+                  <button
+                    class="btn btn-sm btn-primary"
+                    type="button"
+                    :disabled="busy || !egoFocusQuery.trim()"
+                    @click="openEgoGraph(egoFocusQuery)"
+                  >
+                    {{ t("lineageCatalogFocusRun") }}
+                  </button>
+                </div>
+                <div class="lineage-ego-pills">
+                  <button
+                    type="button"
+                    class="export-aikb-pill"
+                    :class="{ active: egoDirection === 'both' }"
+                    @click="egoDirection = 'both'; if (activeEgo) void openEgoGraph(activeEgo.focus_table)"
+                  >
+                    {{ t("lineageCatalogDirBoth") }}
+                  </button>
+                  <button
+                    type="button"
+                    class="export-aikb-pill"
+                    :class="{ active: egoDirection === 'upstream' }"
+                    @click="egoDirection = 'upstream'; if (activeEgo) void openEgoGraph(activeEgo.focus_table)"
+                  >
+                    {{ t("lineageCatalogDirUp") }}
+                  </button>
+                  <button
+                    type="button"
+                    class="export-aikb-pill"
+                    :class="{ active: egoDirection === 'downstream' }"
+                    @click="egoDirection = 'downstream'; if (activeEgo) void openEgoGraph(activeEgo.focus_table)"
+                  >
+                    {{ t("lineageCatalogDirDown") }}
+                  </button>
+                  <button
+                    v-for="d in ([1, 2, 3] as const)"
+                    :key="d"
+                    type="button"
+                    class="export-aikb-pill mono"
+                    :class="{ active: egoDepth === d }"
+                    @click="egoDepth = d; if (activeEgo) void openEgoGraph(activeEgo.focus_table)"
+                  >
+                    {{ t("lineageCatalogDepth", d) }}
+                  </button>
+                </div>
+              </div>
+
+              <template v-if="catalogOverview && (catalogOverview.domains.length || catalogOverview.hub_tables.length)">
+                <div v-if="catalogOverview.domains.length" class="lineage-scale-section">
+                  <div class="section-note">{{ t("lineageCatalogDomainsTitle") }}</div>
+                  <div class="lineage-domain-chips">
+                    <button
+                      v-for="dom in catalogOverview.domains.slice(0, 12)"
+                      :key="dom.domain"
+                      type="button"
+                      class="semantic-table-chip"
+                      :class="{ active: activeDomainFilter === dom.domain }"
+                      @click="activeDomainFilter = activeDomainFilter === dom.domain ? '' : dom.domain"
+                    >
+                      <span class="mono">{{ dom.domain }}</span>
+                      <span class="section-note tabular">{{ dom.table_count }}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div v-if="catalogOverview.domain_flows.length" class="lineage-scale-section">
+                  <div class="section-note">{{ t("lineageCatalogFlowsTitle") }}</div>
+                  <div class="lineage-flow-list">
+                    <div
+                      v-for="(flow, fi) in catalogOverview.domain_flows.slice(0, 8)"
+                      :key="fi"
+                      class="lineage-flow-row mono tabular"
+                    >
+                      <span>{{ flow.from_domain }} → {{ flow.to_domain }}</span>
+                      <span class="section-note">{{ flow.edge_count }}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="lineage-scale-section">
+                  <div class="section-note">{{ t("lineageCatalogHubsTitle") }}</div>
+                  <div class="lineage-hub-list">
+                    <button
+                      v-for="hub in filteredHubTables"
+                      :key="hub.table"
+                      type="button"
+                      class="lineage-hub-item"
+                      :class="{ active: activeEgo?.focus_table === hub.table }"
+                      @click="openEgoGraph(hub.table)"
+                    >
+                      <span class="lineage-hub-name mono">{{ hub.table }}</span>
+                      <span class="section-note tabular">
+                        {{ t("lineageCatalogHubMeta", hub.upstream_count, hub.downstream_count, hub.blast_radius) }}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </template>
+              <p v-else-if="!catalogBusy" class="section-note lineage-file-empty">{{ t("lineageCatalogEmpty") }}</p>
+            </section>
+          </div>
         </aside>
 
         <section class="lineage-main">
@@ -952,6 +1157,10 @@ onBeforeUnmount(() => {
           </div>
 
           <template v-else>
+            <div v-if="activeEgo && activeEgo.truncated_nodes > 0" class="lineage-ego-banner tabular" role="status">
+              <Icon name="alert" :size="13" />
+              <span>{{ t("lineageEgoBanner", activeEgo.focus_table, activeEgo.rendered_nodes, activeEgo.matched_nodes, activeEgo.max_depth, activeEgo.truncated_nodes) }}</span>
+            </div>
             <div ref="viewerHost" class="lineage-viewer-host"></div>
             <template v-if="viewerFailed">
               <p class="section-note lineage-viewer-fallback" role="status">
@@ -1143,6 +1352,16 @@ onBeforeUnmount(() => {
               </div>
               <p v-if="selectedNode.schema" class="section-note">{{ t("lineageNodeSchema", selectedNode.schema) }}</p>
               <p v-if="selectedNode.description" class="section-note">{{ selectedNode.description }}</p>
+              <button
+                v-if="root"
+                type="button"
+                class="btn btn-sm"
+                :disabled="busy"
+                @click="openEgoGraph(selectedNode.name)"
+              >
+                <Icon name="search" :size="12" />
+                <span>{{ t("lineageEgoRecenter") }}</span>
+              </button>
             </div>
 
             <section v-if="selectedField" class="lineage-detail-block">

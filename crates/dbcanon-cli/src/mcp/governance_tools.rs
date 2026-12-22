@@ -1,5 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
+use dbcanon_core::lineage::scale::{
+    build_catalog_lineage_overview, extract_ego_lineage, EgoDirection, EgoLineageOptions,
+};
+use dbcanon_export::ai_kb::AiKbChunk;
 use dbcanon_sql::check_readonly_sql;
 use dbcanon_sql::dialect::SqlDialect;
 use dbcanon_types::governance::{
@@ -544,4 +548,402 @@ fn bfs_shortest_path(
         }
     }
     None
+}
+
+const DEFAULT_EGO_DEPTH: usize = 2;
+const DEFAULT_EGO_NODES: usize = 40;
+const DEFAULT_KB_LIMIT: usize = 8;
+const MAX_KB_LIMIT: usize = 50;
+
+impl<'a> McpServer<'a> {
+    pub(super) fn call_lineage_impact(&self, req_id: Value, args: &Map<String, Value>) -> Value {
+        let Some(snapshot) = self.context.snapshot.as_ref() else {
+            return tool_result_ok(
+                req_id,
+                &json!({
+                    "mode": "unavailable",
+                    "reason": "snapshot.json is not present in this MCP context directory",
+                }),
+            );
+        };
+
+        let table_raw = match args.get("table") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            }
+            Some(_) => {
+                return jsonrpc_error(
+                    req_id,
+                    ERR_INVALID_PARAMS,
+                    "Invalid params: 'table' must be a string".to_string(),
+                );
+            }
+        };
+
+        let Some(focus_raw) = table_raw else {
+            let overview =
+                build_catalog_lineage_overview(snapshot, Some(&self.context.governance), None, &[]);
+            return tool_result_ok(
+                req_id,
+                &json!({
+                    "mode": "catalog_overview",
+                    "total_tables": overview.total_tables,
+                    "total_edges": overview.total_edges,
+                    "is_large_catalog": overview.is_large_catalog,
+                    "recommended_mode": overview.recommended_mode,
+                    "domains": overview.domains,
+                    "domain_flows": overview.domain_flows,
+                    "hub_tables": overview.hub_tables,
+                    "layer_distribution": overview.layer_distribution,
+                    "health": overview.health,
+                    "pii_propagation_alerts": overview.pii_propagation_alerts,
+                }),
+            );
+        };
+
+        let direction = match args.get("direction") {
+            None | Some(Value::Null) => EgoDirection::Both,
+            Some(Value::String(s)) => EgoDirection::parse(s),
+            Some(_) => {
+                return jsonrpc_error(
+                    req_id,
+                    ERR_INVALID_PARAMS,
+                    "Invalid params: 'direction' must be a string".to_string(),
+                );
+            }
+        };
+
+        let max_depth = match args.get("max_depth") {
+            None | Some(Value::Null) => DEFAULT_EGO_DEPTH,
+            Some(Value::Number(num)) => match num.as_u64() {
+                Some(v) if (1..=4).contains(&v) => v as usize,
+                _ => {
+                    return jsonrpc_error(
+                        req_id,
+                        ERR_INVALID_PARAMS,
+                        "Invalid params: 'max_depth' must be between 1 and 4".to_string(),
+                    );
+                }
+            },
+            Some(_) => {
+                return jsonrpc_error(
+                    req_id,
+                    ERR_INVALID_PARAMS,
+                    "Invalid params: 'max_depth' must be an integer".to_string(),
+                );
+            }
+        };
+
+        let max_nodes = match args.get("max_nodes") {
+            None | Some(Value::Null) => DEFAULT_EGO_NODES,
+            Some(Value::Number(num)) => match num.as_u64() {
+                Some(v) if (10..=200).contains(&v) => v as usize,
+                _ => {
+                    return jsonrpc_error(
+                        req_id,
+                        ERR_INVALID_PARAMS,
+                        "Invalid params: 'max_nodes' must be between 10 and 200".to_string(),
+                    );
+                }
+            },
+            Some(_) => {
+                return jsonrpc_error(
+                    req_id,
+                    ERR_INVALID_PARAMS,
+                    "Invalid params: 'max_nodes' must be an integer".to_string(),
+                );
+            }
+        };
+
+        let resolved = resolve_table_name(&self.context.tables, &focus_raw).unwrap_or(focus_raw);
+        let ego = extract_ego_lineage(
+            snapshot,
+            Some(&self.context.governance),
+            None,
+            &[],
+            &EgoLineageOptions {
+                focus_table: resolved,
+                direction,
+                max_depth,
+                max_nodes,
+            },
+        );
+
+        let node_names: HashMap<&str, &str> = ego
+            .graph
+            .nodes
+            .iter()
+            .map(|n| (n.id.as_str(), n.name.as_str()))
+            .collect();
+
+        let nodes: Vec<Value> = ego
+            .graph
+            .nodes
+            .iter()
+            .map(|n| {
+                json!({
+                    "id": n.id,
+                    "name": n.name,
+                    "kind": n.kind,
+                    "schema": n.schema,
+                    "description": n.description,
+                })
+            })
+            .collect();
+
+        let edges: Vec<Value> = ego
+            .graph
+            .edges
+            .iter()
+            .map(|e| {
+                json!({
+                    "source": node_names.get(e.source_node_id.as_str()).copied().unwrap_or(e.source_node_id.as_str()),
+                    "target": node_names.get(e.target_node_id.as_str()).copied().unwrap_or(e.target_node_id.as_str()),
+                    "relation_type": e.relation_type,
+                    "evidence_type": e.evidence_type,
+                    "expression": e.expression,
+                })
+            })
+            .collect();
+
+        tool_result_ok(
+            req_id,
+            &json!({
+                "mode": "ego",
+                "focus_table": ego.focus_table,
+                "focus_layer": ego.focus_layer,
+                "risk_tier": ego.risk_tier,
+                "pii_alerts": ego.pii_alerts,
+                "reverse_layer_violations": ego.reverse_layer_violations,
+                "impact_brief_markdown": ego.impact_brief_markdown,
+                "matched_nodes": ego.matched_nodes,
+                "rendered_nodes": ego.rendered_nodes,
+                "truncated_nodes": ego.truncated_nodes,
+                "truncated_edges": ego.truncated_edges,
+                "max_depth": ego.max_depth,
+                "max_nodes": ego.max_nodes,
+                "nodes": nodes,
+                "edges": edges,
+            }),
+        )
+    }
+
+    pub(super) fn call_search_ai_kb(&self, req_id: Value, args: &Map<String, Value>) -> Value {
+        let query = match args.get("query").and_then(Value::as_str).map(str::trim) {
+            Some(text) if !text.is_empty() => text,
+            _ => {
+                return jsonrpc_error(
+                    req_id,
+                    ERR_INVALID_PARAMS,
+                    "Invalid params: 'query' must be a non-empty string".to_string(),
+                );
+            }
+        };
+
+        let tier_filter = match args.get("tier") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_ascii_lowercase())
+                }
+            }
+            Some(_) => {
+                return jsonrpc_error(
+                    req_id,
+                    ERR_INVALID_PARAMS,
+                    "Invalid params: 'tier' must be a string".to_string(),
+                );
+            }
+        };
+
+        let max_level = match args.get("max_security_level") {
+            None | Some(Value::Null) => SecurityLevel::L4,
+            Some(Value::String(s)) if !s.trim().is_empty() => match SecurityLevel::parse(s) {
+                Some(parsed) => parsed,
+                None => {
+                    return jsonrpc_error(
+                        req_id,
+                        ERR_INVALID_PARAMS,
+                        format!("Invalid params: unknown security level '{s}' (expected L1, L2, L3, or L4)"),
+                    );
+                }
+            },
+            Some(Value::String(_)) => SecurityLevel::L4,
+            Some(_) => {
+                return jsonrpc_error(
+                    req_id,
+                    ERR_INVALID_PARAMS,
+                    "Invalid params: 'max_security_level' must be a string".to_string(),
+                );
+            }
+        };
+
+        let limit = match args.get("limit") {
+            None | Some(Value::Null) => DEFAULT_KB_LIMIT,
+            Some(Value::Number(num)) => match num.as_u64() {
+                Some(v) if (1..=MAX_KB_LIMIT as u64).contains(&v) => v as usize,
+                _ => {
+                    return jsonrpc_error(
+                        req_id,
+                        ERR_INVALID_PARAMS,
+                        format!("Invalid params: 'limit' must be between 1 and {MAX_KB_LIMIT}"),
+                    );
+                }
+            },
+            Some(_) => {
+                return jsonrpc_error(
+                    req_id,
+                    ERR_INVALID_PARAMS,
+                    "Invalid params: 'limit' must be an integer".to_string(),
+                );
+            }
+        };
+
+        let tokens: Vec<String> = query
+            .to_ascii_lowercase()
+            .split(|c: char| !c.is_alphanumeric() && c != '_' && !c.is_alphabetic())
+            .filter(|part| !part.is_empty())
+            .map(ToString::to_string)
+            .collect();
+        let q_lower = query.to_ascii_lowercase();
+
+        let mut scored: Vec<(usize, &AiKbChunk)> = Vec::new();
+        for chunk in &self.context.ai_kb_chunks {
+            if let Some(ref wanted_tier) = tier_filter {
+                if chunk.tier.to_ascii_lowercase() != *wanted_tier {
+                    continue;
+                }
+            }
+            let chunk_level =
+                SecurityLevel::parse(&chunk.security_level).unwrap_or(SecurityLevel::L2);
+            if chunk_level > max_level {
+                continue;
+            }
+            let score = score_ai_kb_chunk(chunk, &q_lower, &tokens);
+            if score > 0 {
+                scored.push((score, chunk));
+            }
+        }
+
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+        let total_matched = scored.len();
+        let chunks: Vec<Value> = scored
+            .into_iter()
+            .take(limit)
+            .map(|(score, chunk)| {
+                json!({
+                    "score": score,
+                    "id": chunk.id,
+                    "tier": chunk.tier,
+                    "kind": chunk.kind,
+                    "table": chunk.table,
+                    "domain": chunk.domain,
+                    "security_level": chunk.security_level,
+                    "owner": chunk.owner,
+                    "table_comment": chunk.table_comment,
+                    "enum_columns": chunk.enum_columns,
+                    "confirmed_concepts": chunk.confirmed_concepts,
+                    "related_metrics": chunk.related_metrics,
+                    "tags": chunk.tags,
+                    "pii_columns": chunk.pii_columns,
+                    "join_targets": chunk.join_targets,
+                    "lineage_consumers": chunk.lineage_consumers,
+                    "table_role": chunk.table_role,
+                    "grain": chunk.grain,
+                    "primary_time_key": chunk.primary_time_key,
+                    "default_filters": chunk.default_filters,
+                    "tenant_keys": chunk.tenant_keys,
+                    "unit_hints": chunk.unit_hints,
+                    "column_roles": chunk.column_roles,
+                    "quality_alerts": chunk.quality_alerts,
+                    "token_count": chunk.token_count,
+                    "content": chunk.content,
+                })
+            })
+            .collect();
+
+        tool_result_ok(
+            req_id,
+            &json!({
+                "query": query,
+                "max_security_level": max_level.as_str(),
+                "total_kb_chunks": self.context.ai_kb_chunks.len(),
+                "matched": total_matched,
+                "returned": chunks.len(),
+                "chunks": chunks,
+            }),
+        )
+    }
+}
+
+fn score_ai_kb_chunk(chunk: &AiKbChunk, q_lower: &str, tokens: &[String]) -> usize {
+    let mut score = 0usize;
+    if let Some(ref table) = chunk.table {
+        let lower = table.to_ascii_lowercase();
+        if lower == q_lower {
+            score += 100;
+        } else if lower.contains(q_lower) {
+            score += 60;
+        }
+    }
+    if chunk.id.to_ascii_lowercase().contains(q_lower)
+        || chunk.domain.to_ascii_lowercase().contains(q_lower)
+    {
+        score += 30;
+    }
+    if chunk
+        .table_comment
+        .as_deref()
+        .is_some_and(|c| c.to_ascii_lowercase().contains(q_lower))
+    {
+        score += 40;
+    }
+    if chunk
+        .confirmed_concepts
+        .iter()
+        .chain(chunk.related_metrics.iter())
+        .chain(chunk.lineage_consumers.iter())
+        .any(|item| item.to_ascii_lowercase().contains(q_lower))
+    {
+        score += 40;
+    }
+    if chunk.enum_columns.iter().any(|(col, vals)| {
+        col.to_ascii_lowercase().contains(q_lower)
+            || vals
+                .iter()
+                .any(|v| v.to_ascii_lowercase().contains(q_lower))
+    }) {
+        score += 35;
+    }
+    if chunk
+        .table_role
+        .as_deref()
+        .is_some_and(|r| r.to_ascii_lowercase() == q_lower)
+    {
+        score += 20;
+    }
+    if chunk.column_roles.iter().any(|(col, role)| {
+        col.to_ascii_lowercase().contains(q_lower) || role.to_ascii_lowercase() == q_lower
+    }) {
+        score += 15;
+    }
+    let content_lower = chunk.content.to_ascii_lowercase();
+    if content_lower.contains(q_lower) {
+        score += 25;
+    }
+    for token in tokens {
+        if content_lower.contains(token.as_str()) {
+            score += 8;
+        }
+    }
+    score
 }

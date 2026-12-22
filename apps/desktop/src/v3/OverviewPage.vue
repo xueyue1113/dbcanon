@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import VimViewer from "./VimViewer.vue";
+import PiiTriageDrawer from "./PiiTriageDrawer.vue";
 import SegmentedTabs, { type SegmentedTabItem } from "./SegmentedTabs.vue";
 import { useModal } from "./useModal";
 import {
@@ -443,6 +444,11 @@ function meaningLabel(row: CatalogColumn): string {
 
 const postureAudit = ref<GovernanceAuditReport | null>(null);
 const posturePruning = ref(false);
+const triageOpen = ref(false);
+
+function onTriageUpdated(report: GovernanceAuditReport): void {
+  postureAudit.value = report;
+}
 
 const staleCount = computed(
   () => (postureAudit.value?.stale_tables.length ?? 0) + (postureAudit.value?.stale_columns.length ?? 0),
@@ -679,6 +685,13 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
             <span class="ov-pii-stat is-confirmed">{{ t("ovGovPiiConfirmed") }} <strong>{{ postureAudit.confirmed_pii_columns }}</strong></span>
             <span class="ov-pii-stat is-suspected">{{ t("ovGovPiiSuspected") }} <strong>{{ postureAudit.suspected_pii_columns }}</strong></span>
             <span class="ov-pii-stat is-dismissed">{{ t("ovGovPiiDismissed") }} <strong>{{ postureAudit.dismissed_pii_columns }}</strong></span>
+            <button
+              type="button"
+              class="dc-btn dc-btn--xs dc-btn--primary"
+              @click="triageOpen = true"
+            >
+              {{ t("piiDrawerOpenBtn") }}
+            </button>
           </div>
         </div>
 
@@ -1030,4 +1043,13 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
       </div>
     </div>
   </div>
+
+  <PiiTriageDrawer
+    v-if="triageOpen && postureAudit && projectRoot"
+    :project-root="projectRoot"
+    :audit="postureAudit"
+    @close="triageOpen = false"
+    @updated="onTriageUpdated"
+    @open-table="(tbl) => { triageOpen = false; openTable(tbl); }"
+  />
 </template>

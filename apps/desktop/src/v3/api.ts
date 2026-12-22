@@ -1150,10 +1150,169 @@ export function governancePruneStale(project_root: string): Promise<PruneStaleRe
   return invoke<PruneStaleResult>("governance_prune_stale", { input: { project_root } });
 }
 
+export interface GovernanceBatchTriageInput {
+  project_root: string;
+  action: "confirm_pii" | "dismiss_pii" | "assign_owner" | "prune_stale";
+  columns?: { table: string; column: string }[];
+  tables?: string[];
+  owner?: string;
+  domain?: string;
+  security_level?: string;
+  mask_policy?: string;
+  reviewed_by?: string;
+}
+
+export interface GovernanceBatchTriageResult {
+  action: string;
+  updated_columns: number;
+  updated_tables: number;
+  pruned_tables: number;
+  pruned_columns: number;
+  report: GovernanceAuditReport;
+}
+
+export function governanceBatchTriage(
+  input: GovernanceBatchTriageInput,
+): Promise<GovernanceBatchTriageResult> {
+  return invoke<GovernanceBatchTriageResult>("governance_batch_triage", { input });
+}
+
 export function exportStandardContract(input: {
   project_root: string;
   format: "odcs" | "dbt" | "sarif";
   source_name?: string;
 }): Promise<ExportStandardContractResult> {
   return invoke<ExportStandardContractResult>("export_standard_contract", { input });
+}
+
+export interface ExportAiKbResult {
+  output_dir: string;
+  max_security_level: string;
+  included_tables: number;
+  excluded_tables_by_security: number;
+  total_chunks: number;
+  total_tokens: number;
+  eval_pair_count: number;
+  profiled_enum_columns: number;
+  metric_chunks: number;
+  lineage_linked_tables: number;
+}
+
+export function exportAiKb(input: {
+  project_root: string;
+  max_security_level?: "L1" | "L2" | "L3" | "L4";
+  lang?: "zh" | "en";
+}): Promise<ExportAiKbResult> {
+  return invoke<ExportAiKbResult>("export_ai_kb", { input });
+}
+
+export interface DomainClusterSummary {
+  domain: string;
+  table_count: number;
+  inbound_edges: number;
+  outbound_edges: number;
+  sample_tables: string[];
+}
+
+export interface DomainFlowEdge {
+  from_domain: string;
+  to_domain: string;
+  edge_count: number;
+  sample_edges: string[];
+}
+
+export type WarehouseLayer = "ods" | "dim" | "dwd" | "dws" | "ads" | "view" | "other";
+export type RiskTier = "low" | "medium" | "high" | "critical";
+
+export interface LayerDistributionItem {
+  layer: WarehouseLayer;
+  table_count: number;
+  inbound_edges: number;
+  outbound_edges: number;
+}
+
+export interface LayerViolation {
+  source: string;
+  source_layer: WarehouseLayer;
+  target: string;
+  target_layer: WarehouseLayer;
+  relation: string;
+}
+
+export interface PiiPropagationAlert {
+  target_table: string;
+  target_layer: WarehouseLayer;
+  target_security_level: string;
+  inherited_level: string;
+  source_tables: string[];
+  sample_columns: string[];
+  min_hops: number;
+}
+
+export interface ArchitectureHealth {
+  orphan_count: number;
+  dead_end_count: number;
+  cycle_count: number;
+  cycle_node_count: number;
+  reverse_layer_count: number;
+  pii_unclassified_downstream_count: number;
+  sample_orphans?: string[];
+  sample_cycles?: string[][];
+  sample_reverse_layers?: LayerViolation[];
+}
+
+export interface HubTableRank {
+  table: string;
+  domain: string;
+  kind: string;
+  comment: string | null;
+  upstream_count: number;
+  downstream_count: number;
+  blast_radius: number;
+  layer?: WarehouseLayer;
+  risk_tier?: RiskTier;
+  has_pii_risk?: boolean;
+}
+
+export interface CatalogLineageOverview {
+  total_tables: number;
+  total_edges: number;
+  is_large_catalog: boolean;
+  recommended_mode: string;
+  domains: DomainClusterSummary[];
+  domain_flows: DomainFlowEdge[];
+  hub_tables: HubTableRank[];
+  layer_distribution?: LayerDistributionItem[];
+  health?: ArchitectureHealth;
+  pii_propagation_alerts?: PiiPropagationAlert[];
+}
+
+export interface EgoLineageResult {
+  focus_table: string;
+  matched_nodes: number;
+  rendered_nodes: number;
+  truncated_nodes: number;
+  truncated_edges: number;
+  max_depth: number;
+  max_nodes: number;
+  graph: LineageGraph;
+  focus_layer?: WarehouseLayer;
+  risk_tier?: RiskTier;
+  pii_alerts?: PiiPropagationAlert[];
+  reverse_layer_violations?: LayerViolation[];
+  impact_brief_markdown?: string;
+}
+
+export function lineageCatalogOverview(project_root: string): Promise<CatalogLineageOverview> {
+  return invoke<CatalogLineageOverview>("lineage_catalog_overview", { input: { project_root } });
+}
+
+export function lineageEgoGraph(input: {
+  project_root: string;
+  focus_table: string;
+  direction?: "both" | "upstream" | "downstream";
+  max_depth?: number;
+  max_nodes?: number;
+}): Promise<EgoLineageResult> {
+  return invoke<EgoLineageResult>("lineage_ego_graph", { input });
 }

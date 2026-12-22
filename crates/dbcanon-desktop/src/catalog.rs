@@ -1432,6 +1432,29 @@ pub struct ExportStandardContractResult {
     pub count: usize,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct ExportAiKbInput {
+    pub project_root: String,
+    #[serde(default)]
+    pub max_security_level: Option<String>,
+    #[serde(default)]
+    pub lang: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportAiKbResult {
+    pub output_dir: String,
+    pub max_security_level: String,
+    pub included_tables: usize,
+    pub excluded_tables_by_security: usize,
+    pub total_chunks: usize,
+    pub total_tokens: usize,
+    pub eval_pair_count: usize,
+    pub profiled_enum_columns: usize,
+    pub metric_chunks: usize,
+    pub lineage_linked_tables: usize,
+}
+
 pub fn governance_audit(
     input: GovernanceProjectInput,
 ) -> Result<dbcanon_core::governance::GovernanceAuditReport, String> {
@@ -1462,6 +1485,185 @@ pub fn governance_prune_stale(
         let paths = ProjectPaths::new(root_text);
         let snapshot = paths.annotated_snapshot()?;
         dbcanon_core::governance::prune_stale_governance(&paths.governance_path(), &snapshot, false)
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BatchPiiColumnTarget {
+    pub table: String,
+    pub column: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GovernanceBatchTriageInput {
+    pub project_root: String,
+    pub action: String,
+    #[serde(default)]
+    pub columns: Vec<BatchPiiColumnTarget>,
+    #[serde(default)]
+    pub tables: Vec<String>,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub domain: Option<String>,
+    #[serde(default)]
+    pub security_level: Option<String>,
+    #[serde(default)]
+    pub mask_policy: Option<String>,
+    #[serde(default)]
+    pub reviewed_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GovernanceBatchTriageResult {
+    pub action: String,
+    pub updated_columns: usize,
+    pub updated_tables: usize,
+    pub pruned_tables: usize,
+    pub pruned_columns: usize,
+    pub report: dbcanon_core::governance::GovernanceAuditReport,
+}
+
+pub fn governance_batch_triage(
+    input: GovernanceBatchTriageInput,
+) -> Result<GovernanceBatchTriageResult, String> {
+    command_result(|| {
+        let root_text = input.project_root.trim();
+        if root_text.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "project root is required".to_string(),
+            ));
+        }
+        let action = input.action.trim().to_ascii_lowercase();
+        let root = PathBuf::from(root_text);
+        let paths = ProjectPaths::new(&root);
+        let snapshot = paths.annotated_snapshot()?;
+        let gov_path = paths.governance_path();
+
+        let parsed_level = input
+            .security_level
+            .as_deref()
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| {
+                SecurityLevel::parse(v).ok_or_else(|| {
+                    DbCanonError::InvalidInput(format!("invalid security level: {v}"))
+                })
+            })
+            .transpose()?;
+        let parsed_mask = input
+            .mask_policy
+            .as_deref()
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| {
+                MaskPolicy::parse(v)
+                    .ok_or_else(|| DbCanonError::InvalidInput(format!("invalid mask policy: {v}")))
+            })
+            .transpose()?;
+
+        let mut updated_columns = 0usize;
+        let mut updated_tables = 0usize;
+        let mut pruned_tables = 0usize;
+        let mut pruned_columns = 0usize;
+
+        match action.as_str() {
+            "confirm_pii" => {
+                let mut ops = Vec::with_capacity(input.columns.len());
+                for item in &input.columns {
+                    let Some(table) = find_table(&snapshot.catalog.tables, &item.table) else {
+                        continue;
+                    };
+                    let col_name = item.column.trim();
+                    if col_name.is_empty() || !table.columns.iter().any(|c| c.name == col_name) {
+                        continue;
+                    }
+                    ops.push(dbcanon_core::governance::BatchGovernanceOp::ConfirmPii {
+                        table: table.name.clone(),
+                        column: col_name.to_string(),
+                        security_level: parsed_level,
+                        mask_policy: parsed_mask,
+                        reviewed_by: input.reviewed_by.clone(),
+                    });
+                }
+                let res = dbcanon_core::governance::batch_upsert_governance(&gov_path, &ops)?;
+                updated_columns = res.updated_columns;
+            }
+            "dismiss_pii" => {
+                let mut ops = Vec::with_capacity(input.columns.len());
+                for item in &input.columns {
+                    let Some(table) = find_table(&snapshot.catalog.tables, &item.table) else {
+                        continue;
+                    };
+                    let col_name = item.column.trim();
+                    if col_name.is_empty() || !table.columns.iter().any(|c| c.name == col_name) {
+                        continue;
+                    }
+                    ops.push(dbcanon_core::governance::BatchGovernanceOp::DismissPii {
+                        table: table.name.clone(),
+                        column: col_name.to_string(),
+                        security_level: parsed_level,
+                        reviewed_by: input.reviewed_by.clone(),
+                    });
+                }
+                let res = dbcanon_core::governance::batch_upsert_governance(&gov_path, &ops)?;
+                updated_columns = res.updated_columns;
+            }
+            "assign_owner" => {
+                let owner_val = input
+                    .owner
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                let domain_val = input
+                    .domain
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                if owner_val.is_none() && domain_val.is_none() && parsed_level.is_none() {
+                    return Err(DbCanonError::InvalidInput(
+                        "owner, domain, or security_level is required".to_string(),
+                    ));
+                }
+                let mut ops = Vec::with_capacity(input.tables.len());
+                for tbl_name in &input.tables {
+                    let Some(table) = find_table(&snapshot.catalog.tables, tbl_name) else {
+                        continue;
+                    };
+                    ops.push(dbcanon_core::governance::BatchGovernanceOp::PatchTable {
+                        table: table.name.clone(),
+                        security_level: parsed_level,
+                        owner: owner_val.clone(),
+                        domain: domain_val.clone(),
+                    });
+                }
+                let res = dbcanon_core::governance::batch_upsert_governance(&gov_path, &ops)?;
+                updated_tables = res.updated_tables;
+            }
+            "prune_stale" => {
+                let res =
+                    dbcanon_core::governance::prune_stale_governance(&gov_path, &snapshot, false)?;
+                pruned_tables = res.removed_tables.len();
+                pruned_columns = res.removed_columns.len();
+            }
+            other => {
+                return Err(DbCanonError::InvalidInput(format!(
+                    "unsupported batch triage action: {other}"
+                )));
+            }
+        }
+
+        let _ = load_project(&root)?;
+        let doc = dbcanon_core::governance::load_governance(&gov_path)?;
+        let report = dbcanon_core::governance::audit_governance(&snapshot, &doc);
+        Ok(GovernanceBatchTriageResult {
+            action,
+            updated_columns,
+            updated_tables,
+            pruned_tables,
+            pruned_columns,
+            report,
+        })
     })
 }
 
@@ -1551,6 +1753,93 @@ pub fn export_standard_contract(
                 "unsupported contract format: {other}"
             ))),
         }
+    })
+}
+
+pub fn export_ai_kb(input: ExportAiKbInput) -> Result<ExportAiKbResult, String> {
+    command_result(|| {
+        let root_text = input.project_root.trim();
+        if root_text.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "project root is required".to_string(),
+            ));
+        }
+        let max_security_level = match input.max_security_level.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => {
+                dbcanon_types::governance::SecurityLevel::parse(raw).ok_or_else(|| {
+                    DbCanonError::InvalidInput(format!(
+                        "invalid max_security_level: {raw}; expected L1, L2, L3, or L4"
+                    ))
+                })?
+            }
+            _ => dbcanon_types::governance::SecurityLevel::L4,
+        };
+        let lang = match input.lang.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => dbcanon_types::ExportLang::parse(raw)?,
+            _ => dbcanon_types::ExportLang::En,
+        };
+        let paths = ProjectPaths::new(root_text);
+        let snapshot = paths.annotated_snapshot()?;
+        let gov = dbcanon_core::governance::load_governance(&paths.governance_path())?;
+        let registry = paths.load_registry().ok();
+        let dialect = paths
+            .load_meta()
+            .map(|meta| meta.dialect_name().to_string())
+            .unwrap_or_else(|_| "sqlite".to_string());
+        let sql_docs = paths
+            .load_sql_documents()
+            .map(|stored| stored.documents)
+            .unwrap_or_default();
+        let downstream = dbcanon_export::impact::analyze_downstream(
+            &snapshot.catalog,
+            &snapshot.routines,
+            &dialect,
+            &sql_docs,
+        )
+        .ok();
+        let bundle = dbcanon_export::ai_kb::build_ai_kb_bundle_with_context(
+            &snapshot,
+            dbcanon_export::ai_kb::AiKbContext {
+                governance: Some(&gov),
+                registry: registry.as_ref(),
+                downstream: downstream.as_ref(),
+            },
+            dbcanon_export::ai_kb::AiKbOptions {
+                max_security_level,
+                lang,
+            },
+        )?;
+        let out_dir = paths.root.join("ai-kb");
+        fs::create_dir_all(&out_dir)
+            .map_err(|e| DbCanonError::Io(format!("create {}: {e}", out_dir.display())))?;
+        dbcanon_export::write_text_atomic(
+            &out_dir.join(dbcanon_export::ai_kb::CHUNKS_JSONL_FILE),
+            &bundle.chunks_jsonl,
+        )?;
+        dbcanon_export::write_text_atomic(
+            &out_dir.join(dbcanon_export::ai_kb::L0_INDEX_MD_FILE),
+            &bundle.l0_index_md,
+        )?;
+        dbcanon_export::write_text_atomic(
+            &out_dir.join(dbcanon_export::ai_kb::EVAL_PAIRS_JSONL_FILE),
+            &bundle.eval_pairs_jsonl,
+        )?;
+        dbcanon_export::write_text_atomic(
+            &out_dir.join(dbcanon_export::ai_kb::KB_MANIFEST_JSON_FILE),
+            &bundle.manifest_json,
+        )?;
+        Ok(ExportAiKbResult {
+            output_dir: out_dir.to_string_lossy().into_owned(),
+            max_security_level: bundle.manifest.max_security_level,
+            included_tables: bundle.manifest.included_tables,
+            excluded_tables_by_security: bundle.manifest.excluded_tables_by_security,
+            total_chunks: bundle.manifest.total_chunks,
+            total_tokens: bundle.manifest.total_tokens,
+            eval_pair_count: bundle.manifest.eval_pair_count,
+            profiled_enum_columns: bundle.manifest.profiled_enum_columns,
+            metric_chunks: bundle.manifest.metric_chunks,
+            lineage_linked_tables: bundle.manifest.lineage_linked_tables,
+        })
     })
 }
 

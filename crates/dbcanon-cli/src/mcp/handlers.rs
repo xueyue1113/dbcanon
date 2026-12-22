@@ -60,6 +60,8 @@ impl<'a> McpServer<'a> {
             "get_metrics" => self.call_get_metrics(req_id, args),
             "lint_sql_governance" => self.call_lint_sql_governance(req_id, args),
             "find_join_path" => self.call_find_join_path(req_id, args),
+            "lineage_impact" => self.call_lineage_impact(req_id, args),
+            "search_ai_kb" => self.call_search_ai_kb(req_id, args),
             "query_readonly" => self.call_query_readonly(req_id, args),
             other => jsonrpc_error(
                 req_id,
@@ -178,9 +180,28 @@ impl<'a> McpServer<'a> {
             });
 
         let governance = self.table_governance_json(table);
+        let analytical_guardrails = self.context.snapshot.as_ref().and_then(|snap| {
+            snap.catalog
+                .tables
+                .iter()
+                .find(|t| t.name.eq_ignore_ascii_case(&table.name))
+                .map(|meta| {
+                    let prof = snap
+                        .profiles
+                        .iter()
+                        .find(|p| p.table.eq_ignore_ascii_case(&meta.name));
+                    dbcanon_export::analyst::analyze_table(
+                        meta,
+                        prof,
+                        &snap.catalog.foreign_keys.constraints,
+                        Some(&self.context.governance),
+                    )
+                })
+        });
         let payload = json!({
             "table": table,
             "governance": governance,
+            "analytical_guardrails": analytical_guardrails,
             "markdown": markdown,
         });
         tool_result_ok(req_id, &payload)
