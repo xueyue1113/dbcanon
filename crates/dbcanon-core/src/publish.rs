@@ -32,8 +32,29 @@ pub struct PublishOutcome {
     pub notes: Vec<String>,
 }
 
+pub const KNOWLEDGE_DIR_ZH: &str = "知识库";
+pub const REPORT_DIR_ZH: &str = "报告";
+
 pub fn knowledge_dir(project_root: &Path) -> PathBuf {
     project_root.join(KNOWLEDGE_DIR)
+}
+
+pub fn knowledge_dir_name(lang: ExportLang) -> &'static str {
+    match lang {
+        ExportLang::Zh => KNOWLEDGE_DIR_ZH,
+        ExportLang::En => KNOWLEDGE_DIR,
+    }
+}
+
+pub fn report_dir_name(lang: ExportLang) -> &'static str {
+    match lang {
+        ExportLang::Zh => REPORT_DIR_ZH,
+        ExportLang::En => crate::project::REPORT_DIR,
+    }
+}
+
+pub fn knowledge_dir_for(project_root: &Path, lang: ExportLang) -> PathBuf {
+    project_root.join(knowledge_dir_name(lang))
 }
 
 fn field_ref(text: &str, known: &HashSet<(String, String)>) -> Vec<(String, String)> {
@@ -325,7 +346,7 @@ pub fn publish_knowledge_with_lang(
     all_files.push((INFERRED_CONCEPTS_FILE.to_string(), inferred_json));
     all_files.push((crate::assets::REGISTRY_YAML_FILE.to_string(), registry_yaml));
 
-    let directory = knowledge_dir(project_root);
+    let directory = knowledge_dir_for(project_root, lang);
     let files = write_staged(&directory, &all_files)?;
     let mut notes = bundle.notes;
     notes.push(match lang {
@@ -713,7 +734,7 @@ mod tests {
             "confirmed contract missing"
         );
         assert!(
-            root.join(dbcanon_export::knowledge::KNOWLEDGE_DIR)
+            knowledge_dir_for(&root, ExportLang::Zh)
                 .join("dictionary.md")
                 .is_file(),
             "knowledge projection missing"

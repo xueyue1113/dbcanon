@@ -66,7 +66,11 @@ const current = computed(() => files.value.find((file) => file.key === selectedK
 
 const labelOf = (key: string): string => t(`artifact_${key}`);
 
-const folderOf = (file: ArtifactInfo): string => (file.group === "knowledge" ? "knowledge/" : "report/");
+const folderOf = (file: ArtifactInfo): string => {
+  const zh = state.lang === "zh";
+  if (file.group === "knowledge") return zh ? "知识库/" : "knowledge/";
+  return zh ? "报告/" : "report/";
+};
 
 const groupLabel = (group: ExportPrefixGroup): string => (group.prefix ? group.prefix : t("treeUnprefixed"));
 

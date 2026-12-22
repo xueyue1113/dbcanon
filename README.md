@@ -123,6 +123,8 @@ See [Build from Source & Development](#build-from-source--development) below.
 | `knowledge/tables/*.md` | Per-table Markdown documentation for Git review and AI retrieval (`knowledge/` is published by the desktop app or `assets generate`) |
 | `.cursor/rules/db-context.mdc`, `CLAUDE.md`, `AGENTS.md`, `mcp.example.json` | Tool-specific integration files when `--for` is specified |
 
+Folder names follow the export language: Chinese exports write `报告/` and `知识库/`; English exports write `report/` and `knowledge/`.
+
 ## Build from Source & Development
 
 Requirements: Rust stable with Cargo; Node.js 22 and npm for the desktop frontend.

@@ -9,7 +9,7 @@ By default, `dbcanon mcp <dir>` opens **no database connections** and requires *
 - `registry.yaml` / `registry.json`
 - `schema.json`
 - `snapshot.json`
-- `tables/*.md` or `knowledge/tables/*.md`
+- `tables/*.md`, `knowledge/tables/*.md` or `知识库/tables/*.md`
 - `traps.md`, `llms.txt`, `gaps.json` (optional enrichment)
 
 ```bash

@@ -361,17 +361,21 @@ pub fn maybe_export_project_context(
     .filter(|view| view.definition_status == VIEW_DEFINITION_UNPARSEABLE)
     .map(|view| view.name)
     .collect();
+    let knowledge_name = dbcanon_core::publish::knowledge_dir_name(lang);
+    let knowledge_tables = format!("{knowledge_name}/tables");
+    let knowledge_navigation = format!("{knowledge_name}/NAVIGATION.md");
+    let knowledge_dictionary = format!("{knowledge_name}/dictionary.md");
     let (table_link_prefix, navigation_link, dictionary_link) =
-        if paths.root.join("knowledge").join("tables").is_dir() {
+        if paths.root.join(knowledge_name).join("tables").is_dir() {
             (
-                "knowledge/tables",
-                Some("knowledge/NAVIGATION.md"),
-                Some("knowledge/dictionary.md"),
+                knowledge_tables.as_str(),
+                Some(knowledge_navigation.as_str()),
+                Some(knowledge_dictionary.as_str()),
             )
         } else if paths.root.join("tables").is_dir() {
             ("tables", Some("NAVIGATION.md"), Some("dictionary.md"))
         } else {
-            ("knowledge/tables", None, None)
+            (knowledge_tables.as_str(), None, None)
         };
     let generated_at = now_iso8601();
     let label = if source_label.trim().is_empty() {

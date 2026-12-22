@@ -42,6 +42,7 @@ Press **Export**（导出）in the top-right corner. The page is split into **Fo
   - `llms.txt`, `traps.md`, `schema.json`, `concepts.inferred.json`, `dictionary.md`, `gaps.md`, `NAVIGATION.md`, `comment-index.md`, `tables/*.md`, `registry.yaml`
   - `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/db-context.mdc`, `mcp.example.json`
 - **Export all** / **Export this file**（导出全部 / 导出此件）re-runs the selected outputs; preview and open-directory buttons show the real files.
+- Folder names follow the export language: Chinese exports write `报告/` and `知识库/`; English exports write `report/` and `knowledge/`.
 
 Open `report/dictionary.html` in any browser: it works offline and can be sent to source-system owners as a single file.
 
@@ -81,5 +82,5 @@ dbcanon mcp ./my-db-canon
 1. 安装并打开桌面端，空状态点「体验示例库」，或「直连只读数据库」新建连接（选类型 → 填连接信息与项目目录 → 测试 → 保存并连接）。
 2. 右上角点「扫描」，等待进度走完，在「数据资产总览」看表、字段、注释完整度、待处理问题与门禁结论。
 3. 进入「问题清单」，按字段名分组看依据，选择含义后点「确认口径」，或用「填入」「采纳说明」「自己写口径」；有依据的分面可「全部采纳」。备注点「保存说明（重扫不覆盖）」。
-4. 点右上角「导出」：「生成报告」写 `report/`（`dictionary.html` 单文件离线字典等），「发布知识库」写 `knowledge/`（`llms.txt`、`traps.md`、`schema.json`、`tables/*.md` 与各 AI 工具配置）。
+4. 点右上角「导出」：「生成报告」写给人看的目录（中文导出为 `报告/`，英文为 `report/`；含 `dictionary.html` 单文件离线字典等），「发布知识库」写知识库目录（中文导出为 `知识库/`，英文为 `knowledge/`；含 `llms.txt`、`traps.md`、`schema.json`、`tables/*.md` 与各 AI 工具配置）。
 5. 用 `dbcanon mcp <项目目录>` 启动零凭据 MCP；或在「设置 → 外部 Agent 与 MCP」里一键写入配置。

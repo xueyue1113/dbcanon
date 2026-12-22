@@ -397,14 +397,23 @@ impl Workspace {
     fn ai_files(&self) -> Result<Vec<(&'static str, String)>, DbCanonError> {
         let document = self.schema_document()?;
         let split = split_confirmed_schema(&document);
+        let knowledge_name = dbcanon_core::publish::knowledge_dir_name(self.lang);
+        let table_prefix = format!("{knowledge_name}/tables");
+        let navigation_link = format!("{knowledge_name}/NAVIGATION.md");
+        let dictionary_link = format!("{knowledge_name}/dictionary.md");
+        let comment_index_link = format!("{knowledge_name}/comment-index.md");
+        let inferred_link = format!("{knowledge_name}/concepts.inferred.json");
         let llms = render_llms_txt(
             &split.confirmed,
             LlmsTxtOptions {
-                table_link_prefix: "knowledge/tables",
-                inferred_concepts_link: Some("knowledge/concepts.inferred.json"),
+                table_link_prefix: &table_prefix,
+                navigation_link: Some(&navigation_link),
+                dictionary_link: Some(&dictionary_link),
+                comment_index_link: Some(&comment_index_link),
+                inferred_concepts_link: Some(&inferred_link),
                 unconfirmed_concepts: split.inferred.concepts.len(),
                 unconfirmed_metrics: split.inferred.metrics.len(),
-                ..LlmsTxtOptions::default()
+                source_inside_folder: false,
             },
         );
         let traps = render_traps_markdown(&document);
@@ -419,7 +428,7 @@ impl Workspace {
                 dbcanon_types::AgentTarget::Claude,
                 dbcanon_types::AgentTarget::Agents,
             ],
-            "knowledge/tables",
+            &table_prefix,
             ".",
         )?;
         let mut files: Vec<(&'static str, String)> = vec![
@@ -465,11 +474,14 @@ impl Workspace {
 }
 
 fn report_dir(workspace: &Workspace) -> PathBuf {
-    workspace.paths.root.join(HUMAN_DIR)
+    workspace
+        .paths
+        .root
+        .join(dbcanon_core::publish::report_dir_name(workspace.lang))
 }
 
 fn knowledge_dir(workspace: &Workspace) -> PathBuf {
-    dbcanon_core::publish::knowledge_dir(&workspace.paths.root)
+    dbcanon_core::publish::knowledge_dir_for(&workspace.paths.root, workspace.lang)
 }
 
 fn preview_of(text: &str) -> String {
@@ -868,6 +880,14 @@ mod tests {
         fixture_with(tag, DriverKind::Sqlite)
     }
 
+    fn zh_report_dir(dir: &Path) -> PathBuf {
+        dir.join(dbcanon_core::publish::report_dir_name(ExportLang::Zh))
+    }
+
+    fn zh_knowledge_dir(dir: &Path) -> PathBuf {
+        dbcanon_core::publish::knowledge_dir_for(dir, ExportLang::Zh)
+    }
+
     #[test]
     fn bundle_writes_human_and_ai_artifacts_from_real_project() {
         let dir = fixture("bundle");
@@ -883,14 +903,14 @@ mod tests {
             assert!(file.bytes > 0, "empty artifact {}", file.key);
             assert!(!file.preview.is_empty(), "no preview for {}", file.key);
         }
-        let dictionary = fs::read_to_string(dir.join(HUMAN_DIR).join("dictionary.html")).unwrap();
+        let dictionary = fs::read_to_string(zh_report_dir(&dir).join("dictionary.html")).unwrap();
         assert!(dictionary.contains("离线数据字典"));
-        let remediation = fs::read_to_string(dir.join(HUMAN_DIR).join("remediation.md")).unwrap();
+        let remediation = fs::read_to_string(zh_report_dir(&dir).join("remediation.md")).unwrap();
         assert!(remediation.contains("member_code"));
         let inventory =
-            fs::read_to_string(dir.join(HUMAN_DIR).join("field-inventory.csv")).unwrap();
+            fs::read_to_string(zh_report_dir(&dir).join("field-inventory.csv")).unwrap();
         assert!(inventory.contains("member_code"));
-        let llms = fs::read_to_string(dbcanon_core::publish::knowledge_dir(&dir).join("llms.txt"))
+        let llms = fs::read_to_string(zh_knowledge_dir(&dir).join("llms.txt"))
             .unwrap();
         assert!(llms.contains("orders"));
         let _ = fs::remove_dir_all(&dir);
@@ -908,7 +928,7 @@ mod tests {
         .unwrap();
         assert_eq!(info.key, "inventory");
         assert!(Path::new(&info.path).is_file());
-        assert!(!dir.join(HUMAN_DIR).join("dictionary.html").exists());
+        assert!(!zh_report_dir(&dir).join("dictionary.html").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1106,7 +1126,7 @@ mod tests {
             }
         }
         let inventory =
-            fs::read_to_string(dir.join(HUMAN_DIR).join("field-inventory.csv")).unwrap();
+            fs::read_to_string(zh_report_dir(&dir).join("field-inventory.csv")).unwrap();
         assert!(inventory.contains("order_id"));
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1147,7 +1167,7 @@ mod tests {
         })
         .unwrap_err();
         assert!(error.contains("prefix"));
-        assert!(!dir.join(HUMAN_DIR).exists());
+        assert!(!zh_report_dir(&dir).exists());
         let full = export_bundle(ExportInput {
             project_root: dir.to_string_lossy().into_owned(),
             lang: Some("zh".to_string()),
@@ -1156,7 +1176,7 @@ mod tests {
         })
         .unwrap();
         let full_inventory =
-            fs::read_to_string(dir.join(HUMAN_DIR).join("field-inventory.csv")).unwrap();
+            fs::read_to_string(zh_report_dir(&dir).join("field-inventory.csv")).unwrap();
         let all = export_bundle(ExportInput {
             project_root: dir.to_string_lossy().into_owned(),
             lang: Some("zh".to_string()),
@@ -1165,7 +1185,7 @@ mod tests {
         })
         .unwrap();
         let all_inventory =
-            fs::read_to_string(dir.join(HUMAN_DIR).join("field-inventory.csv")).unwrap();
+            fs::read_to_string(zh_report_dir(&dir).join("field-inventory.csv")).unwrap();
         assert_eq!(full.files.len(), DESCRIPTORS.len());
         assert_eq!(all.files.len(), DESCRIPTORS.len());
         assert_eq!(full_inventory, all_inventory);
@@ -1189,7 +1209,7 @@ mod tests {
             prefixes: None,
         })
         .unwrap();
-        let knowledge = dbcanon_core::publish::knowledge_dir(&dir);
+        let knowledge = zh_knowledge_dir(&dir);
         let table_doc = fs::read_to_string(knowledge.join("tables").join("orders.md")).unwrap();
         assert!(table_doc.contains("CREATE TABLE `orders`"), "{table_doc}");
         assert!(table_doc.contains("```sql"), "{table_doc}");
@@ -1208,7 +1228,7 @@ mod tests {
             prefixes: None,
         })
         .unwrap();
-        assert!(!dbcanon_core::publish::knowledge_dir(&dir).join("tables").exists());
+        assert!(!zh_knowledge_dir(&dir).join("tables").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

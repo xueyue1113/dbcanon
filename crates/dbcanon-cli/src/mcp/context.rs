@@ -29,8 +29,16 @@ impl McpContext {
         let snapshot = load_snapshot_with_fallback(dir)?;
         let table_markdowns = load_table_markdowns(dir)?;
         let gaps = load_gaps_if_present(dir)?;
-        let traps_md = read_optional_text(&[dir.join("traps.md"), dir.join("knowledge/traps.md")]);
-        let llms_txt = read_optional_text(&[dir.join("llms.txt"), dir.join("knowledge/llms.txt")]);
+        let traps_md = read_optional_text(&[
+            dir.join("traps.md"),
+            dir.join("knowledge/traps.md"),
+            dir.join("知识库/traps.md"),
+        ]);
+        let llms_txt = read_optional_text(&[
+            dir.join("llms.txt"),
+            dir.join("knowledge/llms.txt"),
+            dir.join("知识库/llms.txt"),
+        ]);
 
         if schema_doc.is_none()
             && registry.is_none()
@@ -85,7 +93,7 @@ impl McpContext {
 
 fn load_registry_with_fallback(dir: &Path) -> Result<Option<RegistryDocument>, DbCanonError> {
     let mut candidates = vec![dir.join("registry.yaml"), dir.join("registry.json")];
-    if dir.file_name() == Some(OsStr::new("knowledge")) {
+    if matches!(dir.file_name().and_then(|name| name.to_str()), Some("knowledge") | Some("知识库")) {
         if let Some(parent) = dir.parent() {
             candidates.push(parent.join("registry.yaml"));
             candidates.push(parent.join("registry.json"));
@@ -124,7 +132,7 @@ fn load_schema_if_present(dir: &Path) -> Result<Option<SchemaDocument>, DbCanonE
 
 fn load_snapshot_with_fallback(dir: &Path) -> Result<Option<ScanSnapshot>, DbCanonError> {
     let mut candidates = vec![dir.join("snapshot.json")];
-    if dir.file_name() == Some(OsStr::new("knowledge")) {
+    if matches!(dir.file_name().and_then(|name| name.to_str()), Some("knowledge") | Some("知识库")) {
         if let Some(parent) = dir.parent() {
             candidates.push(parent.join("snapshot.json"));
         }
@@ -164,7 +172,11 @@ fn read_optional_text(candidates: &[PathBuf]) -> Option<String> {
 
 fn load_table_markdowns(dir: &Path) -> Result<BTreeMap<String, String>, DbCanonError> {
     let mut map = BTreeMap::new();
-    for tables_dir in [dir.join("tables"), dir.join("knowledge/tables")] {
+    for tables_dir in [
+        dir.join("tables"),
+        dir.join("knowledge/tables"),
+        dir.join("知识库/tables"),
+    ] {
         if !tables_dir.is_dir() {
             continue;
         }
@@ -221,7 +233,11 @@ pub(super) fn load_catalog_from_tables(dir: &Path) -> Result<Catalog, DbCanonErr
             return Ok(parsed.catalog);
         }
     }
-    let knowledge_sub = dir.join("knowledge");
+    let knowledge_sub = if dir.join("知识库").is_dir() {
+        dir.join("知识库")
+    } else {
+        dir.join("knowledge")
+    };
     if knowledge_sub.join("tables").is_dir() && knowledge_sub.join("NAVIGATION.md").is_file() {
         if let Ok(parsed) = parse_knowledge(&knowledge_sub) {
             return Ok(parsed.catalog);

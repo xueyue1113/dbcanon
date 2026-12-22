@@ -12,9 +12,9 @@ Create one project directory per database (for example `data-dictionary/analytic
 | `annotations.yaml` | Manual field notes keyed by (table, column) |
 | `snapshot.json` + `project.json` | Last read-only scan; the gate reads coverage and scan time from them |
 | `gate.json` | Team thresholds (see below) |
-| `knowledge/` | Published context for AI tools: `llms.txt`, `traps.md`, `schema.json`, `tables/*.md`, agent rule files |
+| `knowledge/` / `知识库/` | Published context for AI tools (English export writes `knowledge/`, Chinese export writes `知识库/`): `llms.txt`, `traps.md`, `schema.json`, `tables/*.md`, agent rule files |
 
-Optional: `report/` (human deliverables such as `dictionary.html`) can be committed for reviewers or generated in CI; `archives/` from patrol is useful if you want the coverage trend in Git. Passwords are never written to `connection.json` or any of these files — they come from environment variables (`DBCANON_POSTGRES_PASSWORD`, `DBCANON_MYSQL_PASSWORD`, `DBCANON_DORIS_PASSWORD`) or the OS keyring, so no secrets belong in the commit.
+Optional: the report folder (`report/`, or `报告/` for Chinese exports; human deliverables such as `dictionary.html`) can be committed for reviewers or generated in CI; `archives/` from patrol is useful if you want the coverage trend in Git. Passwords are never written to `connection.json` or any of these files — they come from environment variables (`DBCANON_POSTGRES_PASSWORD`, `DBCANON_MYSQL_PASSWORD`, `DBCANON_DORIS_PASSWORD`) or the OS keyring, so no secrets belong in the commit.
 
 ## Daily loop
 

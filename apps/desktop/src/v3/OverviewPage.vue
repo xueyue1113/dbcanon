@@ -275,7 +275,11 @@ const nextTask = computed(() => {
 
 const dictPages = computed(() => Math.max(1, Math.ceil(dictMatched.value / PAGE)));
 
-const folderOf = (file: ArtifactInfo): string => (file.group === "knowledge" ? "knowledge/" : "report/");
+const folderOf = (file: ArtifactInfo): string => {
+  const zh = state.lang === "zh";
+  if (file.group === "knowledge") return zh ? "知识库/" : "knowledge/";
+  return zh ? "报告/" : "report/";
+};
 
 const selectedArtifact = computed(
   () => artifacts.value.find((file) => file.key === artifactKey.value) ?? artifacts.value[0] ?? null,

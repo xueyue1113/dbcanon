@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use dbcanon_core::project::ProjectPaths;
 use dbcanon_export::registry::RegistryDocument;
 use dbcanon_types::annotations::AnnotationSource;
-use dbcanon_types::{ColumnMeta, DbCanonError, TableMeta};
+use dbcanon_types::{ColumnMeta, DbCanonError, ExportLang, TableMeta};
 use serde::{Deserialize, Serialize};
 
 use crate::command_result;
@@ -1122,15 +1122,16 @@ fn walk_files(root: &Path, group: &str, base: &Path, out: &mut Vec<InventoryFile
 pub fn export_inventory(input: ProjectRootInput) -> Result<ExportInventory, String> {
     command_result(|| {
         let root = PathBuf::from(input.project_root.trim());
-        let paths = ProjectPaths::new(&root);
         let mut files = Vec::new();
-        let report_dir = paths.report_dir();
-        if report_dir.is_dir() {
-            walk_files(&report_dir, "report", &root, &mut files);
-        }
-        let knowledge_dir = dbcanon_core::publish::knowledge_dir(&root);
-        if knowledge_dir.is_dir() {
-            walk_files(&knowledge_dir, "knowledge", &root, &mut files);
+        for lang in [ExportLang::Zh, ExportLang::En] {
+            let report_dir = root.join(dbcanon_core::publish::report_dir_name(lang));
+            if report_dir.is_dir() {
+                walk_files(&report_dir, "report", &root, &mut files);
+            }
+            let knowledge_dir = dbcanon_core::publish::knowledge_dir_for(&root, lang);
+            if knowledge_dir.is_dir() {
+                walk_files(&knowledge_dir, "knowledge", &root, &mut files);
+            }
         }
         let ready = !files.is_empty();
         let message = if ready {
