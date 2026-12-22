@@ -2,12 +2,14 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use dbcanon_core::governance::{load_governance, GOVERNANCE_FILE};
 use dbcanon_export::knowledge::parse_knowledge;
 use dbcanon_export::markdown::{
     decode_cell, is_separator_row, parse_field_line, split_row, unescape_cell,
 };
 use dbcanon_export::registry::{parse_registry_json, parse_registry_yaml, RegistryDocument};
 use dbcanon_types::assets::GapReport;
+use dbcanon_types::governance::GovernanceDocument;
 use dbcanon_types::schema::SchemaDocument;
 use dbcanon_types::{Catalog, ColumnMeta, DbCanonError, ScanSnapshot, TableMeta};
 
@@ -26,6 +28,11 @@ impl McpContext {
         let registry = load_registry_with_fallback(dir)?;
         let schema_doc = load_schema_if_present(dir)?;
         let snapshot = load_snapshot_with_fallback(dir)?;
+        let governance = load_governance_with_fallback(dir);
+        let foreign_keys = snapshot
+            .as_ref()
+            .map(|snap| snap.catalog.foreign_keys.constraints.clone())
+            .unwrap_or_default();
         let table_markdowns = load_table_markdowns(dir)?;
         let gaps = load_gaps_if_present(dir)?;
         let traps_md = read_optional_text(&[
@@ -59,6 +66,8 @@ impl McpContext {
                 table_markdowns,
                 traps_md,
                 llms_txt,
+                governance,
+                foreign_keys,
             });
         }
 
@@ -86,8 +95,30 @@ impl McpContext {
             table_markdowns,
             traps_md,
             llms_txt,
+            governance,
+            foreign_keys,
         })
     }
+}
+
+fn load_governance_with_fallback(dir: &Path) -> GovernanceDocument {
+    let mut candidates = vec![dir.join(GOVERNANCE_FILE)];
+    if matches!(
+        dir.file_name().and_then(|name| name.to_str()),
+        Some("knowledge") | Some("知识库")
+    ) {
+        if let Some(parent) = dir.parent() {
+            candidates.push(parent.join(GOVERNANCE_FILE));
+        }
+    }
+    for path in candidates {
+        if path.is_file() {
+            if let Ok(doc) = load_governance(&path) {
+                return doc;
+            }
+        }
+    }
+    GovernanceDocument::default()
 }
 
 fn load_registry_with_fallback(dir: &Path) -> Result<Option<RegistryDocument>, DbCanonError> {

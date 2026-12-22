@@ -2,6 +2,7 @@ pub mod ai_assets;
 pub mod brand;
 pub mod confirmed;
 pub mod context;
+pub mod contracts;
 pub mod csv;
 pub mod dictionary;
 pub mod dictionary_script;

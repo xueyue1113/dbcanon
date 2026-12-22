@@ -6,13 +6,21 @@ import { connectionCatalog, connectionList, connectionSave, connectionTestDraft,
 import type { ConnectionForm, ConnectionTestResult, ConnectionTypeDescriptor } from "../ipc";
 import { connectionMetaSave } from "./api";
 import { CONNECTION_COLOR_SWATCH, CONNECTION_COLORS, maskedConnectionUrl, parseConnectionUrl, parseSmartQueryJson } from "./connUrl";
+import { DB_ENGINES, resolveEngineById, type DbEngineProfile, type EngineCategory } from "./dbEngines";
 import { useModal } from "./useModal";
 import { connectionMeta, loadConnectionMeta, refreshConnections, selectConnection, state, t, toast } from "./state";
+
+interface EngineView extends DbEngineProfile {
+  enabled: boolean;
+  descriptor: ConnectionTypeDescriptor | null;
+}
 
 const sheetEl = ref<HTMLElement | null>(null);
 const step = ref<1 | 2>(1);
 const search = ref("");
+const activeCategory = ref<EngineCategory>("all");
 const chosen = ref<ConnectionTypeDescriptor | null>(null);
+const chosenEngine = ref<EngineView | null>(null);
 const error = ref("");
 const busy = ref(false);
 const probe = ref<ConnectionTestResult | null>(null);
@@ -84,9 +92,50 @@ const connModal = useModal({
   },
 });
 
-const visible = computed(() => {
+const catalogByKey = computed(() => {
+  const map = new Map<string, ConnectionTypeDescriptor>();
+  for (const item of catalog.value) map.set(item.key, item);
+  return map;
+});
+
+const engines = computed<EngineView[]>(() => {
+  const byKey = catalogByKey.value;
+  return DB_ENGINES.map((engine) => {
+    const descriptor = byKey.get(engine.driverKey) ?? null;
+    const enabled = engine.mode !== "planned" && Boolean(descriptor?.enabled);
+    return {
+      ...engine,
+      enabled,
+      descriptor,
+    };
+  });
+});
+
+const readyEngineCount = computed(() => engines.value.filter((item) => item.enabled).length);
+
+const categories = computed<{ id: EngineCategory; label: string; count: number }[]>(() => {
+  const list = engines.value;
+  return [
+    { id: "all", label: t("connCatAll"), count: list.filter((e) => e.mode !== "planned").length },
+    { id: "olap", label: t("connCatOlap"), count: list.filter((e) => e.category === "olap" && e.mode !== "planned").length },
+    { id: "oltp", label: t("connCatOltp"), count: list.filter((e) => e.category === "oltp" && e.mode !== "planned").length },
+    { id: "distributed", label: t("connCatDist"), count: list.filter((e) => e.category === "distributed" && e.mode !== "planned").length },
+    { id: "embedded", label: t("connCatEmbedded"), count: list.filter((e) => e.category === "embedded" && e.mode !== "planned").length },
+    { id: "planned", label: t("connCatPlanned"), count: list.filter((e) => e.mode === "planned").length },
+  ];
+});
+
+const visible = computed<EngineView[]>(() => {
   const needle = search.value.trim().toLowerCase();
-  return catalog.value.filter((item) => !needle || `${item.label} ${item.key}`.toLowerCase().includes(needle));
+  return engines.value.filter((item) => {
+    if (needle) {
+      const hay = `${item.label} ${item.id} ${item.driverKey} ${item.summaryZh} ${item.summaryEn} ${item.keywords.join(" ")}`.toLowerCase();
+      return hay.includes(needle);
+    }
+    if (activeCategory.value === "all") return item.mode !== "planned";
+    if (activeCategory.value === "planned") return item.mode === "planned";
+    return item.category === activeCategory.value && item.mode !== "planned";
+  });
 });
 
 const existingHasPassword = computed(() => {
@@ -116,24 +165,55 @@ const passwordPlaceholder = computed(() => {
   return existingHasPassword.value ? t("settingSecretSaved") : "";
 });
 
-const headerNote = computed(() => chosen.value?.label || name.value.trim() || t("connNew"));
+const headerNote = computed(() => {
+  if (chosenEngine.value) {
+    const proto = state.lang === "zh" ? chosenEngine.value.protocolZh : chosenEngine.value.protocolEn;
+    return `${chosenEngine.value.label} · ${proto}`;
+  }
+  return chosen.value?.label || name.value.trim() || t("connReadyCount", readyEngineCount.value);
+});
+
+function engineProtocol(item: EngineView): string {
+  return state.lang === "zh" ? item.protocolZh : item.protocolEn;
+}
+
+function engineSummary(item: EngineView): string {
+  return state.lang === "zh" ? item.summaryZh : item.summaryEn;
+}
 
 function clearFieldError(field: keyof typeof fieldErrors): void {
   fieldErrors[field] = "";
 }
 
-function pick(item: ConnectionTypeDescriptor): void {
-  if (!item.enabled) return;
-  chosen.value = item;
-  form.driver = item.key;
-  if (item.default_port) form.port = item.default_port;
+function pick(item: EngineView): void {
+  if (!item.enabled || !item.descriptor) return;
+  chosenEngine.value = item;
+  chosen.value = item.descriptor;
+  form.driver = item.driverKey;
+  if (item.defaultPort) form.port = item.defaultPort;
+  else if (item.driverKey === "sqlite") form.port = "";
   saveWarn.value = false;
+}
+
+function pickAndNext(item: EngineView): void {
+  if (!item.enabled || !item.descriptor) return;
+  pick(item);
+  next();
 }
 
 function next(): void {
   if (!chosen.value && !editing.value) return;
   step.value = 2;
-  if (!name.value) name.value = chosen.value?.label ?? t("connEditTitle");
+  if (!name.value) name.value = chosenEngine.value?.label ?? chosen.value?.label ?? t("connEditTitle");
+}
+
+function syncEngineFromId(engineId: string | undefined, driverKey: string): void {
+  const matched =
+    engines.value.find((item) => item.id === engineId) ??
+    engines.value.find((item) => item.driverKey === driverKey && item.mode === "native") ??
+    null;
+  chosenEngine.value = matched;
+  chosen.value = catalogByKey.value.get(driverKey) ?? matched?.descriptor ?? chosen.value;
 }
 
 function applyPaste(): void {
@@ -161,7 +241,7 @@ function applyPaste(): void {
     }
     if (parsed.sqlitePath) form.sqlite_path = parsed.sqlitePath;
     if (parsed.name && !name.value) name.value = parsed.name;
-    chosen.value = catalog.value.find((item) => item.key === form.driver) ?? chosen.value;
+    syncEngineFromId(parsed.engineId, form.driver);
     if (form.driver) step.value = 2;
     return;
   }
@@ -178,7 +258,7 @@ function applyPaste(): void {
   parsedPassword.value = parsed.password;
   password.value = "";
   form.sqlite_path = parsed.sqlitePath;
-  chosen.value = catalog.value.find((item) => item.key === parsed.driver) ?? chosen.value;
+  syncEngineFromId(parsed.engineId, parsed.driver);
   const descriptor = chosen.value;
   if (descriptor && !form.port && descriptor.default_port) form.port = descriptor.default_port;
   step.value = 2;
@@ -320,7 +400,8 @@ onMounted(async () => {
         form.database = record.database ?? "";
         form.username = record.username ?? "";
         form.sql_directory = record.sql_directory ?? "";
-        chosen.value = catalog.value.find((item) => item.key === record.type_key) ?? null;
+        const matchedProfile = resolveEngineById(record.type_key);
+        syncEngineFromId(matchedProfile?.id, record.type_key);
         const meta = connectionMeta.value[record.id];
         if (meta) {
           color.value = meta.color || CONNECTION_COLORS[0];
@@ -340,30 +421,41 @@ onMounted(async () => {
   <div class="backdrop conn-wizard-scope" @click.self="connModal.closeFromOverlay()">
     <div
       ref="sheetEl"
-      class="modal-sheet conn-wizard-sheet"
+      class="modal-sheet conn-wizard-sheet cw-v2-sheet"
       role="dialog"
       aria-modal="true"
       :aria-label="t('connNew')"
     >
-      <div class="modal-head">
-        <div>
+      <div class="modal-head cw-v2-head">
+        <div class="cw-v2-head-main">
           <div class="modal-title">{{ editing ? t("connEditTitle") : step === 1 ? t("connStep1") : t("connStep2") }}</div>
           <div class="section-note">{{ headerNote }}</div>
+        </div>
+        <div v-if="!editing" class="cw-stepper" aria-hidden="true">
+          <span class="cw-step-pill" :class="{ active: step === 1, done: step === 2 }">
+            <span class="cw-step-num">1</span>
+            <span>{{ t("connStepSelect") }}</span>
+          </span>
+          <span class="cw-step-sep"></span>
+          <span class="cw-step-pill" :class="{ active: step === 2 }">
+            <span class="cw-step-num">2</span>
+            <span>{{ t("connStepConfig") }}</span>
+          </span>
         </div>
         <button class="btn btn-sm modal-close" :aria-label="t('connCancel')" @click="connModal.close()">
           <Icon name="close" :size="15" />
         </button>
       </div>
 
-      <div v-if="step === 1" class="modal-body">
-        <div class="cw-toolbar">
-          <div class="cw-search-wrap">
+      <div v-if="step === 1" class="modal-body cw-v2-body">
+        <div class="cw-v2-controls">
+          <div class="cw-search-wrap cw-v2-search">
             <span class="cw-search-icon"><Icon name="search" :size="13" /></span>
             <input v-model="search" class="cw-search-input" type="text" :placeholder="t('connSearch')" :aria-label="t('connSearch')" />
           </div>
         </div>
 
-        <div class="cw-row cw-row-top">
+        <div class="cw-row cw-v2-paste-drawer">
           <label class="cw-row-label" for="cw-paste">{{ t("connPasteUrl") }}</label>
           <div class="cw-paste-field">
             <div class="cw-paste-row">
@@ -387,194 +479,245 @@ onMounted(async () => {
           </div>
         </div>
 
-        <div class="cw-grid">
+        <div v-if="!search.trim()" class="cw-cat-pills" role="tablist">
+          <button
+            v-for="cat in categories"
+            :key="cat.id"
+            type="button"
+            role="tab"
+            class="cw-cat-pill"
+            :class="{ active: activeCategory === cat.id }"
+            :aria-selected="activeCategory === cat.id"
+            @click="activeCategory = cat.id"
+          >
+            <span>{{ cat.label }}</span>
+            <span class="cw-cat-count tabular">{{ cat.count }}</span>
+          </button>
+        </div>
+
+        <div class="cw-grid cw-v2-grid">
           <button
             v-for="item in visible"
-            :key="item.key"
-            class="cw-driver-card"
-            :class="{ selected: chosen?.key === item.key, planned: !item.enabled }"
+            :key="item.id"
+            type="button"
+            class="cw-driver-card cw-v2-card"
+            :class="{
+              selected: chosenEngine?.id === item.id,
+              planned: !item.enabled,
+              compat: item.mode === 'compat',
+            }"
             :disabled="!item.enabled"
             @click="pick(item)"
+            @dblclick="pickAndNext(item)"
           >
-            <span class="cw-driver-name">{{ item.label }}</span>
-            <span class="mono section-note">{{ item.key }}</span>
-            <span v-if="!item.enabled" class="cw-planned-pill">{{ t("connPlanned") }}</span>
+            <div class="cw-v2-card-top">
+              <span class="cw-engine-badge mono" :style="{ '--eng-accent': item.accent }">{{ item.monogram }}</span>
+              <div class="cw-v2-card-titles">
+                <span class="cw-driver-name">{{ item.label }}</span>
+                <span class="cw-v2-card-sub">{{ engineSummary(item) }}</span>
+              </div>
+              <span v-if="chosenEngine?.id === item.id" class="cw-v2-check" aria-hidden="true">
+                <Icon name="check" :size="12" />
+              </span>
+            </div>
+            <div class="cw-v2-card-foot">
+              <span class="cw-proto-pill" :class="item.mode">{{ engineProtocol(item) }}</span>
+              <span class="mono cw-port-tag">{{ item.defaultPort ? `:${item.defaultPort}` : item.driverKey }}</span>
+            </div>
           </button>
         </div>
         <p v-if="!visible.length" class="section-note" role="status">{{ t("treeNoMatch") }}</p>
-        <div class="cw-footer">
-          <span class="section-note">{{ chosen ? chosen.label : t("connStep1") }}</span>
+
+        <div class="cw-footer cw-v2-footer">
+          <span class="section-note">
+            {{ chosenEngine ? `${chosenEngine.label} · ${engineProtocol(chosenEngine)}` : t("connDblClickHint") }}
+          </span>
           <button class="btn btn-primary" :disabled="!chosen" @click="next()">{{ t("connNext") }}</button>
         </div>
       </div>
 
-      <div v-else class="modal-body">
-        <div class="cw-row">
-          <label class="cw-row-label" for="cw-name">{{ t("connName") }}</label>
-          <div class="setting-field-group">
-            <input
-              id="cw-name"
-              v-model="name"
-              class="input"
-              type="text"
-              autocomplete="off"
-              :aria-label="t('connName')"
-              :aria-invalid="fieldErrors.name ? 'true' : undefined"
-              :aria-describedby="fieldErrors.name ? 'cw-name-error' : undefined"
-              @input="clearFieldError('name')"
-            />
-            <span v-if="fieldErrors.name" id="cw-name-error" class="setting-inline-error" role="alert">
-              <Icon name="alert" :size="12" />
-              <span>{{ fieldErrors.name }}</span>
-            </span>
+      <div v-else class="modal-body cw-v2-body cw-v2-form-body">
+        <div v-if="chosenEngine" class="cw-selected-banner">
+          <span class="cw-engine-badge mono" :style="{ '--eng-accent': chosenEngine.accent }">{{ chosenEngine.monogram }}</span>
+          <div class="cw-selected-meta">
+            <strong>{{ chosenEngine.label }}</strong>
+            <span class="section-note">{{ engineProtocol(chosenEngine) }} · {{ engineSummary(chosenEngine) }}</span>
           </div>
+          <button v-if="!editing" type="button" class="btn btn-sm" @click="step = 1">{{ t("connChangeEngine") }}</button>
         </div>
-        <div class="cw-row">
-          <span class="cw-row-label">{{ t("connType") }}</span>
-          <span class="mono">{{ chosen?.label ?? form.driver }}</span>
-        </div>
-        <div class="cw-row">
-          <label class="cw-row-label" for="cw-root">{{ t("connRoot") }}</label>
-          <div class="setting-field-group">
-            <div class="cw-root-row">
+
+        <section class="cw-form-section">
+          <div class="cw-form-section-title">{{ t("connSectionBasic") }}</div>
+          <div class="cw-row">
+            <label class="cw-row-label" for="cw-name">{{ t("connName") }}</label>
+            <div class="setting-field-group">
               <input
-                id="cw-root"
-                v-model="form.project_root"
-                class="input mono cw-root-input"
+                id="cw-name"
+                v-model="name"
+                class="input"
                 type="text"
                 autocomplete="off"
-                :placeholder="t('connRootPlaceholder')"
-                :aria-label="t('connRoot')"
-                :aria-invalid="fieldErrors.project_root ? 'true' : undefined"
-                :aria-describedby="fieldErrors.project_root ? 'cw-root-error' : undefined"
-                @input="onRootInput()"
+                :aria-label="t('connName')"
+                :aria-invalid="fieldErrors.name ? 'true' : undefined"
+                :aria-describedby="fieldErrors.name ? 'cw-name-error' : undefined"
+                @input="clearFieldError('name')"
               />
-              <button class="btn btn-sm" :disabled="rootBusy || !form.project_root.trim()" @click="checkRoot()">
-                {{ t("connRootCheck") }}
-              </button>
+              <span v-if="fieldErrors.name" id="cw-name-error" class="setting-inline-error" role="alert">
+                <Icon name="alert" :size="12" />
+                <span>{{ fieldErrors.name }}</span>
+              </span>
             </div>
-            <span v-if="fieldErrors.project_root" id="cw-root-error" class="setting-inline-error" role="alert">
-              <Icon name="alert" :size="12" />
-              <span>{{ fieldErrors.project_root }}</span>
-            </span>
-            <span v-else-if="rootCheck" class="setting-status" :class="rootCheck.ok ? 'ok' : 'warn'" role="status">
-              <Icon :name="rootCheck.ok ? 'check' : 'alert'" :size="12" />
-              <span>{{ rootCheck.message }}</span>
-            </span>
           </div>
-        </div>
-        <template v-if="form.driver === 'sqlite'">
+
           <div class="cw-row">
-            <label class="cw-row-label" for="cw-file">{{ t("connFile") }}</label>
-            <input id="cw-file" v-model="form.sqlite_path" class="input mono" type="text" placeholder="demo.db" autocomplete="off" />
-          </div>
-        </template>
-        <template v-else>
-          <div class="cw-row">
-            <label class="cw-row-label" for="cw-host">{{ t("connHost") }}</label>
+            <label class="cw-row-label" for="cw-root">{{ t("connRoot") }}</label>
             <div class="setting-field-group">
-              <div class="cw-host-row">
+              <div class="cw-root-row">
                 <input
-                  id="cw-host"
-                  v-model="form.host"
-                  class="input mono cw-host-input"
+                  id="cw-root"
+                  v-model="form.project_root"
+                  class="input mono cw-root-input"
                   type="text"
                   autocomplete="off"
-                  :aria-invalid="fieldErrors.host ? 'true' : undefined"
-                  :aria-describedby="fieldErrors.host ? 'cw-host-error' : undefined"
-                  @input="clearFieldError('host')"
+                  :placeholder="t('connRootPlaceholder')"
+                  :aria-label="t('connRoot')"
+                  :aria-invalid="fieldErrors.project_root ? 'true' : undefined"
+                  :aria-describedby="fieldErrors.project_root ? 'cw-root-error' : undefined"
+                  @input="onRootInput()"
                 />
+                <button class="btn btn-sm" :disabled="rootBusy || !form.project_root.trim()" @click="checkRoot()">
+                  {{ t("connRootCheck") }}
+                </button>
+              </div>
+              <span v-if="fieldErrors.project_root" id="cw-root-error" class="setting-inline-error" role="alert">
+                <Icon name="alert" :size="12" />
+                <span>{{ fieldErrors.project_root }}</span>
+              </span>
+              <span v-else-if="rootCheck" class="setting-status" :class="rootCheck.ok ? 'ok' : 'warn'" role="status">
+                <Icon :name="rootCheck.ok ? 'check' : 'alert'" :size="12" />
+                <span>{{ rootCheck.message }}</span>
+              </span>
+            </div>
+          </div>
+
+          <template v-if="form.driver === 'sqlite'">
+            <div class="cw-row">
+              <label class="cw-row-label" for="cw-file">{{ t("connFile") }}</label>
+              <input id="cw-file" v-model="form.sqlite_path" class="input mono" type="text" placeholder="demo.db" autocomplete="off" />
+            </div>
+          </template>
+          <template v-else>
+            <div class="cw-row">
+              <label class="cw-row-label" for="cw-host">{{ t("connHost") }}</label>
+              <div class="setting-field-group">
+                <div class="cw-host-row">
+                  <input
+                    id="cw-host"
+                    v-model="form.host"
+                    class="input mono cw-host-input"
+                    type="text"
+                    autocomplete="off"
+                    :aria-invalid="fieldErrors.host ? 'true' : undefined"
+                    :aria-describedby="fieldErrors.host ? 'cw-host-error' : undefined"
+                    @input="clearFieldError('host')"
+                  />
+                  <input
+                    v-model="form.port"
+                    class="input mono cw-port-input"
+                    type="text"
+                    inputmode="numeric"
+                    autocomplete="off"
+                    :placeholder="t('connPort')"
+                    :aria-label="t('connPort')"
+                    :aria-invalid="fieldErrors.port ? 'true' : undefined"
+                    :aria-describedby="fieldErrors.port ? 'cw-port-error' : undefined"
+                    @input="clearFieldError('port')"
+                  />
+                </div>
+                <span v-if="fieldErrors.host" id="cw-host-error" class="setting-inline-error" role="alert">
+                  <Icon name="alert" :size="12" />
+                  <span>{{ fieldErrors.host }}</span>
+                </span>
+                <span v-if="fieldErrors.port" id="cw-port-error" class="setting-inline-error" role="alert">
+                  <Icon name="alert" :size="12" />
+                  <span>{{ fieldErrors.port }}</span>
+                </span>
+              </div>
+            </div>
+            <div class="cw-row">
+              <label class="cw-row-label" for="cw-database">{{ t("connDatabase") }}</label>
+              <input id="cw-database" v-model="form.database" class="input mono" type="text" autocomplete="off" />
+            </div>
+            <div class="cw-row">
+              <label class="cw-row-label" for="cw-user">{{ t("connUser") }}</label>
+              <div class="cw-cred-row">
+                <input id="cw-user" v-model="form.username" class="input mono" type="text" autocomplete="off" :placeholder="t('connUser')" />
                 <input
-                  v-model="form.port"
-                  class="input mono cw-port-input"
-                  type="text"
-                  inputmode="numeric"
+                  id="cw-password"
+                  v-model="password"
+                  class="input"
+                  type="password"
                   autocomplete="off"
-                  :placeholder="t('connPort')"
-                  :aria-label="t('connPort')"
-                  :aria-invalid="fieldErrors.port ? 'true' : undefined"
-                  :aria-describedby="fieldErrors.port ? 'cw-port-error' : undefined"
-                  @input="clearFieldError('port')"
+                  :aria-label="t('connPassword')"
+                  :placeholder="passwordPlaceholder || t('connPassword')"
                 />
               </div>
-              <span v-if="fieldErrors.host" id="cw-host-error" class="setting-inline-error" role="alert">
-                <Icon name="alert" :size="12" />
-                <span>{{ fieldErrors.host }}</span>
-              </span>
-              <span v-if="fieldErrors.port" id="cw-port-error" class="setting-inline-error" role="alert">
-                <Icon name="alert" :size="12" />
-                <span>{{ fieldErrors.port }}</span>
-              </span>
+            </div>
+          </template>
+        </section>
+
+        <section class="cw-form-section">
+          <div class="cw-form-section-title">{{ t("connSectionGov") }}</div>
+          <div class="cw-row">
+            <label class="cw-row-label" for="cw-sqldir">{{ t("connSqlDir") }}</label>
+            <input id="cw-sqldir" v-model="form.sql_directory" class="input mono" type="text" autocomplete="off" />
+          </div>
+          <div class="cw-row cw-row-top">
+            <span class="cw-row-label">{{ t("connScope") }}</span>
+            <div class="cw-scope-field">
+              <input v-model="schemas" class="input mono" type="text" :placeholder="t('connScopeSchemas')" autocomplete="off" />
+              <input v-model="excluded" class="input mono" type="text" :placeholder="t('connScopeExclude')" autocomplete="off" />
+            </div>
+          </div>
+        </section>
+
+        <section class="cw-form-section">
+          <div class="cw-form-section-title">{{ t("connSectionDisplay") }}</div>
+          <div class="cw-row cw-color-row">
+            <span class="cw-row-label">{{ t("connColorHint") }}</span>
+            <div class="cw-color-group">
+              <div class="color-dots" role="radiogroup" :aria-label="t('connColorHint')">
+                <button
+                  v-for="item in CONNECTION_COLORS"
+                  :key="item"
+                  type="button"
+                  role="radio"
+                  class="color-dot-btn"
+                  :class="{ active: item === color }"
+                  :style="{ background: CONNECTION_COLOR_SWATCH[item] }"
+                  :title="t('connColor_' + item)"
+                  :aria-label="t('connColor_' + item)"
+                  :aria-checked="item === color"
+                  @click="color = item"
+                >
+                  <Icon v-if="item === color" name="check" :size="11" />
+                </button>
+              </div>
+              <span class="cw-color-name">{{ t("connColor_" + color) }}</span>
             </div>
           </div>
           <div class="cw-row">
-            <label class="cw-row-label" for="cw-database">{{ t("connDatabase") }}</label>
-            <input id="cw-database" v-model="form.database" class="input mono" type="text" autocomplete="off" />
+            <label class="cw-row-label" for="cw-group">{{ t("connGroup") }}</label>
+            <input id="cw-group" v-model="group" class="input" type="text" :placeholder="t('connGroupHint')" autocomplete="off" />
           </div>
           <div class="cw-row">
-            <label class="cw-row-label" for="cw-user">{{ t("connUser") }}</label>
-            <input id="cw-user" v-model="form.username" class="input mono" type="text" autocomplete="off" />
-          </div>
-          <div class="cw-row">
-            <label class="cw-row-label" for="cw-password">{{ t("connPassword") }}</label>
-            <input
-              id="cw-password"
-              v-model="password"
-              class="input"
-              type="password"
-              autocomplete="off"
-              :placeholder="passwordPlaceholder"
-            />
-          </div>
-        </template>
-        <div class="cw-row">
-          <label class="cw-row-label" for="cw-sqldir">{{ t("connSqlDir") }}</label>
-          <input id="cw-sqldir" v-model="form.sql_directory" class="input mono" type="text" autocomplete="off" />
-        </div>
-
-        <div class="cw-row cw-color-row">
-          <span class="cw-row-label">{{ t("connColorHint") }}</span>
-          <div class="cw-color-group">
-            <div class="color-dots" role="radiogroup" :aria-label="t('connColorHint')">
-              <button
-                v-for="item in CONNECTION_COLORS"
-                :key="item"
-                type="button"
-                role="radio"
-                class="color-dot-btn"
-                :class="{ active: item === color }"
-                :style="{ background: CONNECTION_COLOR_SWATCH[item] }"
-                :title="t('connColor_' + item)"
-                :aria-label="t('connColor_' + item)"
-                :aria-checked="item === color"
-                @click="color = item"
-              >
-                <Icon v-if="item === color" name="check" :size="11" />
-              </button>
+            <span class="cw-row-label">{{ t("connUrlMasked") }}</span>
+            <div class="cw-url-row">
+              <span class="mono section-note cw-url-value">{{ maskedUrl || "—" }}</span>
+              <button class="btn btn-sm" :disabled="!maskedUrl" @click="copyMasked()">{{ t("connCopyUrl") }}</button>
             </div>
-            <span class="cw-color-name">{{ t("connColor_" + color) }}</span>
           </div>
-        </div>
-        <div class="cw-row">
-          <label class="cw-row-label" for="cw-group">{{ t("connGroup") }}</label>
-          <input id="cw-group" v-model="group" class="input" type="text" :placeholder="t('connGroupHint')" autocomplete="off" />
-        </div>
-
-        <div class="cw-row cw-row-top">
-          <span class="cw-row-label">{{ t("connScope") }}</span>
-          <div class="cw-scope-field">
-            <input v-model="schemas" class="input mono" type="text" :placeholder="t('connScopeSchemas')" autocomplete="off" />
-            <input v-model="excluded" class="input mono" type="text" :placeholder="t('connScopeExclude')" autocomplete="off" />
-          </div>
-        </div>
-
-        <div class="cw-row">
-          <span class="cw-row-label">{{ t("connUrlMasked") }}</span>
-          <div class="cw-url-row">
-            <span class="mono section-note cw-url-value">{{ maskedUrl || "—" }}</span>
-            <button class="btn btn-sm" :disabled="!maskedUrl" @click="copyMasked()">{{ t("connCopyUrl") }}</button>
-          </div>
-        </div>
+        </section>
 
         <p class="section-note">{{ t("connAdvancedNote") }}</p>
         <p v-if="error" class="section-note setting-inline-error" role="alert">
@@ -598,7 +741,7 @@ onMounted(async () => {
           <span>{{ t("connSaveAfterFail") }}</span>
         </p>
 
-        <div class="cw-footer">
+        <div class="cw-footer cw-v2-footer">
           <button class="btn" @click="step = 1">{{ t("connBack") }}</button>
           <div class="cw-footer-actions">
             <button class="btn" :disabled="busy" @click="test()">{{ busy ? t("connTesting") : t("connTest") }}</button>

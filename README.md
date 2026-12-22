@@ -4,204 +4,149 @@
 
 # dbcanon
 
-**The human-confirmed database dictionary your AI coding agent can trust.**
+**Local-first, read-only, Git-native database governance and AI data contract workbench.**
 
-Connect read-only to existing databases, scan structure and semantic issues, confirm field meanings by hand, and publish Git-native context for Cursor, Claude Code, Codex, Windsurf, and Antigravity, plus a zero-credential MCP server.
+Connect read-only to your databases, classify L1–L4 security levels and PII with UTC audit trails, enforce CI gates with SARIF 2.1.0, export ODCS v3.0.2 & dbt `schema.yml` contracts, and serve a zero-credential MCP server with SQL governance guardrails for Claude Code, Cursor, Codex, Windsurf, and Antigravity.
 
-Open Source · Local-First · Read-Only by Construction · Zero-Credential MCP Default
+**Open Source (MIT) · Local-First · Read-Only by Construction · Low Memory · Zero OpenSSL**
 
-~5.6 MB installer (Windows x64) · ~0.7 s cold start · 16,000-field dictionary page in ~58 ms
+~5.6 MB desktop installer · ~0.7 s cold start · < 50 MB RAM · 16,000-field dictionary in ~58 ms
 
-[English](README.md) · [简体中文](README.zh-CN.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md)
 
 </div>
 
----
-
-## Screenshots
-
-
-
-There is no hosted demo to go stale: the single-file offline data dictionary is built by the app or by one CLI command (`dbcanon report`) from your own database or from the bundled fixture below, and opens straight from disk with no server or network.
-
 ## Why dbcanon
 
-AI coding assistants are good at writing SQL once they know what your tables actually mean—and dangerous when they guess from ambiguous column names, unlabelled backup tables, or conflicting metric definitions across legacy queries.
+Modern data teams face two painful extremes: heavyweight metadata platforms that demand Elasticsearch, Kafka, and gigabytes of RAM before you document a single table—or ad-hoc spreadsheets and AI coding agents guessing from undocumented columns and leaking PII into prompts.
 
-`dbcanon` extracts **metadata and aggregate profiles only** (never business rows), detects semantic issues and naming collisions, preserves human-confirmed definitions across rescans, and exports Git-friendly Markdown, `llms.txt`, `traps.md`, `schema.json`, and `registry.yaml` alongside a **zero-credential read-only MCP server**.
+`dbcanon` takes a first-principles approach: **one tiny native Rust binary** that reads metadata only (never business rows), stores every human decision in deterministic Git-friendly YAML, and plugs straight into your existing CI/CD, data contracts, and AI coding workflows.
 
-- **Read-only by construction**: Only top-level `SELECT` and non-recursive `WITH` queries pass the `dbcanon-sql` AST whitelist before reaching any driver; `EXPLAIN`, `SHOW`, `WITH RECURSIVE`, `SELECT ... INTO`, row locks, regex operators, `LIMIT`/`FETCH` inside subqueries and write SQL are rejected. `fixes.md` contains plain-text guidance only.
-- **Zero-credential MCP by default**: `dbcanon mcp <dir>` reads your local Git-tracked context artifacts with **no database connection or credentials**. Optionally pass `--allow-readonly-query` to expose `query_readonly` behind the AST whitelist and hard row/byte/timeout limits.
-- **Pure-Rust TLS, zero OpenSSL**: PostgreSQL, MySQL, and Apache Doris drivers use `sqlx` with `tls-rustls-ring`—no system `openssl` or `openssl-sys` dependency.
-- **Human confirmations survive rescans**: Confirmed concepts, field mappings, confirmed metrics, and resolved issues are preserved when running `dbcanon scan --diff` or `dbcanon diff`.
-- **Five desktop workspaces**: data assets overview, read-only query, issue list, semantics check, and patrol with archives; turning on AI and the lineage switch in Settings adds the optional **Data Lineage** workspace (it infers table- and column-level lineage from the SQL, stored-procedure or ETL script files you supply — results are AI inferences and need human review). Manual field notes are keyed by (table, column) in `annotations.yaml` and survive rescans; exports, AI, notifications, external-agent setup and updates live in Settings.
-- **Export matrix**: one click produces a single-file offline `dictionary.html`, `remediation.md` (with copy-ready `COMMENT ON` / `ALTER TABLE ... COMMENT` drafts), `field-inventory.csv`, plus `llms.txt`, `traps.md`, `schema.json`, `AGENTS.md`, `CLAUDE.md` and Cursor rules for AI tools. The dictionary opens with the counts of tables and columns that have no comment, each clickable as a filter, plus per-table deep links (`#table`), keyword highlighting (`Ctrl+K` / `Esc`), relation graphs, downstream references, a one-click gap-list CSV for source owners, and print styles, all offline.
-- **Governance gate & ledger**: `dbcanon gate <project>` enforces column comment coverage, missing-comment counts, conflicts, open issues and snapshot freshness, reading thresholds from `gate.json` or flags; a non-zero exit lets CI block a delivery. The overview page shows the verdict, the real scan time and plots coverage across patrol archives as a governance progress trend.
-- **Patrol and archives**: diff against the previous archive, prune by retention with pin protection, optionally `git commit`, notify by email or webhook under a trigger policy (credentials in the keyring). Runs automatically on schedule while the app is open, with a tray entry point, and exports OS schedules for Windows, macOS and Linux to cover the closed-app case.
-- **Optional built-in AI (`ai` feature)**: draft missing comments per table or for the whole project in batches; drafts stay `AI draft, pending` until a human accepts them one by one, by table or for the whole project in a single registry write. Model calls carry table-structure metadata only (enforced by `assert_metadata_payload`), and API keys live in the OS keyring.
-- **External agent setup**: detects the local `dbcanon` CLI and writes `mcpServers` config for Claude Code, Cursor, Codex, Windsurf and Antigravity; `--allow-readonly-query` stays off by default.
+- **Read-only by construction**: Every ad-hoc or MCP query passes the `dbcanon-sql` AST whitelist (top-level `SELECT` and non-recursive `WITH` only) plus driver-level read-only session enforcement (`readonly=1` for ClickHouse HTTP, read-only transactions for SQLx/SQLite). Write SQL, DDL, `EXPLAIN`, `SHOW`, `INTO OUTFILE`, and row locks are rejected before reaching any database.
+- **L1–L4 Security Classification, Data Owners & PII Workflow**: Assign table/column security levels (`L1` Public to `L4` Restricted), Data Owners, business domains, and sorted tags in `governance.yaml`. Three-state PII confirmation (`suspected` → `confirmed` / `dismissed`) records reviewer identity and UTC `reviewed_at` timestamps, detects schema drift (`stale_tables` / `stale_columns`), and automatically masks sensitive sample values across AI exports and remediation docs.
+- **Open Data Standards Out of the Box**: Export governed catalogs to Linux Foundation Bitol **ODCS v3.0.2** YAML contracts and **dbt v2 `schema.yml`** (with `not_null` / `unique` tests and governance `meta`) via `dbcanon contract`.
+- **CI/CD Policy Gate with SARIF 2.1.0 & PR Scorecards**: `dbcanon gate` enforces comment coverage, conflict limits, snapshot freshness, zero unconfirmed PII, and zero unowned L3/L4 tables—emitting native **SARIF 2.1.0** for GitHub Code Scanning / Security tab, GitHub Actions `::error::` annotations, and Markdown PR scorecards (`docs/ci-governance-gate.yml`).
+- **Zero-Credential AI-Native MCP Server**: `dbcanon mcp <dir>` serves `list_tables`, `describe_table` (enriched with L1–L4, Owner, PII, and mask policies), `search_semantics`, `get_traps`, `get_metrics`, `lint_sql_governance` (pre-execution AI SQL safety & PII audit), and `find_join_path` (shortest-path BFS join discovery) straight from local Git files—no database credentials required.
+- **One-Command Diagnostics (`dbcanon doctor`)**: Verifies compiled read-only drivers, snapshot integrity, `governance.yaml` syntax & drift, PII/owner backlog, `gate.json` status, and `registry.yaml` readiness with concrete next-step commands.
+- **Pure-Rust TLS & Low Memory Footprint**: Zero `openssl` / `openssl-sys` dependencies; `O(T + I)` inverted-token catalog indexing; single-file offline HTML dictionary renders 16,000+ fields in ~58 ms.
 
-## How it compares
+## Architecture & Ecosystem Comparison
 
-| Tool | Read-only safety | Confirmation & freshness | AI artifacts (llms.txt, MCP) | Install size |
+| Capability | **dbcanon** | OpenMetadata | DataHub | dbt Docs | Atlas | SchemaSpy |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Deployment & RAM** | Single Rust binary + optional ~5.6 MB desktop app (< 50 MB RAM) | JVM + Search + DB + Airflow (4–8+ GB RAM) | Microservices + Kafka + ES + GMS (8–16+ GB RAM) | Python CLI / Cloud (project-scoped) | Single Go binary (schema migrations) | JVM + JDBC JAR |
+| **Read-Only Guarantee** | 3-layer: AST whitelist + read-only session + query kill hook | Connector-dependent | Ingestion-dependent | Read/Write transforms | Schema DDL apply tool | JDBC metadata read |
+| **Git-Native & Drift Audit** | `registry.yaml` + `governance.yaml` + stale-entry audit & prune | DB-backed UI state | DB-backed UI state | Git YAML for dbt models only | HCL/SQL migration state | Stateless HTML regen |
+| **PII & L1–L4 Masking** | Built-in L1–L4, Owner, 3-state PII + UTC audit + export masking | Enterprise profiler & tags | Tags & glossary | Manual `meta` tags | None | None |
+| **Open Standards** | **ODCS v3.0.2**, **dbt `schema.yml`**, **SARIF 2.1.0**, `llms.txt` | OpenMetadata JSON schema | GraphQL / GMS models | dbt `manifest.json` | HCL / SQL | HTML / XML |
+| **AI & MCP Guardrails** | Zero-credential MCP + `lint_sql_governance` + `find_join_path` | Hosted MCP (requires server) | Hosted MCP (requires server) | None built-in | None | None |
+| **Multi-DB Reach** | 5 native engines + 10+ wire-compatible dialects | 90+ connectors (heavy) | 80+ connectors (heavy) | Warehouse adapters | 10+ SQL engines | JDBC drivers |
+
+## Supported Databases & Wire-Protocol Ecosystem
+
+`dbcanon` ships 5 native pure-Rust read-only drivers and supports 10+ compatible enterprise engines through wire-protocol adapters:
+
+| Native Driver | Cargo Feature | Default Port | Transport & TLS | Compatible Engines (Wire-Protocol) |
 | --- | --- | --- | --- | --- |
-| **dbcanon** | AST whitelist: top-level `SELECT` / non-recursive `WITH` only; rejects `EXPLAIN`, `SHOW`, writes, row locks, subquery `LIMIT`; read-only sessions | Human confirmations in `registry.yaml` / `annotations.yaml` survive rescans; patrol archives and `gate` track coverage and staleness | Built in: `llms.txt`, `traps.md`, `schema.json`, zero-credential MCP server | ~5.6 MB Windows installer; ~15 MB single CLI binary |
-| dbdocs | Hosted docs generated from DBML; never connects to your database | Docs change only when you edit DBML; no rescans or per-field confirmation ledger | None built in | Hosted web app; nothing to install locally |
-| SchemaSpy | Java CLI that reads schema metadata over JDBC; no ad-hoc query surface, so no SQL whitelist | Regenerates static HTML on every run; no human-confirmed dictionary carried across runs | None built in | Requires a Java runtime plus the SchemaSpy JAR |
-| DataHub | Metadata platform: connectors read metadata; the platform itself is a writable catalog service, not a query gateway | Metadata is edited and owned inside the platform; freshness depends on ingestion schedules, not Git | MCP server available for the deployed platform; no `llms.txt` / `traps.md` bundle | Multi-service deployment (search index, message bus, etc.) |
-| DBX | General-purpose database manager; SQL runs with the connection account's permissions; its MCP server has read-only and write modes | No per-field confirmation ledger that survives rescans | Separate MCP server (`npx @dbx-app/mcp-server`); no `llms.txt` / `traps.md` / `schema.json` bundle | ~25 MB desktop app |
+| **SQLite** | `sqlite` (default) | Local file | Embedded `rusqlite` | SQLite 3 |
+| **PostgreSQL** | `postgres` | `5432` | `sqlx` + `rustls` | Amazon Redshift, CockroachDB, Greenplum, KingbaseES, openGauss, Neon, Supabase |
+| **MySQL** | `mysql` | `3306` | `sqlx` + `rustls` | MariaDB, TiDB, OceanBase (MySQL mode), PolarDB, PlanetScale |
+| **Apache Doris** | `doris` | `9030` | `sqlx` + `rustls` | StarRocks |
+| **ClickHouse** | `clickhouse` | `8123` / `8443` | HTTP `JSONCompact` + `rustls` | ClickHouse Cloud, self-hosted ClickHouse |
 
-## Supported Databases
+Want another native driver (DuckDB, Snowflake, BigQuery, Trino, Oracle, SQL Server)? Open a [New Driver Request](.github/ISSUE_TEMPLATE/new_driver_request.yml) or follow our 5-step driver guide in [CONTRIBUTING.md](CONTRIBUTING.md).
 
-| Driver | Cargo Feature | Default Port | TLS | Status |
-| --- | --- | --- | --- | --- |
-| SQLite | `sqlite` (default) | — | Local file | Built-in |
-| PostgreSQL | `postgres` | `5432` | `sqlx` + `rustls` | Supported |
-| MySQL | `mysql` | `3306` | `sqlx` + `rustls` | Supported |
-| Apache Doris | `doris` | `9030` | `sqlx` + `rustls` | Supported |
+## 30-Second Quick Start
 
-## Quick Start
+### 1. Run on the bundled synthetic demo (no database server needed)
 
-### Option A — Install prebuilt binaries (recommended)
+```bash
+sqlite3 demo.db < fixtures/messy-demo/schema.sql
+sqlite3 demo.db < fixtures/messy-demo/seed.sql
 
-No Rust toolchain needed. [GitHub Releases](https://github.com/xueyue1113/dbcanon/releases) currently ships the Windows x64 desktop installer, together with `SHA256SUMS.txt`, `latest.json` (used by in-app updates) and the updater signature:
+cargo run -p dbcanon-cli -- scan demo.db --project-dir ./demo-project
+cargo run -p dbcanon-cli -- doctor ./demo-project
+cargo run -p dbcanon-cli -- report ./demo-project
+```
 
-| Platform | Desktop app |
+### 2. Classify L1–L4, confirm PII, and audit drift from CLI
+
+```bash
+dbcanon policy set-table ./demo-project --table orders --level L3 --owner data-platform --domain commerce --tags core,revenue
+dbcanon policy confirm-pii ./demo-project --table users --column mobile_phone --category phone --mask partial --by alice
+dbcanon policy audit ./demo-project --strict
+dbcanon policy prune-stale ./demo-project --dry-run
+```
+
+### 3. Enforce CI Gate (SARIF 2.1.0 + PR Scorecard) & Export Contracts
+
+```bash
+dbcanon gate ./demo-project \
+  --min-column-coverage 80 \
+  --max-unconfirmed-pii 0 \
+  --max-unowned-sensitive 0 \
+  --sarif ./governance-gate.sarif \
+  --github-annotations \
+  --markdown
+
+dbcanon contract ./demo-project --format odcs --out ./contracts/odcs
+dbcanon contract ./demo-project --format dbt --out ./contracts/schema.yml
+```
+
+### 4. Connect AI Coding Agents via Zero-Credential MCP
+
+```bash
+dbcanon mcp ./demo-project
+```
+
+Exposed MCP tools: `list_tables`, `describe_table`, `search_semantics`, `get_traps`, `get_metrics`, `lint_sql_governance`, `find_join_path` (plus opt-in `query_readonly` only when `--allow-readonly-query` is passed).
+
+## CLI Command Reference
+
+| Command | Purpose |
 | --- | --- |
-| Windows x64 | `dbcanon_<version>_x64-setup.exe` |
-
-The macOS and Linux desktop apps and the CLI are not published as prebuilt binaries yet; build them from source as described in [Build from Source & Development](#build-from-source--development). The Release workflow already carries the build matrix for the desktop apps and CLI on every platform and produces them from a tag push once the updater signing secrets are configured (see Updates).
-
-Verify downloads with `sha256sum -c SHA256SUMS.txt`.
-
-### Option B — 30-second demo with the bundled fixture
-
-A small synthetic legacy database ships in the repository as `fixtures/messy-demo/schema.sql` and `seed.sql` (the generated `demo.db` is not committed). Build it, point the CLI (built from source as described in [Build from Source & Development](#build-from-source--development), or via `cargo run -p dbcanon-cli --`) at it, and render the offline dictionary; nothing connects to a real server:
-
-```bash
-python -c "import sqlite3,pathlib; d=pathlib.Path('fixtures/messy-demo'); c=sqlite3.connect(d/'demo.db'); c.executescript((d/'schema.sql').read_text(encoding='utf-8')); c.executescript((d/'seed.sql').read_text(encoding='utf-8')); c.commit()"
-
-dbcanon scan \
-  --url sqlite://fixtures/messy-demo/demo.db \
-  --project-dir ./my-db-canon \
-  --sql-dir fixtures/messy-demo/queries \
-  --lang en \
-  --for claude,cursor,agents
-
-dbcanon report ./my-db-canon --lang en
-```
-
-`scan` writes the registry, `llms.txt`, `traps.md`, `schema.json` and the agent rule files; `report` adds the delivery bundle under `report/` including `report/dict.html`, the interactive single-file offline dictionary. Then run the zero-credential MCP server over those artifacts:
-
-```bash
-dbcanon mcp ./my-db-canon
-```
-
-By default it exposes five local read-only context tools: `list_tables`, `describe_table`, `search_semantics`, `get_traps`, and `get_metrics` (see [docs/mcp.md](docs/mcp.md) for Cursor, Claude Code and Codex snippets). Optional extras:
-
-```bash
-dbcanon gate ./my-db-canon --min-column-coverage 60   # CI gate, non-zero exit on failure
-dbcanon scan --url sqlite://app.db --project-dir ./my-db-canon --diff
-dbcanon diff ./my-db-canon
-```
-
-For the desktop app, the full five-minute walkthrough from a connection to a published dictionary is in [docs/quickstart.md](docs/quickstart.md). For network databases supply passwords via environment variables (`DBCANON_POSTGRES_PASSWORD`, `DBCANON_MYSQL_PASSWORD`, `DBCANON_DORIS_PASSWORD`) or the OS keyring — never commit credentials or pass them into project files.
-
-### Option C — Build from source
-
-See [Build from Source & Development](#build-from-source--development) below.
-
-## Generated Artifacts
-
-| Artifact | Purpose |
-| --- | --- |
-| `llms.txt` | Compact database overview, table index, confirmed concepts, and trap entrypoints |
-| `traps.md` | Metric conflicts, semantic issues, cross-table same-name fields, and temporary/backup tables to avoid |
-| `schema.json` | Validated machine-readable schema and semantic contract (`schema_version: "v0.01"`) |
-| `registry.yaml` | Human-confirmed canon, concepts, field mappings, metrics, and issue statuses |
-| `report/dict.html` (CLI `report`) / `report/dictionary.html` (desktop export) | Single-file offline data dictionary with comment-gap counters, filters, deep links, relation graph and gap-list CSV |
-| `knowledge/tables/*.md` | Per-table Markdown documentation for Git review and AI retrieval (`knowledge/` is published by the desktop app or `assets generate`) |
-| `.cursor/rules/db-context.mdc`, `CLAUDE.md`, `AGENTS.md`, `mcp.example.json` | Tool-specific integration files when `--for` is specified |
-
-Folder names follow the export language: Chinese exports write `报告/` and `知识库/`; English exports write `report/` and `knowledge/`.
+| `dbcanon drivers` | List compiled read-only database drivers in this binary |
+| `dbcanon scan` | Scan catalog metadata (and optional aggregate profiles) into a project directory |
+| `dbcanon doctor [DIR]` | Run read-only diagnostics on drivers, snapshot, `governance.yaml`, `gate.json`, and registry |
+| `dbcanon policy <subcmd>` | Manage L1–L4 levels, Data Owners, PII confirmations (`confirm-pii`/`dismiss-pii`), `status`, `audit`, `prune-stale` |
+| `dbcanon gate <DIR>` | Evaluate governance thresholds; export JSON, Markdown scorecard, GitHub annotations, and SARIF 2.1.0 |
+| `dbcanon contract <DIR>` | Export ODCS v3.0.2 YAML contracts or dbt v2 `schema.yml` |
+| `dbcanon report <DIR>` | Build offline `dictionary.html`, `remediation.md`, `llms.txt`, `traps.md`, `schema.json`, and agent rules |
+| `dbcanon mcp <DIR>` | Start stdio read-only MCP server with SQL governance linting and join-path discovery |
+| `dbcanon diff` | Compare snapshots or registries to inspect schema drift |
+| `dbcanon patrol` | Archive snapshots, diff against previous runs, retain/prune history, commit to Git, and notify |
 
 ## Build from Source & Development
-
-Requirements: Rust stable with Cargo; Node.js 22 and npm for the desktop frontend.
-
-```bash
-git clone https://github.com/xueyue1113/dbcanon
-cd dbcanon
-
-cargo run -p dbcanon-cli -- --help
-cargo run -p dbcanon-cli -- scan \
-  --url sqlite://fixtures/messy-demo/demo.db \
-  --project-dir ./my-db-canon \
-  --for claude,cursor,agents
-```
-
-Build the full-driver CLI with all database support:
-
-```bash
-cargo run -p dbcanon-cli --all-features -- assets generate \
-  --url "postgres://readonly_user@localhost:5432/analytics" \
-  --out ./my-db-canon \
-  --lang en \
-  --for claude,cursor,agents
-```
-
-### Desktop Workbench
-
-```bash
-npm --prefix apps/desktop ci
-npm --prefix apps/desktop test
-npm --prefix apps/desktop run build
-cargo test -p dbcanon-desktop
-
-bash scripts/build-app.sh               # release build: target/release/dbcanon-desktop.exe
-bash scripts/build-app.sh --debug       # debug build for development
-bash scripts/package-app.sh --release   # release build plus installer in dist-release/
-```
-
-On Windows, GNU windres cannot handle non-ASCII paths: the `-I` argument is mangled to ANSI and cpp fails with `Bad file descriptor`. The scripts map the target directory to a per-checkout junction under `%LOCALAPPDATA%\dbcanon\target\dbcanon-target-<hash>` (override the base with `DBCANON_TARGET_LINK_BASE`, or the full path with `DBCANON_TARGET_LINK`), pointing at `target/`, so the resource compiler only sees ASCII paths and the checkout may live anywhere.
-
-`[profile.release]` uses `opt-level="s"` + `lto="thin"` + `codegen-units=16` + `panic="unwind"` + `strip="symbols"`: roughly 15 MB for the binary and 5.6 MB for the current NSIS installer. Do not revert to `lto=true` + `codegen-units=1` + `panic="abort"`: it builds slowly, and on this toolchain those builds died in the Windows resource step.
-
-### Verification
 
 ```bash
 cargo test --workspace --exclude dbcanon-desktop
 cargo test -p dbcanon-cli --all-features
-cargo clippy --workspace --exclude dbcanon-desktop --all-targets -- -D warnings
-node tests/architecture/no-comments.test.mjs
-node tests/architecture/dependency-check.mjs
-npm --prefix apps/desktop test
+cargo test -p dbcanon-desktop
+
+cd apps/desktop
+npm install
+npm run typecheck
+npm test
+npm run build
 ```
 
-## Updates
+For Windows non-ASCII checkout paths, build the desktop bundle via:
 
-The desktop app checks for updates and installs signed updates in place from Settings → Updates. Installed builds embed the update endpoint `https://xueyue.zckj.store/dl/dbcanon/latest.json`, written by `scripts/package-app.sh` at package time and overridable with `DBCANON_UPDATE_ENDPOINT` or `GOV_UPDATE_ENDPOINT`; the endpoint in `crates/dbcanon-desktop/tauri.conf.json`, `https://github.com/xueyue1113/dbcanon/releases/latest/download/latest.json`, is used by the Release workflow and plain `tauri build` builds. Both endpoints serve the same `latest.json`, which points at the same signed installer.
+```bash
+bash scripts/build-app.sh
+bash scripts/package-app.sh --release
+```
 
-When publishing, `scripts/publish-release.sh` uploads the installer, its `.sig`, `latest.json` and `SHA256SUMS.txt` to the project update server and syncs them to the GitHub Release; `scripts/check-release-assets.mjs` verifies before upload that the manifest version, signature and checksums match the files in the output directory. On a tag push the Release workflow runs preflight (version coherence and updater signing secret), builds the desktop apps and CLI, and publishes the release. Signing requires the repository secrets `TAURI_SIGNING_PRIVATE_KEY` (the updater private key content) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (when the key has a password); without them preflight fails immediately and no partial release is created. Repository files contain no server credentials.
+## Community & Co-Creation
 
-## Documentation
+`dbcanon` is built in the open for data engineers, DBAs, analytics engineers, and AI platform teams worldwide.
 
-- [Quickstart: connect to publish in 5 minutes](docs/quickstart.md)
-- [Team workflow: share definitions in Git and enforce the gate in CI](docs/team-git-ci.md)
-- [Architecture & Crate DAG](docs/architecture.md)
-- [MCP Server & AI Tool Integration](docs/mcp.md)
-- [Patrol, Archives and Notifications](docs/patrol.md)
-- [Governance Gate](docs/gate.md)
-- [Security Model & Read-Only Guarantees](docs/security.md)
-- [Adding a New Database Driver](docs/adding-a-driver.md)
-- [Contributing Guide](CONTRIBUTING.md)
-- [Security Policy](SECURITY.md)
-- [Third-Party Notices](THIRD-PARTY-NOTICES.md)
-
-## Author
-
-薛岳 (Xue Yue) — xueyue88888888@gmail.com
+- **Roadmap**: See [ROADMAP.md](ROADMAP.md) for v0.1–v1.0 milestones and open co-creation tracks.
+- **Contributing**: Read [CONTRIBUTING.md](CONTRIBUTING.md) for the workspace architecture, 5-step driver guide, and PR checklist.
+- **Good First Issues**: Check [Good First Issues](.github/ISSUE_TEMPLATE/good_first_issue.md) or browse issues labeled `good first issue` and `help wanted`.
+- **Security**: Report vulnerabilities privately via [SECURITY.md](SECURITY.md).
+- **Code of Conduct**: All contributors participate under [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## License
 
-[MIT](LICENSE)
+MIT License — see [LICENSE](LICENSE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

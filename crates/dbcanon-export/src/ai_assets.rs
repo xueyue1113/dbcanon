@@ -2,6 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as FmtWrite;
 
 use dbcanon_types::assets::AssetSource;
+use dbcanon_types::governance::{
+    effective_table_security_level, lookup_table_governance, resolve_column_governance,
+    EffectiveColumnGovernance, GovernanceDocument, MaskPolicy, PiiState,
+};
 use dbcanon_types::schema::{SchemaDocument, SchemaTable};
 use dbcanon_types::{AssetStatus, ColumnProfile, DbCanonError, ExportLang, ScanSnapshot};
 use serde::{Deserialize, Serialize};
@@ -229,6 +233,49 @@ pub fn mask_pii_value(column_name: &str, raw: &str) -> String {
     trimmed.to_string()
 }
 
+pub fn mask_value_with_governance(
+    column_name: &str,
+    raw: &str,
+    gov: Option<&EffectiveColumnGovernance>,
+) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let Some(gov) = gov else {
+        return mask_pii_value(column_name, trimmed);
+    };
+    match gov.mask_policy {
+        MaskPolicy::None => trimmed.to_string(),
+        MaskPolicy::Redact => "***REDACTED***".to_string(),
+        MaskPolicy::Partial | MaskPolicy::Auto => {
+            let masked = mask_pii_value(column_name, trimmed);
+            if masked != trimmed {
+                return masked;
+            }
+            if matches!(
+                gov.pii_state,
+                Some(PiiState::Confirmed | PiiState::Suspected)
+            ) || matches!(
+                gov.security_level,
+                Some(
+                    dbcanon_types::governance::SecurityLevel::L3
+                        | dbcanon_types::governance::SecurityLevel::L4
+                )
+            ) {
+                let chars: Vec<char> = trimmed.chars().collect();
+                if chars.len() <= 2 {
+                    return "**".to_string();
+                }
+                let head: String = chars.iter().take(1).collect();
+                let tail: String = chars.iter().skip(chars.len() - 1).collect();
+                return format!("{head}***{tail}");
+            }
+            trimmed.to_string()
+        }
+    }
+}
+
 /// Estimates LLM token count with CJK-aware weighting (ASCII ~0.25 tok/char, non-ASCII ~1.5 tok/char).
 pub fn estimate_tokens(text: &str) -> usize {
     if text.is_empty() {
@@ -259,7 +306,10 @@ pub fn content_fingerprint(text: &str) -> String {
 }
 
 /// Groups tables into business domains by shared `_` prefix (prefixes with >= 2 tables).
-fn domain_map(tables: &[SchemaTable]) -> BTreeMap<String, Vec<&SchemaTable>> {
+fn domain_map<'a>(
+    tables: &'a [SchemaTable],
+    governance: Option<&GovernanceDocument>,
+) -> BTreeMap<String, Vec<&'a SchemaTable>> {
     let mut prefix_counts: BTreeMap<String, usize> = BTreeMap::new();
     for table in tables {
         if let Some(prefix) = table_prefix(&table.name) {
@@ -269,8 +319,17 @@ fn domain_map(tables: &[SchemaTable]) -> BTreeMap<String, Vec<&SchemaTable>> {
 
     let mut groups: BTreeMap<String, Vec<&SchemaTable>> = BTreeMap::new();
     for table in tables {
-        let domain = table_prefix(&table.name)
-            .filter(|prefix| prefix_counts.get(prefix).copied().unwrap_or(0) >= 2)
+        let explicit_domain = governance
+            .and_then(|doc| lookup_table_governance(doc, &table.name))
+            .and_then(|tg| tg.domain.as_deref())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let domain = explicit_domain
+            .or_else(|| {
+                table_prefix(&table.name)
+                    .filter(|prefix| prefix_counts.get(prefix).copied().unwrap_or(0) >= 2)
+            })
             .unwrap_or_else(|| "default".to_string());
         groups.entry(domain).or_default().push(table);
     }
@@ -306,7 +365,11 @@ fn profile_lookup(snapshot: &ScanSnapshot) -> BTreeMap<(String, String), &Column
     map
 }
 
-fn format_profile_hints(column_name: &str, profile: &ColumnProfile) -> Option<String> {
+fn format_profile_hints(
+    column_name: &str,
+    profile: &ColumnProfile,
+    gov: Option<&EffectiveColumnGovernance>,
+) -> Option<String> {
     let mut hints = Vec::new();
     if let Some(null_ratio) = profile.null_ratio {
         let pct = (null_ratio * 100.0).round() as i64;
@@ -325,7 +388,11 @@ fn format_profile_hints(column_name: &str, profile: &ColumnProfile) -> Option<St
             .iter()
             .take(MAX_DDL_ENUM_ITEMS)
             .map(|entry| {
-                let safe_val = sanitize_sql_comment(&mask_pii_value(column_name, &entry.value));
+                let safe_val = sanitize_sql_comment(&mask_value_with_governance(
+                    column_name,
+                    &entry.value,
+                    gov,
+                ));
                 if total > 0 {
                     let pct = ((entry.count as f64 / total as f64) * 100.0).round() as u64;
                     format!("{safe_val}({pct}%)")
@@ -340,7 +407,7 @@ fn format_profile_hints(column_name: &str, profile: &ColumnProfile) -> Option<St
             .masked_common_values
             .iter()
             .take(MAX_DDL_SAMPLE_ITEMS)
-            .map(|value| sanitize_sql_comment(&mask_pii_value(column_name, value)))
+            .map(|value| sanitize_sql_comment(&mask_value_with_governance(column_name, value, gov)))
             .collect();
         hints.push(format!("samples=[{}]", samples.join(", ")));
     }
@@ -348,8 +415,8 @@ fn format_profile_hints(column_name: &str, profile: &ColumnProfile) -> Option<St
         (Some(min), Some(max)) if !min.trim().is_empty() && !max.trim().is_empty() => {
             hints.push(format!(
                 "range={}..{}",
-                sanitize_sql_comment(&mask_pii_value(column_name, min)),
-                sanitize_sql_comment(&mask_pii_value(column_name, max))
+                sanitize_sql_comment(&mask_value_with_governance(column_name, min, gov)),
+                sanitize_sql_comment(&mask_value_with_governance(column_name, max, gov))
             ));
         }
         _ => {}
@@ -365,9 +432,26 @@ fn render_table_ddl(
     table: &SchemaTable,
     profiles: &BTreeMap<(String, String), &ColumnProfile>,
     foreign_keys: &[ForeignKey],
+    governance: Option<&GovernanceDocument>,
 ) -> String {
     let mut out = String::new();
     let is_view = table.kind.eq_ignore_ascii_case("view");
+    let col_names: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
+    let table_level = effective_table_security_level(&table.name, &col_names, governance);
+    let table_gov = governance.and_then(|doc| lookup_table_governance(doc, &table.name));
+    let mut gov_tags = Vec::new();
+    if let Some(level) = table_level {
+        gov_tags.push(level.as_str().to_string());
+    }
+    if let Some(owner) = table_gov.and_then(|t| t.owner.as_deref()) {
+        gov_tags.push(format!("Owner: {}", sanitize_sql_comment(owner)));
+    }
+    if let Some(domain) = table_gov.and_then(|t| t.domain.as_deref()) {
+        gov_tags.push(format!("Domain: {}", sanitize_sql_comment(domain)));
+    }
+    if !gov_tags.is_empty() {
+        let _ = writeln!(out, "-- Governance: [{}]", gov_tags.join(" | "));
+    }
     if let Some(comment) = table
         .comment
         .as_deref()
@@ -419,12 +503,32 @@ fn render_table_ddl(
                 note_parts.push(format!("[{}]", col.semantic_status));
             }
         }
+        let col_gov =
+            governance.map(|doc| resolve_column_governance(&table.name, &col.name, Some(doc)));
+        if let Some(ref gov) = col_gov {
+            let mut badge = Vec::new();
+            if let Some(level) = gov.security_level {
+                badge.push(level.as_str().to_string());
+            }
+            if let Some(state) = gov.pii_state {
+                if state != PiiState::Dismissed {
+                    if let Some(cat) = gov.pii_category {
+                        badge.push(format!("PII:{}:{}", cat.as_str(), state.as_str()));
+                    } else {
+                        badge.push(format!("PII:{}", state.as_str()));
+                    }
+                }
+            }
+            if !badge.is_empty() {
+                note_parts.push(format!("[{}]", badge.join(" · ")));
+            }
+        }
         let profile_key = (
             table.name.to_ascii_lowercase(),
             col.name.to_ascii_lowercase(),
         );
         if let Some(profile) = profiles.get(&profile_key) {
-            if let Some(hints) = format_profile_hints(&col.name, profile) {
+            if let Some(hints) = format_profile_hints(&col.name, profile, col_gov.as_ref()) {
                 note_parts.push(hints);
             }
         }
@@ -467,8 +571,16 @@ fn render_table_ddl(
 
 /// Renders a compact, LLM-optimized SQL DDL file embedding confirmed semantics and column value profiles.
 pub fn render_schema_ddl(doc: &SchemaDocument, snapshot: &ScanSnapshot) -> String {
+    render_schema_ddl_with_governance(doc, snapshot, None)
+}
+
+pub fn render_schema_ddl_with_governance(
+    doc: &SchemaDocument,
+    snapshot: &ScanSnapshot,
+    governance: Option<&GovernanceDocument>,
+) -> String {
     let profiles = profile_lookup(snapshot);
-    let domains = domain_map(&doc.tables);
+    let domains = domain_map(&doc.tables, governance);
     let fks = foreign_keys_from_catalog(&snapshot.catalog);
     let table_count = doc
         .tables
@@ -509,7 +621,7 @@ pub fn render_schema_ddl(doc: &SchemaDocument, snapshot: &ScanSnapshot) -> Strin
         );
         for table in tables {
             out.push('\n');
-            out.push_str(&render_table_ddl(table, &profiles, &fks));
+            out.push_str(&render_table_ddl(table, &profiles, &fks, governance));
         }
     }
     out
@@ -517,8 +629,16 @@ pub fn render_schema_ddl(doc: &SchemaDocument, snapshot: &ScanSnapshot) -> Strin
 
 /// Renders per-domain compact DDL slices (`domains/<domain>.ddl.sql`) for progressive LLM loading.
 pub fn render_domain_ddls(doc: &SchemaDocument, snapshot: &ScanSnapshot) -> Vec<(String, String)> {
+    render_domain_ddls_with_governance(doc, snapshot, None)
+}
+
+pub fn render_domain_ddls_with_governance(
+    doc: &SchemaDocument,
+    snapshot: &ScanSnapshot,
+    governance: Option<&GovernanceDocument>,
+) -> Vec<(String, String)> {
     let profiles = profile_lookup(snapshot);
-    let domains = domain_map(&doc.tables);
+    let domains = domain_map(&doc.tables, governance);
     let fks = foreign_keys_from_catalog(&snapshot.catalog);
     let mut slices = Vec::with_capacity(domains.len());
     for (domain, tables) in domains {
@@ -536,7 +656,7 @@ pub fn render_domain_ddls(doc: &SchemaDocument, snapshot: &ScanSnapshot) -> Vec<
         );
         for table in tables {
             out.push('\n');
-            out.push_str(&render_table_ddl(table, &profiles, &fks));
+            out.push_str(&render_table_ddl(table, &profiles, &fks, governance));
         }
         slices.push((format!("domains/{domain}.ddl.sql"), out));
     }
@@ -879,7 +999,7 @@ pub fn build_export_manifest(
     artifacts: &[ManifestArtifactInput<'_>],
 ) -> ExportManifest {
     let profiles = profile_lookup(snapshot);
-    let domains_map = domain_map(&doc.tables);
+    let domains_map = domain_map(&doc.tables, None);
     let fks = foreign_keys_from_catalog(&snapshot.catalog);
 
     let table_count = doc
@@ -988,7 +1108,7 @@ pub fn build_export_manifest(
         for table in tables {
             column_count += table.columns.len();
             table_names.push(table.name.clone());
-            domain_ddl.push_str(&render_table_ddl(table, &profiles, &fks));
+            domain_ddl.push_str(&render_table_ddl(table, &profiles, &fks, None));
         }
         let ddl_path = format!("knowledge/domains/{domain}.ddl.sql");
         domains.push(DomainSlice {

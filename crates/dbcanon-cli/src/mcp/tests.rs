@@ -294,7 +294,9 @@ fn mcp_stdio_lifecycle_and_five_readonly_tools_work_without_credentials() {
             "describe_table",
             "search_semantics",
             "get_traps",
-            "get_metrics"
+            "get_metrics",
+            "lint_sql_governance",
+            "find_join_path"
         ]
     );
 
@@ -530,6 +532,119 @@ fn mcp_falls_back_to_standalone_tables_markdown_directory() {
     assert_eq!(body["table"]["primary_key"], json!(["id"]));
     assert_eq!(body["table"]["columns"].as_array().unwrap().len(), 2);
     assert_eq!(body["table"]["columns"][1]["name"], "amount");
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn mcp_lint_sql_governance_and_find_join_path_work() {
+    let root = temp_dir("gov-mcp");
+    fs::create_dir_all(&root).unwrap();
+    let paths = ProjectPaths::new(&root);
+    let snapshot = ScanSnapshot {
+        catalog: Catalog {
+            foreign_keys: Default::default(),
+            tables: vec![
+                TableMeta {
+                    name: "users".to_string(),
+                    kind: "table".to_string(),
+                    comment: Some("Users".to_string()),
+                    columns: vec![
+                        ColumnMeta {
+                            name: "id".to_string(),
+                            data_type: "BIGINT".to_string(),
+                            nullable: false,
+                            comment: Some("PK".to_string()),
+                            primary_key: true,
+                            unique: true,
+                            comment_source: None,
+                        },
+                        ColumnMeta {
+                            name: "mobile_phone".to_string(),
+                            data_type: "VARCHAR".to_string(),
+                            nullable: true,
+                            comment: Some("Phone".to_string()),
+                            primary_key: false,
+                            unique: false,
+                            comment_source: None,
+                        },
+                    ],
+                },
+                TableMeta {
+                    name: "orders".to_string(),
+                    kind: "table".to_string(),
+                    comment: Some("Orders".to_string()),
+                    columns: vec![
+                        ColumnMeta {
+                            name: "id".to_string(),
+                            data_type: "BIGINT".to_string(),
+                            nullable: false,
+                            comment: Some("PK".to_string()),
+                            primary_key: true,
+                            unique: true,
+                            comment_source: None,
+                        },
+                        ColumnMeta {
+                            name: "user_id".to_string(),
+                            data_type: "BIGINT".to_string(),
+                            nullable: false,
+                            comment: Some("User FK".to_string()),
+                            primary_key: false,
+                            unique: false,
+                            comment_source: None,
+                        },
+                    ],
+                },
+            ],
+        },
+        routines: Vec::new(),
+        profiles: Vec::new(),
+    };
+    paths
+        .save_scan_inputs(
+            &ProjectMeta::new(DriverKind::Sqlite),
+            &snapshot,
+            &StoredSqlDocuments::default(),
+        )
+        .unwrap();
+
+    let runtime = test_runtime();
+    let server = McpServer::from_args(&runtime, &default_args(&root)).unwrap();
+
+    let lint_pii = server
+        .handle_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lint_sql_governance","arguments":{"sql":"SELECT id, mobile_phone FROM users"}}}"#,
+        )
+        .unwrap();
+    let lint_body = parse_tool_json(&lint_pii);
+    assert_eq!(lint_body["readonly_ok"], true);
+    assert!(lint_body["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["rule"] == "pii_column_access"));
+
+    let lint_write = server
+        .handle_line(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"lint_sql_governance","arguments":{"sql":"DROP TABLE users"}}}"#,
+        )
+        .unwrap();
+    let write_body = parse_tool_json(&lint_write);
+    assert_eq!(write_body["readonly_ok"], false);
+    assert_eq!(write_body["safe_for_ai_execution"], false);
+
+    let join_resp = server
+        .handle_line(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"find_join_path","arguments":{"from_table":"orders","to_table":"users"}}}"#,
+        )
+        .unwrap();
+    let join_body = parse_tool_json(&join_resp);
+    assert_eq!(join_body["found"], true);
+    assert_eq!(join_body["hops"], 1);
+    assert!(join_body["suggested_join_clause"]
+        .as_str()
+        .unwrap()
+        .contains("JOIN users ON orders.user_id = users.id"));
 
     fs::remove_dir_all(&root).unwrap();
 }

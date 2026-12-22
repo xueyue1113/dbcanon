@@ -1,0 +1,51 @@
+name: dbcanon Governance Gate
+
+on:
+  pull_request:
+    paths:
+      - "governance/**"
+      - "sql/**"
+      - "migrations/**"
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  governance-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build dbcanon CLI
+        run: cargo build --release -p dbcanon-cli --all-features
+
+      - name: Audit governance.yaml for drift and unconfirmed PII
+        run: ./target/release/dbcanon policy audit ./governance --strict
+
+      - name: Run governance gate (SARIF + PR Markdown + Annotations)
+        id: gate
+        run: |
+          ./target/release/dbcanon gate ./governance \
+            --min-column-coverage 80 \
+            --max-conflicts 0 \
+            --max-unconfirmed-pii 0 \
+            --max-unowned-sensitive 0 \
+            --sarif ./governance-gate.sarif \
+            --github-annotations \
+            --markdown >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload SARIF to GitHub Code Scanning
+        if: always() && hashFiles('governance-gate.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: ./governance-gate.sarif
+
+      - name: Export dbt schema.yml & ODCS v3.0.2 contracts
+        run: |
+          ./target/release/dbcanon contract ./governance --format dbt --out ./contracts/schema.yml
+          ./target/release/dbcanon contract ./governance --format odcs --out ./contracts/odcs

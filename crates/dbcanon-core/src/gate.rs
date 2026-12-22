@@ -1,6 +1,10 @@
 use std::path::Path;
 use std::time::SystemTime;
 
+use dbcanon_types::governance::{
+    effective_table_security_level, lookup_table_governance, resolve_column_governance,
+    GovernanceDocument, PiiState, SecurityLevel,
+};
 use dbcanon_types::{AssetStatus, DbCanonError, ScanSnapshot};
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +23,8 @@ pub struct GateThresholds {
     pub max_issues: Option<usize>,
     pub max_semantic_mismatches: Option<usize>,
     pub max_stale_days: Option<u64>,
+    pub max_unconfirmed_pii: Option<usize>,
+    pub max_unowned_sensitive_tables: Option<usize>,
 }
 
 impl Default for GateThresholds {
@@ -31,6 +37,8 @@ impl Default for GateThresholds {
             max_issues: None,
             max_semantic_mismatches: Some(0),
             max_stale_days: Some(7),
+            max_unconfirmed_pii: None,
+            max_unowned_sensitive_tables: None,
         }
     }
 }
@@ -50,6 +58,14 @@ pub struct GateMetrics {
     pub open_semantic_mismatches: usize,
     pub stale_days: Option<u64>,
     pub scanned_at: Option<String>,
+    #[serde(default)]
+    pub unconfirmed_pii_columns: usize,
+    #[serde(default)]
+    pub confirmed_pii_columns: usize,
+    #[serde(default)]
+    pub sensitive_tables: usize,
+    #[serde(default)]
+    pub unowned_sensitive_tables: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89,10 +105,12 @@ pub fn load_thresholds(
 pub fn metrics_for_project(paths: &ProjectPaths) -> Result<GateMetrics, DbCanonError> {
     let snapshot = paths.annotated_snapshot()?;
     let registry = paths.load_registry().ok();
+    let governance = paths.load_governance().ok();
     let scanned_at = scan_time(paths);
-    Ok(metrics_of(
+    Ok(metrics_of_with_governance(
         &snapshot,
         registry.as_ref(),
+        governance.as_ref(),
         scanned_at,
         SystemTime::now(),
     ))
@@ -116,6 +134,16 @@ fn scan_time(paths: &ProjectPaths) -> Option<SystemTime> {
 pub fn metrics_of(
     snapshot: &ScanSnapshot,
     registry: Option<&dbcanon_export::registry::RegistryDocument>,
+    scanned_at: Option<SystemTime>,
+    now: SystemTime,
+) -> GateMetrics {
+    metrics_of_with_governance(snapshot, registry, None, scanned_at, now)
+}
+
+pub fn metrics_of_with_governance(
+    snapshot: &ScanSnapshot,
+    registry: Option<&dbcanon_export::registry::RegistryDocument>,
+    governance: Option<&GovernanceDocument>,
     scanned_at: Option<SystemTime>,
     now: SystemTime,
 ) -> GateMetrics {
@@ -203,6 +231,32 @@ pub fn metrics_of(
             .map(|age| age.as_secs() / 86_400)
             .unwrap_or(0)
     });
+    let mut unconfirmed_pii_columns = 0usize;
+    let mut confirmed_pii_columns = 0usize;
+    let mut sensitive_tables = 0usize;
+    let mut unowned_sensitive_tables = 0usize;
+    for table in &snapshot.catalog.tables {
+        let col_names: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
+        let level = effective_table_security_level(&table.name, &col_names, governance);
+        if matches!(level, Some(SecurityLevel::L3 | SecurityLevel::L4)) {
+            sensitive_tables += 1;
+            let has_owner = governance
+                .and_then(|doc| lookup_table_governance(doc, &table.name))
+                .and_then(|t| t.owner.as_deref())
+                .is_some_and(|owner| !owner.trim().is_empty());
+            if !has_owner {
+                unowned_sensitive_tables += 1;
+            }
+        }
+        for column in &table.columns {
+            let effective = resolve_column_governance(&table.name, &column.name, governance);
+            match effective.pii_state {
+                Some(PiiState::Suspected) => unconfirmed_pii_columns += 1,
+                Some(PiiState::Confirmed) => confirmed_pii_columns += 1,
+                Some(PiiState::Dismissed) | None => {}
+            }
+        }
+    }
     GateMetrics {
         total_tables,
         total_views,
@@ -217,6 +271,10 @@ pub fn metrics_of(
         open_semantic_mismatches,
         stale_days,
         scanned_at: scanned_at.map(dbcanon_types::time::iso8601_utc),
+        unconfirmed_pii_columns,
+        confirmed_pii_columns,
+        sensitive_tables,
+        unowned_sensitive_tables,
     }
 }
 
@@ -277,12 +335,140 @@ pub fn evaluate_gate(metrics: &GateMetrics, thresholds: &GateThresholds) -> Gate
             required: format!("<= {max}d"),
         });
     }
+    if let Some(max) = thresholds.max_unconfirmed_pii {
+        checks.push(GateCheck {
+            id: "unconfirmed_pii".to_string(),
+            passed: metrics.unconfirmed_pii_columns <= max,
+            actual: metrics.unconfirmed_pii_columns.to_string(),
+            required: format!("<= {max}"),
+        });
+    }
+    if let Some(max) = thresholds.max_unowned_sensitive_tables {
+        checks.push(GateCheck {
+            id: "unowned_sensitive_tables".to_string(),
+            passed: metrics.unowned_sensitive_tables <= max,
+            actual: metrics.unowned_sensitive_tables.to_string(),
+            required: format!("<= {max}"),
+        });
+    }
     GateReport {
         passed: checks.iter().all(|check| check.passed),
         metrics: metrics.clone(),
         checks,
         thresholds: thresholds.clone(),
     }
+}
+
+fn gate_rule_artifact_uri(check_id: &str) -> &'static str {
+    match check_id {
+        "unconfirmed_pii" | "unowned_sensitive_tables" => crate::governance::GOVERNANCE_FILE,
+        _ => GATE_FILE,
+    }
+}
+
+pub fn render_gate_sarif(report: &GateReport) -> serde_json::Value {
+    let rules: Vec<serde_json::Value> = report
+        .checks
+        .iter()
+        .map(|check| {
+            serde_json::json!({
+                "id": format!("dbcanon/gate/{}", check.id),
+                "name": check.id,
+                "shortDescription": {
+                    "text": format!("dbcanon governance gate rule: {}", check.id)
+                },
+                "defaultConfiguration": {
+                    "level": "error"
+                }
+            })
+        })
+        .collect();
+
+    let results: Vec<serde_json::Value> = report
+        .checks
+        .iter()
+        .filter(|check| !check.passed)
+        .map(|check| {
+            serde_json::json!({
+                "ruleId": format!("dbcanon/gate/{}", check.id),
+                "level": "error",
+                "message": {
+                    "text": format!(
+                        "Governance gate '{}' failed: actual {} (required {})",
+                        check.id, check.actual, check.required
+                    )
+                },
+                "locations": [{
+                    "physicalLocation": {
+                        "artifactLocation": {
+                            "uri": gate_rule_artifact_uri(&check.id)
+                        },
+                        "region": {
+                            "startLine": 1
+                        }
+                    }
+                }]
+            })
+        })
+        .collect();
+
+    serde_json::json!({
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": "dbcanon",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "informationUri": "https://github.com/xueyue1113/dbcanon",
+                    "rules": rules
+                }
+            },
+            "results": results
+        }]
+    })
+}
+
+pub fn render_gate_markdown(project: &str, report: &GateReport) -> String {
+    let status = if report.passed { "PASSED" } else { "FAILED" };
+    let m = &report.metrics;
+    let mut out = String::new();
+    out.push_str(&format!(
+        "### dbcanon Governance Gate: **{status}**
+
+"
+    ));
+    out.push_str(&format!(
+        "- **Project**: `{project}` | **Tables**: {} | **Views**: {} | **Columns**: {}
+",
+        m.total_tables, m.total_views, m.total_columns
+    ));
+    out.push_str(&format!(
+        "- **Coverage**: {:.1}% | **Confirmed PII**: {} | **Unconfirmed PII**: {} | **Unowned L3/L4**: {}
+
+",
+        m.comment_coverage_pct,
+        m.confirmed_pii_columns,
+        m.unconfirmed_pii_columns,
+        m.unowned_sensitive_tables
+    ));
+    out.push_str(
+        "| Check | Actual | Required | Status |
+",
+    );
+    out.push_str(
+        "| --- | --- | --- | --- |
+",
+    );
+    for check in &report.checks {
+        let badge = if check.passed { "PASS" } else { "FAIL" };
+        out.push_str(&format!(
+            "| `{}` | {} | {} | {} |
+",
+            check.id, check.actual, check.required, badge
+        ));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -397,6 +583,7 @@ mod tests {
                 max_issues: Some(3),
                 max_semantic_mismatches: Some(0),
                 max_stale_days: Some(1),
+                ..GateThresholds::default()
             },
         );
         assert!(report.passed, "{:?}", report.checks);
@@ -509,6 +696,7 @@ mod tests {
             max_issues: None,
             max_semantic_mismatches: Some(0),
             max_stale_days: None,
+            ..GateThresholds::default()
         };
         let report = evaluate_gate(&metrics, &thresholds);
         let check = report
@@ -523,5 +711,90 @@ mod tests {
         let metrics = metrics_of(&snapshot(), Some(&registry), Some(now), now);
         assert_eq!(metrics.open_semantic_mismatches, 0);
         assert!(evaluate_gate(&metrics, &thresholds).passed);
+    }
+
+    #[test]
+    fn governance_gate_flags_unconfirmed_pii_and_unowned_sensitive_tables() {
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        let snap = ScanSnapshot {
+            catalog: Catalog {
+                tables: vec![table(
+                    "users",
+                    "table",
+                    Some("Users"),
+                    &[("id", Some("PK")), ("mobile_phone", Some("Phone"))],
+                )],
+                foreign_keys: Default::default(),
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        let metrics = metrics_of_with_governance(&snap, None, None, Some(now), now);
+        assert_eq!(metrics.unconfirmed_pii_columns, 1);
+        assert_eq!(metrics.sensitive_tables, 1);
+        assert_eq!(metrics.unowned_sensitive_tables, 1);
+        let report = evaluate_gate(
+            &metrics,
+            &GateThresholds {
+                min_column_coverage_pct: 0.0,
+                max_conflicts: None,
+                max_semantic_mismatches: None,
+                max_stale_days: None,
+                max_unconfirmed_pii: Some(0),
+                max_unowned_sensitive_tables: Some(0),
+                ..GateThresholds::default()
+            },
+        );
+        assert!(!report.passed);
+        assert!(report
+            .checks
+            .iter()
+            .any(|c| c.id == "unconfirmed_pii" && !c.passed));
+        assert!(report
+            .checks
+            .iter()
+            .any(|c| c.id == "unowned_sensitive_tables" && !c.passed));
+    }
+
+    #[test]
+    fn sarif_and_markdown_render_failed_governance_checks() {
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        let snap = ScanSnapshot {
+            catalog: Catalog {
+                tables: vec![table(
+                    "users",
+                    "table",
+                    Some("Users"),
+                    &[("id", Some("PK")), ("mobile_phone", Some("Phone"))],
+                )],
+                foreign_keys: Default::default(),
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        let metrics = metrics_of_with_governance(&snap, None, None, Some(now), now);
+        let report = evaluate_gate(
+            &metrics,
+            &GateThresholds {
+                min_column_coverage_pct: 0.0,
+                max_conflicts: None,
+                max_semantic_mismatches: None,
+                max_stale_days: None,
+                max_unconfirmed_pii: Some(0),
+                max_unowned_sensitive_tables: Some(0),
+                ..GateThresholds::default()
+            },
+        );
+        let sarif = render_gate_sarif(&report);
+        assert_eq!(sarif["version"], "2.1.0");
+        assert_eq!(sarif["runs"][0]["results"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]
+                ["uri"],
+            "governance.yaml"
+        );
+        let md = render_gate_markdown("./gov", &report);
+        assert!(md.contains("FAILED"));
+        assert!(md.contains("`unconfirmed_pii`"));
     }
 }

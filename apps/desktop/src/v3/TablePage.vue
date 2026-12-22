@@ -8,9 +8,11 @@ import {
   detailError,
   detailLoading,
   go,
+  loadOverview,
   loadTable,
   openTable,
   prefs,
+  projectRoot,
   savePrefs,
   state,
   t,
@@ -18,7 +20,7 @@ import {
 } from "./state";
 import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
 import { issueKindKey, objectKindKey } from "./i18n";
-import type { CatalogColumn, CatalogTable } from "./api";
+import { governanceSaveColumn, governanceSaveTable, type CatalogColumn, type CatalogTable } from "./api";
 import { useQueryPreset } from "./queryBus";
 import { useModal } from "./useModal";
 
@@ -256,6 +258,153 @@ function verifySql(): void {
 function openIssues(): void {
   go("issues", table.value?.name ?? "");
 }
+
+const SECURITY_LEVELS = ["L1", "L2", "L3", "L4"] as const;
+const PII_CATEGORIES = ["phone", "email", "id_card", "bank_card", "secret", "name", "address", "ip", "custom"] as const;
+const MASK_POLICIES = ["auto", "partial", "redact", "none"] as const;
+
+const tableGovOpen = ref(false);
+const tableGovSaving = ref(false);
+const tableGovLevel = ref<string>("");
+const tableGovOwner = ref("");
+const tableGovDomain = ref("");
+const tableGovTags = ref("");
+
+const colGovSaving = ref(false);
+const colGovLevel = ref<string>("");
+const colGovPiiState = ref<string>("");
+const colGovPiiCategory = ref<string>("custom");
+const colGovMaskPolicy = ref<string>("auto");
+
+const suspectedPiiColumns = computed(() =>
+  columns.value.filter((row) => row.pii_state === "suspected"),
+);
+
+watch(
+  table,
+  (current) => {
+    tableGovOpen.value = false;
+    tableGovLevel.value = current?.security_level ?? "";
+    tableGovOwner.value = current?.owner ?? "";
+    tableGovDomain.value = current?.domain ?? "";
+    tableGovTags.value = (current?.tags ?? []).join(", ");
+  },
+  { immediate: true },
+);
+
+watch(
+  drawer,
+  (row) => {
+    if (!row) return;
+    colGovLevel.value = row.security_level ?? "";
+    colGovPiiState.value = row.pii_state ?? "";
+    colGovPiiCategory.value = row.pii_category ?? "custom";
+    colGovMaskPolicy.value = row.mask_policy ?? "auto";
+  },
+);
+
+function levelClass(level: string | null | undefined): string {
+  if (!level) return "gov-lvl--none";
+  return `gov-lvl--${level.toLowerCase()}`;
+}
+
+function levelLabel(level: string | null | undefined): string {
+  if (!level) return t("govLevelUnset");
+  return t(`govLevel_${level}`);
+}
+
+function piiLabel(stateValue: string | null | undefined): string {
+  if (stateValue === "confirmed") return t("govPiiConfirmed");
+  if (stateValue === "suspected") return t("govPiiSuspected");
+  if (stateValue === "dismissed") return t("govPiiDismissed");
+  return "";
+}
+
+function maskPreviewText(): string {
+  const policy = colGovMaskPolicy.value;
+  const cat = colGovPiiCategory.value;
+  const effectiveRedact =
+    policy === "redact" ||
+    (policy === "auto" && (colGovLevel.value === "L4" || (colGovPiiState.value !== "dismissed" && cat === "secret")));
+  if (effectiveRedact) return "***REDACTED***";
+  const effectiveNone =
+    policy === "none" ||
+    (policy === "auto" &&
+      (colGovPiiState.value === "dismissed" ||
+        (!colGovPiiState.value && colGovLevel.value !== "L3" && colGovLevel.value !== "L4")));
+  if (effectiveNone) return "13800138000 / alice@corp.com";
+  if (cat === "email") return "a***@corp.com";
+  if (cat === "id_card") return "1101**********1234";
+  if (cat === "bank_card") return "6222 **** **** 8888";
+  if (cat === "ip") return "10.24.*.*";
+  return "138****8000";
+}
+
+function openFirstSuspectedPii(): void {
+  const target = suspectedPiiColumns.value[0];
+  if (!target) return;
+  const idx = columns.value.findIndex((item) => item.name === target.name);
+  if (idx >= 0) fieldPage.value = Math.floor(idx / FIELD_PAGE);
+  highlightColumn.value = target.name;
+  openDrawer(target);
+}
+
+async function saveTableGov(): Promise<void> {
+  const current = table.value;
+  const root = projectRoot.value;
+  if (!current || !root || tableGovSaving.value) return;
+  tableGovSaving.value = true;
+  try {
+    await governanceSaveTable({
+      project_root: root,
+      table: current.name,
+      security_level: tableGovLevel.value || null,
+      owner: tableGovOwner.value.trim() || null,
+      domain: tableGovDomain.value.trim() || null,
+      tags: tableGovTags.value.split(",").map((s) => s.trim()).filter(Boolean),
+    });
+    tableGovOpen.value = false;
+    await loadTable(current.name);
+    void loadOverview();
+    toast(t("govSaved"));
+  } catch (reason) {
+    toast(String(reason));
+  } finally {
+    tableGovSaving.value = false;
+  }
+}
+
+async function saveColGov(overrideState?: string | null): Promise<void> {
+  const row = drawer.value;
+  const current = table.value;
+  const root = projectRoot.value;
+  if (!row || !current || !root || colGovSaving.value) return;
+  if (overrideState !== undefined) {
+    colGovPiiState.value = overrideState ?? "";
+  }
+  colGovSaving.value = true;
+  try {
+    await governanceSaveColumn({
+      project_root: root,
+      table: current.name,
+      column: row.name,
+      security_level: colGovLevel.value || null,
+      pii_state: colGovPiiState.value || null,
+      pii_category: colGovPiiState.value === "dismissed" ? null : colGovPiiCategory.value || null,
+      mask_policy: colGovMaskPolicy.value || "auto",
+      reviewed_by: "manual",
+    });
+    await loadTable(current.name);
+    const updated = columns.value.find((item) => item.name === row.name);
+    if (updated) drawer.value = updated;
+    void loadOverview();
+    toast(t("govSaved"));
+  } catch (reason) {
+    toast(String(reason));
+  } finally {
+    colGovSaving.value = false;
+  }
+}
 </script>
 
 <template>
@@ -308,6 +457,75 @@ function openIssues(): void {
           <div class="table-health__cell" :class="{ 'is-alert': issues.length > 0 }">
             <span class="table-health__label">{{ t("tableHealthIssues") }}</span>
             <span class="table-health__value tabular">{{ issues.length }}</span>
+          </div>
+        </div>
+
+        <div class="gov-meta-strip">
+          <div class="gov-meta-chips">
+            <span class="gov-lvl-pill" :class="levelClass(table.security_level)">{{ levelLabel(table.security_level) }}</span>
+            <span v-if="table.domain" class="gov-meta-chip">
+              <span class="gov-meta-k">{{ t("govDomainLabel") }}</span>
+              <strong>{{ table.domain }}</strong>
+            </span>
+            <span v-if="table.owner" class="gov-meta-chip">
+              <span class="gov-meta-k">{{ t("govOwnerLabel") }}</span>
+              <strong>{{ table.owner }}</strong>
+            </span>
+            <span v-for="tag in table.tags ?? []" :key="tag" class="gov-tag-pill">{{ tag }}</span>
+            <button
+              v-if="suspectedPiiColumns.length"
+              type="button"
+              class="gov-pii-alert-pill"
+              @click="openFirstSuspectedPii()"
+            >
+              <Icon name="alert" :size="12" />
+              <span>{{ t("govPiiSuspectedBanner", suspectedPiiColumns.length) }}</span>
+            </button>
+          </div>
+          <button type="button" class="dc-btn dc-btn--sm" @click="tableGovOpen = !tableGovOpen">
+            {{ t("govEditBtn") }}
+          </button>
+        </div>
+
+        <div v-if="tableGovOpen" class="gov-editor-panel">
+          <div class="gov-editor-row">
+            <span class="gov-editor-label">{{ t("govLevelLabel") }}</span>
+            <div class="gov-lvl-group">
+              <button
+                type="button"
+                class="dc-btn dc-btn--sm"
+                :class="{ 'dc-btn--primary': tableGovLevel === '' }"
+                @click="tableGovLevel = ''"
+              >{{ t("govLevelUnset") }}</button>
+              <button
+                v-for="lvl in SECURITY_LEVELS"
+                :key="lvl"
+                type="button"
+                class="dc-btn dc-btn--sm"
+                :class="{ 'dc-btn--primary': tableGovLevel === lvl }"
+                @click="tableGovLevel = lvl"
+              >{{ levelLabel(lvl) }}</button>
+            </div>
+          </div>
+          <div class="gov-editor-grid">
+            <label class="gov-editor-field">
+              <span class="gov-editor-label">{{ t("govOwnerLabel") }}</span>
+              <input v-model="tableGovOwner" class="dc-input dc-input--sm" type="text" :placeholder="t('govOwnerPlaceholder')" />
+            </label>
+            <label class="gov-editor-field">
+              <span class="gov-editor-label">{{ t("govDomainLabel") }}</span>
+              <input v-model="tableGovDomain" class="dc-input dc-input--sm" type="text" :placeholder="t('govDomainPlaceholder')" />
+            </label>
+            <label class="gov-editor-field">
+              <span class="gov-editor-label">{{ t("govTagsLabel") }}</span>
+              <input v-model="tableGovTags" class="dc-input dc-input--sm" type="text" :placeholder="t('govTagsPlaceholder')" />
+            </label>
+          </div>
+          <div class="gov-editor-actions">
+            <button type="button" class="dc-btn dc-btn--sm" @click="tableGovOpen = false">{{ t("cancel") }}</button>
+            <button type="button" class="dc-btn dc-btn--sm dc-btn--primary" :disabled="tableGovSaving" @click="saveTableGov()">
+              {{ t("govSaveBtn") }}
+            </button>
           </div>
         </div>
       </header>
@@ -397,6 +615,12 @@ function openIssues(): void {
                   <div class="col-name-line">
                     <span class="col-ident">{{ row.name }}</span>
                     <span v-for="key in keysOf(row)" :key="key" class="key-tag dc-key" :class="{ pk: key === 'PK' }">{{ key }}</span>
+                    <span v-if="row.security_level" class="gov-lvl-pill gov-lvl-pill--xs" :class="levelClass(row.security_level)">{{ row.security_level }}</span>
+                    <span
+                      v-if="row.pii_state === 'confirmed' || row.pii_state === 'suspected'"
+                      class="gov-pii-pill"
+                      :class="`is-${row.pii_state}`"
+                    >{{ piiLabel(row.pii_state) }}</span>
                   </div>
                 </div>
               </td>
@@ -497,6 +721,84 @@ function openIssues(): void {
             <span>{{ statusLabel(drawer) }}</span>
           </span>
           <p v-if="drawer.concept_name" class="section-note drawer-concept">{{ drawer.concept_name }}</p>
+        </section>
+
+        <section class="table-drawer-section gov-drawer-section">
+          <div class="section-head">
+            <h2 class="section-title">{{ t("govPiiTitle") }}</h2>
+            <span v-if="drawer.pii_state" class="gov-pii-pill" :class="`is-${drawer.pii_state}`">{{ piiLabel(drawer.pii_state) }}</span>
+          </div>
+
+          <div class="gov-drawer-block">
+            <span class="gov-editor-label">{{ t("govLevelLabel") }}</span>
+            <div class="gov-lvl-group">
+              <button
+                type="button"
+                class="dc-btn dc-btn--sm"
+                :class="{ 'dc-btn--primary': colGovLevel === '' }"
+                @click="colGovLevel = ''"
+              >{{ t("govLevelUnset") }}</button>
+              <button
+                v-for="lvl in SECURITY_LEVELS"
+                :key="lvl"
+                type="button"
+                class="dc-btn dc-btn--sm"
+                :class="{ 'dc-btn--primary': colGovLevel === lvl }"
+                @click="colGovLevel = lvl"
+              >{{ lvl }}</button>
+            </div>
+          </div>
+
+          <div class="gov-drawer-block">
+            <div class="gov-pii-actions">
+              <button
+                type="button"
+                class="dc-btn dc-btn--sm"
+                :class="{ 'dc-btn--primary': colGovPiiState === 'confirmed' }"
+                :disabled="colGovSaving"
+                @click="saveColGov('confirmed')"
+              >{{ t("govPiiConfirmBtn") }}</button>
+              <button
+                type="button"
+                class="dc-btn dc-btn--sm"
+                :class="{ 'dc-btn--primary': colGovPiiState === 'dismissed' }"
+                :disabled="colGovSaving"
+                @click="saveColGov('dismissed')"
+              >{{ t("govPiiDismissBtn") }}</button>
+              <button
+                type="button"
+                class="dc-btn dc-btn--sm dc-btn--ghost"
+                :disabled="colGovSaving"
+                @click="saveColGov(null)"
+              >{{ t("govPiiResetBtn") }}</button>
+            </div>
+          </div>
+
+          <div class="gov-drawer-grid">
+            <label class="gov-editor-field">
+              <span class="gov-editor-label">{{ t("govPiiCategoryLabel") }}</span>
+              <select v-model="colGovPiiCategory" class="dc-input dc-input--sm" :disabled="colGovPiiState === 'dismissed'">
+                <option v-for="cat in PII_CATEGORIES" :key="cat" :value="cat">{{ t(`govPiiCat_${cat}`) }}</option>
+              </select>
+            </label>
+            <label class="gov-editor-field">
+              <span class="gov-editor-label">{{ t("govMaskLabel") }}</span>
+              <select v-model="colGovMaskPolicy" class="dc-input dc-input--sm">
+                <option v-for="pol in MASK_POLICIES" :key="pol" :value="pol">{{ t(`govMask_${pol}`) }}</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="gov-mask-preview">
+            <span class="gov-editor-label">{{ t("govMaskPreview") }}</span>
+            <code class="mono">{{ maskPreviewText() }}</code>
+          </div>
+
+          <div class="gov-editor-actions">
+            <button type="button" class="dc-btn dc-btn--sm dc-btn--primary" :disabled="colGovSaving" @click="saveColGov()">
+              {{ t("govSaveBtn") }}
+            </button>
+          </div>
         </section>
       </div>
     </aside>

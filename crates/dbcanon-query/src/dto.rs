@@ -68,7 +68,10 @@ impl ConnectionTarget {
                 port: None,
                 username: None,
             },
-            DriverKind::Mysql | DriverKind::Postgres | DriverKind::Doris => ConnectionConfig {
+            DriverKind::Mysql
+            | DriverKind::Postgres
+            | DriverKind::Doris
+            | DriverKind::ClickHouse => ConnectionConfig {
                 name,
                 db_type: kind,
                 database: Some(required_text(self.database.as_deref(), "database")?),

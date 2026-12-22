@@ -6,13 +6,15 @@ use std::sync::Arc;
 use clap::Args;
 use dbcanon_driver::Driver;
 use dbcanon_sql::dialect::SqlDialect;
+use dbcanon_types::governance::GovernanceDocument;
 use dbcanon_types::schema::{SchemaTable, SchemaTrap};
-use dbcanon_types::{Concept, Metric};
+use dbcanon_types::{Concept, ForeignKey, Metric};
 
 use crate::CliResult;
 
 mod catalog;
 mod context;
+mod governance_tools;
 mod handlers;
 mod protocol;
 mod query_tool;
@@ -59,6 +61,8 @@ struct McpContext {
     table_markdowns: BTreeMap<String, String>,
     traps_md: Option<String>,
     llms_txt: Option<String>,
+    governance: GovernanceDocument,
+    foreign_keys: Vec<ForeignKey>,
 }
 
 struct ReadonlyQueryEngine {

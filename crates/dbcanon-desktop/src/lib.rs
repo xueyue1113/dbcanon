@@ -51,7 +51,10 @@ use crate::ai::{
 };
 use crate::catalog::{
     annotation_save as save_annotation, catalog_fields, catalog_overview, export_inventory,
-    gate_status, project_status, relation_mark, table_detail,
+    export_standard_contract as run_export_standard_contract, gate_status,
+    governance_audit as run_governance_audit, governance_prune_stale as run_governance_prune_stale,
+    governance_save_column as save_governance_column,
+    governance_save_table as save_governance_table, project_status, relation_mark, table_detail,
 };
 use crate::connections::{
     app_data_dir, connection_test_draft, ConnectionSaveInput, ConnectionSaveResult,
@@ -1453,6 +1456,41 @@ fn annotation_save(
 }
 
 #[tauri::command]
+fn governance_save_table(
+    input: crate::catalog::GovernanceTableInput,
+) -> Result<dbcanon_types::governance::TableGovernance, String> {
+    save_governance_table(input)
+}
+
+#[tauri::command]
+fn governance_save_column(
+    input: crate::catalog::GovernanceColumnInput,
+) -> Result<dbcanon_types::governance::EffectiveColumnGovernance, String> {
+    save_governance_column(input)
+}
+
+#[tauri::command]
+fn governance_audit(
+    input: crate::catalog::GovernanceProjectInput,
+) -> Result<dbcanon_core::governance::GovernanceAuditReport, String> {
+    run_governance_audit(input)
+}
+
+#[tauri::command]
+fn governance_prune_stale(
+    input: crate::catalog::GovernanceProjectInput,
+) -> Result<dbcanon_core::governance::PruneStaleResult, String> {
+    run_governance_prune_stale(input)
+}
+
+#[tauri::command]
+fn export_standard_contract(
+    input: crate::catalog::ExportStandardContractInput,
+) -> Result<crate::catalog::ExportStandardContractResult, String> {
+    run_export_standard_contract(input)
+}
+
+#[tauri::command]
 fn confirm_group(
     input: ConfirmGroupInput,
     state: State<'_, DesktopState>,
@@ -2531,14 +2569,16 @@ fn target_from(input: &ConnectionInput) -> Result<ConnectionTarget, DbCanonError
             port: None,
             username: None,
         },
-        DriverKind::Doris | DriverKind::Mysql | DriverKind::Postgres => ConnectionConfig {
-            name,
-            db_type,
-            database: Some(require_text(input.database.as_deref(), "database")?),
-            host: Some(require_text(input.host.as_deref(), "host")?),
-            port: input.port,
-            username: Some(require_text(input.username.as_deref(), "username")?),
-        },
+        DriverKind::Doris | DriverKind::Mysql | DriverKind::Postgres | DriverKind::ClickHouse => {
+            ConnectionConfig {
+                name,
+                db_type,
+                database: Some(require_text(input.database.as_deref(), "database")?),
+                host: Some(require_text(input.host.as_deref(), "host")?),
+                port: input.port,
+                username: Some(require_text(input.username.as_deref(), "username")?),
+            }
+        }
     };
     Ok(ConnectionTarget { config })
 }
@@ -2680,7 +2720,7 @@ pub(crate) fn password_for_connection(
     if !has_saved_password && db_type != DriverKind::Doris {
         return Ok(password_from_env(db_type));
     }
-    let codec = SecretCodec::from_provider(&KeyringKeyProvider::default_gov())?;
+    let codec = SecretCodec::from_provider(&KeyringKeyProvider::default_store())?;
     match store.get_secret(connection_id, PASSWORD_KEY, &codec)? {
         Some(password) if !password.trim().is_empty() => Ok(Some(password)),
         _ if db_type == DriverKind::Doris => Err(DbCanonError::InvalidInput(
@@ -2696,6 +2736,7 @@ fn password_from_env(kind: DriverKind) -> Option<String> {
         DriverKind::Mysql => &["DBCANON_MYSQL_PASSWORD"],
         DriverKind::Postgres => &["DBCANON_POSTGRES_PASSWORD"],
         DriverKind::Doris => &["DBCANON_DORIS_PASSWORD", "GOV_DORIS_PASSWORD"],
+        DriverKind::ClickHouse => &["DBCANON_CLICKHOUSE_PASSWORD"],
     };
     vars.iter().find_map(|name| {
         std::env::var(name)
@@ -3272,6 +3313,11 @@ pub fn run() {
             table_detail,
             relation_mark,
             annotation_save,
+            governance_save_table,
+            governance_save_column,
+            governance_audit,
+            governance_prune_stale,
+            export_standard_contract,
             agent_env,
             agent_config,
             connection_meta_list,
@@ -3574,6 +3620,8 @@ mod tests {
             DriverKind::Postgres,
             #[cfg(feature = "doris")]
             DriverKind::Doris,
+            #[cfg(feature = "clickhouse")]
+            DriverKind::ClickHouse,
         ];
         assert_eq!(kinds, expected);
         assert_eq!(kinds, dbcanon_drivers::available_kinds());

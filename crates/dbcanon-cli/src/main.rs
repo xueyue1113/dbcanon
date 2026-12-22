@@ -1,23 +1,29 @@
 mod assets_cmd;
 mod connection_args;
+mod contract_cmd;
 mod diff_cmd;
+mod doctor_cmd;
 #[cfg(feature = "ai")]
 mod eval;
 mod gate_cmd;
 mod kb_cmd;
 mod mcp;
 mod patrol_cmd;
+mod policy_cmd;
 mod scan_cmd;
 
 use clap::{Parser, Subcommand};
 
 use assets_cmd::AssetsCommand;
 use connection_args::{print_drivers, AskConnectionArgs, ScanConnectionArgs};
+use contract_cmd::ContractArgs;
 use diff_cmd::DiffArgs;
+use doctor_cmd::DoctorArgs;
 use gate_cmd::GateArgs;
 use kb_cmd::KbCommand;
 use mcp::McpArgs;
 use patrol_cmd::PatrolCommand;
+use policy_cmd::PolicyCommand;
 
 pub type CliResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -49,7 +55,7 @@ enum Command {
         #[arg(
             long,
             value_name = "DRIVER",
-            help = "Explicit database type: sqlite, mysql, postgres or doris. Required unless --url or a legacy positional SQLite path is given."
+            help = "Explicit database type: sqlite, mysql, postgres, doris or clickhouse. Required unless --url or a legacy positional SQLite path is given."
         )]
         driver: Option<String>,
         #[arg(
@@ -126,6 +132,21 @@ enum Command {
         about = "Evaluate governance gate thresholds: column comment coverage, conflicts, open issues and snapshot freshness. Exits non-zero when a rule fails."
     )]
     Gate(GateArgs),
+    #[command(
+        about = "Export governed catalog metadata as Open Data Contract Standard (ODCS v3.0.2) or dbt schema.yml."
+    )]
+    Contract(ContractArgs),
+    #[command(
+        about = "Manage table/column L1-L4 security levels, Data Owners, PII confirmations, and governance.yaml drift."
+    )]
+    Policy {
+        #[command(subcommand)]
+        command: PolicyCommand,
+    },
+    #[command(
+        about = "Run read-only health diagnostics on compiled drivers, snapshot, governance.yaml, gate.json, and registry."
+    )]
+    Doctor(DoctorArgs),
     #[command(
         about = "Rebuild the delivery bundle of a saved project: registry, issues, dict.html, \
                  fixes and coverage."
@@ -361,6 +382,9 @@ fn run() -> CliResult {
             prefix,
         }) => scan_cmd::report_command(&project, lang, for_targets, prefix.as_deref())?,
         Some(Command::Gate(args)) => gate_cmd::gate_command(&args)?,
+        Some(Command::Contract(args)) => contract_cmd::contract_command(&args)?,
+        Some(Command::Policy { command }) => policy_cmd::policy_command(command)?,
+        Some(Command::Doctor(args)) => doctor_cmd::doctor_command(&args)?,
         Some(Command::Concepts { project }) => scan_cmd::concepts_command(&project)?,
         Some(Command::Issues { project }) => scan_cmd::issues_command(&project)?,
         Some(Command::Ask {
@@ -559,5 +583,45 @@ mod tests {
                 command: KbCommand::Reindex { .. }
             })
         ));
+    }
+
+    #[test]
+    fn cli_parses_policy_doctor_and_gate_sarif() {
+        let policy =
+            Cli::try_parse_from(["dbcanon", "policy", "audit", "proj", "--strict", "--json"])
+                .unwrap();
+        assert!(matches!(
+            policy.command,
+            Some(Command::Policy {
+                command: PolicyCommand::Audit {
+                    strict: true,
+                    json: true,
+                    ..
+                }
+            })
+        ));
+
+        let doctor = Cli::try_parse_from(["dbcanon", "doctor", "proj", "--json"]).unwrap();
+        assert!(matches!(
+            doctor.command,
+            Some(Command::Doctor(DoctorArgs { json: true, .. }))
+        ));
+
+        let gate = Cli::try_parse_from([
+            "dbcanon",
+            "gate",
+            "proj",
+            "--sarif",
+            "out.sarif",
+            "--markdown",
+        ])
+        .unwrap();
+        match gate.command {
+            Some(Command::Gate(args)) => {
+                assert_eq!(args.sarif.as_deref(), Some("out.sarif"));
+                assert!(args.markdown);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 }

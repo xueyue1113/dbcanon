@@ -17,6 +17,7 @@ sqlite = ["dbcanon-drivers/sqlite"]
 mysql = ["dbcanon-drivers/mysql"]
 postgres = ["dbcanon-drivers/postgres"]
 doris = ["dbcanon-drivers/doris"]
+clickhouse = ["dbcanon-drivers/clickhouse"]
 
 [dependencies]
 async-trait.workspace = true

@@ -1,7 +1,10 @@
 use std::path::Path;
 
 use clap::Args;
-use dbcanon_core::gate::{evaluate_gate, load_thresholds, metrics_for_project, GateReport};
+use dbcanon_core::gate::{
+    evaluate_gate, load_thresholds, metrics_for_project, render_gate_markdown, render_gate_sarif,
+    GateReport,
+};
 use dbcanon_core::project::ProjectPaths;
 
 use crate::CliResult;
@@ -53,6 +56,34 @@ pub struct GateArgs {
         help = "Maximum age of the scan snapshot in days."
     )]
     pub max_stale_days: Option<u64>,
+    #[arg(
+        long,
+        value_name = "N",
+        help = "Maximum suspected PII columns awaiting confirmation."
+    )]
+    pub max_unconfirmed_pii: Option<usize>,
+    #[arg(
+        long,
+        value_name = "N",
+        help = "Maximum L3/L4 sensitive tables without a Data Owner."
+    )]
+    pub max_unowned_sensitive: Option<usize>,
+    #[arg(
+        long,
+        help = "Emit GitHub Actions ::error:: annotations for failed checks."
+    )]
+    pub github_annotations: bool,
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "Write SARIF 2.1.0 report to FILE for GitHub Code Scanning / Security tab."
+    )]
+    pub sarif: Option<String>,
+    #[arg(
+        long,
+        help = "Print a Markdown governance scorecard suitable for PR comments."
+    )]
+    pub markdown: bool,
     #[arg(long, help = "Print the gate report as JSON.")]
     pub json: bool,
 }
@@ -88,16 +119,34 @@ pub fn evaluate(args: &GateArgs) -> Result<GateReport, String> {
     if let Some(value) = args.max_stale_days {
         thresholds.max_stale_days = Some(value);
     }
+    if let Some(value) = args.max_unconfirmed_pii {
+        thresholds.max_unconfirmed_pii = Some(value);
+    }
+    if let Some(value) = args.max_unowned_sensitive {
+        thresholds.max_unowned_sensitive_tables = Some(value);
+    }
     let metrics = metrics_for_project(&paths).map_err(|error| error.to_string())?;
     Ok(evaluate_gate(&metrics, &thresholds))
 }
 
 pub fn gate_command(args: &GateArgs) -> CliResult {
     let report = evaluate(args)?;
+    if let Some(sarif_path) = args.sarif.as_deref() {
+        let path = Path::new(sarif_path);
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let sarif_json = serde_json::to_string_pretty(&render_gate_sarif(&report))?;
+        std::fs::write(path, sarif_json)?;
+    }
     if args.json {
         let text = serde_json::to_string_pretty(&report)
             .map_err(|error| format!("gate report serialize failed: {error}"))?;
         println!("{text}");
+    } else if args.markdown {
+        println!("{}", render_gate_markdown(&args.project, &report));
     } else {
         println!("project: {}", args.project);
         for check in &report.checks {
@@ -127,6 +176,14 @@ pub fn gate_command(args: &GateArgs) -> CliResult {
                 .stale_days
                 .map_or_else(|| "unknown".to_string(), |days| days.to_string())
         );
+        if args.github_annotations {
+            for check in report.checks.iter().filter(|check| !check.passed) {
+                println!(
+                    "::error title=dbcanon gate ({})::{} actual {} (required {})",
+                    check.id, check.id, check.actual, check.required
+                );
+            }
+        }
         println!("gate: {}", if report.passed { "PASSED" } else { "FAILED" });
     }
     if report.passed {
@@ -211,6 +268,11 @@ mod tests {
             max_issues: None,
             max_semantic_mismatches: None,
             max_stale_days: None,
+            max_unconfirmed_pii: None,
+            max_unowned_sensitive: None,
+            github_annotations: false,
+            sarif: None,
+            markdown: false,
             json: false,
         }
     }

@@ -8,6 +8,7 @@ pub mod concept;
 pub mod confirmed;
 pub mod drafts;
 pub mod gate;
+pub mod governance;
 pub mod issue;
 pub mod kb_ingest;
 pub mod lineage;

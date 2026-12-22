@@ -57,6 +57,9 @@ jobs:
       - name: Run Doris driver contract tests (all features)
         run: cargo test -p dbcanon-driver-doris --all-features
 
+      - name: Run ClickHouse driver contract tests (all features)
+        run: cargo test -p dbcanon-driver-clickhouse --all-features
+
       - name: Run Clippy (workspace excluding desktop)
         run: cargo clippy --workspace --exclude dbcanon-desktop --all-targets -- -D warnings
 
@@ -68,6 +71,9 @@ jobs:
 
       - name: Check crate dependency DAG & zero-OpenSSL guardrail
         run: node tests/architecture/dependency-check.mjs
+
+      - name: Check executable repository invariants
+        run: node tests/architecture/invariants-check.mjs
 
   desktop-frontend:
     name: Desktop Frontend (${{ matrix.os }})
@@ -144,7 +150,7 @@ jobs:
         run: cargo test -p dbcanon-desktop
 
       - name: Run dbcanon-desktop Rust tests (all drivers)
-        run: cargo test -p dbcanon-desktop --features "sqlite mysql postgres doris"
+        run: cargo test -p dbcanon-desktop --features "sqlite mysql postgres doris clickhouse"
 
   smoke:
     name: End-to-end smoke (scan, patrol, report)

@@ -58,6 +58,8 @@ impl<'a> McpServer<'a> {
             "search_semantics" => self.call_search_semantics(req_id, args),
             "get_traps" => self.call_get_traps(req_id, args),
             "get_metrics" => self.call_get_metrics(req_id, args),
+            "lint_sql_governance" => self.call_lint_sql_governance(req_id, args),
+            "find_join_path" => self.call_find_join_path(req_id, args),
             "query_readonly" => self.call_query_readonly(req_id, args),
             other => jsonrpc_error(
                 req_id,
@@ -175,8 +177,10 @@ impl<'a> McpServer<'a> {
                     .map(|(_, value)| value.clone())
             });
 
+        let governance = self.table_governance_json(table);
         let payload = json!({
             "table": table,
+            "governance": governance,
             "markdown": markdown,
         });
         tool_result_ok(req_id, &payload)

@@ -16,6 +16,8 @@ pub fn factories() -> Vec<Arc<dyn DriverFactory>> {
     factories.push(Arc::new(dbcanon_driver_postgres::PostgresDriverFactory));
     #[cfg(feature = "doris")]
     factories.push(Arc::new(dbcanon_driver_doris::DorisDriverFactory));
+    #[cfg(feature = "clickhouse")]
+    factories.push(Arc::new(dbcanon_driver_clickhouse::ClickHouseDriverFactory));
     factories
 }
 
@@ -191,21 +193,19 @@ mod tests {
         let all = factories();
         let mut reversed = all.clone();
         reversed.reverse();
-        assert_eq!(
-            all.iter().map(|factory| factory.kind()).collect::<Vec<_>>(),
-            vec![
-                DriverKind::Sqlite,
-                DriverKind::Mysql,
-                DriverKind::Postgres,
-                DriverKind::Doris,
-            ]
-        );
-        for db_type in [
+        let mut expected = vec![
             DriverKind::Sqlite,
             DriverKind::Mysql,
             DriverKind::Postgres,
             DriverKind::Doris,
-        ] {
+        ];
+        #[cfg(feature = "clickhouse")]
+        expected.push(DriverKind::ClickHouse);
+        assert_eq!(
+            all.iter().map(|factory| factory.kind()).collect::<Vec<_>>(),
+            expected
+        );
+        for db_type in expected {
             let target = target(db_type, Some(3306));
             let forward = dbcanon_driver::factory_for_target(&target, &all)
                 .unwrap()
@@ -227,15 +227,15 @@ mod tests {
     #[test]
     fn all_real_drivers_survive_a_round_trip_through_the_catalog() {
         let kinds = available_kinds();
-        assert_eq!(
-            kinds,
-            vec![
-                DriverKind::Sqlite,
-                DriverKind::Mysql,
-                DriverKind::Postgres,
-                DriverKind::Doris,
-            ]
-        );
+        let mut expected = vec![
+            DriverKind::Sqlite,
+            DriverKind::Mysql,
+            DriverKind::Postgres,
+            DriverKind::Doris,
+        ];
+        #[cfg(feature = "clickhouse")]
+        expected.push(DriverKind::ClickHouse);
+        assert_eq!(kinds, expected);
         for kind in kinds {
             assert_eq!(dialect(kind), SqlDialect::for_driver(kind));
             assert_eq!(dialect_name(kind), SqlDialect::for_driver(kind).as_str());

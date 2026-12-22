@@ -1,0 +1,40 @@
+name: New Database Driver / Dialect Adapter
+description: Request or propose a new read-only database driver or wire-protocol adapter
+title: "[Driver]: "
+labels:
+  - driver
+  - help wanted
+body:
+  - type: input
+    id: engine
+    attributes:
+      label: Database Engine & Version
+      placeholder: "e.g. DuckDB 1.1, Snowflake, BigQuery, Trino 450, Oracle 19c"
+    validations:
+      required: true
+  - type: dropdown
+    id: protocol
+    attributes:
+      label: Transport Protocol
+      options:
+        - HTTP / REST JSON API
+        - PostgreSQL Wire Compatible
+        - MySQL Wire Compatible
+        - Embedded Local File
+        - Dedicated Binary Protocol
+    validations:
+      required: true
+  - type: textarea
+    id: introspection
+    attributes:
+      label: Catalog Introspection & Read-Only Mechanism
+      description: How are tables, columns, comments, and foreign keys queried, and how does the engine enforce a read-only session?
+    validations:
+      required: true
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Co-Creation
+      options:
+        - label: I can help test against a real or Dockerized instance
+        - label: I would like to implement this driver following CONTRIBUTING.md

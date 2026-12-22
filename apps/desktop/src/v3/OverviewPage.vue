@@ -26,8 +26,11 @@ import {
   aiDraftComments,
   exportBundle,
   exportStatus,
+  governanceAudit,
+  governancePruneStale,
   type ArtifactInfo,
   type CatalogColumn,
+  type GovernanceAuditReport,
 } from "./api";
 import { openPath } from "../api";
 
@@ -39,6 +42,8 @@ const GATE_LABELS: Record<string, string> = {
   open_issues: "gateCheckOpenIssues",
   semantic_mismatch: "gateCheckSemanticMismatch",
   snapshot_freshness: "gateCheckFreshness",
+  unconfirmed_pii: "gateCheckUnconfirmedPii",
+  unowned_sensitive_tables: "gateCheckUnownedSensitive",
 };
 
 const ledgerPoints = computed(() => ledger.value.slice(-12));
@@ -204,6 +209,11 @@ function distShare(value: number): number {
   const total = statusDist.value.total;
   if (!total) return 0;
   return Math.round((value / total) * 1000) / 10;
+}
+
+function jumpDictionary(statusFilter: string): void {
+  dictStatus.value = statusFilter;
+  tab.value = "dictionary";
 }
 
 const pendingGroups = computed(() => workload.value?.decide ?? 0);
@@ -430,6 +440,52 @@ function meaningLabel(row: CatalogColumn): string {
   return t("statusMissing");
 }
 
+
+const postureAudit = ref<GovernanceAuditReport | null>(null);
+const posturePruning = ref(false);
+
+const staleCount = computed(
+  () => (postureAudit.value?.stale_tables.length ?? 0) + (postureAudit.value?.stale_columns.length ?? 0),
+);
+
+async function loadPostureAudit(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) {
+    postureAudit.value = null;
+    return;
+  }
+  try {
+    postureAudit.value = await governanceAudit(root);
+  } catch {
+    postureAudit.value = null;
+  }
+}
+
+async function pruneStaleRules(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || posturePruning.value) return;
+  posturePruning.value = true;
+  try {
+    const res = await governancePruneStale(root);
+    const total = res.removed_tables.length + res.removed_columns.length;
+    toast(t("ovGovPrunedToast", total));
+    await loadPostureAudit();
+  } catch (reason) {
+    toast(String(reason));
+  } finally {
+    posturePruning.value = false;
+  }
+}
+
+watch(
+  [projectRoot, () => overview.value?.ready, () => state.surface],
+  ([root, ready, page]) => {
+    if (root && ready && page === "overview") void loadPostureAudit();
+    else if (!root || !ready) postureAudit.value = null;
+  },
+  { immediate: true },
+);
+
 function tableCoverage(table: { column_count: number; missing_count: number }): number {
   if (!table.column_count) return 0;
   return Math.round(((table.column_count - table.missing_count) / table.column_count) * 100);
@@ -492,82 +548,87 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
       </section>
 
       <section class="overview-summary">
-        <div class="overview-figures">
-          <div class="ov-figure ov-figure--lead">
-            <span class="ov-label">{{ t("ledgerCoverageLabel") }}</span>
-            <div class="ov-lead-row">
-              <span class="ov-big tabular">{{ coveragePct }}<span class="ov-pct">%</span></span>
-              <span class="ov-lead-stack">
-                <span class="ov-lead-bar">
-                  <span class="ov-lead-fill" :style="{ width: `${coveragePct}%` }"></span>
-                </span>
-                <span class="ov-lead-note tabular">{{ counts?.covered_fields ?? 0 }} / {{ counts?.fields ?? 0 }} {{ t("ledgerFields") }}</span>
-              </span>
-            </div>
-          </div>
-
-          <div class="ov-figure">
-            <span class="ov-label">{{ t("kpiObjects") }}</span>
-            <span class="ov-value tabular">{{ objectTotal }}</span>
-            <span class="ov-note">{{ t("kpiTables", counts?.tables ?? 0) }} · {{ t("kpiViews", counts?.views ?? 0) }}</span>
-          </div>
-
-          <div class="ov-figure">
-            <span class="ov-label">{{ t("overviewLedgerPending") }}</span>
-            <span class="ov-value is-pending tabular">{{ counts?.issues ?? 0 }}</span>
-            <span class="ov-note">{{ t("overviewLedgerPendingValue", pendingGroups, counts?.issues ?? 0) }}</span>
-          </div>
-
-          <div class="ov-figure">
-            <span class="ov-label">{{ t("ledgerConfirmed") }}</span>
-            <span class="ov-value tabular">{{ counts?.confirmed_fields ?? 0 }}</span>
-            <span class="ov-note">{{ t("overviewLedgerConfirmedValue", counts?.confirmed_fields ?? 0) }}</span>
-          </div>
-
-          <div class="ov-figure ov-figure--progress">
-            <div class="ov-figure-head">
-              <span class="ov-label">{{ t("ledgerTitle") }}</span>
-              <strong class="ov-progress-value tabular">{{ ledgerLatest ? `${ledgerLatest.comment_coverage_pct.toFixed(1)}%` : "—" }}</strong>
-              <span
-                v-if="ledgerDelta !== null"
-                class="ov-delta"
-                :class="ledgerDelta >= 0 ? 'is-up' : 'is-down'"
-              >{{ t("ledgerDelta", ledgerDelta >= 0 ? `+${ledgerDelta}` : `${ledgerDelta}`) }}</span>
-            </div>
-            <svg
-              v-if="ledgerSpark"
-              class="ledger-spark"
-              viewBox="0 0 132 30"
-              role="img"
-              :aria-label="t('ledgerTitle')"
-            >
-              <polyline :points="ledgerSpark" fill="none" stroke="currentColor" stroke-width="1.8" />
-            </svg>
-            <div class="ov-progress-meta">
-              <span v-if="ledgerLatest" class="ov-note">{{ t("ledgerMissing", ledgerLatest.missing_columns) }}</span>
-              <span v-if="ledgerLatest && ledgerLatest.open_issues !== null" class="ov-note">
-                {{ t("ledgerOpenIssues", ledgerLatest.open_issues) }}
-              </span>
-              <span class="ov-note">{{ t("ledgerPoints", ledger.length) }}</span>
-            </div>
-            <button v-if="ledgerLatest" class="dc-btn dc-btn--sm dc-btn--ghost ov-progress-btn" @click="go('patrol')">
-              {{ t("ledgerGoPatrol") }}
-            </button>
-          </div>
-
-          <div v-if="statusDist.total > 0" class="ov-figure ov-figure--dist">
-            <span class="ov-label">{{ t("colStatus") }}</span>
-            <div class="ov-dist">
-              <div class="ov-dist-bar">
-                <span class="ov-dist-seg is-confirmed" :style="{ width: `${distShare(statusDist.confirmed)}%` }"></span>
-                <span class="ov-dist-seg is-commented" :style="{ width: `${distShare(statusDist.commented)}%` }"></span>
-                <span class="ov-dist-seg is-missing" :style="{ width: `${distShare(statusDist.missing)}%` }"></span>
+        <div class="ov-cockpit">
+          <div class="ov-maturity-card">
+            <div class="ov-maturity-head">
+              <div>
+                <span class="ov-label">{{ t("ovMaturityTitle") }}</span>
+                <div class="ov-maturity-score-row">
+                  <span class="ov-big tabular">{{ coveragePct }}<span class="ov-pct">%</span></span>
+                  <span class="ov-lead-note tabular">{{ counts?.covered_fields ?? 0 }} / {{ counts?.fields ?? 0 }} {{ t("ledgerFields") }}</span>
+                </div>
               </div>
-              <ul class="ov-dist-legend">
-                <li :title="t('statusConfirmed')"><span class="ov-dot is-confirmed"></span>{{ statusDist.confirmed }}</li>
-                <li :title="t('statusPrefill')"><span class="ov-dot is-commented"></span>{{ statusDist.commented }}</li>
-                <li :title="t('statusMissing')"><span class="ov-dot is-missing"></span>{{ statusDist.missing }}</li>
-              </ul>
+              <span v-if="statusDist.total > 0" class="ov-maturity-hint">{{ t("ovMaturityClickHint") }}</span>
+            </div>
+
+            <div v-if="statusDist.total > 0" class="ov-maturity-bar" role="img" :aria-label="t('ovMaturityTitle')">
+              <span class="ov-dist-seg is-confirmed" :style="{ width: `${distShare(statusDist.confirmed)}%` }"></span>
+              <span class="ov-dist-seg is-commented" :style="{ width: `${distShare(statusDist.commented)}%` }"></span>
+              <span class="ov-dist-seg is-missing" :style="{ width: `${distShare(statusDist.missing)}%` }"></span>
+            </div>
+
+            <div v-if="statusDist.total > 0" class="ov-maturity-pills">
+              <button type="button" class="ov-maturity-pill" @click="jumpDictionary('confirmed')">
+                <span class="ov-dot is-confirmed"></span>
+                <span class="ov-mp-label">{{ t("ovMaturityConfirmed") }}</span>
+                <strong class="ov-mp-val tabular">{{ statusDist.confirmed }}</strong>
+                <span class="ov-mp-pct tabular">{{ distShare(statusDist.confirmed) }}%</span>
+              </button>
+              <button type="button" class="ov-maturity-pill" @click="jumpDictionary('all')">
+                <span class="ov-dot is-commented"></span>
+                <span class="ov-mp-label">{{ t("ovMaturityPrefill") }}</span>
+                <strong class="ov-mp-val tabular">{{ statusDist.commented }}</strong>
+                <span class="ov-mp-pct tabular">{{ distShare(statusDist.commented) }}%</span>
+              </button>
+              <button type="button" class="ov-maturity-pill" @click="jumpDictionary('missing')">
+                <span class="ov-dot is-missing"></span>
+                <span class="ov-mp-label">{{ t("ovMaturityMissing") }}</span>
+                <strong class="ov-mp-val tabular">{{ statusDist.missing }}</strong>
+                <span class="ov-mp-pct tabular">{{ distShare(statusDist.missing) }}%</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="ov-kpi-stack">
+            <div class="ov-kpi-tile">
+              <span class="ov-label">{{ t("kpiObjects") }}</span>
+              <span class="ov-value tabular">{{ objectTotal }}</span>
+              <span class="ov-note">{{ t("kpiTables", counts?.tables ?? 0) }} · {{ t("kpiViews", counts?.views ?? 0) }}</span>
+            </div>
+
+            <button type="button" class="ov-kpi-tile ov-kpi-tile--interactive" @click="go('issues')">
+              <div class="ov-kpi-tile-head">
+                <span class="ov-label">{{ t("overviewLedgerPending") }}</span>
+                <Icon name="chevronRight" :size="12" />
+              </div>
+              <span class="ov-value is-pending tabular">{{ counts?.issues ?? 0 }}</span>
+              <span class="ov-note">{{ t("overviewLedgerPendingValue", pendingGroups, counts?.issues ?? 0) }}</span>
+            </button>
+
+            <div class="ov-kpi-tile ov-kpi-tile--trend">
+              <div class="ov-kpi-tile-head">
+                <span class="ov-label">{{ t("ovTrendTitle") }}</span>
+                <span
+                  v-if="ledgerDelta !== null"
+                  class="ov-delta"
+                  :class="ledgerDelta >= 0 ? 'is-up' : 'is-down'"
+                >{{ t("ledgerDelta", ledgerDelta >= 0 ? `+${ledgerDelta}` : `${ledgerDelta}`) }}</span>
+              </div>
+              <svg
+                v-if="ledgerSpark"
+                class="ledger-spark"
+                viewBox="0 0 132 30"
+                role="img"
+                :aria-label="t('ledgerTitle')"
+              >
+                <polyline :points="ledgerSpark" fill="none" stroke="currentColor" stroke-width="1.8" />
+              </svg>
+              <div class="ov-trend-foot">
+                <span class="ov-note">{{ ledgerLatest ? t("ledgerPoints", ledger.length) : t("ovNoTrend") }}</span>
+                <button v-if="ledgerLatest" class="dc-btn dc-btn--sm dc-btn--ghost ov-progress-btn" @click="go('patrol')">
+                  {{ t("ledgerGoPatrol") }}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -606,6 +667,71 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
             </button>
           </div>
         </div>
+      </section>
+
+      <section v-if="postureAudit" class="ov-posture-card">
+        <div class="ov-posture-head">
+          <div>
+            <span class="ov-label">{{ t("ovGovTitle") }}</span>
+            <p class="section-note">{{ t("ovGovSubtitle") }}</p>
+          </div>
+          <div class="ov-posture-pii-stats tabular">
+            <span class="ov-pii-stat is-confirmed">{{ t("ovGovPiiConfirmed") }} <strong>{{ postureAudit.confirmed_pii_columns }}</strong></span>
+            <span class="ov-pii-stat is-suspected">{{ t("ovGovPiiSuspected") }} <strong>{{ postureAudit.suspected_pii_columns }}</strong></span>
+            <span class="ov-pii-stat is-dismissed">{{ t("ovGovPiiDismissed") }} <strong>{{ postureAudit.dismissed_pii_columns }}</strong></span>
+          </div>
+        </div>
+
+        <div class="ov-posture-levels tabular">
+          <span class="ov-sec-pill is-l1">L1 <strong>{{ postureAudit.security_levels.l1 }}</strong></span>
+          <span class="ov-sec-pill is-l2">L2 <strong>{{ postureAudit.security_levels.l2 }}</strong></span>
+          <span class="ov-sec-pill is-l3">L3 <strong>{{ postureAudit.security_levels.l3 }}</strong></span>
+          <span class="ov-sec-pill is-l4">L4 <strong>{{ postureAudit.security_levels.l4 }}</strong></span>
+          <span class="ov-sec-pill is-none">{{ t("ovGovUnclassified") }} <strong>{{ postureAudit.security_levels.unclassified }}</strong></span>
+        </div>
+
+        <div v-if="postureAudit.unconfirmed_pii.length > 0" class="ov-posture-queue">
+          <span class="ov-posture-queue-label">{{ t("ovGovSuspectedTitle") }}</span>
+          <div class="ov-posture-chips">
+            <button
+              v-for="item in postureAudit.unconfirmed_pii.slice(0, 6)"
+              :key="item.table + '.' + item.column"
+              type="button"
+              class="ov-posture-chip is-pii"
+              @click="openTable(item.table)"
+            >
+              <span class="mono">{{ item.table }}.{{ item.column }}</span>
+            </button>
+          </div>
+        </div>
+
+        <div v-if="postureAudit.unowned_sensitive_tables.length > 0" class="ov-posture-queue">
+          <span class="ov-posture-queue-label">{{ t("ovGovUnownedTitle") }}</span>
+          <div class="ov-posture-chips">
+            <button
+              v-for="tbl in postureAudit.unowned_sensitive_tables.slice(0, 6)"
+              :key="tbl"
+              type="button"
+              class="ov-posture-chip is-owner"
+              @click="openTable(tbl)"
+            >
+              <span class="mono">{{ tbl }}</span>
+            </button>
+          </div>
+        </div>
+
+        <div v-if="staleCount > 0" class="ov-posture-drift">
+          <span>{{ t("ovGovDriftAlert", staleCount) }}</span>
+          <button
+            type="button"
+            class="btn btn-sm"
+            :disabled="posturePruning"
+            @click="pruneStaleRules()"
+          >
+            {{ t("ovGovPruneAction") }}
+          </button>
+        </div>
+        <div v-else class="ov-posture-clean">{{ t("ovGovClean") }}</div>
       </section>
 
       <SegmentedTabs v-model="tab" :items="tabItems" :aria-label="t('dossierTitle')" />

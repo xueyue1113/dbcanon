@@ -35,7 +35,7 @@ impl KeyringKeyProvider {
         Self::new(MASTER_KEY_SERVICE, MASTER_KEY_ACCOUNT)
     }
 
-    pub fn default_gov() -> Self {
+    pub fn default_store() -> Self {
         Self::default_dbcanon()
     }
 }

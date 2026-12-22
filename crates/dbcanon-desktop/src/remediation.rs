@@ -452,7 +452,12 @@ impl Workspace {
             ".",
         )?;
         let foreign_keys = self.foreign_keys();
-        let ddl = dbcanon_export::ai_assets::render_schema_ddl(&split.confirmed, &self.snapshot);
+        let governance = self.paths.load_governance().ok();
+        let ddl = dbcanon_export::ai_assets::render_schema_ddl_with_governance(
+            &split.confirmed,
+            &self.snapshot,
+            governance.as_ref(),
+        );
         let joins = dbcanon_export::ai_assets::render_joins_json(
             &self.snapshot,
             Some(&self.downstream),

@@ -8,6 +8,7 @@ members = [
     "crates/dbcanon-driver-mysql",
     "crates/dbcanon-driver-postgres",
     "crates/dbcanon-driver-doris",
+    "crates/dbcanon-driver-clickhouse",
     "crates/dbcanon-drivers",
     "crates/dbcanon-query",
     "crates/dbcanon-core",
@@ -33,6 +34,7 @@ dbcanon-driver-sqlite = { path = "crates/dbcanon-driver-sqlite" }
 dbcanon-driver-mysql = { path = "crates/dbcanon-driver-mysql" }
 dbcanon-driver-postgres = { path = "crates/dbcanon-driver-postgres" }
 dbcanon-driver-doris = { path = "crates/dbcanon-driver-doris" }
+dbcanon-driver-clickhouse = { path = "crates/dbcanon-driver-clickhouse" }
 dbcanon-drivers = { path = "crates/dbcanon-drivers", default-features = false }
 dbcanon-query = { path = "crates/dbcanon-query" }
 dbcanon-core = { path = "crates/dbcanon-core" }

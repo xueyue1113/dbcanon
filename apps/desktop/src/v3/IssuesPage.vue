@@ -1329,6 +1329,7 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <div class="triage-toolbar-meta">
+            <span class="triage-kbd-hint">{{ t("issueKbdHint") }}</span>
             <span class="mono tabular triage-count">
               {{ t("issueQueue") }} {{ queueTotal }} {{ t("issueGroups") }}
             </span>
@@ -1510,6 +1511,7 @@ onBeforeUnmount(() => {
             v-for="entry in queueEntries"
             :key="entry.key"
             :data-entry="entry.key"
+            :data-status="entry.row.status ?? 'none'"
             class="triage-item"
             :class="{ active: selectedEntry?.key === entry.key }"
             @click="select(entry.row)"
@@ -1565,10 +1567,21 @@ onBeforeUnmount(() => {
         <div class="triage-detail" ref="detailEl">
           <h2 class="section-title section-gap">{{ t("evidenceTitle") }}</h2>
           <template v-if="selected">
-            <div class="group-detail-head">
-              <div class="section-note">
-                <span class="mono">{{ selected.name }}</span> ·
-                {{ selected.caliber || (isIgnoredGroup ? t("statusIgnored") : t("statusNone")) }}
+            <div class="group-detail-head gov-decision-banner">
+              <div class="gov-decision-main">
+                <span class="status-mark" :class="statusMarkClass(selected.status ?? 'none')">
+                  <Icon :name="statusIcon(selected.status ?? 'none')" :size="11" />
+                  <span>{{ statusLabel(selected.status ?? "none") }}</span>
+                </span>
+                <strong class="mono gov-decision-name">{{ selected.name }}</strong>
+                <span class="gov-decision-caliber">{{ selected.caliber || (isIgnoredGroup ? t("statusIgnored") : t("statusNone")) }}</span>
+              </div>
+              <div class="gov-decision-stats mono tabular">
+                <span>{{ t("issueImpactTables", selected.table_count ?? 0) }}</span>
+                <span>·</span>
+                <span>{{ t("issueImpactFields", selected.field_count ?? 0) }}</span>
+                <span>·</span>
+                <span>{{ t("issueImpactForms", selected.meanings ?? 0) }}</span>
               </div>
             </div>
             <div v-if="selectedEntry && selectedEntry.variants.length > 1" class="group-detail-variants">

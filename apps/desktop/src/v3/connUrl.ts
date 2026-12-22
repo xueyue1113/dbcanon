@@ -1,5 +1,6 @@
 export interface ParsedConnectionUrl {
   driver: string;
+  engineId?: string;
   host: string;
   port: number | null;
   database: string;
@@ -20,15 +21,26 @@ export const CONNECTION_COLOR_SWATCH: Record<string, string> = {
   lime: "#65A30D",
 };
 
-const SCHEMES: Record<string, string> = {
-  mysql: "mysql",
-  mariadb: "mysql",
-  postgres: "postgres",
-  postgresql: "postgres",
-  pg: "postgres",
-  doris: "doris",
-  sqlite: "sqlite",
-  sqlite3: "sqlite",
+const SCHEMES: Record<string, { driver: string; engineId: string; defaultPort: number | null }> = {
+  mysql: { driver: "mysql", engineId: "mysql", defaultPort: 3306 },
+  mariadb: { driver: "mysql", engineId: "mariadb", defaultPort: 3306 },
+  tidb: { driver: "mysql", engineId: "tidb", defaultPort: 4000 },
+  oceanbase: { driver: "mysql", engineId: "oceanbase", defaultPort: 2881 },
+  polardb: { driver: "mysql", engineId: "polardb", defaultPort: 3306 },
+  postgres: { driver: "postgres", engineId: "postgres", defaultPort: 5432 },
+  postgresql: { driver: "postgres", engineId: "postgres", defaultPort: 5432 },
+  pg: { driver: "postgres", engineId: "postgres", defaultPort: 5432 },
+  opengauss: { driver: "postgres", engineId: "opengauss", defaultPort: 5432 },
+  gaussdb: { driver: "postgres", engineId: "opengauss", defaultPort: 5432 },
+  greenplum: { driver: "postgres", engineId: "greenplum", defaultPort: 5432 },
+  cockroachdb: { driver: "postgres", engineId: "cockroachdb", defaultPort: 26257 },
+  redshift: { driver: "postgres", engineId: "redshift", defaultPort: 5439 },
+  doris: { driver: "doris", engineId: "doris", defaultPort: 9030 },
+  starrocks: { driver: "doris", engineId: "starrocks", defaultPort: 9030 },
+  clickhouse: { driver: "clickhouse", engineId: "clickhouse", defaultPort: 8123 },
+  ch: { driver: "clickhouse", engineId: "clickhouse", defaultPort: 8123 },
+  sqlite: { driver: "sqlite", engineId: "sqlite", defaultPort: null },
+  sqlite3: { driver: "sqlite", engineId: "sqlite", defaultPort: null },
 };
 
 function safeDecode(value: string): string {
@@ -45,13 +57,15 @@ export function parseConnectionUrl(raw: string): ParsedConnectionUrl | null {
   const schemeEnd = text.indexOf("://");
   if (schemeEnd <= 0) return null;
   const scheme = text.slice(0, schemeEnd).toLowerCase();
-  const driver = SCHEMES[scheme];
-  if (!driver) return null;
+  const mapped = SCHEMES[scheme];
+  if (!mapped) return null;
+  const driver = mapped.driver;
   const rest = text.slice(schemeEnd + 3);
   if (driver === "sqlite") {
     const trimmed = rest.startsWith("///") ? `/${rest.slice(3)}` : rest;
     return {
       driver,
+      engineId: mapped.engineId,
       host: "",
       port: null,
       database: "",
@@ -82,18 +96,31 @@ export function parseConnectionUrl(raw: string): ParsedConnectionUrl | null {
   }
   let host = hostPart;
   let port: number | null = null;
-  const portIndex = hostPart.lastIndexOf(":");
-  if (portIndex > 0) {
-    const candidate = hostPart.slice(portIndex + 1);
-    if (/^\d+$/.test(candidate)) {
-      port = Number(candidate);
-      host = hostPart.slice(0, portIndex);
+  if (hostPart.startsWith("[")) {
+    const closeIdx = hostPart.indexOf("]");
+    if (closeIdx > 1) {
+      host = hostPart.slice(1, closeIdx);
+      const after = hostPart.slice(closeIdx + 1);
+      if (after.startsWith(":")) {
+        const candidate = after.slice(1);
+        if (/^\d+$/.test(candidate)) port = Number(candidate);
+      }
+    }
+  } else {
+    const portIndex = hostPart.lastIndexOf(":");
+    if (portIndex > 0) {
+      const candidate = hostPart.slice(portIndex + 1);
+      if (/^\d+$/.test(candidate)) {
+        port = Number(candidate);
+        host = hostPart.slice(0, portIndex);
+      }
     }
   }
   return {
     driver,
+    engineId: mapped.engineId,
     host: safeDecode(host),
-    port,
+    port: port ?? mapped.defaultPort,
     database,
     username,
     password,
@@ -118,15 +145,17 @@ export function maskedConnectionUrl(input: MaskedUrlInput): string {
   }
   const host = input.host.trim();
   if (!host) return "";
+  const formattedHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
   const port = String(input.port).trim();
   const user = input.username.trim();
   const credentials = user ? `${user}${input.hasPassword ? ":••••" : ""}@` : "";
   const database = input.database.trim();
-  return `${driver}://${credentials}${host}${port ? `:${port}` : ""}${database ? `/${database}` : ""}`;
+  return `${driver}://${credentials}${formattedHost}${port ? `:${port}` : ""}${database ? `/${database}` : ""}`;
 }
 
 export interface SmartJsonResult {
   driver?: string;
+  engineId?: string;
   host?: string;
   port?: number;
   database?: string;
@@ -156,6 +185,7 @@ export function parseSmartQueryJson(raw: string): SmartJsonResult | null {
     if (parsed) {
       return {
         driver: parsed.driver,
+        engineId: parsed.engineId,
         host: parsed.host,
         port: parsed.port ?? undefined,
         database: parsed.database,
@@ -172,8 +202,11 @@ export function parseSmartQueryJson(raw: string): SmartJsonResult | null {
     }
     return undefined;
   };
+  const rawDriver = pick(["driver", "type", "kind", "type_key"])?.toLowerCase();
+  const mapped = rawDriver ? SCHEMES[rawDriver] : undefined;
   const result: SmartJsonResult = {
-    driver: pick(["driver", "type", "kind", "type_key"]),
+    driver: mapped?.driver ?? rawDriver,
+    engineId: mapped?.engineId ?? rawDriver,
     host: pick(["host", "hostname"]),
     database: pick(["database", "db", "dbname"]),
     username: pick(["username", "user"]),
@@ -184,6 +217,7 @@ export function parseSmartQueryJson(raw: string): SmartJsonResult | null {
   const port = source.port;
   if (typeof port === "number" && Number.isFinite(port)) result.port = port;
   if (typeof port === "string" && /^\d+$/.test(port.trim())) result.port = Number(port.trim());
+  if (!result.port && mapped?.defaultPort) result.port = mapped.defaultPort;
   if (!result.driver && !result.host && !result.sqlitePath) return null;
   return result;
 }

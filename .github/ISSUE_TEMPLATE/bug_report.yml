@@ -1,0 +1,42 @@
+name: Bug Report
+description: Report a crash, incorrect metadata scan, governance gate bug, or UI regression
+title: "[Bug]: "
+labels:
+  - bug
+  - triage
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Concise description of the bug and expected behavior. Do NOT paste real credentials or private customer data.
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - CLI (scan / doctor / policy / gate / contract / report)
+        - MCP Server
+        - Desktop App (Tauri / Vue)
+        - Database Driver (SQLite / Postgres / MySQL / Doris / ClickHouse)
+        - Governance / PII / Masking
+        - Docs / CI Template
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce (synthetic schema only)
+      description: Minimal command, synthetic SQL snippet, or fixture steps.
+      render: bash
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "dbcanon v0.0.41, macOS 15 / Windows 11 / Ubuntu 24.04, PostgreSQL 16"
+    validations:
+      required: true

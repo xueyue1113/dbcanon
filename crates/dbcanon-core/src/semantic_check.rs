@@ -1562,7 +1562,7 @@ fn collect_candidates(
 
 fn quote_identifier(kind: DriverKind, identifier: &str) -> String {
     match kind {
-        DriverKind::Mysql | DriverKind::Doris => {
+        DriverKind::Mysql | DriverKind::Doris | DriverKind::ClickHouse => {
             format!("`{}`", identifier.replace('`', "``"))
         }
         _ => format!("\"{}\"", identifier.replace('"', "\"\"")),

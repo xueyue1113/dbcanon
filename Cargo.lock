@@ -1052,6 +1052,7 @@ dependencies = [
  "dbcanon-ai",
  "dbcanon-core",
  "dbcanon-driver",
+ "dbcanon-driver-clickhouse",
  "dbcanon-driver-doris",
  "dbcanon-driver-mysql",
  "dbcanon-driver-postgres",
@@ -1084,6 +1085,20 @@ version = "0.0.41"
 dependencies = [
  "async-trait",
  "dbcanon-types",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "dbcanon-driver-clickhouse"
+version = "0.0.41"
+dependencies = [
+ "async-trait",
+ "dbcanon-driver",
+ "dbcanon-sql",
+ "dbcanon-types",
+ "reqwest",
+ "serde",
  "serde_json",
  "tokio",
 ]
@@ -1145,6 +1160,7 @@ name = "dbcanon-drivers"
 version = "0.0.41"
 dependencies = [
  "dbcanon-driver",
+ "dbcanon-driver-clickhouse",
  "dbcanon-driver-doris",
  "dbcanon-driver-mysql",
  "dbcanon-driver-postgres",
@@ -4084,6 +4100,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
@@ -4504,6 +4521,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "serde_urlencoded"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3491c14715ca2294c4d6a88f15e84739788c1d030eed8c110436aafdaa2f3fd"
+dependencies = [
+ "form_urlencoded",
+ "itoa",
+ "ryu",
+ "serde",
 ]
 
 [[package]]

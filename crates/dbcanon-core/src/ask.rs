@@ -135,7 +135,7 @@ impl<M: Model> AskService<M> {
             .model
             .complete(&request)
             .await
-            .map_err(model_error_to_gov)?;
+            .map_err(model_error_to_dbcanon)?;
         let sql = extract_sql(&response.content)?;
         let safe = check_readonly_sql(&sql, dialect).map_err(|error| {
             DbCanonError::InvalidInput(format!("unsafe model SQL rejected: {}", error.message))
@@ -171,7 +171,7 @@ impl<M: Model> AskService<M> {
             .model
             .complete(&request)
             .await
-            .map_err(model_error_to_gov)?;
+            .map_err(model_error_to_dbcanon)?;
         let sql = extract_sql(&response.content)?;
         let safe = check_readonly_sql(&sql, dialect).map_err(|error| {
             DbCanonError::InvalidInput(format!("unsafe model SQL rejected: {}", error.message))
@@ -470,7 +470,7 @@ fn normalize_for_comparison(sql: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn model_error_to_gov(error: ModelError) -> DbCanonError {
+fn model_error_to_dbcanon(error: ModelError) -> DbCanonError {
     if let ModelError::NotConfigured(not_configured) = error {
         return DbCanonError::Unsupported(not_configured.to_string());
     }

@@ -68,6 +68,33 @@ impl<'a> McpServer<'a> {
                     "additionalProperties": false
                 }
             }),
+            json!({
+                "name": "lint_sql_governance",
+                "description": "Audit a SQL query before execution for read-only safety, L3/L4 sensitive columns, PII masking requirements, temporary table usage, and unowned sensitive tables.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "sql": { "type": "string", "description": "SQL query text to audit." },
+                        "dialect": { "type": "string", "description": "Optional SQL dialect (sqlite, mysql, postgres, doris, clickhouse, generic)." }
+                    },
+                    "required": ["sql"],
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "find_join_path",
+                "description": "Find the shortest verified JOIN path between two tables using foreign keys and PK/FK naming conventions.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "from_table": { "type": "string", "description": "Starting table name." },
+                        "to_table": { "type": "string", "description": "Target table name." },
+                        "max_hops": { "type": "integer", "minimum": 1, "maximum": 5, "description": "Maximum join hops to search (default 3)." }
+                    },
+                    "required": ["from_table", "to_table"],
+                    "additionalProperties": false
+                }
+            }),
         ];
         if self.readonly.is_some() {
             tools.push(json!({

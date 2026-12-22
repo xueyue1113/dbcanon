@@ -19,6 +19,10 @@ export interface CatalogColumn {
   confirmed_note: string | null;
   meaning: string;
   missing: boolean;
+  security_level?: string | null;
+  pii_state?: string | null;
+  pii_category?: string | null;
+  mask_policy?: string;
 }
 
 export interface CatalogTable {
@@ -31,6 +35,12 @@ export interface CatalogTable {
   confirmed_count: number;
   missing_count: number;
   issue_count: number;
+  security_level?: string | null;
+  owner?: string | null;
+  domain?: string | null;
+  tags?: string[];
+  pii_confirmed_count?: number;
+  pii_suspected_count?: number;
 }
 
 export interface CatalogCounts {
@@ -133,6 +143,46 @@ export function annotationSave(input: {
       note: input.note,
     },
   });
+}
+
+export interface TableGovernanceResult {
+  security_level?: string | null;
+  owner?: string | null;
+  domain?: string | null;
+  tags?: string[];
+}
+
+export interface EffectiveColumnGovernanceResult {
+  security_level?: string | null;
+  pii_state?: string | null;
+  pii_category?: string | null;
+  mask_policy: string;
+  owner?: string | null;
+  domain?: string | null;
+}
+
+export function governanceSaveTable(input: {
+  project_root: string;
+  table: string;
+  security_level: string | null;
+  owner: string | null;
+  domain: string | null;
+  tags: string[];
+}): Promise<TableGovernanceResult> {
+  return invoke<TableGovernanceResult>("governance_save_table", { input });
+}
+
+export function governanceSaveColumn(input: {
+  project_root: string;
+  table: string;
+  column: string;
+  security_level: string | null;
+  pii_state: string | null;
+  pii_category: string | null;
+  mask_policy: string | null;
+  reviewed_by?: string | null;
+}): Promise<EffectiveColumnGovernanceResult> {
+  return invoke<EffectiveColumnGovernanceResult>("governance_save_column", { input });
 }
 
 export interface ArtifactInfo {
@@ -1045,4 +1095,65 @@ export function lineageSearch(input: { project_root: string; query: string }): P
 
 export function lineageStaleness(input: { project_root: string }): Promise<LineageStaleInfo[]> {
   return invoke<LineageStaleInfo[]>("lineage_staleness", { input });
+}
+
+export interface StaleColumnRef {
+  table: string;
+  column: string;
+}
+
+export interface UnconfirmedPiiEntry {
+  table: string;
+  column: string;
+  category: string | null;
+  mask_policy: string;
+}
+
+export interface SecurityLevelCounts {
+  l1: number;
+  l2: number;
+  l3: number;
+  l4: number;
+  unclassified: number;
+}
+
+export interface GovernanceAuditReport {
+  total_tables: number;
+  governed_tables: number;
+  security_levels: SecurityLevelCounts;
+  confirmed_pii_columns: number;
+  suspected_pii_columns: number;
+  dismissed_pii_columns: number;
+  unconfirmed_pii: UnconfirmedPiiEntry[];
+  unowned_sensitive_tables: string[];
+  stale_tables: string[];
+  stale_columns: StaleColumnRef[];
+}
+
+export interface PruneStaleResult {
+  removed_tables: string[];
+  removed_columns: StaleColumnRef[];
+  changed: boolean;
+}
+
+export interface ExportStandardContractResult {
+  format: string;
+  output_path: string;
+  count: number;
+}
+
+export function governanceAudit(project_root: string): Promise<GovernanceAuditReport> {
+  return invoke<GovernanceAuditReport>("governance_audit", { input: { project_root } });
+}
+
+export function governancePruneStale(project_root: string): Promise<PruneStaleResult> {
+  return invoke<PruneStaleResult>("governance_prune_stale", { input: { project_root } });
+}
+
+export function exportStandardContract(input: {
+  project_root: string;
+  format: "odcs" | "dbt" | "sarif";
+  source_name?: string;
+}): Promise<ExportStandardContractResult> {
+  return invoke<ExportStandardContractResult>("export_standard_contract", { input });
 }

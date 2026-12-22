@@ -9,10 +9,12 @@ import {
   exportArtifact,
   exportBundle,
   exportPrefixGroups,
+  exportStandardContract,
   exportStatus,
   type ArtifactInfo,
   type ExportBundleResult,
   type ExportPrefixGroup,
+  type ExportStandardContractResult,
 } from "./api";
 import { projectRoot, state, t, toast } from "./state";
 
@@ -322,6 +324,41 @@ const hasRichPreview = computed(
   () => Boolean(parsedManifest.value || parsedJoins.value || parsedCsvRows.value.length > 1),
 );
 
+
+const contractBusy = ref<"" | "odcs" | "dbt" | "sarif">("");
+const lastContract = ref<ExportStandardContractResult | null>(null);
+
+async function runStandardExport(format: "odcs" | "dbt" | "sarif"): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || contractBusy.value) return;
+  contractBusy.value = format;
+  error.value = "";
+  try {
+    const res = await exportStandardContract({ project_root: root, format });
+    lastContract.value = res;
+    const label =
+      format === "odcs"
+        ? t("exportStandardOdcs")
+        : format === "dbt"
+          ? t("exportStandardDbt")
+          : t("exportStandardSarif");
+    toast(t("exportStandardDone", label, res.count));
+  } catch (reason) {
+    error.value = String(reason);
+  } finally {
+    contractBusy.value = "";
+  }
+}
+
+async function openLastContract(): Promise<void> {
+  if (!lastContract.value?.output_path) return;
+  try {
+    await openPath(lastContract.value.output_path);
+  } catch (reason) {
+    error.value = String(reason);
+  }
+}
+
 async function copyCurrent(): Promise<void> {
   if (!current.value?.preview) return;
   await copyText(current.value.preview);
@@ -384,6 +421,47 @@ onMounted(() => {
             <span v-if="!filteredGroups.length" class="section-note">{{ t("exportPrefixNoMatch") }}</span>
           </div>
           <p v-if="noneSelected" class="section-note export-prefix-empty">{{ t("exportPrefixEmpty") }}</p>
+        </div>
+
+        <div class="export-standards-bar">
+          <div class="export-standards-head">
+            <span class="export-prefix-title">{{ t("exportStandardsTitle") }}</span>
+            <span class="section-note">{{ t("exportStandardsHint") }}</span>
+          </div>
+          <div class="export-standards-actions">
+            <button
+              type="button"
+              class="btn btn-sm"
+              :disabled="Boolean(contractBusy)"
+              @click="runStandardExport('odcs')"
+            >
+              {{ t("exportStandardOdcs") }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :disabled="Boolean(contractBusy)"
+              @click="runStandardExport('dbt')"
+            >
+              {{ t("exportStandardDbt") }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :disabled="Boolean(contractBusy)"
+              @click="runStandardExport('sarif')"
+            >
+              {{ t("exportStandardSarif") }}
+            </button>
+            <button
+              v-if="lastContract"
+              type="button"
+              class="btn btn-sm btn-primary"
+              @click="openLastContract()"
+            >
+              {{ t("exportStandardOpen") }}
+            </button>
+          </div>
         </div>
 
         <div class="export-split">

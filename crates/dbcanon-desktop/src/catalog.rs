@@ -7,6 +7,11 @@ use std::time::SystemTime;
 use dbcanon_core::project::ProjectPaths;
 use dbcanon_export::registry::RegistryDocument;
 use dbcanon_types::annotations::AnnotationSource;
+use dbcanon_types::governance::{
+    effective_table_security_level, lookup_table_governance, resolve_column_governance,
+    EffectiveColumnGovernance, GovernanceDocument, MaskPolicy, PiiCategory, PiiState,
+    SecurityLevel, TableGovernance,
+};
 use dbcanon_types::{ColumnMeta, DbCanonError, ExportLang, TableMeta};
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +65,10 @@ pub struct CatalogColumn {
     pub confirmed_note: Option<String>,
     pub meaning: String,
     pub missing: bool,
+    pub security_level: Option<String>,
+    pub pii_state: Option<String>,
+    pub pii_category: Option<String>,
+    pub mask_policy: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -73,6 +82,12 @@ pub struct CatalogTable {
     pub confirmed_count: usize,
     pub missing_count: usize,
     pub issue_count: usize,
+    pub security_level: Option<String>,
+    pub owner: Option<String>,
+    pub domain: Option<String>,
+    pub tags: Vec<String>,
+    pub pii_confirmed_count: usize,
+    pub pii_suspected_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -172,6 +187,7 @@ struct ProjectData {
     foreign_keys: dbcanon_types::ForeignKeys,
     registry: Option<Arc<RegistryDocument>>,
     human_notes: HashMap<(String, String), String>,
+    governance: GovernanceDocument,
     issue_mentions: Vec<IssueMention>,
     index: OnceLock<CatalogIndex>,
 }
@@ -211,6 +227,7 @@ fn project_stamp(paths: &ProjectPaths) -> (SystemTime, u64) {
         paths.registry_yaml_path(),
         paths.registry_json_path(),
         paths.annotations_path(),
+        paths.governance_path(),
     ] {
         if let Ok(meta) = fs::metadata(&path) {
             if let Ok(modified) = meta.modified() {
@@ -254,6 +271,7 @@ fn read_project(paths: ProjectPaths) -> Result<ProjectData, DbCanonError> {
         .load_project_annotations()
         .map(|entries| human_note_index(&entries))
         .unwrap_or_default();
+    let governance = paths.load_governance().unwrap_or_default();
     let mut issue_mentions = Vec::new();
     if let Some(registry) = registry.as_ref() {
         for issue in &registry.issues {
@@ -282,6 +300,7 @@ fn read_project(paths: ProjectPaths) -> Result<ProjectData, DbCanonError> {
         foreign_keys: snapshot.catalog.foreign_keys,
         registry,
         human_notes,
+        governance,
         issue_mentions,
         index: OnceLock::new(),
     })
@@ -346,6 +365,7 @@ fn column_view(
     mappings: &HashMap<(String, String), &dbcanon_types::FieldMapping>,
     concepts: &HashMap<String, String>,
     human_notes: &HashMap<(String, String), String>,
+    governance: &GovernanceDocument,
 ) -> CatalogColumn {
     let (schema, bare) = table_parts(&table.name);
     let mapping = mappings
@@ -387,6 +407,7 @@ fn column_view(
         .unwrap_or_default();
     let missing =
         meaning.trim().is_empty() && draft_state != "prefill" && draft_state != "suggestion";
+    let resolved_gov = resolve_column_governance(&table.name, &column.name, Some(governance));
     CatalogColumn {
         table: table.name.clone(),
         schema,
@@ -406,6 +427,16 @@ fn column_view(
         confirmed_note: note,
         meaning,
         missing,
+        security_level: resolved_gov
+            .security_level
+            .map(|level| level.as_str().to_string()),
+        pii_state: resolved_gov
+            .pii_state
+            .map(|state| state.as_str().to_string()),
+        pii_category: resolved_gov
+            .pii_category
+            .map(|cat| cat.as_str().to_string()),
+        mask_policy: resolved_gov.mask_policy.as_str().to_string(),
     }
 }
 
@@ -488,16 +519,6 @@ fn issue_tokens(text: &str) -> HashSet<String> {
         .collect()
 }
 
-fn issue_matches(issue: &IssueMention, name: &str, bare: &str) -> bool {
-    if name.contains('.') {
-        let lower_name = name.to_lowercase();
-        let lower_bare = bare.to_lowercase();
-        return issue.lower.contains(&lower_name) || issue.lower.contains(&lower_bare);
-    }
-    let lower = name.to_lowercase();
-    issue.tokens.contains(&lower)
-}
-
 fn line_mentions(line: &str, name: &str, bare: &str) -> bool {
     if name.contains('.') {
         let lower = line.to_lowercase();
@@ -519,16 +540,28 @@ struct CatalogIndex {
 
 fn build_index(data: &ProjectData) -> CatalogIndex {
     let (mappings, concepts) = mapping_index(data.registry.as_deref());
-    let mut columns: HashMap<String, Vec<CatalogColumn>> = HashMap::new();
-    let mut column_sets: HashMap<String, HashSet<String>> = HashMap::new();
-    let mut issue_ids: HashMap<String, Vec<usize>> = HashMap::new();
-    let mut names: Vec<(String, String)> = Vec::new();
+    let table_len = data.snapshot_tables.len();
+    let mut columns: HashMap<String, Vec<CatalogColumn>> = HashMap::with_capacity(table_len);
+    let mut column_sets: HashMap<String, HashSet<String>> = HashMap::with_capacity(table_len);
+    let mut issue_ids: HashMap<String, Vec<usize>> = HashMap::with_capacity(table_len);
+    let mut bare_token_tables: HashMap<String, Vec<String>> = HashMap::new();
+    let mut dotted_tables: Vec<(String, String, String)> = Vec::new();
+
     for table in &data.snapshot_tables {
         let (_, bare) = table_parts(&table.name);
         let views: Vec<CatalogColumn> = table
             .columns
             .iter()
-            .map(|column| column_view(table, column, &mappings, &concepts, &data.human_notes))
+            .map(|column| {
+                column_view(
+                    table,
+                    column,
+                    &mappings,
+                    &concepts,
+                    &data.human_notes,
+                    &data.governance,
+                )
+            })
             .collect();
         columns.insert(table.name.clone(), views);
         column_sets.insert(
@@ -539,34 +572,67 @@ fn build_index(data: &ProjectData) -> CatalogIndex {
                 .map(|column| column.name.to_lowercase())
                 .collect(),
         );
-        names.push((table.name.clone(), bare));
+        issue_ids.insert(table.name.clone(), Vec::new());
+        if table.name.contains('.') {
+            dotted_tables.push((
+                table.name.clone(),
+                table.name.to_lowercase(),
+                bare.to_lowercase(),
+            ));
+        } else {
+            bare_token_tables
+                .entry(table.name.to_lowercase())
+                .or_default()
+                .push(table.name.clone());
+        }
     }
-    for (name, bare) in &names {
-        let mut hits: Vec<usize> = Vec::new();
-        for (index, issue) in data.issue_mentions.iter().enumerate() {
-            if issue_matches(issue, name, bare) {
-                hits.push(index);
+
+    for (index, issue) in data.issue_mentions.iter().enumerate() {
+        for token in &issue.tokens {
+            if let Some(matched_names) = bare_token_tables.get(token) {
+                for name in matched_names {
+                    if let Some(hits) = issue_ids.get_mut(name) {
+                        hits.push(index);
+                    }
+                }
             }
         }
-        issue_ids.insert(name.clone(), hits);
+        for (name, lower_name, lower_bare) in &dotted_tables {
+            if issue.lower.contains(lower_name.as_str())
+                || issue.lower.contains(lower_bare.as_str())
+            {
+                if let Some(hits) = issue_ids.get_mut(name) {
+                    hits.push(index);
+                }
+            }
+        }
     }
-    let mut tables: Vec<CatalogTable> = Vec::new();
+
+    let mut tables: Vec<CatalogTable> = Vec::with_capacity(table_len);
     let mut fields = 0usize;
     let mut confirmed = 0usize;
     let mut covered = 0usize;
     let mut drafts = 0usize;
     for table in &data.snapshot_tables {
         let (schema, _) = table_parts(&table.name);
-        let views = columns.get(&table.name).cloned().unwrap_or_default();
-        let table_confirmed = views
-            .iter()
-            .filter(|view| view.status == "confirmed")
-            .count();
-        let table_missing = views.iter().filter(|view| view.missing).count();
-        for view in &views {
+        let views = columns.get(&table.name).map(Vec::as_slice).unwrap_or(&[]);
+        let mut table_confirmed = 0usize;
+        let mut table_missing = 0usize;
+        let mut pii_confirmed_count = 0usize;
+        let mut pii_suspected_count = 0usize;
+        for view in views {
             fields += 1;
             if view.status == "confirmed" {
                 confirmed += 1;
+                table_confirmed += 1;
+            }
+            if view.missing {
+                table_missing += 1;
+            }
+            if view.pii_state.as_deref() == Some("confirmed") {
+                pii_confirmed_count += 1;
+            } else if view.pii_state.as_deref() == Some("suspected") {
+                pii_suspected_count += 1;
             }
             if !view.meaning.trim().is_empty() {
                 covered += 1;
@@ -575,6 +641,11 @@ fn build_index(data: &ProjectData) -> CatalogIndex {
                 drafts += 1;
             }
         }
+        let col_names: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
+        let table_level =
+            effective_table_security_level(&table.name, &col_names, Some(&data.governance))
+                .map(|level| level.as_str().to_string());
+        let table_gov = lookup_table_governance(&data.governance, &table.name);
         tables.push(CatalogTable {
             name: table.name.clone(),
             schema,
@@ -588,6 +659,12 @@ fn build_index(data: &ProjectData) -> CatalogIndex {
                 .get(&table.name)
                 .map(|hits| hits.len())
                 .unwrap_or(0),
+            security_level: table_level,
+            owner: table_gov.and_then(|g| g.owner.clone()),
+            domain: table_gov.and_then(|g| g.domain.clone()),
+            tags: table_gov.map(|g| g.tags.clone()).unwrap_or_default(),
+            pii_confirmed_count,
+            pii_suspected_count,
         });
     }
     let issues: HashMap<String, Vec<TableIssue>> = issue_ids
@@ -1192,6 +1269,288 @@ pub fn annotation_save(input: AnnotationSaveInput) -> Result<AnnotationSaveResul
         let refreshed = load_project(&root)?;
         let counts = refreshed.catalog().counts.clone();
         Ok(AnnotationSaveResult { note, counts })
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GovernanceTableInput {
+    pub project_root: String,
+    pub table: String,
+    #[serde(default)]
+    pub security_level: Option<String>,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub domain: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GovernanceColumnInput {
+    pub project_root: String,
+    pub table: String,
+    pub column: String,
+    #[serde(default)]
+    pub security_level: Option<String>,
+    #[serde(default)]
+    pub pii_state: Option<String>,
+    #[serde(default)]
+    pub pii_category: Option<String>,
+    #[serde(default)]
+    pub mask_policy: Option<String>,
+    #[serde(default)]
+    pub reviewed_by: Option<String>,
+}
+
+pub fn governance_save_table(input: GovernanceTableInput) -> Result<TableGovernance, String> {
+    command_result(|| {
+        let root_text = input.project_root.trim();
+        if root_text.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "project root is required".to_string(),
+            ));
+        }
+        let root = PathBuf::from(root_text);
+        let data = load_project(&root)?;
+        let table = find_table(&data.snapshot_tables, &input.table)
+            .ok_or_else(|| DbCanonError::InvalidInput(format!("no table named {}", input.table)))?;
+        let level = input
+            .security_level
+            .as_deref()
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| {
+                SecurityLevel::parse(v).ok_or_else(|| {
+                    DbCanonError::InvalidInput(format!("invalid security level: {v}"))
+                })
+            })
+            .transpose()?;
+        let paths = ProjectPaths::new(&root);
+        let saved = dbcanon_core::governance::upsert_table_governance(
+            &paths.governance_path(),
+            &table.name,
+            level,
+            input.owner.as_deref(),
+            input.domain.as_deref(),
+            input.tags,
+        )?;
+        let _ = load_project(&root)?;
+        Ok(saved)
+    })
+}
+
+pub fn governance_save_column(
+    input: GovernanceColumnInput,
+) -> Result<EffectiveColumnGovernance, String> {
+    command_result(|| {
+        let root_text = input.project_root.trim();
+        if root_text.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "project root is required".to_string(),
+            ));
+        }
+        let root = PathBuf::from(root_text);
+        let data = load_project(&root)?;
+        let table = find_table(&data.snapshot_tables, &input.table)
+            .ok_or_else(|| DbCanonError::InvalidInput(format!("no table named {}", input.table)))?;
+        let column = input.column.trim();
+        if column.is_empty() || !table.columns.iter().any(|item| item.name == column) {
+            return Err(DbCanonError::InvalidInput(format!(
+                "no column named {} in {}",
+                input.column, table.name
+            )));
+        }
+        let level = input
+            .security_level
+            .as_deref()
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| {
+                SecurityLevel::parse(v).ok_or_else(|| {
+                    DbCanonError::InvalidInput(format!("invalid security level: {v}"))
+                })
+            })
+            .transpose()?;
+        let pii_state = input
+            .pii_state
+            .as_deref()
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| {
+                PiiState::parse(v)
+                    .ok_or_else(|| DbCanonError::InvalidInput(format!("invalid pii state: {v}")))
+            })
+            .transpose()?;
+        let pii_category = input
+            .pii_category
+            .as_deref()
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| {
+                PiiCategory::parse(v)
+                    .ok_or_else(|| DbCanonError::InvalidInput(format!("invalid pii category: {v}")))
+            })
+            .transpose()?;
+        let mask_policy = input
+            .mask_policy
+            .as_deref()
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| {
+                MaskPolicy::parse(v)
+                    .ok_or_else(|| DbCanonError::InvalidInput(format!("invalid mask policy: {v}")))
+            })
+            .transpose()?;
+        let paths = ProjectPaths::new(&root);
+        let saved = dbcanon_core::governance::upsert_column_governance(
+            &paths.governance_path(),
+            &table.name,
+            column,
+            level,
+            pii_state,
+            pii_category,
+            mask_policy,
+            input.reviewed_by.as_deref(),
+        )?;
+        let _ = load_project(&root)?;
+        Ok(saved)
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GovernanceProjectInput {
+    pub project_root: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ExportStandardContractInput {
+    pub project_root: String,
+    pub format: String,
+    pub source_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportStandardContractResult {
+    pub format: String,
+    pub output_path: String,
+    pub count: usize,
+}
+
+pub fn governance_audit(
+    input: GovernanceProjectInput,
+) -> Result<dbcanon_core::governance::GovernanceAuditReport, String> {
+    command_result(|| {
+        let root_text = input.project_root.trim();
+        if root_text.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "project root is required".to_string(),
+            ));
+        }
+        let paths = ProjectPaths::new(root_text);
+        let snapshot = paths.annotated_snapshot()?;
+        let doc = dbcanon_core::governance::load_governance(&paths.governance_path())?;
+        Ok(dbcanon_core::governance::audit_governance(&snapshot, &doc))
+    })
+}
+
+pub fn governance_prune_stale(
+    input: GovernanceProjectInput,
+) -> Result<dbcanon_core::governance::PruneStaleResult, String> {
+    command_result(|| {
+        let root_text = input.project_root.trim();
+        if root_text.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "project root is required".to_string(),
+            ));
+        }
+        let paths = ProjectPaths::new(root_text);
+        let snapshot = paths.annotated_snapshot()?;
+        dbcanon_core::governance::prune_stale_governance(&paths.governance_path(), &snapshot, false)
+    })
+}
+
+pub fn export_standard_contract(
+    input: ExportStandardContractInput,
+) -> Result<ExportStandardContractResult, String> {
+    command_result(|| {
+        let root_text = input.project_root.trim();
+        if root_text.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "project root is required".to_string(),
+            ));
+        }
+        let paths = ProjectPaths::new(root_text);
+        let format = input.format.trim().to_ascii_lowercase();
+        let source_name = input
+            .source_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("dbcanon_source");
+
+        match format.as_str() {
+            "odcs" => {
+                let snapshot = paths.annotated_snapshot()?;
+                let gov = dbcanon_core::governance::load_governance(&paths.governance_path())?;
+                let bundle = dbcanon_export::contracts::render_odcs_bundle(
+                    &snapshot,
+                    Some(&gov),
+                    source_name,
+                )?;
+                let out_dir = paths.root.join("contracts").join("odcs");
+                fs::create_dir_all(&out_dir)
+                    .map_err(|e| DbCanonError::Io(format!("create {}: {e}", out_dir.display())))?;
+                for (name, yaml) in &bundle {
+                    let target = out_dir.join(name);
+                    fs::write(&target, yaml).map_err(|e| {
+                        DbCanonError::Io(format!("write {}: {e}", target.display()))
+                    })?;
+                }
+                Ok(ExportStandardContractResult {
+                    format: "odcs".to_string(),
+                    output_path: out_dir.to_string_lossy().into_owned(),
+                    count: bundle.len(),
+                })
+            }
+            "dbt" => {
+                let snapshot = paths.annotated_snapshot()?;
+                let gov = dbcanon_core::governance::load_governance(&paths.governance_path())?;
+                let yaml = dbcanon_export::contracts::render_dbt_schema_yml(
+                    &snapshot,
+                    Some(&gov),
+                    source_name,
+                )?;
+                let out_file = paths.root.join("contracts").join("schema.yml");
+                if let Some(parent) = out_file.parent() {
+                    fs::create_dir_all(parent).map_err(|e| {
+                        DbCanonError::Io(format!("create {}: {e}", parent.display()))
+                    })?;
+                }
+                fs::write(&out_file, yaml)
+                    .map_err(|e| DbCanonError::Io(format!("write {}: {e}", out_file.display())))?;
+                Ok(ExportStandardContractResult {
+                    format: "dbt".to_string(),
+                    output_path: out_file.to_string_lossy().into_owned(),
+                    count: snapshot.catalog.tables.len(),
+                })
+            }
+            "sarif" => {
+                let thresholds = dbcanon_core::gate::load_thresholds(&paths, None)?;
+                let metrics = dbcanon_core::gate::metrics_for_project(&paths)?;
+                let report = dbcanon_core::gate::evaluate_gate(&metrics, &thresholds);
+                let sarif = dbcanon_core::gate::render_gate_sarif(&report);
+                let out_file = paths.root.join("governance-gate.sarif");
+                let text = serde_json::to_string_pretty(&sarif)
+                    .map_err(|e| DbCanonError::Parse(format!("serialize sarif: {e}")))?;
+                fs::write(&out_file, text)
+                    .map_err(|e| DbCanonError::Io(format!("write {}: {e}", out_file.display())))?;
+                let failed_count = report.checks.iter().filter(|c| !c.passed).count();
+                Ok(ExportStandardContractResult {
+                    format: "sarif".to_string(),
+                    output_path: out_file.to_string_lossy().into_owned(),
+                    count: failed_count,
+                })
+            }
+            other => Err(DbCanonError::InvalidInput(format!(
+                "unsupported contract format: {other}"
+            ))),
+        }
     })
 }
 

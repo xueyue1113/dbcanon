@@ -4,6 +4,7 @@ pub mod changeset;
 pub mod connection;
 pub mod digest;
 pub mod export;
+pub mod governance;
 pub mod schema;
 pub mod semantic;
 pub mod time;
@@ -18,10 +19,17 @@ pub enum DriverKind {
     Mysql,
     Postgres,
     Doris,
+    ClickHouse,
 }
 
 impl DriverKind {
-    pub const ALL: &'static [Self] = &[Self::Sqlite, Self::Mysql, Self::Postgres, Self::Doris];
+    pub const ALL: &'static [Self] = &[
+        Self::Sqlite,
+        Self::Mysql,
+        Self::Postgres,
+        Self::Doris,
+        Self::ClickHouse,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -29,15 +37,22 @@ impl DriverKind {
             Self::Mysql => "mysql",
             Self::Postgres => "postgres",
             Self::Doris => "doris",
+            Self::ClickHouse => "clickhouse",
         }
     }
 
     pub fn parse(value: &str) -> Result<Self, DbCanonError> {
         match value.trim().to_ascii_lowercase().as_str() {
             "sqlite" | "sqlite3" => Ok(Self::Sqlite),
-            "mysql" | "mariadb" => Ok(Self::Mysql),
-            "postgres" | "postgresql" | "pg" => Ok(Self::Postgres),
-            "doris" | "apache-doris" | "apache_doris" | "apachedoris" => Ok(Self::Doris),
+            "mysql" | "mariadb" | "tidb" | "oceanbase" | "polardb" | "aurora-mysql" => {
+                Ok(Self::Mysql)
+            }
+            "postgres" | "postgresql" | "pg" | "opengauss" | "gaussdb" | "greenplum"
+            | "cockroachdb" | "redshift" => Ok(Self::Postgres),
+            "doris" | "apache-doris" | "apache_doris" | "apachedoris" | "starrocks" => {
+                Ok(Self::Doris)
+            }
+            "clickhouse" | "ch" => Ok(Self::ClickHouse),
             other => Err(DbCanonError::Unsupported(format!(
                 "unsupported database type: {other}; expected one of {}",
                 Self::ALL
@@ -55,6 +70,34 @@ impl DriverKind {
             Self::Mysql => Some(3306),
             Self::Postgres => Some(5432),
             Self::Doris => Some(9030),
+            Self::ClickHouse => Some(8123),
+        }
+    }
+
+    pub fn wire_family(self) -> &'static str {
+        match self {
+            Self::Sqlite => "sqlite-file",
+            Self::Mysql => "mysql-wire",
+            Self::Postgres => "postgres-wire",
+            Self::Doris => "doris-mysql-wire",
+            Self::ClickHouse => "clickhouse-http",
+        }
+    }
+
+    pub fn compatible_engines(self) -> &'static [&'static str] {
+        match self {
+            Self::Sqlite => &["sqlite"],
+            Self::Mysql => &["mysql", "mariadb", "tidb", "oceanbase", "polardb"],
+            Self::Postgres => &[
+                "postgres",
+                "opengauss",
+                "gaussdb",
+                "greenplum",
+                "cockroachdb",
+                "redshift",
+            ],
+            Self::Doris => &["doris", "starrocks"],
+            Self::ClickHouse => &["clickhouse"],
         }
     }
 }

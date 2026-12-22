@@ -419,6 +419,14 @@ pub fn connection_catalog() -> Vec<ConnectionTypeDescriptor> {
             network_fields(Some(9030)),
             cfg!(feature = "doris"),
         ),
+        descriptor(
+            "clickhouse",
+            "ClickHouse",
+            Some(8123),
+            FormKind::Standard,
+            network_fields(Some(8123)),
+            cfg!(feature = "clickhouse"),
+        ),
     ]
 }
 
@@ -760,9 +768,10 @@ pub fn profile_to_config(profile: &ConnectionProfile) -> Result<ConnectionConfig
         db_type,
         database: match db_type {
             DriverKind::Sqlite => profile.sqlite_path.clone(),
-            DriverKind::Doris | DriverKind::Mysql | DriverKind::Postgres => {
-                profile.database.clone()
-            }
+            DriverKind::Doris
+            | DriverKind::Mysql
+            | DriverKind::Postgres
+            | DriverKind::ClickHouse => profile.database.clone(),
         },
         host: profile.host.clone(),
         port: profile.port,
@@ -834,6 +843,25 @@ pub fn build_driver(
             )?;
             Ok(Arc::new(dbcanon_driver_doris::DorisDriver::new(settings)))
         }
+        #[cfg(feature = "clickhouse")]
+        DriverKind::ClickHouse => {
+            let resolved_password = password
+                .map(str::to_string)
+                .or_else(|| env_password("DBCANON_CLICKHOUSE_PASSWORD"))
+                .unwrap_or_default();
+            let settings = dbcanon_driver_clickhouse::ClickHouseConnectSettings::new(
+                config.host.as_deref().unwrap_or_default(),
+                config
+                    .port
+                    .unwrap_or(dbcanon_driver_clickhouse::CLICKHOUSE_HTTP_PORT),
+                config.database.as_deref().unwrap_or("default"),
+                config.username.as_deref().unwrap_or("default"),
+                &resolved_password,
+            )?;
+            Ok(Arc::new(dbcanon_driver_clickhouse::ClickHouseDriver::new(
+                settings,
+            )))
+        }
         #[allow(unreachable_patterns)]
         other => Err(DbCanonError::Unsupported(format!(
             "驱动尚未启用: {}",
@@ -842,7 +870,12 @@ pub fn build_driver(
     }
 }
 
-#[cfg(any(feature = "mysql", feature = "postgres", feature = "doris"))]
+#[cfg(any(
+    feature = "mysql",
+    feature = "postgres",
+    feature = "doris",
+    feature = "clickhouse"
+))]
 fn env_password(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
@@ -855,6 +888,7 @@ fn is_driver_enabled(kind: DriverKind) -> bool {
         DriverKind::Mysql => cfg!(feature = "mysql"),
         DriverKind::Postgres => cfg!(feature = "postgres"),
         DriverKind::Doris => cfg!(feature = "doris"),
+        DriverKind::ClickHouse => cfg!(feature = "clickhouse"),
     }
 }
 
@@ -958,7 +992,7 @@ pub fn import_legacy(
     });
     let codec = if needs_secret {
         Some(SecretCodec::from_provider(
-            &crate::secrets::KeyringKeyProvider::default_gov(),
+            &crate::secrets::KeyringKeyProvider::default_store(),
         )?)
     } else {
         None
@@ -1089,7 +1123,8 @@ pub fn save_connection(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        let codec = SecretCodec::from_provider(&crate::secrets::KeyringKeyProvider::default_gov())?;
+        let codec =
+            SecretCodec::from_provider(&crate::secrets::KeyringKeyProvider::default_store())?;
         store.set_secret(&saved.id, PASSWORD_KEY, &codec, password)?;
     }
     store
@@ -1110,7 +1145,7 @@ pub fn test_saved_connection(
         .get(id)?
         .ok_or_else(|| DbCanonError::InvalidInput("连接不存在，请先保存连接".to_string()))?;
     let password = if profile.has_password {
-        match SecretCodec::from_provider(&crate::secrets::KeyringKeyProvider::default_gov()) {
+        match SecretCodec::from_provider(&crate::secrets::KeyringKeyProvider::default_store()) {
             Ok(codec) => store.get_secret(id, PASSWORD_KEY, &codec)?,
             Err(error) => {
                 return Ok(ConnectionTestResult::failure(format!(
@@ -1160,7 +1195,10 @@ mod tests {
     fn catalog_first_batch_marks_enabled_per_build() {
         let catalog = connection_catalog();
         let keys: Vec<&str> = catalog.iter().map(|item| item.key.as_str()).collect();
-        assert_eq!(keys, vec!["sqlite", "mysql", "postgres", "doris"]);
+        assert_eq!(
+            keys,
+            vec!["sqlite", "mysql", "postgres", "doris", "clickhouse"]
+        );
         let sqlite = catalog.iter().find(|item| item.key == "sqlite").unwrap();
         assert_eq!(sqlite.enabled, cfg!(feature = "sqlite"));
         let mysql = catalog.iter().find(|item| item.key == "mysql").unwrap();

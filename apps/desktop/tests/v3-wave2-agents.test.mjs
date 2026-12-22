@@ -213,7 +213,7 @@ test("connection url parsing covers the supported schemes", () => {
 
   const pg = parseConnectionUrl("postgresql://report@10.0.0.8/warehouse");
   assert.equal(pg.driver, "postgres");
-  assert.equal(pg.port, null);
+  assert.equal(pg.port, 5432);
   assert.equal(pg.username, "report");
 
   const file = parseConnectionUrl("sqlite:///E:/work/demo.db");

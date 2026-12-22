@@ -2,7 +2,9 @@ use std::fmt;
 
 use dbcanon_types::DriverKind;
 use sqlparser::ast::Statement;
-use sqlparser::dialect::{Dialect, GenericDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
+use sqlparser::dialect::{
+    ClickHouseDialect, Dialect, GenericDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect,
+};
 use sqlparser::parser::Parser;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -13,6 +15,7 @@ pub enum SqlDialect {
     Doris,
     Generic,
     PostgreSql,
+    ClickHouse,
 }
 
 impl SqlDialect {
@@ -23,6 +26,7 @@ impl SqlDialect {
             "doris" => Ok(Self::Doris),
             "generic" | "ansi" => Ok(Self::Generic),
             "postgres" | "postgresql" | "pg" => Ok(Self::PostgreSql),
+            "clickhouse" | "ch" => Ok(Self::ClickHouse),
             other => Err(format!("unsupported SQL dialect: {other}")),
         }
     }
@@ -34,6 +38,7 @@ impl SqlDialect {
             Self::Doris => "doris",
             Self::Generic => "generic",
             Self::PostgreSql => "postgresql",
+            Self::ClickHouse => "clickhouse",
         }
     }
     pub fn for_driver(kind: DriverKind) -> Self {
@@ -42,6 +47,7 @@ impl SqlDialect {
             DriverKind::Mysql => Self::Mysql,
             DriverKind::Postgres => Self::PostgreSql,
             DriverKind::Doris => Self::Doris,
+            DriverKind::ClickHouse => Self::ClickHouse,
         }
     }
 
@@ -56,6 +62,7 @@ impl SqlDialect {
             Self::Doris => Box::new(MySqlDialect {}),
             Self::Generic => Box::new(GenericDialect {}),
             Self::PostgreSql => Box::new(PostgreSqlDialect {}),
+            Self::ClickHouse => Box::new(ClickHouseDialect {}),
         }
     }
 }

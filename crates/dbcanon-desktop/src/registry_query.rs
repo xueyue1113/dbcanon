@@ -1991,7 +1991,12 @@ impl RegistryIndex {
         }
     }
 
-    fn issue_gov_row(&self, index: usize, deferred: &HashSet<String>, zh: bool) -> Option<RowView> {
+    fn issue_governance_row(
+        &self,
+        index: usize,
+        deferred: &HashSet<String>,
+        zh: bool,
+    ) -> Option<RowView> {
         let issue = self.registry.issues.get(index)?;
         let fact = self.issues.get(index)?;
         let title = if zh {
@@ -2046,7 +2051,7 @@ impl RegistryIndex {
         }
     }
 
-    fn mapping_gov_row(
+    fn mapping_governance_row(
         &self,
         mapping: &FieldMapping,
         group: &str,
@@ -2156,7 +2161,7 @@ impl RegistryIndex {
                 if !fact.gov {
                     continue;
                 }
-                if let Some(row) = self.issue_gov_row(index, deferred, zh) {
+                if let Some(row) = self.issue_governance_row(index, deferred, zh) {
                     if row.group.as_deref() == Some("metric") {
                         metric.push(row);
                     } else {
@@ -2179,7 +2184,7 @@ impl RegistryIndex {
                 if is_deferred(deferred, "mapping", &mapping_key(mapping)) {
                     continue;
                 }
-                rows.push(self.mapping_gov_row(mapping, "low", zh, &concept_name));
+                rows.push(self.mapping_governance_row(mapping, "low", zh, &concept_name));
                 count += 1;
             }
         }
@@ -2195,7 +2200,7 @@ impl RegistryIndex {
                 if is_deferred(deferred, "mapping", &mapping_key(mapping)) {
                     continue;
                 }
-                rows.push(self.mapping_gov_row(mapping, "batch", zh, &concept_name));
+                rows.push(self.mapping_governance_row(mapping, "batch", zh, &concept_name));
                 count += 1;
             }
         }

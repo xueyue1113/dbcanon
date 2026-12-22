@@ -23,7 +23,7 @@ impl FixDialect {
     pub fn for_driver(kind: DriverKind) -> Self {
         match kind {
             DriverKind::Sqlite => Self::Sqlite,
-            DriverKind::Mysql | DriverKind::Doris => Self::Mysql,
+            DriverKind::Mysql | DriverKind::Doris | DriverKind::ClickHouse => Self::Mysql,
             DriverKind::Postgres => Self::Postgres,
         }
     }
@@ -31,7 +31,7 @@ impl FixDialect {
     pub fn from_name(name: &str) -> Result<Self, DbCanonError> {
         match name.trim().to_ascii_lowercase().as_str() {
             "sqlite" | "sqlite3" => Ok(Self::Sqlite),
-            "mysql" | "mariadb" | "doris" => Ok(Self::Mysql),
+            "mysql" | "mariadb" | "doris" | "clickhouse" | "ch" => Ok(Self::Mysql),
             "postgres" | "postgresql" | "pg" => Ok(Self::Postgres),
             other => Err(DbCanonError::Unsupported(format!(
                 "unsupported fix dialect: {other}"

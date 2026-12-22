@@ -80,6 +80,7 @@ function checkDagRules(graph, modeLabel, violations) {
     "dbcanon-driver-mysql",
     "dbcanon-driver-postgres",
     "dbcanon-driver-doris",
+    "dbcanon-driver-clickhouse",
   ];
   const upperLayers = ["dbcanon-core", "dbcanon-cli", "dbcanon-desktop"];
   const sdkPackages = ["rusqlite", "sqlx", "sqlx-core", "sqlx-mysql", "sqlx-postgres", "reqwest"];
@@ -180,6 +181,7 @@ function checkPatrolAndNotify(graph, modeLabel, violations) {
     "dbcanon-driver-mysql",
     "dbcanon-driver-postgres",
     "dbcanon-driver-doris",
+    "dbcanon-driver-clickhouse",
   ];
   const forbiddenForPatrol = [
     ...drivers,
@@ -243,6 +245,7 @@ const forbiddenDefaultDriverAndAiDeps = [
   "dbcanon-driver-mysql",
   "dbcanon-driver-postgres",
   "dbcanon-driver-doris",
+  "dbcanon-driver-clickhouse",
   "dbcanon-ai",
 ];
 

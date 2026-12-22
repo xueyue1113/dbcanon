@@ -1,0 +1,323 @@
+use clap::Subcommand;
+use dbcanon_core::governance::{
+    audit_governance, load_governance, prune_stale_governance, upsert_column_governance,
+    upsert_table_governance,
+};
+use dbcanon_core::project::ProjectPaths;
+use dbcanon_types::governance::{MaskPolicy, PiiCategory, PiiState, SecurityLevel};
+
+use crate::CliResult;
+
+#[derive(Debug, Subcommand)]
+pub enum PolicyCommand {
+    #[command(
+        about = "Show L1-L4 security posture, PII confirmation counts, and governance drift."
+    )]
+    Status {
+        #[arg(value_name = "PROJECT_DIR")]
+        project: String,
+        #[arg(long, help = "Print status report as JSON.")]
+        json: bool,
+    },
+    #[command(
+        about = "Audit governance.yaml against the latest snapshot for stale entries, unconfirmed PII, and unowned L3/L4 tables."
+    )]
+    Audit {
+        #[arg(value_name = "PROJECT_DIR")]
+        project: String,
+        #[arg(
+            long,
+            help = "Exit non-zero if stale entries, unconfirmed PII, or unowned sensitive tables exist."
+        )]
+        strict: bool,
+        #[arg(long, help = "Print audit report as JSON.")]
+        json: bool,
+    },
+    #[command(about = "Set table-level security level (L1-L4), Data Owner, domain, and tags.")]
+    SetTable {
+        #[arg(value_name = "PROJECT_DIR")]
+        project: String,
+        #[arg(long, value_name = "TABLE")]
+        table: String,
+        #[arg(long, value_name = "L1|L2|L3|L4")]
+        level: Option<String>,
+        #[arg(long, value_name = "OWNER")]
+        owner: Option<String>,
+        #[arg(long, value_name = "DOMAIN")]
+        domain: Option<String>,
+        #[arg(long, value_name = "TAG1,TAG2")]
+        tags: Option<String>,
+    },
+    #[command(about = "Confirm a column as PII and record reviewer + UTC timestamp.")]
+    ConfirmPii {
+        #[arg(value_name = "PROJECT_DIR")]
+        project: String,
+        #[arg(long, value_name = "TABLE")]
+        table: String,
+        #[arg(long, value_name = "COLUMN")]
+        column: String,
+        #[arg(long, value_name = "CATEGORY")]
+        category: Option<String>,
+        #[arg(long, value_name = "auto|partial|redact|none")]
+        mask: Option<String>,
+        #[arg(long, value_name = "L1|L2|L3|L4")]
+        level: Option<String>,
+        #[arg(long, value_name = "REVIEWER")]
+        by: Option<String>,
+    },
+    #[command(about = "Dismiss a false-positive PII column and record reviewer + UTC timestamp.")]
+    DismissPii {
+        #[arg(value_name = "PROJECT_DIR")]
+        project: String,
+        #[arg(long, value_name = "TABLE")]
+        table: String,
+        #[arg(long, value_name = "COLUMN")]
+        column: String,
+        #[arg(long, value_name = "REVIEWER")]
+        by: Option<String>,
+    },
+    #[command(
+        about = "Remove stale tables and columns from governance.yaml that no longer exist in the snapshot."
+    )]
+    PruneStale {
+        #[arg(value_name = "PROJECT_DIR")]
+        project: String,
+        #[arg(
+            long,
+            help = "Preview stale entries without modifying governance.yaml."
+        )]
+        dry_run: bool,
+        #[arg(long, help = "Print prune result as JSON.")]
+        json: bool,
+    },
+}
+
+fn parse_security_level(raw: Option<&str>) -> Result<Option<SecurityLevel>, String> {
+    match raw {
+        None => Ok(None),
+        Some(value) => SecurityLevel::parse(value).map(Some).ok_or_else(|| {
+            format!("invalid security level '{value}' (expected L1, L2, L3, or L4)")
+        }),
+    }
+}
+
+fn parse_pii_category(raw: Option<&str>) -> Result<Option<PiiCategory>, String> {
+    match raw {
+        None => Ok(None),
+        Some(value) => PiiCategory::parse(value).map(Some).ok_or_else(|| {
+            format!(
+                "invalid PII category '{value}' (expected secret, phone, email, id_card, bank_card, name, address, ip, or custom)"
+            )
+        }),
+    }
+}
+
+fn parse_mask_policy(raw: Option<&str>) -> Result<Option<MaskPolicy>, String> {
+    match raw {
+        None => Ok(None),
+        Some(value) => MaskPolicy::parse(value).map(Some).ok_or_else(|| {
+            format!("invalid mask policy '{value}' (expected auto, partial, redact, or none)")
+        }),
+    }
+}
+
+pub fn policy_command(command: PolicyCommand) -> CliResult {
+    match command {
+        PolicyCommand::Status { project, json } => {
+            let paths = ProjectPaths::new(project.trim());
+            let snapshot = paths.annotated_snapshot()?;
+            let doc = load_governance(&paths.governance_path())?;
+            let report = audit_governance(&snapshot, &doc);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("project: {}", paths.root.display());
+                println!(
+                    "tables: total={} governed={} (L1={} L2={} L3={} L4={} unclassified={})",
+                    report.total_tables,
+                    report.governed_tables,
+                    report.security_levels.l1,
+                    report.security_levels.l2,
+                    report.security_levels.l3,
+                    report.security_levels.l4,
+                    report.security_levels.unclassified
+                );
+                println!(
+                    "pii: confirmed={} suspected={} dismissed={}",
+                    report.confirmed_pii_columns,
+                    report.suspected_pii_columns,
+                    report.dismissed_pii_columns
+                );
+                println!(
+                    "attention: unowned_sensitive={} stale_tables={} stale_columns={}",
+                    report.unowned_sensitive_tables.len(),
+                    report.stale_tables.len(),
+                    report.stale_columns.len()
+                );
+            }
+            Ok(())
+        }
+        PolicyCommand::Audit {
+            project,
+            strict,
+            json,
+        } => {
+            let paths = ProjectPaths::new(project.trim());
+            let snapshot = paths.annotated_snapshot()?;
+            let doc = load_governance(&paths.governance_path())?;
+            let report = audit_governance(&snapshot, &doc);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("project: {}", paths.root.display());
+                for item in &report.unconfirmed_pii {
+                    println!(
+                        "unconfirmed_pii: {}.{} (category={}, mask={})",
+                        item.table,
+                        item.column,
+                        item.category.map_or("unknown", |c| c.as_str()),
+                        item.mask_policy.as_str()
+                    );
+                }
+                for table in &report.unowned_sensitive_tables {
+                    println!("unowned_sensitive_table: {table}");
+                }
+                for table in &report.stale_tables {
+                    println!("stale_table: {table}");
+                }
+                for col in &report.stale_columns {
+                    println!("stale_column: {}.{}", col.table, col.column);
+                }
+                println!(
+                    "audit: {}",
+                    if report.has_action_items() {
+                        "ACTION_REQUIRED"
+                    } else {
+                        "CLEAN"
+                    }
+                );
+            }
+            if strict && report.has_action_items() {
+                return Err(format!(
+                    "governance audit failed: unconfirmed_pii={}, unowned_sensitive={}, stale_tables={}, stale_columns={}",
+                    report.unconfirmed_pii.len(),
+                    report.unowned_sensitive_tables.len(),
+                    report.stale_tables.len(),
+                    report.stale_columns.len()
+                )
+                .into());
+            }
+            Ok(())
+        }
+        PolicyCommand::SetTable {
+            project,
+            table,
+            level,
+            owner,
+            domain,
+            tags,
+        } => {
+            let paths = ProjectPaths::new(project.trim());
+            let parsed_level = parse_security_level(level.as_deref())?;
+            let tag_list: Vec<String> = tags
+                .unwrap_or_default()
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let saved = upsert_table_governance(
+                &paths.governance_path(),
+                table.trim(),
+                parsed_level,
+                owner.as_deref(),
+                domain.as_deref(),
+                tag_list,
+            )?;
+            println!(
+                "updated table governance: {} level={} owner={} domain={}",
+                table.trim(),
+                saved.security_level.map_or("-", |l| l.as_str()),
+                saved.owner.as_deref().unwrap_or("-"),
+                saved.domain.as_deref().unwrap_or("-")
+            );
+            Ok(())
+        }
+        PolicyCommand::ConfirmPii {
+            project,
+            table,
+            column,
+            category,
+            mask,
+            level,
+            by,
+        } => {
+            let paths = ProjectPaths::new(project.trim());
+            let parsed_level = parse_security_level(level.as_deref())?;
+            let parsed_cat = parse_pii_category(category.as_deref())?;
+            let parsed_mask = parse_mask_policy(mask.as_deref())?;
+            let eff = upsert_column_governance(
+                &paths.governance_path(),
+                table.trim(),
+                column.trim(),
+                parsed_level,
+                Some(PiiState::Confirmed),
+                parsed_cat,
+                parsed_mask,
+                by.as_deref(),
+            )?;
+            println!(
+                "confirmed PII: {}.{} level={} mask={}",
+                table.trim(),
+                column.trim(),
+                eff.security_level.map_or("-", |l| l.as_str()),
+                eff.mask_policy.as_str()
+            );
+            Ok(())
+        }
+        PolicyCommand::DismissPii {
+            project,
+            table,
+            column,
+            by,
+        } => {
+            let paths = ProjectPaths::new(project.trim());
+            let eff = upsert_column_governance(
+                &paths.governance_path(),
+                table.trim(),
+                column.trim(),
+                None,
+                Some(PiiState::Dismissed),
+                None,
+                Some(MaskPolicy::None),
+                by.as_deref(),
+            )?;
+            println!(
+                "dismissed PII: {}.{} mask={}",
+                table.trim(),
+                column.trim(),
+                eff.mask_policy.as_str()
+            );
+            Ok(())
+        }
+        PolicyCommand::PruneStale {
+            project,
+            dry_run,
+            json,
+        } => {
+            let paths = ProjectPaths::new(project.trim());
+            let snapshot = paths.annotated_snapshot()?;
+            let result = prune_stale_governance(&paths.governance_path(), &snapshot, dry_run)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!(
+                    "prune_stale ({}): removed_tables={} removed_columns={}",
+                    if dry_run { "dry-run" } else { "applied" },
+                    result.removed_tables.len(),
+                    result.removed_columns.len()
+                );
+            }
+            Ok(())
+        }
+    }
+}

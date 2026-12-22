@@ -266,6 +266,16 @@ impl ProjectPaths {
         self.root.join(ANNOTATIONS_FILE)
     }
 
+    pub fn governance_path(&self) -> PathBuf {
+        self.root.join(crate::governance::GOVERNANCE_FILE)
+    }
+
+    pub fn load_governance(
+        &self,
+    ) -> Result<dbcanon_types::governance::GovernanceDocument, DbCanonError> {
+        crate::governance::load_governance(&self.governance_path())
+    }
+
     pub fn load_project_annotations(
         &self,
     ) -> Result<Vec<dbcanon_types::annotations::AnnotationEntry>, DbCanonError> {

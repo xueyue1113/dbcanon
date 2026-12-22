@@ -213,7 +213,24 @@ pub enum BoundsKind {
 }
 
 pub fn bounds_kind(data_type: &str) -> Option<BoundsKind> {
-    let lowered = data_type.trim().to_ascii_lowercase();
+    let mut lowered = data_type.trim().to_ascii_lowercase();
+    loop {
+        if let Some(inner) = lowered
+            .strip_prefix("lowcardinality(")
+            .and_then(|rest| rest.strip_suffix(')'))
+        {
+            lowered = inner.trim().to_string();
+            continue;
+        }
+        if let Some(inner) = lowered
+            .strip_prefix("nullable(")
+            .and_then(|rest| rest.strip_suffix(')'))
+        {
+            lowered = inner.trim().to_string();
+            continue;
+        }
+        break;
+    }
     if lowered.is_empty() || lowered.ends_with("[]") || lowered.starts_with("double precision") {
         return if lowered.starts_with("double precision") {
             Some(BoundsKind::Numeric)
@@ -236,14 +253,31 @@ pub fn bounds_kind(data_type: &str) -> Option<BoundsKind> {
             | "int2"
             | "int4"
             | "int8"
+            | "int16"
+            | "int32"
+            | "int64"
+            | "int128"
+            | "int256"
+            | "uint8"
+            | "uint16"
+            | "uint32"
+            | "uint64"
+            | "uint128"
+            | "uint256"
             | "bigint"
             | "largeint"
             | "real"
             | "float"
             | "float4"
             | "float8"
+            | "float32"
+            | "float64"
             | "double"
             | "decimal"
+            | "decimal32"
+            | "decimal64"
+            | "decimal128"
+            | "decimal256"
             | "decimalv2"
             | "decimalv3"
             | "numeric"
@@ -256,8 +290,11 @@ pub fn bounds_kind(data_type: &str) -> Option<BoundsKind> {
     matches!(
         base,
         "date"
+            | "date32"
             | "datev2"
             | "datetime"
+            | "datetime32"
+            | "datetime64"
             | "datetimev2"
             | "time"
             | "timetz"

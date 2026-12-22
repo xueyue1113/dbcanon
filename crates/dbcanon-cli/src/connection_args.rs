@@ -216,17 +216,11 @@ pub fn parse_connection_url(
         ));
     };
     let scheme = scheme_raw.trim().to_ascii_lowercase();
-    let db_type = match scheme.as_str() {
-        "sqlite" | "sqlite3" => DriverKind::Sqlite,
-        "postgres" | "postgresql" => DriverKind::Postgres,
-        "mysql" => DriverKind::Mysql,
-        "doris" => DriverKind::Doris,
-        other => {
-            return Err(format!(
-                "unsupported URL scheme '{other}' in '{masked}'; expected sqlite, postgres, postgresql, mysql or doris"
-            ));
-        }
-    };
+    let db_type = DriverKind::parse(&scheme).map_err(|_| {
+        format!(
+            "unsupported URL scheme '{scheme}' in '{masked}'; expected sqlite, postgres, postgresql, mysql, doris, or a wire-compatible alias"
+        )
+    })?;
     if let Some(driver_value) = driver_override {
         let explicit = DriverKind::parse(driver_value).map_err(|error| error.to_string())?;
         if explicit != db_type {
@@ -491,17 +485,19 @@ fn validate_ssl_mode(db_type: DriverKind, raw: &str) -> Result<&'static str, Str
                 "invalid input: unsupported postgres sslmode '{other}'"
             )),
         },
-        DriverKind::Mysql | DriverKind::Doris => match trimmed.to_ascii_lowercase().as_str() {
-            "disabled" | "disable" | "off" => Ok("disabled"),
-            "preferred" | "prefer" => Ok("preferred"),
-            "required" | "require" | "on" => Ok("required"),
-            "verify_ca" | "verify-ca" => Ok("verify_ca"),
-            "verify_identity" | "verify-identity" => Ok("verify_identity"),
-            other => Err(format!(
-                "invalid input: unsupported {} sslmode '{other}'",
-                db_type.as_str()
-            )),
-        },
+        DriverKind::Mysql | DriverKind::Doris | DriverKind::ClickHouse => {
+            match trimmed.to_ascii_lowercase().as_str() {
+                "disabled" | "disable" | "off" => Ok("disabled"),
+                "preferred" | "prefer" => Ok("preferred"),
+                "required" | "require" | "on" => Ok("required"),
+                "verify_ca" | "verify-ca" => Ok("verify_ca"),
+                "verify_identity" | "verify-identity" => Ok("verify_identity"),
+                other => Err(format!(
+                    "invalid input: unsupported {} sslmode '{other}'",
+                    db_type.as_str()
+                )),
+            }
+        }
     }
 }
 
@@ -513,6 +509,7 @@ fn apply_ssl_mode_env(db_type: DriverKind, ssl_mode: Option<&str>) {
         DriverKind::Mysql => std::env::set_var("DBCANON_MYSQL_SSL_MODE", mode),
         DriverKind::Postgres => std::env::set_var("DBCANON_POSTGRES_SSL_MODE", mode),
         DriverKind::Doris => std::env::set_var("DBCANON_DORIS_SSL_MODE", mode),
+        DriverKind::ClickHouse => std::env::set_var("DBCANON_CLICKHOUSE_SSL_MODE", mode),
         DriverKind::Sqlite => {}
     }
 }
@@ -677,6 +674,8 @@ mod tests {
             DriverKind::Postgres,
             #[cfg(feature = "doris")]
             DriverKind::Doris,
+            #[cfg(feature = "clickhouse")]
+            DriverKind::ClickHouse,
         ];
         assert_eq!(kinds, expected);
         for info in registered_driver_factories()

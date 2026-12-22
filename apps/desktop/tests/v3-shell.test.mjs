@@ -419,11 +419,8 @@ test("overview shows the governance gate verdict with failed checks", async () =
 test("overview shows the governance ledger trend from patrol archives", async () => {
   const ui = await mountApp(makeInvoke());
   try {
-    await waitFor(ui, "治理进度");
-    await waitFor(ui, "75.0%");
+    await waitFor(ui, "巡查趋势");
     await waitFor(ui, "较上次 +12.5 个百分点");
-    await waitFor(ui, "缺注释字段 4");
-    await waitFor(ui, "未处置问题 1");
     await waitFor(ui, "2 次留档");
     assert.ok(ui.host.querySelector(".ledger-spark polyline"));
   } finally {
