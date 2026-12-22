@@ -11,6 +11,7 @@ use dbcanon_export::filter::{
     filter_downstream, filter_snapshot, parse_filter, prefix_groups, ExportFilter, PrefixGroup,
 };
 use dbcanon_export::impact::{analyze_downstream, DownstreamReport};
+use dbcanon_export::knowledge::KnowledgeRenderOptions;
 use dbcanon_export::registry::RegistryDocument;
 use dbcanon_export::relations::ForeignKey;
 use dbcanon_export::remediation::{
@@ -535,6 +536,42 @@ fn write_ai(
     Ok(directory)
 }
 
+fn write_knowledge_base(workspace: &Workspace) -> Result<(), DbCanonError> {
+    let semantics =
+        dbcanon_core::publish::build_semantics(&workspace.registry, &workspace.snapshot.catalog);
+    let gaps =
+        dbcanon_core::assets::analyze_gaps(&workspace.snapshot, &workspace.registry, false);
+    let gaps_markdown = dbcanon_core::assets::render_gaps_markdown_with_lang(
+        &gaps,
+        &workspace.snapshot,
+        false,
+        workspace.lang,
+        true,
+    );
+    let bundle = dbcanon_export::knowledge::render_knowledge_with_options(
+        &workspace.snapshot.catalog,
+        &gaps_markdown,
+        &workspace.source_label(),
+        &workspace.generated_at,
+        &semantics,
+        KnowledgeRenderOptions {
+            lang: workspace.lang,
+            context_files: true,
+            source_inside_folder: false,
+        },
+    );
+    let directory = knowledge_dir(workspace);
+    for (name, body) in &bundle.files {
+        let path = directory.join(name);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| DbCanonError::Io(format!("mkdir failed: {error}")))?;
+        }
+        dbcanon_export::write_text_atomic(&path, body)?;
+    }
+    Ok(())
+}
+
 fn write_all(
     workspace: &Workspace,
     selected: Option<&[String]>,
@@ -559,6 +596,9 @@ fn write_all(
     }
     if !ai.is_empty() {
         write_ai(workspace, &ai)?;
+    }
+    if selected.is_none() {
+        write_knowledge_base(workspace)?;
     }
     let mut infos = Vec::new();
     for (key, group, _) in &contents {

@@ -396,6 +396,74 @@ fn semantic_column_title(lang: ExportLang) -> &'static str {
     }
 }
 
+fn ddl_identifier(value: &str) -> String {
+    format!("`{}`", value.replace('`', "``"))
+}
+
+fn ddl_comment_text(value: &str) -> String {
+    value
+        .replace('\'', "''")
+        .replace('\n', " ")
+        .replace('\r', " ")
+        .replace('\t', " ")
+        .trim()
+        .to_string()
+}
+
+fn ddl_comment_clause(comment: Option<&str>) -> String {
+    match comment.map(ddl_comment_text) {
+        Some(text) if !text.is_empty() => format!(" COMMENT '{text}'"),
+        _ => String::new(),
+    }
+}
+
+fn render_table_ddl(table: &TableMeta, lang: ExportLang) -> Option<String> {
+    if table.kind.eq_ignore_ascii_case("view") {
+        return None;
+    }
+    let heading = match lang {
+        ExportLang::En => "## DDL",
+        ExportLang::Zh => "## 建表语句（DDL）",
+    };
+    let mut lines: Vec<String> = Vec::with_capacity(table.columns.len() + 1);
+    for column in &table.columns {
+        let mut line = format!("  {}", ddl_identifier(&column.name));
+        let data_type = column.data_type.trim();
+        if !data_type.is_empty() {
+            line.push(' ');
+            line.push_str(data_type);
+        }
+        line.push_str(if column.nullable {
+            " NULL"
+        } else {
+            " NOT NULL"
+        });
+        line.push_str(&ddl_comment_clause(column.comment.as_deref()));
+        lines.push(line);
+    }
+    let primary_keys: Vec<String> = table
+        .columns
+        .iter()
+        .filter(|column| column.primary_key)
+        .map(|column| ddl_identifier(&column.name))
+        .collect();
+    if !primary_keys.is_empty() {
+        lines.push(format!("  PRIMARY KEY ({})", primary_keys.join(", ")));
+    }
+    let mut out = String::new();
+    out.push_str(heading);
+    out.push_str("\n\n```sql\n");
+    out.push_str(&format!(
+        "CREATE TABLE {} (\n",
+        ddl_identifier(&table.name)
+    ));
+    out.push_str(&lines.join(",\n"));
+    out.push_str("\n)");
+    out.push_str(&ddl_comment_clause(table.comment.as_deref()));
+    out.push_str(";\n```\n");
+    Some(out)
+}
+
 fn render_table_document(
     table: &TableMeta,
     document: &str,
@@ -508,6 +576,10 @@ fn render_table_document(
             ),
         ]));
         out.push('\n');
+    }
+    if let Some(ddl) = render_table_ddl(table, lang) {
+        out.push('\n');
+        out.push_str(&ddl);
     }
     out
 }
