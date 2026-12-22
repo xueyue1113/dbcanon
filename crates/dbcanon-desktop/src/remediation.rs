@@ -1178,4 +1178,37 @@ mod tests {
     fn empty_scan_has_no_tables() {
         assert!(empty_scan().catalog.tables.is_empty());
     }
+
+    #[test]
+    fn bundle_writes_per_table_documents_with_ddl() {
+        let dir = fixture("bundle-tables");
+        export_bundle(ExportInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            lang: Some("zh".to_string()),
+            keys: Vec::new(),
+            prefixes: None,
+        })
+        .unwrap();
+        let knowledge = dbcanon_core::publish::knowledge_dir(&dir);
+        let table_doc = fs::read_to_string(knowledge.join("tables").join("orders.md")).unwrap();
+        assert!(table_doc.contains("CREATE TABLE `orders`"), "{table_doc}");
+        assert!(table_doc.contains("```sql"), "{table_doc}");
+        assert!(knowledge.join("README.md").is_file());
+        assert!(knowledge.join("NAVIGATION.md").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn single_artifact_export_does_not_write_table_documents() {
+        let dir = fixture("single-no-tables");
+        export_artifact(ArtifactInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            key: "schema".to_string(),
+            lang: None,
+            prefixes: None,
+        })
+        .unwrap();
+        assert!(!dbcanon_core::publish::knowledge_dir(&dir).join("tables").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

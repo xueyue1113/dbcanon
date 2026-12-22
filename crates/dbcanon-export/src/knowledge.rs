@@ -2802,4 +2802,57 @@ mod tests {
             assert!(!text.contains("verify-006"), "{name}");
         }
     }
+
+    #[test]
+    fn table_documents_carry_ddl_for_tables_and_skip_views() {
+        let mut id = column("id", "BIGINT", false, Some("主键"));
+        id.primary_key = true;
+        let table_meta = table(
+            "orders",
+            "table",
+            Some("订单"),
+            vec![id, column("amount", "DECIMAL", true, Some("金额's 含税"))],
+        );
+        let zh = render_table_document(
+            &table_meta,
+            "tables/orders.md",
+            &BTreeMap::new(),
+            1,
+            &SemanticMap::new(),
+            ExportLang::Zh,
+        );
+        assert!(zh.contains("## 建表语句（DDL）"), "{zh}");
+        assert!(zh.contains("```sql"), "{zh}");
+        assert!(zh.contains("CREATE TABLE `orders` ("), "{zh}");
+        assert!(zh.contains("`id` BIGINT NOT NULL COMMENT '主键'"), "{zh}");
+        assert!(zh.contains("`amount` DECIMAL NULL COMMENT '金额''s 含税'"), "{zh}");
+        assert!(zh.contains("PRIMARY KEY (`id`)"), "{zh}");
+        assert!(zh.contains(") COMMENT '订单';"), "{zh}");
+        let en = render_table_document(
+            &table_meta,
+            "tables/orders.md",
+            &BTreeMap::new(),
+            1,
+            &SemanticMap::new(),
+            ExportLang::En,
+        );
+        assert!(en.contains("## DDL"), "{en}");
+        assert!(en.contains("CREATE TABLE `orders` ("), "{en}");
+        let view = table(
+            "v_orders",
+            "view",
+            Some("订单视图"),
+            vec![column("id", "BIGINT", true, Some("主键"))],
+        );
+        let view_doc = render_table_document(
+            &view,
+            "tables/v_orders.md",
+            &BTreeMap::new(),
+            1,
+            &SemanticMap::new(),
+            ExportLang::Zh,
+        );
+        assert!(!view_doc.contains("CREATE TABLE"), "{view_doc}");
+        assert!(!view_doc.contains("```sql"), "{view_doc}");
+    }
 }
