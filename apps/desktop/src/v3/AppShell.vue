@@ -112,7 +112,7 @@ watch(resolvedTheme, () => applyDocumentAttrs());
 </script>
 
 <template>
-  <div class="app-shell">
+  <div class="app-shell dc-liquid-shell">
     <div class="app-body">
       <SideRail />
       <div class="workspace-frame">
@@ -127,10 +127,10 @@ watch(resolvedTheme, () => applyDocumentAttrs());
             <LineagePage v-else-if="state.surface === 'lineage'" />
             <PatrolPage v-else />
           </main>
+          <StatusBar />
         </div>
       </div>
     </div>
-    <StatusBar />
   </div>
   <CommandPalette v-if="state.cmdkOpen" />
   <SettingsSheet v-if="state.settingsOpen" />
@@ -140,7 +140,7 @@ watch(resolvedTheme, () => applyDocumentAttrs());
   <AutoScan />
   <div
     v-if="state.toastState"
-    class="toast"
+    class="toast dc-pill-toast"
     :role="state.toastState.tone === 'error' ? 'alert' : 'status'"
     @mouseenter="pauseToast"
     @mouseleave="resumeToast"

@@ -551,8 +551,7 @@ fn write_ai(
 fn write_knowledge_base(workspace: &Workspace) -> Result<(), DbCanonError> {
     let semantics =
         dbcanon_core::publish::build_semantics(&workspace.registry, &workspace.snapshot.catalog);
-    let gaps =
-        dbcanon_core::assets::analyze_gaps(&workspace.snapshot, &workspace.registry, false);
+    let gaps = dbcanon_core::assets::analyze_gaps(&workspace.snapshot, &workspace.registry, false);
     let gaps_markdown = dbcanon_core::assets::render_gaps_markdown_with_lang(
         &gaps,
         &workspace.snapshot,
@@ -910,8 +909,7 @@ mod tests {
         let inventory =
             fs::read_to_string(zh_report_dir(&dir).join("field-inventory.csv")).unwrap();
         assert!(inventory.contains("member_code"));
-        let llms = fs::read_to_string(zh_knowledge_dir(&dir).join("llms.txt"))
-            .unwrap();
+        let llms = fs::read_to_string(zh_knowledge_dir(&dir).join("llms.txt")).unwrap();
         assert!(llms.contains("orders"));
         let _ = fs::remove_dir_all(&dir);
     }

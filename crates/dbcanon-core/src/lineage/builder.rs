@@ -77,7 +77,11 @@ impl<'a> GraphBuilder<'a> {
     }
 
     /// A per-file job node: the writer of INSERT/CREATE statements and the reader of bare SELECTs.
-    pub fn ensure_job_node(&mut self, file: &LineageFileRef, evidence: Option<EvidenceRef>) -> String {
+    pub fn ensure_job_node(
+        &mut self,
+        file: &LineageFileRef,
+        evidence: Option<EvidenceRef>,
+    ) -> String {
         self.ensure_file_scoped_node(
             file,
             NodeKind::Job,
@@ -274,11 +278,7 @@ fn push_evidence(refs: &mut Vec<EvidenceRef>, reference: EvidenceRef) {
 
 /// File name without its last extension.
 pub fn file_stem(name: &str) -> String {
-    let base = name
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(name)
-        .to_string();
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name).to_string();
     match base.rsplit_once('.') {
         Some((stem, _)) if !stem.is_empty() => stem.to_string(),
         _ => base,

@@ -93,7 +93,10 @@ impl McpContext {
 
 fn load_registry_with_fallback(dir: &Path) -> Result<Option<RegistryDocument>, DbCanonError> {
     let mut candidates = vec![dir.join("registry.yaml"), dir.join("registry.json")];
-    if matches!(dir.file_name().and_then(|name| name.to_str()), Some("knowledge") | Some("知识库")) {
+    if matches!(
+        dir.file_name().and_then(|name| name.to_str()),
+        Some("knowledge") | Some("知识库")
+    ) {
         if let Some(parent) = dir.parent() {
             candidates.push(parent.join("registry.yaml"));
             candidates.push(parent.join("registry.json"));
@@ -132,7 +135,10 @@ fn load_schema_if_present(dir: &Path) -> Result<Option<SchemaDocument>, DbCanonE
 
 fn load_snapshot_with_fallback(dir: &Path) -> Result<Option<ScanSnapshot>, DbCanonError> {
     let mut candidates = vec![dir.join("snapshot.json")];
-    if matches!(dir.file_name().and_then(|name| name.to_str()), Some("knowledge") | Some("知识库")) {
+    if matches!(
+        dir.file_name().and_then(|name| name.to_str()),
+        Some("knowledge") | Some("知识库")
+    ) {
         if let Some(parent) = dir.parent() {
             candidates.push(parent.join("snapshot.json"));
         }

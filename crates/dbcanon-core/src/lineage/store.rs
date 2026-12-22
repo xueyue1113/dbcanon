@@ -9,9 +9,9 @@ use dbcanon_types::time::now_iso8601;
 use dbcanon_types::DbCanonError;
 
 use crate::lineage::model::{
-    LineageFileChange, LineageGraph, LineageIndex, LineageIndexEntry, LineageIndexFile,
-    LineageReview, LineageReviewAction, LineageStaleInfo, StaleChange, VerificationStatus,
-    GraphStatus, LINEAGE_DIR, LINEAGE_INDEX_FILE, LINEAGE_INDEX_VERSION, SCHEMA_VERSION,
+    GraphStatus, LineageFileChange, LineageGraph, LineageIndex, LineageIndexEntry,
+    LineageIndexFile, LineageReview, LineageReviewAction, LineageStaleInfo, StaleChange,
+    VerificationStatus, LINEAGE_DIR, LINEAGE_INDEX_FILE, LINEAGE_INDEX_VERSION, SCHEMA_VERSION,
 };
 use crate::lineage::quality::build_quality;
 
@@ -88,7 +88,11 @@ pub fn generate_id(graph: &LineageGraph) -> String {
         seed.push_str(&file.sha256);
     }
     let digest = sha256_hex(seed.as_bytes());
-    format!("lg-{}-{}", compact_timestamp(&graph.created_at), &digest[..8])
+    format!(
+        "lg-{}-{}",
+        compact_timestamp(&graph.created_at),
+        &digest[..8]
+    )
 }
 
 fn compact_timestamp(stamp: &str) -> String {
@@ -213,7 +217,8 @@ pub fn load_graph(project_root: &Path, id: &str) -> Result<LineageGraph, DbCanon
         )));
     }
     let text = fs::read_to_string(&path).map_err(io_error)?;
-    serde_json::from_str(&text).map_err(|error| DbCanonError::Parse(format!("lineage graph: {error}")))
+    serde_json::from_str(&text)
+        .map_err(|error| DbCanonError::Parse(format!("lineage graph: {error}")))
 }
 
 pub fn list_graphs(project_root: &Path) -> Result<Vec<LineageIndexEntry>, DbCanonError> {
@@ -714,7 +719,10 @@ mod tests {
             reopened.quality.coverage_note
         );
         let stored = load_graph(&root, &entry.id).unwrap();
-        assert_eq!(stored.edges[0].verification_status, VerificationStatus::Parsed);
+        assert_eq!(
+            stored.edges[0].verification_status,
+            VerificationStatus::Parsed
+        );
     }
 
     #[test]

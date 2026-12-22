@@ -111,11 +111,11 @@ fn load_scenarios() -> Vec<Scenario> {
     let mut scenarios = Vec::new();
     for directory in directories {
         let expected_path = directory.join("expected.json");
-        let expected: Expected = serde_json::from_str(
-            &fs::read_to_string(&expected_path)
-                .unwrap_or_else(|error| panic!("cannot read {}: {error}", expected_path.display())),
-        )
-        .unwrap_or_else(|error| panic!("cannot parse {}: {error}", expected_path.display()));
+        let expected: Expected =
+            serde_json::from_str(&fs::read_to_string(&expected_path).unwrap_or_else(|error| {
+                panic!("cannot read {}: {error}", expected_path.display())
+            }))
+            .unwrap_or_else(|error| panic!("cannot parse {}: {error}", expected_path.display()));
         let mut names: Vec<String> = fs::read_dir(&directory)
             .unwrap_or_else(|error| panic!("cannot read {}: {error}", directory.display()))
             .flatten()
@@ -142,11 +142,13 @@ fn check_scenario(scenario: &Scenario, tally: &mut Tally) {
     let graph = analyze_files(&scenario.inputs);
     let actual_nodes: BTreeSet<String> = graph.nodes.iter().map(|node| node.id.clone()).collect();
     let actual_edges: BTreeSet<String> = graph.edges.iter().map(|edge| edge.id.clone()).collect();
-    let expected_nodes: BTreeSet<String> =
-        scenario.expected.node_ids.iter().cloned().collect();
+    let expected_nodes: BTreeSet<String> = scenario.expected.node_ids.iter().cloned().collect();
     let expected_edges: BTreeSet<String> = scenario.expected.edges.iter().cloned().collect();
-    let actual_issues: BTreeSet<String> =
-        graph.issues.iter().map(|issue| issue.code.clone()).collect();
+    let actual_issues: BTreeSet<String> = graph
+        .issues
+        .iter()
+        .map(|issue| issue.code.clone())
+        .collect();
 
     let node_hits = actual_nodes.intersection(&expected_nodes).count();
     let edge_hits = actual_edges.intersection(&expected_edges).count();

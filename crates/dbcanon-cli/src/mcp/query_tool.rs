@@ -119,7 +119,10 @@ fn load_connection_with_fallback(
     if direct.has_connection() {
         return Ok(direct.load_connection()?.config);
     }
-    if matches!(dir.file_name().and_then(|name| name.to_str()), Some("knowledge") | Some("知识库")) {
+    if matches!(
+        dir.file_name().and_then(|name| name.to_str()),
+        Some("knowledge") | Some("知识库")
+    ) {
         if let Some(parent) = dir.parent() {
             let parent_paths = ProjectPaths::new(parent);
             if parent_paths.has_connection() {

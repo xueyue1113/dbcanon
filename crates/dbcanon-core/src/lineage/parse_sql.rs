@@ -849,8 +849,8 @@ impl<'a> Extractor<'a> {
             }
             Expr::Function(function) => {
                 let function_name = function.name.to_string().to_ascii_uppercase();
-                let aggregate =
-                    function.over.is_none() && AGGREGATE_FUNCTIONS.contains(&function_name.as_str());
+                let aggregate = function.over.is_none()
+                    && AGGREGATE_FUNCTIONS.contains(&function_name.as_str());
                 let mut lookup = Lookup::default();
                 collect_function_origins(self, &function.args, scope, &mut lookup);
                 let transform = if aggregate {
@@ -977,18 +977,17 @@ impl<'a> Extractor<'a> {
                     field: stored,
                 })
             }
-            SourceKind::Projected(outputs) => match outputs
-                .iter()
-                .find(|output| output_matches(output, name))
-            {
-                Some(output) => Lookup {
-                    origins: output.origins.clone(),
-                    ambiguous: output.ambiguous,
-                    expression: output.expression.clone(),
-                    transform: output.transform,
-                },
-                None => Lookup::default(),
-            },
+            SourceKind::Projected(outputs) => {
+                match outputs.iter().find(|output| output_matches(output, name)) {
+                    Some(output) => Lookup {
+                        origins: output.origins.clone(),
+                        ambiguous: output.ambiguous,
+                        expression: output.expression.clone(),
+                        transform: output.transform,
+                    },
+                    None => Lookup::default(),
+                }
+            }
         }
     }
 }
@@ -1294,7 +1293,11 @@ mod tests {
     }
 
     fn issue_codes(graph: &LineageGraph) -> Vec<String> {
-        let mut codes: Vec<String> = graph.issues.iter().map(|issue| issue.code.clone()).collect();
+        let mut codes: Vec<String> = graph
+            .issues
+            .iter()
+            .map(|issue| issue.code.clone())
+            .collect();
         codes.sort();
         codes
     }
@@ -1352,7 +1355,10 @@ mod tests {
     fn insert_select_writes_the_target_and_maps_fields() {
         let graph = run("INSERT INTO dw.dwd_order (order_id, total)\nSELECT o.id, SUM(o.amount)\nFROM ods.order o\nGROUP BY o.id;");
         let ids = edge_ids(&graph);
-        assert!(ids.contains(&"t:etl|t:dw.dwd_order|||write".to_string()), "{ids:?}");
+        assert!(
+            ids.contains(&"t:etl|t:dw.dwd_order|||write".to_string()),
+            "{ids:?}"
+        );
         assert!(
             ids.contains(&"t:ods.order|t:dw.dwd_order|||read".to_string()),
             "{ids:?}"
@@ -1384,7 +1390,10 @@ mod tests {
     fn join_reads_both_tables_and_marks_the_join_kind() {
         let graph = run("INSERT INTO dw.dwd_x (id, name)\nSELECT o.id, c.name\nFROM ods_order o\nJOIN dim_customer c ON c.id = o.customer_id;");
         let ids = edge_ids(&graph);
-        assert!(ids.contains(&"t:ods_order|t:dw.dwd_x|||read".to_string()), "{ids:?}");
+        assert!(
+            ids.contains(&"t:ods_order|t:dw.dwd_x|||read".to_string()),
+            "{ids:?}"
+        );
         assert!(
             ids.contains(&"t:dim_customer|t:dw.dwd_x|||join".to_string()),
             "{ids:?}"
@@ -1405,8 +1414,14 @@ mod tests {
     fn multi_level_ctes_are_expanded_and_never_become_nodes() {
         let sql = "INSERT INTO dw.dwd_order (order_id, total)\nWITH base AS (\n  SELECT o.id, o.amount FROM ods_order o\n),\nagg AS (\n  SELECT b.id, SUM(b.amount) AS total FROM base b GROUP BY b.id\n)\nSELECT a.id, a.total FROM agg a;";
         let graph = run(sql);
-        assert!(graph.node("t:base").is_none(), "a CTE must not become a node");
-        assert!(graph.node("t:agg").is_none(), "a CTE must not become a node");
+        assert!(
+            graph.node("t:base").is_none(),
+            "a CTE must not become a node"
+        );
+        assert!(
+            graph.node("t:agg").is_none(),
+            "a CTE must not become a node"
+        );
         let ids = edge_ids(&graph);
         assert!(
             ids.contains(&"t:ods_order|t:dw.dwd_order|id|order_id|rename".to_string()),
@@ -1440,7 +1455,10 @@ mod tests {
             ids.contains(&"t:ods_order|t:dw.t|amount|total|transform".to_string()),
             "{ids:?}"
         );
-        assert!(ids.contains(&"t:ods_order|t:dw.t|||read".to_string()), "{ids:?}");
+        assert!(
+            ids.contains(&"t:ods_order|t:dw.t|||read".to_string()),
+            "{ids:?}"
+        );
         let transform = graph
             .edges
             .iter()
@@ -1451,7 +1469,8 @@ mod tests {
 
     #[test]
     fn union_merges_origins_of_both_branches() {
-        let sql = "INSERT INTO dw.t (id)\nSELECT a.id FROM ods_a a\nUNION ALL\nSELECT b.id FROM ods_b b;";
+        let sql =
+            "INSERT INTO dw.t (id)\nSELECT a.id FROM ods_a a\nUNION ALL\nSELECT b.id FROM ods_b b;";
         let graph = run(sql);
         let ids = edge_ids(&graph);
         assert!(
@@ -1510,7 +1529,10 @@ mod tests {
     fn wildcard_select_keeps_table_level_edges_and_reports_an_issue() {
         let graph = run("INSERT INTO dw.t SELECT * FROM ods_order;");
         let ids = edge_ids(&graph);
-        assert!(ids.contains(&"t:ods_order|t:dw.t|||read".to_string()), "{ids:?}");
+        assert!(
+            ids.contains(&"t:ods_order|t:dw.t|||read".to_string()),
+            "{ids:?}"
+        );
         assert!(ids.contains(&"t:etl|t:dw.t|||write".to_string()), "{ids:?}");
         assert!(issue_codes(&graph).contains(&"wildcard_select".to_string()));
         assert!(graph.node("t:dw.t").unwrap().fields.is_empty());
@@ -1530,10 +1552,11 @@ mod tests {
             "SELECT * FROM ods_order WHERE id = ;\nINSERT INTO dw.t (id) SELECT o.id FROM ods_order o;",
         );
         let codes = issue_codes(&graph);
-        assert!(codes.contains(&"unparsed_statement".to_string()), "{codes:?}");
         assert!(
-            edge_ids(&graph).contains(&"t:ods_order|t:dw.t|id|id|field_mapping".to_string())
+            codes.contains(&"unparsed_statement".to_string()),
+            "{codes:?}"
         );
+        assert!(edge_ids(&graph).contains(&"t:ods_order|t:dw.t|id|id|field_mapping".to_string()));
         let issue = graph
             .issues
             .iter()
@@ -1558,9 +1581,9 @@ mod tests {
         assert!(ambiguous
             .iter()
             .all(|edge| edge.verification_status == VerificationStatus::ReviewRequired));
-        assert!(ambiguous
-            .iter()
-            .all(|edge| edge.evidence_refs[0].quote.contains("SELECT id FROM a JOIN b")));
+        assert!(ambiguous.iter().all(|edge| edge.evidence_refs[0]
+            .quote
+            .contains("SELECT id FROM a JOIN b")));
     }
 
     #[test]
@@ -1569,7 +1592,10 @@ mod tests {
         let graph = run(sql);
         assert!(!issue_codes(&graph).contains(&"ambiguous_column".to_string()));
         let ids = edge_ids(&graph);
-        assert!(ids.contains(&"t:a|t:dw.t|id|id|field_mapping".to_string()), "{ids:?}");
+        assert!(
+            ids.contains(&"t:a|t:dw.t|id|id|field_mapping".to_string()),
+            "{ids:?}"
+        );
         assert!(
             !ids.iter().any(|id| id.starts_with("t:b|t:dw.t|id")),
             "{ids:?}"
@@ -1610,7 +1636,6 @@ mod tests {
         assert_eq!(graph.issues[0].file_id.as_deref(), Some("f1"));
     }
 
-
     #[test]
     fn select_without_tables_creates_no_edges() {
         let graph = run("SELECT 1;");
@@ -1621,7 +1646,8 @@ mod tests {
 
     #[test]
     fn expressions_record_their_source_text() {
-        let sql = "INSERT INTO dw.t (total)\nSELECT o.amount * 1.1 + o.fee AS total FROM ods_order o;";
+        let sql =
+            "INSERT INTO dw.t (total)\nSELECT o.amount * 1.1 + o.fee AS total FROM ods_order o;";
         let graph = run(sql);
         let total: Vec<&LineageEdge> = graph
             .edges
@@ -1654,4 +1680,3 @@ mod tests {
         assert!(dynamic_reason("SELECT CONCAT(a, b) FROM t").is_none());
     }
 }
-

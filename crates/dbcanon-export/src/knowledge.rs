@@ -453,10 +453,7 @@ fn render_table_ddl(table: &TableMeta, lang: ExportLang) -> Option<String> {
     let mut out = String::new();
     out.push_str(heading);
     out.push_str("\n\n```sql\n");
-    out.push_str(&format!(
-        "CREATE TABLE {} (\n",
-        ddl_identifier(&table.name)
-    ));
+    out.push_str(&format!("CREATE TABLE {} (\n", ddl_identifier(&table.name)));
     out.push_str(&lines.join(",\n"));
     out.push_str("\n)");
     out.push_str(&ddl_comment_clause(table.comment.as_deref()));
@@ -2825,7 +2822,10 @@ mod tests {
         assert!(zh.contains("```sql"), "{zh}");
         assert!(zh.contains("CREATE TABLE `orders` ("), "{zh}");
         assert!(zh.contains("`id` BIGINT NOT NULL COMMENT '主键'"), "{zh}");
-        assert!(zh.contains("`amount` DECIMAL NULL COMMENT '金额''s 含税'"), "{zh}");
+        assert!(
+            zh.contains("`amount` DECIMAL NULL COMMENT '金额''s 含税'"),
+            "{zh}"
+        );
         assert!(zh.contains("PRIMARY KEY (`id`)"), "{zh}");
         assert!(zh.contains(") COMMENT '订单';"), "{zh}");
         let en = render_table_document(

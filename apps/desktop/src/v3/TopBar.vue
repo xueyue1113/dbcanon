@@ -7,10 +7,11 @@ import {
   canGoForward,
   goBack,
   goForward,
-  overview,
   projectStatus,
+  resolvedTheme,
   runScan,
   scanProgress,
+  setTheme,
   state,
   t,
   toast,
@@ -71,17 +72,12 @@ async function scan(): Promise<void> {
   await runScan();
 }
 
+function toggleTheme(): void {
+  setTheme(resolvedTheme.value === "dark" ? "light" : "dark");
+}
+
 const scanning = computed(() => state.busy === "scan");
-
 const scanPercent = computed(() => scanProgress.value?.percent ?? 0);
-
-const exportSecondary = computed(
-  () =>
-    state.settingsOpen ||
-    state.surface === "overview" ||
-    state.surface === "issues" ||
-    state.surface === "semantic",
-);
 </script>
 
 <template>
@@ -131,7 +127,16 @@ const exportSecondary = computed(
         <span v-if="scanning" class="mono scan-chip-pct">{{ scanPercent }}%</span>
       </span>
     </div>
+
     <div class="header-actions">
+      <button
+        class="btn btn-ghost"
+        :title="resolvedTheme === 'dark' ? t('themeLight') : t('themeDark')"
+        :aria-label="resolvedTheme === 'dark' ? t('themeLight') : t('themeDark')"
+        @click="toggleTheme()"
+      >
+        <Icon :name="resolvedTheme === 'dark' ? 'sun' : 'moon'" :size="14" />
+      </button>
       <button
         class="btn"
         :disabled="state.busy !== ''"
@@ -144,7 +149,6 @@ const exportSecondary = computed(
       </button>
       <button
         class="btn"
-        :class="{ 'btn-primary': !exportSecondary }"
         :title="t('export')"
         :aria-label="t('export')"
         @click="state.exportOpen = true"
@@ -154,6 +158,7 @@ const exportSecondary = computed(
       </button>
     </div>
   </header>
+
   <div
     v-if="state.busy === 'scan' && scanProgress"
     class="scan-progress"

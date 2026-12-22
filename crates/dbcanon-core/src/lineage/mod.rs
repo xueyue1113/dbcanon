@@ -385,7 +385,10 @@ pub fn build_ai_digest(inputs: &[LineageInputFile], graph: &LineageGraph) -> Str
         ));
     }
     if graph.nodes.len() > DIGEST_NODES {
-        out.push_str(&format!("- ... {} more nodes\n", graph.nodes.len() - DIGEST_NODES));
+        out.push_str(&format!(
+            "- ... {} more nodes\n",
+            graph.nodes.len() - DIGEST_NODES
+        ));
     }
 
     out.push_str("\n## edges\n");
@@ -409,7 +412,10 @@ pub fn build_ai_digest(inputs: &[LineageInputFile], graph: &LineageGraph) -> Str
         ));
     }
     if graph.edges.len() > DIGEST_EDGES {
-        out.push_str(&format!("- ... {} more edges\n", graph.edges.len() - DIGEST_EDGES));
+        out.push_str(&format!(
+            "- ... {} more edges\n",
+            graph.edges.len() - DIGEST_EDGES
+        ));
     }
 
     if !graph.issues.is_empty() {
@@ -502,7 +508,10 @@ mod tests {
             .edges
             .iter()
             .any(|edge| edge.id == "t:ods_order|t:dw.dwd_order|amount|total|aggregate"));
-        assert!(graph.issues.iter().any(|issue| issue.code == "unparsed_file"));
+        assert!(graph
+            .issues
+            .iter()
+            .any(|issue| issue.code == "unparsed_file"));
         assert!(graph.quality.coverage_note.contains("AI 语义补充：未请求"));
         assert_eq!(graph.status, GraphStatus::Draft);
         assert!(graph.id.is_empty());
@@ -532,7 +541,10 @@ mod tests {
 
     #[test]
     fn ai_candidates_need_a_real_quote_and_never_upgrade_themselves() {
-        let inputs = vec![input("notes.md", "# 订单口径\n订单金额取自 ods_order.amount 字段。\n")];
+        let inputs = vec![input(
+            "notes.md",
+            "# 订单口径\n订单金额取自 ods_order.amount 字段。\n",
+        )];
         let mut graph = analyze_files(&inputs);
         let candidates = vec![
             AiCandidateEdge {
@@ -584,7 +596,10 @@ mod tests {
     fn ai_candidates_that_contradict_a_parser_edge_are_flagged() {
         let inputs = vec![
             input("etl_order.sql", ETL),
-            input("notes.md", "# 口径\n订单金额也可能取自 ods_order_bak.amount。\n"),
+            input(
+                "notes.md",
+                "# 口径\n订单金额也可能取自 ods_order_bak.amount。\n",
+            ),
         ];
         let mut graph = analyze_files(&inputs);
         let candidates = vec![AiCandidateEdge {

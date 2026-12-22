@@ -19,7 +19,10 @@ pub fn ai_coverage_suffix(graph: &LineageGraph) -> String {
         .filter_map(|edge| edge.ai_model.as_deref())
         .next()
         .unwrap_or("unknown");
-    format!("AI 语义补充：已应用 {} 条候选边（模型 {model}）", ai_edges.len())
+    format!(
+        "AI 语义补充：已应用 {} 条候选边（模型 {model}）",
+        ai_edges.len()
+    )
 }
 
 /// Rebuilds the quality report from the current state of a graph.
@@ -140,9 +143,7 @@ fn coverage_note(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lineage::model::{
-        LineageEdge, LineageFileRef, LineageIssue, IssueSeverity,
-    };
+    use crate::lineage::model::{IssueSeverity, LineageEdge, LineageFileRef, LineageIssue};
 
     fn file(file_id: &str, kind: FileKind) -> LineageFileRef {
         LineageFileRef {
@@ -220,7 +221,15 @@ mod tests {
         assert_eq!(report.issues_count, 3);
         assert_eq!(report.conflicts, 1);
         assert_eq!(report.ambiguities, 1);
-        assert!(report.coverage_note.contains("AI 语义补充：未请求"), "{}", report.coverage_note);
-        assert!(report.coverage_note.contains("accepted 1"), "{}", report.coverage_note);
+        assert!(
+            report.coverage_note.contains("AI 语义补充：未请求"),
+            "{}",
+            report.coverage_note
+        );
+        assert!(
+            report.coverage_note.contains("accepted 1"),
+            "{}",
+            report.coverage_note
+        );
     }
 }

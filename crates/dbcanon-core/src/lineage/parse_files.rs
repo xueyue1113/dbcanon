@@ -19,15 +19,7 @@ pub const EXCEL_PARSER: &str = "xlsx-1";
 pub const UNPARSED_PARSER: &str = "none";
 
 const SQL_KEYWORDS: [&str; 9] = [
-    "SELECT",
-    "INSERT",
-    "UPDATE",
-    "DELETE",
-    "CREATE",
-    "WITH",
-    "ALTER",
-    "DROP",
-    "MERGE",
+    "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "WITH", "ALTER", "DROP", "MERGE",
 ];
 
 /// A CSV header row that produced a dataset node.
@@ -227,7 +219,10 @@ mod tests {
         assert!(graph.edges.is_empty());
         assert!(graph.issues.is_empty());
         let serialized = serde_json::to_string(&graph).unwrap();
-        assert!(!serialized.contains("10.5"), "row data must never reach the graph");
+        assert!(
+            !serialized.contains("10.5"),
+            "row data must never reach the graph"
+        );
     }
 
     #[test]

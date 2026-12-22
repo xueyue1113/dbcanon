@@ -4,9 +4,7 @@ import { htmlLang } from "./i18n";
 import { activeConnection, go, overview, state, t, workload } from "./state";
 
 const counts = computed(() => overview.value?.counts ?? null);
-
 const driver = computed(() => activeConnection.value?.type_key ?? "—");
-
 const decideGroups = computed(() => workload.value?.decide ?? 0);
 
 function formatCount(value: number): string {
@@ -31,11 +29,11 @@ const fields = computed(() => {
   <footer class="desktop-statusbar dc-statusbar" :aria-label="t('statusbarLabel')">
     <div class="statusbar-group">
       <span class="dot-indicator dot-teal"></span>
-      <span>{{ t("readonly") }}</span>
+      <span class="mono">{{ t("readonly") }}</span>
       <span class="statusbar-sep">·</span>
       <span class="mono">{{ activeConnection?.name ?? "—" }}</span>
       <span class="statusbar-sep">·</span>
-      <span>{{ driver }}</span>
+      <span class="mono">{{ driver }}</span>
       <template v-if="objects">
         <span class="statusbar-sep">·</span>
         <span class="dc-num">{{ objects }}</span>

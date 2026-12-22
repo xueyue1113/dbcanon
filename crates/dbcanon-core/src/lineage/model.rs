@@ -289,7 +289,12 @@ impl RelationType {
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().replace(['-', ' '], "_").as_str() {
+        match value
+            .trim()
+            .to_ascii_lowercase()
+            .replace(['-', ' '], "_")
+            .as_str()
+        {
             "read" => Some(Self::Read),
             "write" => Some(Self::Write),
             "field_mapping" | "mapping" => Some(Self::FieldMapping),
@@ -758,9 +763,9 @@ impl LineageGraph {
 /// Finds a field inside a node by case-insensitive name.
 pub fn find_field<'a>(node: &'a LineageNode, name: &str) -> Option<&'a LineageField> {
     let target = name.to_ascii_lowercase();
-    node.fields
-        .iter()
-        .find(|field| field.id.eq_ignore_ascii_case(name) || field.name.to_ascii_lowercase() == target)
+    node.fields.iter().find(|field| {
+        field.id.eq_ignore_ascii_case(name) || field.name.to_ascii_lowercase() == target
+    })
 }
 
 /// Merges one field into a node, keeping the first declaration and never duplicating names.
@@ -798,12 +803,21 @@ mod tests {
             (Some("DW".to_string()), "ODS_Order".to_string())
         );
         assert_eq!(split_schema("orders"), (None, "orders".to_string()));
-        assert_eq!(split_schema("`dw`.`t`"), (Some("dw".to_string()), "t".to_string()));
+        assert_eq!(
+            split_schema("`dw`.`t`"),
+            (Some("dw".to_string()), "t".to_string())
+        );
     }
 
     #[test]
     fn edge_ids_are_stable_and_distinguish_missing_fields() {
-        let a = edge_id("t:a", "t:b", Some("id"), Some("id"), RelationType::FieldMapping);
+        let a = edge_id(
+            "t:a",
+            "t:b",
+            Some("id"),
+            Some("id"),
+            RelationType::FieldMapping,
+        );
         assert_eq!(a, "t:a|t:b|id|id|field_mapping");
         let b = edge_id("t:a", "t:b", None, None, RelationType::Read);
         assert_eq!(b, "t:a|t:b|||read");
@@ -837,10 +851,19 @@ mod tests {
             TransformType::parse("passthrough"),
             Some(TransformType::Passthrough)
         );
-        assert_eq!(LineageReviewAction::parse("Reject"), Some(LineageReviewAction::Reject));
+        assert_eq!(
+            LineageReviewAction::parse("Reject"),
+            Some(LineageReviewAction::Reject)
+        );
         assert_eq!(NodeKind::parse("dataset"), Some(NodeKind::Dataset));
-        assert_eq!(ConfidenceLevel::from_score(Some(0.9)), ConfidenceLevel::High);
-        assert_eq!(ConfidenceLevel::from_score(Some(0.6)), ConfidenceLevel::Medium);
+        assert_eq!(
+            ConfidenceLevel::from_score(Some(0.9)),
+            ConfidenceLevel::High
+        );
+        assert_eq!(
+            ConfidenceLevel::from_score(Some(0.6)),
+            ConfidenceLevel::Medium
+        );
         assert_eq!(ConfidenceLevel::from_score(None), ConfidenceLevel::Low);
     }
 
@@ -854,7 +877,10 @@ mod tests {
             serde_json::to_string(&VerificationStatus::ReviewRequired).unwrap(),
             "\"review_required\""
         );
-        assert_eq!(serde_json::to_string(&FileKind::Excel).unwrap(), "\"excel\"");
+        assert_eq!(
+            serde_json::to_string(&FileKind::Excel).unwrap(),
+            "\"excel\""
+        );
         let graph: LineageGraph = serde_json::from_str("{}").unwrap();
         assert_eq!(graph.nodes.len(), 0);
         assert_eq!(graph.status, GraphStatus::Draft);

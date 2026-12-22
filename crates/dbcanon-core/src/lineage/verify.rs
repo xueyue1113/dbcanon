@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use dbcanon_types::digest::sha256_hex;
 
 use crate::lineage::model::{
-    LineageEdge, LineageGraph, LineageIssue, LineageNode, RelationType, VerificationStatus,
-    IssueSeverity,
+    IssueSeverity, LineageEdge, LineageGraph, LineageIssue, LineageNode, RelationType,
+    VerificationStatus,
 };
 
 /// A quote must sit within this many lines of the declared line range.
@@ -199,7 +199,9 @@ pub fn verify_graph(
                 "duplicate_edge",
                 format!("重复关系已去重：{}", describe_edge(edge)),
                 evidence_file(edge),
-                edge.evidence_refs.first().map(|reference| reference.start_line),
+                edge.evidence_refs
+                    .first()
+                    .map(|reference| reference.start_line),
                 Some(edge.id.clone()),
             ));
             continue;
@@ -218,7 +220,9 @@ pub fn verify_graph(
                         "invalid_direction",
                         format!("方向反转的重复关系被隔离：{}", describe_edge(edge)),
                         evidence_file(edge),
-                        edge.evidence_refs.first().map(|reference| reference.start_line),
+                        edge.evidence_refs
+                            .first()
+                            .map(|reference| reference.start_line),
                         Some(edge.id.clone()),
                     ));
                     continue;
@@ -232,7 +236,9 @@ pub fn verify_graph(
                     &code,
                     format!("{message}：{}", describe_edge(edge)),
                     evidence_file(edge),
-                    edge.evidence_refs.first().map(|reference| reference.start_line),
+                    edge.evidence_refs
+                        .first()
+                        .map(|reference| reference.start_line),
                     Some(edge.id.clone()),
                 ));
                 outcome.quarantined.push(QuarantinedEdge {
@@ -244,8 +250,17 @@ pub fn verify_graph(
         }
     }
 
-    mark_ambiguities(&mut outcome.kept_edges, &graph.issues, &mut outcome.issues, &mut outcome.ambiguities);
-    detect_conflicts(&mut outcome.kept_edges, &mut outcome.issues, &mut outcome.conflicts);
+    mark_ambiguities(
+        &mut outcome.kept_edges,
+        &graph.issues,
+        &mut outcome.issues,
+        &mut outcome.ambiguities,
+    );
+    detect_conflicts(
+        &mut outcome.kept_edges,
+        &mut outcome.issues,
+        &mut outcome.conflicts,
+    );
     outcome
 }
 
@@ -265,7 +280,9 @@ fn describe_edge(edge: &LineageEdge) -> String {
         edge.relation_type.as_str(),
         edge.source_node_id,
         edge.target_node_id,
-        edge.source_field_id.clone().unwrap_or_else(|| "*".to_string()),
+        edge.source_field_id
+            .clone()
+            .unwrap_or_else(|| "*".to_string()),
         match &edge.target_field_id {
             Some(field) => format!(" => {field}"),
             None => String::new(),
@@ -359,12 +376,14 @@ fn check_edge(
     if let Some(expression) = &edge.expression {
         let wanted = normalize_expression(expression);
         if !wanted.is_empty() {
-            let found = edge.evidence_refs.iter().any(|reference| {
-                normalize_expression(&reference.quote).contains(&wanted)
-            }) || located
-                .as_ref()
-                .map(|(content, _, _)| normalize_expression(content).contains(&wanted))
-                .unwrap_or(false);
+            let found = edge
+                .evidence_refs
+                .iter()
+                .any(|reference| normalize_expression(&reference.quote).contains(&wanted))
+                || located
+                    .as_ref()
+                    .map(|(content, _, _)| normalize_expression(content).contains(&wanted))
+                    .unwrap_or(false);
             if !found {
                 return Err((
                     "invalid_expression".to_string(),
@@ -397,7 +416,10 @@ fn mark_ambiguities(
         if let Some(edge_id) = &existing.edge_id {
             flagged.insert(edge_id.clone());
         }
-        if !issues.iter().any(|kept| kept.code == existing.code && kept.message == existing.message) {
+        if !issues
+            .iter()
+            .any(|kept| kept.code == existing.code && kept.message == existing.message)
+        {
             issues.push(existing.clone());
         }
     }
@@ -559,7 +581,13 @@ mod tests {
         end: usize,
     ) -> LineageEdge {
         LineageEdge {
-            id: edge_id(source_node, target_node, source_field, target_field, relation),
+            id: edge_id(
+                source_node,
+                target_node,
+                source_field,
+                target_field,
+                relation,
+            ),
             source_node_id: source_node.to_string(),
             target_node_id: target_node.to_string(),
             source_field_id: source_field.map(|value| value.to_string()),
@@ -636,7 +664,10 @@ mod tests {
     #[test]
     fn rule_2_4_unknown_field_is_quarantined() {
         let graph = graph_with(
-            vec![node("t:ods.order", &["id"]), node("t:dw.dwd_order", &["order_id"])],
+            vec![
+                node("t:ods.order", &["id"]),
+                node("t:dw.dwd_order", &["order_id"]),
+            ],
             vec![edge(
                 "t:ods.order",
                 "t:dw.dwd_order",
@@ -656,7 +687,10 @@ mod tests {
     #[test]
     fn rule_3_fabricated_quote_is_quarantined() {
         let graph = graph_with(
-            vec![node("t:ods.order", &["id"]), node("t:dw.dwd_order", &["order_id"])],
+            vec![
+                node("t:ods.order", &["id"]),
+                node("t:dw.dwd_order", &["order_id"]),
+            ],
             vec![edge(
                 "t:ods.order",
                 "t:dw.dwd_order",
@@ -780,8 +814,17 @@ mod tests {
             2,
             2,
         );
-        backward.id = edge_id("t:b", "t:a", Some("id"), Some("id"), RelationType::FieldMapping);
-        let outcome = verify_graph(&graph_with(nodes.clone(), vec![forward, backward]), &sources());
+        backward.id = edge_id(
+            "t:b",
+            "t:a",
+            Some("id"),
+            Some("id"),
+            RelationType::FieldMapping,
+        );
+        let outcome = verify_graph(
+            &graph_with(nodes.clone(), vec![forward, backward]),
+            &sources(),
+        );
         assert_eq!(outcome.kept_edges.len(), 1);
         assert_eq!(outcome.quarantined[0].code, "invalid_direction");
         let self_loop = edge(
@@ -800,7 +843,10 @@ mod tests {
 
     #[test]
     fn rule_6_expression_must_be_present_in_the_source() {
-        let nodes = vec![node("t:ods.order", &["amount"]), node("t:dw.dwd_order", &["total"])];
+        let nodes = vec![
+            node("t:ods.order", &["amount"]),
+            node("t:dw.dwd_order", &["total"]),
+        ];
         let mut good = edge(
             "t:ods.order",
             "t:dw.dwd_order",
@@ -813,7 +859,13 @@ mod tests {
         );
         good.expression = Some("SUM(o.amount)".to_string());
         let mut bad = good.clone();
-        bad.id = edge_id("t:ods.order", "t:dw.dwd_order", Some("amount"), Some("total"), RelationType::Aggregate);
+        bad.id = edge_id(
+            "t:ods.order",
+            "t:dw.dwd_order",
+            Some("amount"),
+            Some("total"),
+            RelationType::Aggregate,
+        );
         bad.expression = Some("SUM(o.net_amount)".to_string());
         bad.target_field_id = Some("total".to_string());
         let outcome = verify_graph(&graph_with(nodes.clone(), vec![good.clone()]), &sources());
@@ -824,7 +876,10 @@ mod tests {
 
     #[test]
     fn rule_9_duplicate_edges_are_removed() {
-        let nodes = vec![node("t:ods.order", &["id"]), node("t:dw.dwd_order", &["order_id"])];
+        let nodes = vec![
+            node("t:ods.order", &["id"]),
+            node("t:dw.dwd_order", &["order_id"]),
+        ];
         let one = edge(
             "t:ods.order",
             "t:dw.dwd_order",
@@ -847,7 +902,11 @@ mod tests {
             node("t:ods.order_bak", &["id"]),
             node("t:dw.dwd_order", &["order_id"]),
         ];
-        let second = source("f2", "etl2.sql", "INSERT INTO dw.dwd_order SELECT o.id FROM ods.order_bak o;");
+        let second = source(
+            "f2",
+            "etl2.sql",
+            "INSERT INTO dw.dwd_order SELECT o.id FROM ods.order_bak o;",
+        );
         let mut sources = sources();
         sources.insert("f2".to_string(), second);
         let first = edge(
@@ -910,13 +969,19 @@ mod tests {
             Some(graph.edges[0].id.clone()),
         ));
         let outcome = verify_graph(&graph, &sources());
-        assert_eq!(outcome.kept_edges[0].verification_status, VerificationStatus::ReviewRequired);
+        assert_eq!(
+            outcome.kept_edges[0].verification_status,
+            VerificationStatus::ReviewRequired
+        );
         assert_eq!(outcome.ambiguities, 1);
     }
 
     #[test]
     fn rule_12_inaccessible_file_is_quarantined() {
-        let nodes = vec![node("t:ods.order", &["id"]), node("t:dw.dwd_order", &["order_id"])];
+        let nodes = vec![
+            node("t:ods.order", &["id"]),
+            node("t:dw.dwd_order", &["order_id"]),
+        ];
         let one = edge(
             "t:ods.order",
             "t:dw.dwd_order",

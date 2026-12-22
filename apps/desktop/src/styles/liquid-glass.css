@@ -1,0 +1,189 @@
+:root,
+:root[data-theme="light"],
+:root[data-theme="dark"] {
+  --bg-shell: var(--dc-canvas);
+  --bg-sheet: var(--dc-surface);
+  --bg-well: var(--dc-inset);
+  --bg-hover: var(--dc-hover);
+  --bg-active: var(--dc-selected);
+  --line-sheet: var(--dc-line);
+  --line-well: var(--dc-line-subtle);
+  --line-hair: var(--dc-line-subtle);
+  --line-ctrl: var(--dc-line-strong);
+  --ink-1: var(--dc-text);
+  --ink-2: var(--dc-text-2);
+  --ink-3: var(--dc-text-3);
+  --teal: var(--dc-brand);
+  --teal-hover: var(--dc-brand-hover);
+  --teal-wash: var(--dc-brand-soft);
+  --teal-line: var(--dc-brand-line);
+  --shadow-sheet: var(--dc-shadow-focus);
+  --shadow-pop: var(--dc-shadow-modal);
+}
+
+
+.app-shell.dc-liquid-shell {
+  background: var(--dc-backdrop-mesh);
+  color: var(--dc-text);
+  font-family: var(--dc-font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+
+.dc-liquid-shell .rail {
+  background: var(--dc-glass-sidebar) !important;
+  backdrop-filter: blur(40px) saturate(195%);
+  -webkit-backdrop-filter: blur(40px) saturate(195%);
+  border-right: 1px solid var(--dc-sidebar-border) !important;
+  box-shadow: var(--dc-glass-rim);
+}
+
+.dc-liquid-shell .cmdk-trigger,
+.dc-liquid-shell .conn-btn {
+  background: var(--dc-glass-pill) !important;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--dc-line) !important;
+  border-radius: var(--dc-r-md) !important;
+  box-shadow: var(--dc-shadow-pill);
+}
+
+:root[data-theme="dark"] .dc-liquid-shell .cmdk-trigger {
+  background: rgba(0, 0, 0, 0.34) !important;
+}
+
+.dc-liquid-shell .nav-item,
+.dc-liquid-shell .tree-item {
+  border-radius: 8px !important;
+  transition: background var(--dc-dur-fast) var(--dc-ease), box-shadow var(--dc-dur-fast) var(--dc-ease);
+}
+
+.dc-liquid-shell .nav-item.active,
+.dc-liquid-shell .tree-item.active {
+  background: var(--dc-selected) !important;
+  color: var(--dc-text) !important;
+  font-weight: 600;
+  box-shadow: var(--dc-shadow-pill);
+}
+
+
+.dc-liquid-shell .workspace-frame {
+  padding: 0 !important;
+  background: transparent !important;
+}
+
+.dc-liquid-shell .workspace-sheet {
+  background: var(--dc-canvas-sheet) !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+
+.dc-liquid-shell .top-header {
+  height: var(--dc-topbar-h);
+  background: var(--dc-glass-bar) !important;
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  border-bottom: 1px solid var(--dc-line-subtle) !important;
+}
+
+.dc-liquid-shell .desktop-statusbar {
+  height: var(--dc-statusbar-h);
+  background: var(--dc-glass-bar) !important;
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  border-top: 1px solid var(--dc-line-subtle) !important;
+}
+
+
+.dc-liquid-shell .btn,
+.dc-liquid-shell .dc-btn {
+  background: var(--dc-glass-pill);
+  border: 1px solid var(--dc-line);
+  border-radius: 8px;
+  box-shadow: var(--dc-btn-rim);
+  transition: background var(--dc-dur-fast) var(--dc-ease), border-color var(--dc-dur-fast) var(--dc-ease), transform 100ms var(--dc-ease);
+}
+
+.dc-liquid-shell .btn:active,
+.dc-liquid-shell .dc-btn:active {
+  transform: scale(0.98);
+}
+
+.dc-liquid-shell .btn-primary,
+.dc-liquid-shell .dc-btn--primary {
+  background: var(--dc-accent) !important;
+  color: var(--dc-text-on-accent) !important;
+  border-color: transparent !important;
+  font-weight: 600;
+}
+
+.dc-liquid-shell .dc-btn--emerald {
+  background: linear-gradient(180deg, #12A371 0%, #0B8F63 100%) !important;
+  color: #FFFFFF !important;
+  border-color: transparent !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 4px 14px -4px rgba(11, 143, 99, 0.45);
+}
+
+.dc-liquid-shell .kbd {
+  background: var(--dc-glass-pill);
+  border: 1px solid var(--dc-line);
+  box-shadow: var(--dc-shadow-keycap);
+  border-radius: 5px;
+}
+
+:root[data-theme="dark"] .dc-liquid-shell .kbd {
+  background: #1D1F24;
+  border-color: rgba(255, 255, 255, 0.13);
+  color: #C4CBD6;
+}
+
+
+.dc-focus-sheet,
+.dc-liquid-shell .gate-strip,
+.dc-liquid-shell .overview-summary {
+  background: var(--dc-surface) !important;
+  border: 1px solid var(--dc-line-subtle) !important;
+  border-radius: var(--dc-r-lg) !important;
+  box-shadow: var(--dc-shadow-focus) !important;
+}
+
+:root[data-theme="dark"] .dc-focus-sheet,
+:root[data-theme="dark"] .dc-liquid-shell .gate-strip,
+:root[data-theme="dark"] .dc-liquid-shell .overview-summary {
+  background: linear-gradient(180deg, rgba(28, 30, 35, 0.96) 0%, rgba(20, 21, 25, 0.98) 100%) !important;
+}
+
+
+.modal-sheet,
+.conn-menu,
+.tree-funnel {
+  background: var(--dc-glass-bar) !important;
+  backdrop-filter: blur(42px) saturate(200%);
+  -webkit-backdrop-filter: blur(42px) saturate(200%);
+  border: 1px solid var(--dc-line) !important;
+  border-radius: 16px !important;
+  box-shadow: var(--dc-shadow-modal) !important;
+}
+
+.toast.dc-pill-toast {
+  border-radius: 999px !important;
+  background: var(--dc-text) !important;
+  color: var(--dc-text-inverse) !important;
+  border: none !important;
+  box-shadow: var(--dc-shadow-modal) !important;
+  padding: 8px 18px !important;
+}
+
+
+@media (prefers-reduced-transparency: reduce) {
+  .dc-liquid-shell .rail,
+  .dc-liquid-shell .top-header,
+  .dc-liquid-shell .desktop-statusbar,
+  .modal-sheet {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: var(--dc-surface) !important;
+  }
+}
