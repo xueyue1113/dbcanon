@@ -403,9 +403,7 @@ fn ddl_identifier(value: &str) -> String {
 fn ddl_comment_text(value: &str) -> String {
     value
         .replace('\'', "''")
-        .replace('\n', " ")
-        .replace('\r', " ")
-        .replace('\t', " ")
+        .replace(['\n', '\r', '\t'], " ")
         .trim()
         .to_string()
 }

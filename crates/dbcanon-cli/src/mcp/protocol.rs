@@ -1,4 +1,4 @@
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -9,6 +9,7 @@ use crate::CliResult;
 pub(super) const PROTOCOL_VERSION: &str = "2024-11-05";
 pub(super) const SERVER_NAME: &str = "dbcanon";
 pub(super) const JSONRPC_VERSION: &str = "2.0";
+const MAX_MCP_LINE_BYTES: u64 = 4 * 1024 * 1024;
 
 pub(super) const ERR_PARSE_ERROR: i64 = -32700;
 pub(super) const ERR_INVALID_REQUEST: i64 = -32600;
@@ -62,15 +63,50 @@ pub(super) fn tool_result_error(id: Value, message: String) -> Value {
 }
 
 impl<'a> McpServer<'a> {
-    pub(super) fn serve_stdio<R: BufRead, W: Write>(&self, reader: R, mut writer: W) -> CliResult {
-        for line in reader.lines() {
-            let line = match line {
-                Ok(line) => line,
+    pub(super) fn serve_stdio<R: BufRead, W: Write>(
+        &self,
+        mut reader: R,
+        mut writer: W,
+    ) -> CliResult {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let read_bytes = match (&mut reader)
+                .take(MAX_MCP_LINE_BYTES + 1)
+                .read_line(&mut line)
+            {
+                Ok(n) => n,
                 Err(error) => {
                     eprintln!("dbcanon mcp: stdin read error: {error}");
                     return Err(error.into());
                 }
             };
+            if read_bytes == 0 {
+                break;
+            }
+            if (read_bytes as u64) > MAX_MCP_LINE_BYTES {
+                let response = jsonrpc_error(
+                    Value::Null,
+                    ERR_INVALID_REQUEST,
+                    format!("Request exceeds maximum size of {MAX_MCP_LINE_BYTES} bytes"),
+                );
+                let serialized = serde_json::to_string(&response)?;
+                writeln!(writer, "{serialized}")?;
+                writer.flush()?;
+                let mut discard = Vec::with_capacity(4096);
+                while !line.ends_with('\n') {
+                    discard.clear();
+                    match (&mut reader).take(4096).read_until(b'\n', &mut discard) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            if discard.ends_with(b"\n") {
+                                break;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             if line.trim().is_empty() {
                 continue;
             }

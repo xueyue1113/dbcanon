@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use dbcanon_export::registry::RegistryDocument;
 use dbcanon_types::{AssetStatus, DbCanonError, Evidence, Issue};
 
@@ -177,11 +179,12 @@ fn issue_signature(issue: &Issue) -> Vec<(String, String)> {
 
 pub fn preserve_semantic_issues(issues: &mut Vec<Issue>, previous: &[Issue]) -> Vec<String> {
     let mut notes = Vec::new();
+    let mut seen_ids: HashSet<String> = issues.iter().map(|issue| issue.id.clone()).collect();
     for prev in previous {
         if prev.kind != dbcanon_types::semantic::ISSUE_KIND_SEMANTIC_MISMATCH {
             continue;
         }
-        if issues.iter().any(|issue| issue.id == prev.id) {
+        if !seen_ids.insert(prev.id.clone()) {
             continue;
         }
         issues.push(prev.clone());
@@ -192,38 +195,48 @@ pub fn preserve_semantic_issues(issues: &mut Vec<Issue>, previous: &[Issue]) -> 
 
 pub fn preserve_resolved_issues(issues: &mut [Issue], previous: &[Issue]) -> Vec<String> {
     let mut notes = Vec::new();
+    let mut by_metric: HashMap<String, usize> = HashMap::new();
+    let mut by_id_kind: HashMap<(String, String), usize> = HashMap::with_capacity(issues.len());
+    let mut by_kind_sig: HashMap<(String, Vec<(String, String)>), usize> = HashMap::new();
+
+    for (index, curr) in issues.iter().enumerate() {
+        if curr.kind == KIND_METRIC_CONFLICT {
+            if let Some(name) = issue_metric_name(curr) {
+                by_metric.entry(name.to_ascii_lowercase()).or_insert(index);
+            }
+        }
+        by_id_kind
+            .entry((curr.id.clone(), curr.kind.clone()))
+            .or_insert(index);
+        let sig = issue_signature(curr);
+        if !sig.is_empty() {
+            by_kind_sig.entry((curr.kind.clone(), sig)).or_insert(index);
+        }
+    }
+
     for prev in previous {
         if !is_resolved(prev) {
             continue;
         }
         let prev_metric = if prev.kind == KIND_METRIC_CONFLICT {
-            issue_metric_name(prev)
+            issue_metric_name(prev).map(|name| name.to_ascii_lowercase())
         } else {
             None
         };
         let prev_sig = issue_signature(prev);
         let matched_index = prev_metric
             .as_deref()
-            .and_then(|metric| {
-                issues.iter().position(|curr| {
-                    curr.kind == KIND_METRIC_CONFLICT
-                        && issue_metric_name(curr)
-                            .map(|name| name.eq_ignore_ascii_case(metric))
-                            .unwrap_or(false)
-                })
-            })
+            .and_then(|metric| by_metric.get(metric).copied())
             .or_else(|| {
-                issues
-                    .iter()
-                    .position(|curr| curr.id == prev.id && curr.kind == prev.kind)
+                by_id_kind
+                    .get(&(prev.id.clone(), prev.kind.clone()))
+                    .copied()
             })
             .or_else(|| {
                 if prev_sig.is_empty() {
                     None
                 } else {
-                    issues.iter().position(|curr| {
-                        curr.kind == prev.kind && issue_signature(curr) == prev_sig
-                    })
+                    by_kind_sig.get(&(prev.kind.clone(), prev_sig)).copied()
                 }
             });
         if let Some(index) = matched_index {

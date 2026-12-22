@@ -81,6 +81,9 @@ const selectedEdgeId = ref("");
 const selectedNodeId = ref("");
 const selectedFieldId = ref("");
 const issuesOpen = ref(false);
+const sideTab = ref<"sources" | "saved">("sources");
+const sideCollapsed = ref(false);
+const detailCollapsed = ref(false);
 const pasteName = ref("");
 const pasteContent = ref("");
 const reviewAction = ref<LineageReviewAction | "">("");
@@ -656,6 +659,26 @@ onBeforeUnmount(() => {
         <h1 class="page-h1">{{ t("lineageTitle") }}</h1>
         <p class="page-subtitle">{{ t("lineageDescEvidence") }}</p>
       </div>
+      <div v-if="lineageEnabled" class="lineage-head-actions">
+        <button
+          class="btn btn-sm btn-quiet"
+          type="button"
+          :aria-pressed="!sideCollapsed"
+          @click="sideCollapsed = !sideCollapsed"
+        >
+          <Icon name="file" :size="12" />
+          <span>{{ sideCollapsed ? t("lineageToggleSideShow") : t("lineageToggleSideHide") }}</span>
+        </button>
+        <button
+          class="btn btn-sm btn-quiet"
+          type="button"
+          :aria-pressed="!detailCollapsed"
+          @click="detailCollapsed = !detailCollapsed"
+        >
+          <Icon name="search" :size="12" />
+          <span>{{ detailCollapsed ? t("lineageToggleDetailShow") : t("lineageToggleDetailHide") }}</span>
+        </button>
+      </div>
     </div>
 
     <section v-if="!lineageEnabled" class="lineage-notice">
@@ -734,8 +757,36 @@ onBeforeUnmount(() => {
         </button>
       </section>
 
-      <div class="lineage-work">
-        <aside class="lineage-side">
+      <div
+        class="lineage-work"
+        :class="{ 'side-collapsed': sideCollapsed, 'detail-collapsed': detailCollapsed }"
+      >
+        <aside v-show="!sideCollapsed" class="lineage-side">
+          <div class="lineage-side-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              class="lineage-side-tab"
+              :class="{ active: sideTab === 'sources' }"
+              :aria-selected="sideTab === 'sources'"
+              @click="sideTab = 'sources'"
+            >
+              <span>{{ t("lineageTabSources") }}</span>
+              <span v-if="files.length" class="lineage-tab-count">{{ files.length }}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="lineage-side-tab"
+              :class="{ active: sideTab === 'saved' }"
+              :aria-selected="sideTab === 'saved'"
+              @click="sideTab = 'saved'"
+            >
+              <span>{{ t("lineageTabSaved") }}</span>
+              <span v-if="saved.length" class="lineage-tab-count">{{ saved.length }}</span>
+            </button>
+          </div>
+          <div v-show="sideTab === 'sources'" class="lineage-side-pane">
           <section class="lineage-card">
             <div class="lineage-card-head">
               <div>
@@ -828,7 +879,9 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </section>
+          </div>
 
+          <div v-show="sideTab === 'saved'" class="lineage-side-pane">
           <section class="lineage-card">
             <div class="lineage-card-head">
               <div>
@@ -875,6 +928,7 @@ onBeforeUnmount(() => {
               </article>
             </div>
           </section>
+          </div>
         </aside>
 
         <section class="lineage-main">
@@ -956,7 +1010,7 @@ onBeforeUnmount(() => {
           </template>
         </section>
 
-        <aside class="lineage-detail">
+        <aside v-show="!detailCollapsed" class="lineage-detail">
           <h2 class="section-title lineage-detail-title">{{ t("lineageDetailTitle") }}</h2>
 
           <template v-if="selectedEdge">

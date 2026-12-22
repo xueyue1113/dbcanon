@@ -229,14 +229,42 @@ fn write_staged(root: &Path, files: &[(String, String)]) -> Result<Vec<PathBuf>,
     for (name, content) in files {
         let path = staging.join(name);
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| DbCanonError::Io(error.to_string()))?;
+            if let Err(error) = fs::create_dir_all(parent) {
+                let _ = fs::remove_dir_all(&staging);
+                return Err(DbCanonError::Io(error.to_string()));
+            }
         }
-        fs::write(&path, content).map_err(|error| DbCanonError::Io(error.to_string()))?;
+        if let Err(error) = fs::write(&path, content) {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(DbCanonError::Io(error.to_string()));
+        }
     }
-    if root.exists() {
-        fs::remove_dir_all(root).map_err(|error| DbCanonError::Io(error.to_string()))?;
+    let backup = if root.exists() {
+        let mut bak = staged_directory(root)?;
+        if let Some(file_name) = bak.file_name().and_then(|value| value.to_str()) {
+            bak.set_file_name(file_name.replacen(".staging.", ".bak.", 1));
+        }
+        if bak.exists() {
+            let _ = fs::remove_dir_all(&bak);
+        }
+        fs::rename(root, &bak).map_err(|error| {
+            let _ = fs::remove_dir_all(&staging);
+            DbCanonError::Io(error.to_string())
+        })?;
+        Some(bak)
+    } else {
+        None
+    };
+    if let Err(error) = fs::rename(&staging, root) {
+        if let Some(bak) = backup {
+            let _ = fs::rename(&bak, root);
+        }
+        let _ = fs::remove_dir_all(&staging);
+        return Err(DbCanonError::Io(error.to_string()));
     }
-    fs::rename(&staging, root).map_err(|error| DbCanonError::Io(error.to_string()))?;
+    if let Some(bak) = backup {
+        let _ = fs::remove_dir_all(&bak);
+    }
     let mut written: Vec<PathBuf> = files.iter().map(|(name, _)| root.join(name)).collect();
     written.sort();
     Ok(written)

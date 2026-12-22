@@ -413,9 +413,25 @@ fn validate_table_factor(factor: &sqlparser::ast::TableFactor) -> Result<(), Uns
     }
 }
 
+fn normalize_ident_part(part: &str) -> &str {
+    let trimmed = part.trim();
+    if trimmed.len() >= 2 {
+        let bytes = trimmed.as_bytes();
+        let (first, last) = (bytes[0], bytes[bytes.len() - 1]);
+        if (first == b'"' && last == b'"')
+            || (first == b'`' && last == b'`')
+            || (first == b'[' && last == b']')
+        {
+            return &trimmed[1..trimmed.len() - 1];
+        }
+    }
+    trimmed
+}
+
 fn check_function_name(name: &sqlparser::ast::ObjectName) -> Result<(), UnsafeQueryReason> {
     let lowered = name.to_string().to_ascii_lowercase();
-    let last = lowered.rsplit('.').next().unwrap_or(&lowered);
+    let last_raw = lowered.rsplit('.').next().unwrap_or(&lowered);
+    let last = normalize_ident_part(last_raw);
     match last {
         "readfile"
         | "writefile"
@@ -424,23 +440,37 @@ fn check_function_name(name: &sqlparser::ast::ObjectName) -> Result<(), UnsafeQu
         | "shell"
         | "system"
         | "sys_exec"
+        | "sys_eval"
         | "pg_read_file"
         | "pg_write_file"
         | "pg_read_binary_file"
         | "pg_ls_dir"
         | "pg_stat_file"
+        | "pg_reload_conf"
+        | "pg_rotate_logfile"
         | "lo_import"
         | "lo_export"
         | "lo_create"
         | "lo_unlink"
+        | "lo_get"
+        | "lo_put"
+        | "lo_from_bytea"
         | "copyfrom"
         | "copyto"
         | "pg_sleep"
+        | "pg_sleep_for"
+        | "pg_sleep_until"
         | "sleep"
         | "benchmark"
+        | "get_lock"
+        | "release_lock"
+        | "release_all_locks"
         | "load_file"
         | "dblink"
         | "dblink_exec"
+        | "dblink_connect"
+        | "dblink_send_query"
+        | "dblink_open"
         | "pg_terminate_backend"
         | "pg_cancel_backend" => Err(reject(format!("dangerous function {last}"))),
         _ => Ok(()),
@@ -696,6 +726,11 @@ mod tests {
             "SELECT lo_unlink(1234)",
             "SELECT pg_terminate_backend(1234)",
             "SELECT pg_cancel_backend(1234)",
+            r#"SELECT "pg_sleep"(10)"#,
+            "SELECT `sleep`(10)",
+            r#"SELECT "pg_catalog"."pg_read_file"('/etc/passwd')"#,
+            "SELECT pg_sleep_for('1 second')",
+            "SELECT get_lock('x', 10)",
             "SELECT * FROM readfile('/etc/passwd')",
             "SELECT * INTO copy_table FROM customers",
             "PRAGMA writable_schema = ON",

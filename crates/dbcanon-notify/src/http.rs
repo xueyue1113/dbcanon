@@ -1,6 +1,6 @@
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
@@ -9,6 +9,7 @@ use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use crate::error::NotifyError;
 
 pub const DEFAULT_HTTP_TIMEOUT_SECS: u64 = 20;
+const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpResponse {
@@ -48,18 +49,27 @@ struct Endpoint {
 
 fn parse_endpoint(url: &str) -> Result<Endpoint, NotifyError> {
     let trimmed = url.trim();
-    let (secure, rest) = if let Some(rest) = trimmed.strip_prefix("https://") {
+    if trimmed.contains('\r') || trimmed.contains('\n') {
+        return Err(NotifyError::config(
+            "webhook URL must not contain CR or LF characters",
+        ));
+    }
+    let without_fragment = trimmed.split('#').next().unwrap_or(trimmed);
+    let (secure, rest) = if let Some(rest) = without_fragment.strip_prefix("https://") {
         (true, rest)
-    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+    } else if let Some(rest) = without_fragment.strip_prefix("http://") {
         (false, rest)
     } else {
         return Err(NotifyError::config(format!(
             "webhook URL must start with http:// or https://, got {url}"
         )));
     };
-    let (authority, path) = match rest.find('/') {
-        Some(index) => (&rest[..index], &rest[index..]),
-        None => (rest, "/"),
+    let (authority, path) = match rest.find(['/', '?']) {
+        Some(index) if rest.as_bytes()[index] == b'?' => {
+            (&rest[..index], format!("/{}", &rest[index..]))
+        }
+        Some(index) => (&rest[..index], rest[index..].to_string()),
+        None => (rest, "/".to_string()),
     };
     let authority = authority.rsplit('@').next().unwrap_or_default();
     if authority.is_empty() {
@@ -68,14 +78,39 @@ fn parse_endpoint(url: &str) -> Result<Endpoint, NotifyError> {
         )));
     }
     let default_port = if secure { 443 } else { 80 };
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((host, port_text)) if !host.is_empty() => {
-            let port = port_text.parse::<u16>().map_err(|_| {
-                NotifyError::config(format!("webhook URL has an invalid port: {url}"))
-            })?;
-            (host.to_string(), port)
+    let (host, port) = if let Some(rest_v6) = authority.strip_prefix('[') {
+        let Some((v6_host, after_bracket)) = rest_v6.split_once(']') else {
+            return Err(NotifyError::config(format!(
+                "webhook URL has an invalid IPv6 host: {url}"
+            )));
+        };
+        if v6_host.is_empty() {
+            return Err(NotifyError::config(format!(
+                "webhook URL has no host: {url}"
+            )));
         }
-        _ => (authority.to_string(), default_port),
+        let port = if let Some(port_text) = after_bracket.strip_prefix(':') {
+            port_text.parse::<u16>().map_err(|_| {
+                NotifyError::config(format!("webhook URL has an invalid port: {url}"))
+            })?
+        } else if after_bracket.is_empty() {
+            default_port
+        } else {
+            return Err(NotifyError::config(format!(
+                "webhook URL has an invalid host authority: {url}"
+            )));
+        };
+        (v6_host.to_string(), port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port_text)) if !host.is_empty() => {
+                let port = port_text.parse::<u16>().map_err(|_| {
+                    NotifyError::config(format!("webhook URL has an invalid port: {url}"))
+                })?;
+                (host.to_string(), port)
+            }
+            _ => (authority.to_string(), default_port),
+        }
     };
     Ok(Endpoint {
         secure,
@@ -84,16 +119,27 @@ fn parse_endpoint(url: &str) -> Result<Endpoint, NotifyError> {
         path: if path.is_empty() {
             "/".to_string()
         } else {
-            path.to_string()
+            path
         },
     })
 }
 
 fn build_request(endpoint: &Endpoint, body: &str) -> String {
+    let default_port = if endpoint.secure { 443 } else { 80 };
+    let formatted_host = if endpoint.host.contains(':') {
+        format!("[{}]", endpoint.host)
+    } else {
+        endpoint.host.clone()
+    };
+    let host_header = if endpoint.port == default_port {
+        formatted_host
+    } else {
+        format!("{formatted_host}:{}", endpoint.port)
+    };
     format!(
         "POST {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: dbcanon-notify/0.1\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         endpoint.path,
-        endpoint.host,
+        host_header,
         body.len(),
         body
     )
@@ -130,13 +176,18 @@ fn connect(endpoint: &Endpoint, timeout: Duration) -> Result<TcpStream, NotifyEr
 }
 
 fn tls_config() -> Arc<ClientConfig> {
-    let mut roots = RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    Arc::new(
-        ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth(),
-    )
+    static TLS_CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+    TLS_CONFIG
+        .get_or_init(|| {
+            let mut roots = RootCertStore::empty();
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            Arc::new(
+                ClientConfig::builder()
+                    .with_root_certificates(roots)
+                    .with_no_client_auth(),
+            )
+        })
+        .clone()
 }
 
 fn io_transient(action: &str, error: std::io::Error) -> NotifyError {
@@ -160,11 +211,17 @@ fn decode_chunked(raw: &[u8]) -> Result<Vec<u8>, NotifyError> {
         if size == 0 {
             return Ok(out);
         }
-        if cursor + size > raw.len() {
+        let Some(end) = cursor.checked_add(size) else {
+            return Err(NotifyError::permanent("chunked response size overflow"));
+        };
+        if end > raw.len() {
             return Ok(out);
         }
-        out.extend_from_slice(&raw[cursor..cursor + size]);
-        cursor += size + 2;
+        out.extend_from_slice(&raw[cursor..end]);
+        let Some(next_cursor) = end.checked_add(2) else {
+            return Ok(out);
+        };
+        cursor = next_cursor;
         if cursor > raw.len() {
             return Ok(out);
         }
@@ -228,6 +285,7 @@ impl HttpTransport for RustlsHttpClient {
                 .flush()
                 .map_err(|error| io_transient("cannot flush the webhook request", error))?;
             stream
+                .take(MAX_RESPONSE_BYTES)
                 .read_to_end(&mut raw)
                 .map_err(|error| io_transient("cannot read the webhook response", error))?;
         } else {
@@ -238,8 +296,8 @@ impl HttpTransport for RustlsHttpClient {
             stream
                 .flush()
                 .map_err(|error| io_transient("cannot flush the webhook request", error))?;
-            let mut reader = stream;
-            reader
+            stream
+                .take(MAX_RESPONSE_BYTES)
                 .read_to_end(&mut raw)
                 .map_err(|error| io_transient("cannot read the webhook response", error))?;
         }
@@ -312,5 +370,23 @@ mod tests {
         let url = format!("http://{address}/hook");
         let error = client.post_json(&url, "{}").unwrap_err();
         assert!(error.is_transient(), "{error}");
+    }
+
+    #[test]
+    fn rejects_crlf_and_formats_non_default_host_port() {
+        assert!(parse_endpoint("https://example.com/hook\r\nX-Injected: 1").is_err());
+        let ep = parse_endpoint("https://hooks.example.com:8443?token=abc#frag").unwrap();
+        assert_eq!(ep.host, "hooks.example.com");
+        assert_eq!(ep.port, 8443);
+        assert_eq!(ep.path, "/?token=abc");
+        let req = build_request(&ep, "{}");
+        assert!(req.contains("Host: hooks.example.com:8443\r\n"));
+    }
+
+    #[test]
+    fn decode_chunked_rejects_size_overflow() {
+        let raw = format!("{:x}\r\nabc\r\n", usize::MAX);
+        let err = decode_chunked(raw.as_bytes()).unwrap_err();
+        assert!(err.to_string().contains("overflow"));
     }
 }

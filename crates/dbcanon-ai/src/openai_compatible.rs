@@ -63,7 +63,7 @@ impl OpenAICompatibleModel {
     pub fn new(config: ModelConfig) -> Self {
         Self {
             config,
-            client: Client::new(),
+            client: crate::client::default_http_client(),
         }
     }
 
@@ -89,7 +89,17 @@ pub fn openai_chat_endpoint(base_url: &str) -> String {
         .strip_prefix("https://")
         .or_else(|| base.strip_prefix("http://"))
         .is_some_and(|rest| !rest.contains('/'));
-    if host_only && base.eq_ignore_ascii_case("https://api.openai.com") {
+    if host_only
+        && [
+            "https://api.openai.com",
+            "https://api.deepseek.com",
+            "https://api.moonshot.cn",
+            "https://api.groq.com",
+            "https://api.x.ai",
+        ]
+        .iter()
+        .any(|known| base.eq_ignore_ascii_case(known))
+    {
         return format!("{base}/v1/chat/completions");
     }
     format!("{base}/chat/completions")
@@ -370,6 +380,10 @@ mod tests {
         assert_eq!(
             openai_chat_endpoint("https://api.openai.com/v1"),
             "https://api.openai.com/v1/chat/completions"
+        );
+        assert_eq!(
+            openai_chat_endpoint("https://api.deepseek.com"),
+            "https://api.deepseek.com/v1/chat/completions"
         );
     }
 

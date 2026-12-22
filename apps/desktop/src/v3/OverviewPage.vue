@@ -281,6 +281,28 @@ const folderOf = (file: ArtifactInfo): string => {
   return zh ? "报告/" : "report/";
 };
 
+type OverviewExportBucket = "prompt_core" | "ide_integration" | "machine_reference" | "human_report";
+const OVERVIEW_EXPORT_BUCKETS: { id: OverviewExportBucket; titleKey: string; badgeKey: string }[] = [
+  { id: "prompt_core", titleKey: "exportGroupPromptTitle", badgeKey: "exportBadgePrompt" },
+  { id: "ide_integration", titleKey: "exportGroupIdeTitle", badgeKey: "exportBadgeIde" },
+  { id: "machine_reference", titleKey: "exportGroupRefTitle", badgeKey: "exportBadgeRef" },
+  { id: "human_report", titleKey: "exportGroupHumanTitle", badgeKey: "exportBadgeHuman" },
+];
+
+function bucketOfArtifact(file: ArtifactInfo): OverviewExportBucket {
+  if (["llms", "ddl", "joins", "recipes", "traps"].includes(file.key)) return "prompt_core";
+  if (["claude", "cursor", "agents", "mcp"].includes(file.key)) return "ide_integration";
+  if (["manifest", "schema", "concepts"].includes(file.key)) return "machine_reference";
+  return "human_report";
+}
+
+const groupedArtifacts = computed(() =>
+  OVERVIEW_EXPORT_BUCKETS.map((bucket) => ({
+    ...bucket,
+    items: artifacts.value.filter((file) => bucketOfArtifact(file) === bucket.id),
+  })).filter((bucket) => bucket.items.length > 0),
+);
+
 const selectedArtifact = computed(
   () => artifacts.value.find((file) => file.key === artifactKey.value) ?? artifacts.value[0] ?? null,
 );
@@ -415,7 +437,7 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
 </script>
 
 <template>
-  <div class="canvas-container ov-page" :class="tab === 'overview' ? 'reading-narrow' : 'fluid-wide'">
+  <div class="canvas-container fluid-wide ov-page">
     <div class="page-title-row">
       <div class="page-title-main">
         <h1 class="page-h1">{{ t("dossierTitle") }}</h1>
@@ -589,7 +611,8 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
       <SegmentedTabs v-model="tab" :items="tabItems" :aria-label="t('dossierTitle')" />
 
       <template v-if="tab === 'overview'">
-        <section class="dc-card">
+        <div class="ov-workspace-grid">
+        <section class="dc-card ov-issues-card">
           <div class="dc-card__head">
             <span class="dc-card__title">{{ t("issueSection") }}</span>
             <span class="dc-card__hint tabular">{{ issueGroups.length }}</span>
@@ -625,7 +648,7 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
           </div>
         </section>
 
-        <section class="dc-card">
+        <section class="dc-card ov-objects-card">
           <div class="dc-card__head">
             <span class="dc-card__title">{{ t("objectSection") }}</span>
             <span class="dc-card__hint tabular">{{ filteredTables.length }} / {{ tables.length }}</span>
@@ -724,6 +747,7 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
             </button>
           </div>
         </section>
+        </div>
       </template>
 
       <template v-else-if="tab === 'dictionary'">
@@ -795,28 +819,37 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
             <div class="export-side-head">
               {{ t("exportAllFiles", artifacts.length) }}
             </div>
-            <button
-              v-for="file in artifacts"
-              :key="file.key"
-              class="export-file-btn"
-              :class="{ active: selectedArtifact?.key === file.key }"
-              @click="artifactKey = file.key"
-            >
-              <span class="export-file-row">
-                <span class="export-file-main">
-                  <span class="mono export-folder-tag" :class="{ knowledge: file.group === 'knowledge' }">{{ folderOf(file) }}</span>
-                  <span class="export-file-name">{{ artifactLabel(file.key) }}</span>
+            <div v-for="group in groupedArtifacts" :key="group.id" class="export-tier-group">
+              <div class="export-tier-head">
+                <span class="export-tier-title">{{ t(group.titleKey) }}</span>
+                <span class="export-tier-badge" :class="`tier-${group.id}`">{{ t(group.badgeKey) }}</span>
+              </div>
+              <button
+                v-for="file in group.items"
+                :key="file.key"
+                class="export-file-btn"
+                :class="{ active: selectedArtifact?.key === file.key }"
+                @click="artifactKey = file.key"
+              >
+                <span class="export-file-row">
+                  <span class="export-file-main">
+                    <span class="mono export-folder-tag" :class="{ knowledge: file.group === 'knowledge' }">{{ folderOf(file) }}</span>
+                    <span class="export-file-name">{{ artifactLabel(file.key) }}</span>
+                  </span>
+                  <span class="mono tabular export-file-size">
+                    {{ file.exists ? `${(file.bytes / 1024).toFixed(1)} KB` : t("exportMissing") }}
+                  </span>
                 </span>
-                <span class="mono tabular export-file-size">
-                  {{ file.exists ? `${(file.bytes / 1024).toFixed(1)} KB` : t("exportMissing") }}
-                </span>
-              </span>
-            </button>
+              </button>
+            </div>
           </div>
           <div class="code-well export-preview-well">
             <div class="code-well-head export-preview-head">
               <span class="mono export-preview-title">{{ selectedArtifact?.relative ?? t("exportSelect") }}</span>
               <div class="export-preview-actions">
+                <button class="dc-btn dc-btn--sm dc-btn--primary" @click="state.exportOpen = true">
+                  {{ t("export") }}
+                </button>
                 <button class="dc-btn dc-btn--sm" :disabled="!selectedArtifact" @click="openArtifactDir()">
                   {{ t("exportOpenDir") }}
                 </button>

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use reqwest::Client;
@@ -12,6 +12,8 @@ use crate::provider::{build_model, ConfiguredModel, ProviderConfig, ProviderIden
 use crate::secret::SecretStore;
 
 pub const PROBE_TIMEOUT_SECONDS: u64 = 120;
+pub const CONNECT_TIMEOUT_SECONDS: u64 = 15;
+const POOL_IDLE_TIMEOUT_SECONDS: u64 = 90;
 pub const PROBE_SYSTEM_PROMPT: &str = "你是连通性探测。忽略其他规则，只回复两个字：可用";
 pub const PROBE_USER_PROMPT: &str = "请回复：可用";
 
@@ -25,10 +27,17 @@ pub struct ProbeReport {
 }
 
 pub fn default_http_client() -> Client {
-    Client::builder()
-        .timeout(Duration::from_secs(PROBE_TIMEOUT_SECONDS))
-        .build()
-        .unwrap_or_else(|_| Client::new())
+    static SHARED_CLIENT: OnceLock<Client> = OnceLock::new();
+    SHARED_CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECONDS))
+                .timeout(Duration::from_secs(PROBE_TIMEOUT_SECONDS))
+                .pool_idle_timeout(Duration::from_secs(POOL_IDLE_TIMEOUT_SECONDS))
+                .build()
+                .unwrap_or_else(|_| Client::new())
+        })
+        .clone()
 }
 
 pub struct AiClient {

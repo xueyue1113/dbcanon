@@ -308,6 +308,7 @@ impl ArchiveStore {
         for (position, entry) in self.index.entries.iter().enumerate() {
             let expired = position < cutoff && !entry.starred;
             if expired {
+                validate_entry_id(&entry.id)?;
                 let directory = self.entry_dir(&entry.id);
                 if directory.exists() {
                     fs::remove_dir_all(&directory).map_err(|error| io_error(&directory, error))?;

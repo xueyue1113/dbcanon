@@ -49,9 +49,16 @@ impl FileQueryHistoryStore {
         &self.path
     }
 
-    fn read_entries(&self) -> Result<Vec<QueryAuditEntry>, DbCanonError> {
+    fn read_page(
+        &self,
+        limit: u32,
+        cursor: Option<&str>,
+    ) -> Result<QueryHistoryListResult, DbCanonError> {
         if !self.path.is_file() {
-            return Ok(Vec::new());
+            return Ok(QueryHistoryListResult {
+                entries: Vec::new(),
+                next_cursor: None,
+            });
         }
         let text = fs::read_to_string(&self.path).map_err(|error| {
             DbCanonError::Io(format!(
@@ -59,13 +66,43 @@ impl FileQueryHistoryStore {
                 self.path.display()
             ))
         })?;
-        let mut entries: Vec<QueryAuditEntry> = text
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .filter_map(|line| serde_json::from_str::<QueryAuditEntry>(line).ok())
-            .collect();
-        entries.reverse();
-        Ok(entries)
+        let limit = limit.clamp(MIN_HISTORY_LIMIT, MAX_HISTORY_LIMIT) as usize;
+        let start = cursor
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(0);
+        let mut entries = Vec::with_capacity(limit);
+        let mut seen = 0usize;
+        let mut has_more = false;
+        for line in text.lines().rev() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Ok(entry) = serde_json::from_str::<QueryAuditEntry>(line) else {
+                continue;
+            };
+            if seen < start {
+                seen += 1;
+                continue;
+            }
+            if entries.len() < limit {
+                entries.push(entry);
+                seen += 1;
+            } else {
+                has_more = true;
+                break;
+            }
+        }
+        let next_cursor = if has_more {
+            Some(start.saturating_add(entries.len()).to_string())
+        } else {
+            None
+        };
+        Ok(QueryHistoryListResult {
+            entries,
+            next_cursor,
+        })
     }
 }
 
@@ -108,8 +145,7 @@ impl QueryHistoryStore for FileQueryHistoryStore {
         limit: u32,
         cursor: Option<&str>,
     ) -> Result<QueryHistoryListResult, DbCanonError> {
-        let entries = self.read_entries()?;
-        Ok(page_of(entries, limit, cursor))
+        self.read_page(limit, cursor)
     }
 
     fn location(&self) -> Option<&Path> {

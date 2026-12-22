@@ -19,6 +19,7 @@ import { projectRoot, state, t, toast } from "./state";
 const sheetEl = ref<HTMLElement | null>(null);
 const confirmEl = ref<HTMLElement | null>(null);
 const selectedKey = ref("");
+const previewMode = ref<"visual" | "source">("visual");
 const busy = ref(false);
 const error = ref("");
 const result = ref<ExportBundleResult | null>(null);
@@ -71,6 +72,29 @@ const folderOf = (file: ArtifactInfo): string => {
   if (file.group === "knowledge") return zh ? "知识库/" : "knowledge/";
   return zh ? "报告/" : "report/";
 };
+
+type ExportBucketId = "prompt_core" | "ide_integration" | "machine_reference" | "human_report";
+
+const BUCKET_ORDER: { id: ExportBucketId; titleKey: string; hintKey: string; badgeKey: string }[] = [
+  { id: "prompt_core", titleKey: "exportGroupPromptTitle", hintKey: "exportGroupPromptHint", badgeKey: "exportBadgePrompt" },
+  { id: "ide_integration", titleKey: "exportGroupIdeTitle", hintKey: "exportGroupIdeHint", badgeKey: "exportBadgeIde" },
+  { id: "machine_reference", titleKey: "exportGroupRefTitle", hintKey: "exportGroupRefHint", badgeKey: "exportBadgeRef" },
+  { id: "human_report", titleKey: "exportGroupHumanTitle", hintKey: "exportGroupHumanHint", badgeKey: "exportBadgeHuman" },
+];
+
+function bucketOf(file: ArtifactInfo): ExportBucketId {
+  if (["llms", "ddl", "joins", "recipes", "traps"].includes(file.key)) return "prompt_core";
+  if (["claude", "cursor", "agents", "mcp"].includes(file.key)) return "ide_integration";
+  if (["manifest", "schema", "concepts"].includes(file.key)) return "machine_reference";
+  return "human_report";
+}
+
+const groupedFiles = computed(() =>
+  BUCKET_ORDER.map((bucket) => ({
+    ...bucket,
+    items: files.value.filter((file) => bucketOf(file) === bucket.id),
+  })).filter((bucket) => bucket.items.length > 0),
+);
 
 const groupLabel = (group: ExportPrefixGroup): string => (group.prefix ? group.prefix : t("treeUnprefixed"));
 
@@ -255,6 +279,49 @@ async function openDirectory(): Promise<void> {
   }
 }
 
+async function openCurrentFile(): Promise<void> {
+  if (!current.value?.exists || !current.value.path) return;
+  error.value = "";
+  try {
+    await openPath(current.value.path);
+  } catch (reason) {
+    error.value = String(reason);
+  }
+}
+
+const parsedManifest = computed(() => {
+  if (current.value?.key !== "manifest" || !current.value.preview) return null;
+  try {
+    const parsed = JSON.parse(current.value.preview);
+    return parsed && parsed.ai_readiness ? parsed : null;
+  } catch {
+    return null;
+  }
+});
+
+const parsedJoins = computed(() => {
+  if (current.value?.key !== "joins" || !current.value.preview) return null;
+  try {
+    const parsed = JSON.parse(current.value.preview);
+    return parsed && Array.isArray(parsed.edges) ? parsed : null;
+  } catch {
+    return null;
+  }
+});
+
+const parsedCsvRows = computed(() => {
+  if (current.value?.key !== "inventory" || !current.value.preview) return [];
+  return current.value.preview
+    .split(/\r?\n/)
+    .filter((line) => line.trim().length > 0)
+    .slice(0, 15)
+    .map((line) => line.split(",").map((cell) => cell.replace(/^"|"$/g, "")));
+});
+
+const hasRichPreview = computed(
+  () => Boolean(parsedManifest.value || parsedJoins.value || parsedCsvRows.value.length > 1),
+);
+
 async function copyCurrent(): Promise<void> {
   if (!current.value?.preview) return;
   await copyText(current.value.preview);
@@ -323,21 +390,28 @@ onMounted(() => {
           <div class="export-sidebar">
             <div class="export-sidebar-title">{{ t("exportAllFiles", files.length) }}</div>
             <div class="section-note export-sidebar-hint">{{ t("exportFilesHint") }}</div>
-            <button
-              v-for="file in files"
-              :key="file.key"
-              class="export-file-btn"
-              :class="{ active: current?.key === file.key }"
-              @click="selectedKey = file.key"
-            >
-              <span class="export-file-row">
-                <span class="export-file-main">
-                  <span class="mono export-folder-tag" :class="{ knowledge: file.group === 'knowledge' }">{{ folderOf(file) }}</span>
-                  <span class="export-file-label">{{ labelOf(file.key) }}</span>
+            <div v-for="bucket in groupedFiles" :key="bucket.id" class="export-bucket" :data-bucket="bucket.id">
+              <div class="export-bucket-head">
+                <span class="export-bucket-title">{{ t(bucket.titleKey) }}</span>
+                <span class="export-bucket-badge" :class="bucket.id">{{ t(bucket.badgeKey) }}</span>
+              </div>
+              <div class="section-note export-bucket-hint">{{ t(bucket.hintKey) }}</div>
+              <button
+                v-for="file in bucket.items"
+                :key="file.key"
+                class="export-file-btn"
+                :class="{ active: current?.key === file.key }"
+                @click="selectedKey = file.key"
+              >
+                <span class="export-file-row">
+                  <span class="export-file-main">
+                    <span class="mono export-folder-tag" :class="{ knowledge: file.group === 'knowledge' }">{{ folderOf(file) }}</span>
+                    <span class="export-file-label">{{ labelOf(file.key) }}</span>
+                  </span>
+                  <span class="mono tabular export-file-size">{{ sizeText(file) }}</span>
                 </span>
-                <span class="mono tabular export-file-size">{{ sizeText(file) }}</span>
-              </span>
-            </button>
+              </button>
+            </div>
             <div v-if="!files.length" class="section-note export-file-empty">{{ t("exportEmpty") }}</div>
           </div>
 
@@ -345,6 +419,27 @@ onMounted(() => {
             <div class="code-well-head">
               <span class="mono export-well-title">{{ current?.relative ?? t("exportSelect") }}</span>
               <div class="export-well-actions">
+                <div v-if="hasRichPreview" class="export-mode-switch">
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    :class="{ 'btn-primary': previewMode === 'visual' }"
+                    @click="previewMode = 'visual'"
+                  >
+                    {{ t("exportViewVisual") }}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    :class="{ 'btn-primary': previewMode === 'source' }"
+                    @click="previewMode = 'source'"
+                  >
+                    {{ t("exportViewSource") }}
+                  </button>
+                </div>
+                <button v-if="current?.key === 'dictionary' && current?.exists" class="btn btn-sm" @click="openCurrentFile()">
+                  {{ t("exportOpenFile") }}
+                </button>
                 <button class="btn btn-sm" :disabled="!current || noneSelected" @click="current && requestExportOne(current)">
                   {{ t("exportOne") }}
                 </button>
@@ -352,7 +447,60 @@ onMounted(() => {
                 <button class="btn btn-sm" :disabled="!current?.preview" @click="copyCurrent()">{{ t("exportCopy") }}</button>
               </div>
             </div>
+            <div v-if="hasRichPreview && previewMode === 'visual'" class="export-rich-preview">
+              <div v-if="parsedManifest" class="manifest-card">
+                <div class="manifest-hero">
+                  <div>
+                    <div class="section-note">{{ t("exportAiReadiness") }}</div>
+                    <div class="manifest-score tabular">{{ parsedManifest.ai_readiness.score }}<span>/100</span></div>
+                  </div>
+                  <div class="manifest-stat">
+                    <div class="section-note">{{ t("exportTokenBudget") }}</div>
+                    <div class="mono tabular">{{ parsedManifest.summary?.total_estimated_tokens ?? 0 }} tok</div>
+                  </div>
+                </div>
+                <div class="manifest-bars">
+                  <div class="manifest-bar-row"><span>Comment</span><div class="mtrack"><i :style="{ width: parsedManifest.ai_readiness.comment_coverage_pct + '%' }"></i></div><span class="mono">{{ parsedManifest.ai_readiness.comment_coverage_pct }}%</span></div>
+                  <div class="manifest-bar-row"><span>Confirmed</span><div class="mtrack"><i :style="{ width: parsedManifest.ai_readiness.confirmed_semantic_pct + '%' }"></i></div><span class="mono">{{ parsedManifest.ai_readiness.confirmed_semantic_pct }}%</span></div>
+                  <div class="manifest-bar-row"><span>Profiled</span><div class="mtrack"><i :style="{ width: parsedManifest.ai_readiness.profile_coverage_pct + '%' }"></i></div><span class="mono">{{ parsedManifest.ai_readiness.profile_coverage_pct }}%</span></div>
+                  <div class="manifest-bar-row"><span>FK Links</span><div class="mtrack"><i :style="{ width: parsedManifest.ai_readiness.foreign_key_table_pct + '%' }"></i></div><span class="mono">{{ parsedManifest.ai_readiness.foreign_key_table_pct }}%</span></div>
+                </div>
+                <div v-if="parsedManifest.domains?.length" class="manifest-domains">
+                  <div class="section-note">{{ t("exportDomainSlices") }}</div>
+                  <div class="manifest-domain-chips">
+                    <span v-for="d in parsedManifest.domains" :key="d.domain" class="semantic-table-chip" :title="d.ddl_path">
+                      <span class="mono">{{ d.domain }}</span>
+                      <span class="section-note">{{ d.table_count }}t · ~{{ d.estimated_ddl_tokens }} tok</span>
+                    </span>
+                  </div>
+                </div>
+                <div v-if="parsedManifest.ai_readiness.gaps?.length" class="manifest-gaps">
+                  <div v-for="(gap, gi) in parsedManifest.ai_readiness.gaps" :key="gi" class="manifest-gap-item">
+                    {{ gap }}
+                  </div>
+                </div>
+              </div>
+              <div v-else-if="parsedJoins" class="joins-preview">
+                <div v-for="(edge, idx) in parsedJoins.edges.slice(0, 20)" :key="idx" class="join-edge-row">
+                  <span class="mono">{{ edge.from_table }}.{{ edge.from_column }} → {{ edge.to_table }}.{{ edge.to_column }}</span>
+                  <span class="section-note">{{ edge.confidence }}</span>
+                </div>
+              </div>
+              <div v-else-if="parsedCsvRows.length > 1" class="csv-preview-wrap">
+                <table class="csv-preview-table">
+                  <thead>
+                    <tr><th v-for="(h, i) in parsedCsvRows[0]" :key="i">{{ h }}</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="(row, r) in parsedCsvRows.slice(1)" :key="r">
+                      <td v-for="(cell, c) in row" :key="c">{{ cell }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
             <VimViewer
+              v-else
               :text="current?.preview"
               :filename="current?.relative"
               :placeholder="t('exportEmpty')"

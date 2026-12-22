@@ -1466,9 +1466,10 @@ fn context_summary_body(doc: &SchemaDocument, table_link_prefix: &str, mcp_dir: 
                 confirmed_metrics,
                 open_traps
             );
+            let _ = writeln!(out, "- Progressive read order: `llms.txt` -> `manifest.json` (domain slices, token budget & AI-Readiness) -> `domains/<domain>.ddl.sql` or `schema.ddl.sql` (compact DDL with enum/range hints) -> `joins.json` (verified join graph) -> `recipes.md` (metric SQL playbook) -> `traps.md` -> `schema.json`.");
             let _ = writeln!(out, "- Read `llms.txt` first for the database overview and table index (`{table_link_prefix}/*.md`).");
             let _ = writeln!(out, "- Check `traps.md` before writing SQL to avoid metric conflicts, cross-table ambiguity, and temporary tables.");
-            let _ = writeln!(out, "- Use `schema.json` (`schema_version = {}`) and `registry.yaml` as the canonical metadata reference.", doc.schema_version);
+            let _ = writeln!(out, "- Use `schema.ddl.sql` + `joins.json` for low-token SQL generation and `schema.json` (`schema_version = {}`) / `registry.yaml` as canonical metadata.", doc.schema_version);
             let _ = writeln!(out, "- Read-only MCP server (zero DB credentials): `dbcanon mcp {mcp_dir}` (tools: `list_tables`, `describe_table`, `search_semantics`, `get_traps`, `get_metrics`).");
         }
         ExportLang::Zh => {
@@ -1482,6 +1483,10 @@ fn context_summary_body(doc: &SchemaDocument, table_link_prefix: &str, mcp_dir: 
                 confirmed_concepts,
                 confirmed_metrics,
                 open_traps
+            );
+            let _ = writeln!(
+                out,
+                "- 建议按渐进式顺序读取：`llms.txt` -> `manifest.json`（业务域分片、Token 预算与 AI 就绪度）-> `domains/<domain>.ddl.sql` 或 `schema.ddl.sql`（含枚举/值域注释的紧凑 DDL）-> `joins.json`（可信关联图）-> `recipes.md`（指标口径与黄金 SQL 范例）-> `traps.md` -> `schema.json`。"
             );
             let _ = writeln!(
                 out,

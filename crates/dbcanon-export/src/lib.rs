@@ -1,3 +1,4 @@
+pub mod ai_assets;
 pub mod brand;
 pub mod confirmed;
 pub mod context;

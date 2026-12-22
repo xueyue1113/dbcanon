@@ -103,6 +103,7 @@ export interface Prefs {
   semanticLeft: number;
   dismissedUpdate: string;
   startSurface: Surface;
+  accentColor: string;
 }
 
 export const scanProgress = ref<ScanProgressView | null>(null);
@@ -126,6 +127,7 @@ export const prefs = reactive<Prefs>({
   semanticLeft: 440,
   dismissedUpdate: "",
   startSurface: "overview",
+  accentColor: "",
   ...(saved as { prefs?: Partial<Prefs> }).prefs,
 });
 
@@ -185,9 +187,55 @@ export function savePrefs(patch: Partial<Prefs>): void {
   applyPrefs();
 }
 
+function normalizeHexColor(value: string): string {
+  const trimmed = value.trim();
+  return /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed.toLowerCase() : "";
+}
+
 export function applyPrefs(): void {
-  document.documentElement.style.setProperty("--editor-font-size", `${prefs.editorSize}px`);
-  document.documentElement.style.setProperty("--rail-w", `${prefs.railWidth}px`);
+  const style = document.documentElement.style;
+  style.setProperty("--editor-font-size", `${prefs.editorSize}px`);
+  style.setProperty("--rail-w", `${prefs.railWidth}px`);
+  const hex = normalizeHexColor(prefs.accentColor || "");
+  if (hex) {
+    const r = parseInt(hex.slice(1, 3), 16);
+    const g = parseInt(hex.slice(3, 5), 16);
+    const b = parseInt(hex.slice(5, 7), 16);
+    const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    const fg = luminance > 0.62 ? "#0f1115" : "#ffffff";
+    const hr = Math.max(0, Math.min(255, Math.round(luminance > 0.5 ? r * 0.88 : r + (255 - r) * 0.14)));
+    const hg = Math.max(0, Math.min(255, Math.round(luminance > 0.5 ? g * 0.88 : g + (255 - g) * 0.14)));
+    const hb = Math.max(0, Math.min(255, Math.round(luminance > 0.5 ? b * 0.88 : b + (255 - b) * 0.14)));
+    style.setProperty("--dc-accent", hex);
+    style.setProperty("--dc-accent-hover", `rgb(${hr}, ${hg}, ${hb})`);
+    style.setProperty("--dc-accent-ink", hex);
+    style.setProperty("--dc-accent-fg", fg);
+    style.setProperty("--dc-accent-soft", `rgba(${r}, ${g}, ${b}, 0.08)`);
+    style.setProperty("--dc-accent-soft-2", `rgba(${r}, ${g}, ${b}, 0.14)`);
+    style.setProperty("--dc-accent-line", `rgba(${r}, ${g}, ${b}, 0.28)`);
+    style.setProperty("--dc-accent-wash", `rgba(${r}, ${g}, ${b}, 0.12)`);
+    style.setProperty("--teal", hex);
+    style.setProperty("--teal-wash", `rgba(${r}, ${g}, ${b}, 0.12)`);
+    style.setProperty("--teal-line", `rgba(${r}, ${g}, ${b}, 0.3)`);
+    document.documentElement.dataset.customAccent = "true";
+  } else {
+    for (const key of [
+      "--dc-accent",
+      "--dc-accent-hover",
+      "--dc-accent-ink",
+      "--dc-accent-fg",
+      "--dc-accent-soft",
+      "--dc-accent-soft-2",
+      "--dc-accent-line",
+      "--dc-accent-wash",
+      "--teal",
+      "--teal-wash",
+      "--teal-line",
+    ]) {
+      style.removeProperty(key);
+    }
+    delete document.documentElement.dataset.customAccent;
+  }
 }
 
 export const state = reactive<ShellState>({
@@ -240,6 +288,7 @@ export function applyDocumentAttrs(): void {
   root.dataset.theme = resolvedTheme.value;
   root.dataset.density = state.density === "compact" ? "compact" : "comfortable";
   root.lang = htmlLang(state.lang);
+  applyPrefs();
 }
 
 export type ToastTone = "info" | "success" | "warn" | "error";

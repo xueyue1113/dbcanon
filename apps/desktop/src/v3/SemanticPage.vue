@@ -198,6 +198,7 @@ const scanning = computed(() => rescanning.value || state.busy === "scan");
 const SEMANTIC_MIN = 320;
 const SEMANTIC_MAX_LIMIT = 760;
 const SEMANTIC_DEFAULT = 440;
+const configCollapsed = ref(false);
 const semanticLeft = ref(prefs.semanticLeft);
 
 watch(
@@ -1495,7 +1496,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="canvas-container semantic-page">
+  <div class="canvas-container fluid-wide semantic-page">
     <div class="page-title-row">
       <div class="page-title-main">
         <div class="title-line">
@@ -1503,6 +1504,17 @@ onMounted(() => {
           <h1 class="page-h1">{{ t("semanticTitle") }}</h1>
         </div>
         <p class="page-subtitle">{{ t("semanticDesc") }}</p>
+      </div>
+      <div class="title-actions">
+        <button
+          class="btn btn-sm btn-quiet"
+          type="button"
+          :aria-pressed="!configCollapsed"
+          @click="configCollapsed = !configCollapsed"
+        >
+          <Icon name="settings" :size="12" />
+          <span>{{ configCollapsed ? t("semanticToggleConfigShow") : t("semanticToggleConfigHide") }}</span>
+        </button>
       </div>
     </div>
 
@@ -1527,8 +1539,12 @@ onMounted(() => {
       </button>
     </div>
 
-    <div class="semantic-split" :style="{ gridTemplateColumns: `${semanticLeft}px 8px minmax(0, 1fr)` }">
-    <div class="semantic-pane-left">
+    <div
+      class="semantic-split"
+      :class="{ 'config-collapsed': configCollapsed }"
+      :style="configCollapsed ? { gridTemplateColumns: 'minmax(0, 1fr)' } : { gridTemplateColumns: `${semanticLeft}px 8px minmax(0, 1fr)` }"
+    >
+    <div v-show="!configCollapsed" class="semantic-pane-left">
     <section class="well semantic-config-card">
       <div class="semantic-config-row">
         <span class="semantic-config-label">{{ t("semanticRowsLabel") }}</span>
@@ -1915,7 +1931,7 @@ onMounted(() => {
     </section>
       </div>
       <div
-        class="split-resizer semantic-split-resizer"
+        v-show="!configCollapsed" class="split-resizer semantic-split-resizer"
         role="separator"
         tabindex="0"
         aria-orientation="vertical"

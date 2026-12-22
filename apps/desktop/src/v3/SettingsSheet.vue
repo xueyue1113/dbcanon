@@ -73,13 +73,13 @@ type WebhookRow = {
   remove: boolean;
 };
 
-const SECTIONS: { key: Section; label: string; hint: string; manual: boolean }[] = [
-  { key: "general", label: "settingsGeneral", hint: "settingPaneHintAuto", manual: false },
-  { key: "data", label: "settingsDataScan", hint: "settingPaneHintAuto", manual: false },
-  { key: "notify", label: "settingsNotifications", hint: "settingPaneHintManual", manual: true },
-  { key: "ai", label: "settingsAi", hint: "settingPaneHintManual", manual: true },
-  { key: "agents", label: "settingsAgents", hint: "settingPaneHintAuto", manual: false },
-  { key: "update", label: "settingsUpdatesAbout", hint: "settingPaneHintAuto", manual: false },
+const SECTIONS: { key: Section; icon: string; label: string; hint: string; manual: boolean }[] = [
+  { key: "general", icon: "settings", label: "settingsGeneral", hint: "settingPaneHintAuto", manual: false },
+  { key: "data", icon: "scan", label: "settingsDataScan", hint: "settingPaneHintAuto", manual: false },
+  { key: "notify", icon: "alert", label: "settingsNotifications", hint: "settingPaneHintManual", manual: true },
+  { key: "ai", icon: "sparkles", label: "settingsAi", hint: "settingPaneHintManual", manual: true },
+  { key: "agents", icon: "terminal", label: "settingsAgents", hint: "settingPaneHintAuto", manual: false },
+  { key: "update", icon: "download", label: "settingsUpdatesAbout", hint: "settingPaneHintAuto", manual: false },
 ];
 
 const LAYOUT_DEFAULTS = { railWidth: 236, triageLeft: 520, drawerWidth: 540, semanticLeft: 440 };
@@ -175,6 +175,49 @@ async function copyAgentConfig(): Promise<void> {
   } catch {
     agentError.value = String(t("exportCopy"));
   }
+}
+
+const ACCENT_PRESETS = [
+  { id: "default", hex: "", label: "Default" },
+  { id: "blue", hex: "#007aff", label: "Apple Blue" },
+  { id: "indigo", hex: "#5e6ad2", label: "Linear Indigo" },
+  { id: "teal", hex: "#0d9488", label: "Teal" },
+  { id: "emerald", hex: "#10b981", label: "Emerald" },
+  { id: "amber", hex: "#d97706", label: "Amber" },
+  { id: "rose", hex: "#e11d48", label: "Rose" },
+  { id: "graphite", hex: "#64748b", label: "Graphite" },
+];
+
+function applyAccentColor(hex: string): void {
+  savePrefs({ accentColor: hex });
+}
+
+const AI_PRESETS = [
+  { id: "openai", label: "OpenAI", kind: "openai_compatible", base_url: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+  { id: "deepseek", label: "DeepSeek", kind: "openai_compatible", base_url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+  { id: "anthropic", label: "Claude", kind: "anthropic", base_url: "https://api.anthropic.com", model: "claude-sonnet-4-5" },
+  { id: "gemini", label: "Gemini", kind: "openai_compatible", base_url: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash" },
+  { id: "qwen", label: "Qwen / 通义", kind: "openai_compatible", base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus" },
+  { id: "openrouter", label: "OpenRouter", kind: "openai_compatible", base_url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini" },
+  { id: "ollama", label: "Ollama", kind: "ollama", base_url: "http://127.0.0.1:11434", model: "qwen2.5" },
+  { id: "disabled", label: "Off / 关闭", kind: "disabled", base_url: "", model: "" },
+];
+
+const aiKeyVisible = ref(false);
+
+function applyAiPreset(preset: (typeof AI_PRESETS)[number]): void {
+  aiForm.kind = preset.kind;
+  aiForm.base_url = preset.base_url;
+  aiForm.model = preset.model;
+  aiError.value = "";
+  aiProbeResult.value = null;
+}
+
+function isAiPresetActive(preset: (typeof AI_PRESETS)[number]): boolean {
+  if (preset.kind === "disabled") return aiForm.kind === "disabled";
+  if (aiForm.kind !== preset.kind) return false;
+  if (!preset.base_url) return false;
+  return aiForm.base_url.trim().toLowerCase().startsWith(preset.base_url.toLowerCase());
 }
 
 const AI_FORMATS = ["disabled", "openai_compatible", "anthropic", "ollama"];
@@ -1070,7 +1113,8 @@ onMounted(async () => {
               :class="{ active: active === section.key }"
               @click="pick(section.key)"
             >
-              {{ t(section.label) }}
+              <span class="settings-nav-ico"><Icon :name="section.icon" :size="14" /></span>
+              <span>{{ t(section.label) }}</span>
             </button>
           </div>
 
@@ -1103,6 +1147,34 @@ onMounted(async () => {
                       :aria-label="t('settingTheme')"
                       @update:model-value="applyThemeChoice"
                     />
+                  </div>
+                  <div class="setting-row">
+                    <div>
+                      <div class="setting-label">{{ t("settingAccentColor") }}</div>
+                      <div class="setting-help">{{ t("settingAccentColorHint") }}</div>
+                    </div>
+                    <div class="accent-picker">
+                      <button
+                        v-for="swatch in ACCENT_PRESETS"
+                        :key="swatch.id"
+                        type="button"
+                        class="accent-dot"
+                        :class="{ active: (prefs.accentColor || '').toLowerCase() === swatch.hex, default: !swatch.hex }"
+                        :style="swatch.hex ? { '--swatch': swatch.hex } : undefined"
+                        :title="swatch.hex ? swatch.label : t('settingAccentDefault')"
+                        :aria-label="swatch.hex ? swatch.label : t('settingAccentDefault')"
+                        @click="applyAccentColor(swatch.hex)"
+                      ></button>
+                      <label class="accent-custom" :title="t('settingAccentCustom')">
+                        <input
+                          type="color"
+                          :value="prefs.accentColor || (resolvedTheme === 'dark' ? '#5e6ad2' : '#007aff')"
+                          :aria-label="t('settingAccentCustom')"
+                          @input="applyAccentColor(($event.target as HTMLInputElement).value)"
+                        />
+                        <span class="mono">{{ prefs.accentColor || t("settingAccentDefault") }}</span>
+                      </label>
+                    </div>
                   </div>
                   <div class="setting-row">
                     <span class="setting-label">{{ t("settingDensity") }}</span>
@@ -1519,7 +1591,30 @@ onMounted(async () => {
                   {{ t("settingAiFeatureOff") }}
                 </div>
                 <div class="settings-group">
-                  <h3 class="settings-group-title">{{ t("settingGroupAiProvider") }}</h3>
+                  <div class="settings-group-head">
+                    <h3 class="settings-group-title">{{ t("settingGroupAiProvider") }}</h3>
+                    <span class="ai-state-pill" :class="{ on: aiForm.kind !== 'disabled' }">
+                      {{ aiForm.kind !== "disabled" ? t("settingAiStateOn") : t("settingAiStateOff") }}
+                    </span>
+                  </div>
+                  <div class="setting-row setting-row-stack">
+                    <div>
+                      <div class="setting-label">{{ t("settingAiPresets") }}</div>
+                      <div class="setting-help">{{ t("settingAiPresetsHint") }}</div>
+                    </div>
+                    <div class="ai-preset-grid">
+                      <button
+                        v-for="preset in AI_PRESETS"
+                        :key="preset.id"
+                        type="button"
+                        class="ai-preset-pill"
+                        :class="{ active: isAiPresetActive(preset) }"
+                        @click="applyAiPreset(preset)"
+                      >
+                        {{ preset.label }}
+                      </button>
+                    </div>
+                  </div>
                   <div class="setting-row">
                     <span class="setting-label">{{ t("settingAiFormat") }}</span>
                     <div class="setting-model-control">
@@ -1544,10 +1639,17 @@ onMounted(async () => {
                         <input
                           v-model="aiForm.api_key"
                           class="input"
-                          type="password"
+                          :type="aiKeyVisible ? 'text' : 'password'"
                           autocomplete="off"
                           :placeholder="t('settingAiKeyPlaceholder')"
                         />
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          @click="aiKeyVisible = !aiKeyVisible"
+                        >
+                          {{ aiKeyVisible ? t("settingAiKeyHide") : t("settingAiKeyShow") }}
+                        </button>
                         <button
                           v-if="aiView?.has_key"
                           ref="aiKeyClearButton"

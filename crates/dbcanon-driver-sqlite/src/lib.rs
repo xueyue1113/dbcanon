@@ -93,7 +93,10 @@ pub fn open_readonly(config: &ConnectionConfig) -> Result<Connection, DbCanonErr
         )));
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    Connection::open_with_flags(&path, flags).map_err(sqlite_error)
+    let conn = Connection::open_with_flags(&path, flags).map_err(sqlite_error)?;
+    let _ = conn.busy_timeout(Duration::from_millis(5_000));
+    let _ = conn.execute_batch("PRAGMA query_only = ON; PRAGMA temp_store = MEMORY;");
+    Ok(conn)
 }
 
 fn sqlite_error(error: rusqlite::Error) -> DbCanonError {

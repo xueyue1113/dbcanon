@@ -121,11 +121,33 @@ pub fn load_index(paths: &LineagePaths) -> Result<LineageIndex, DbCanonError> {
     Ok(index)
 }
 
+fn write_atomic(path: &Path, text: &str) -> Result<(), DbCanonError> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let temp = path.with_extension(format!("json.tmp.{}.{}", std::process::id(), nanos));
+    fs::write(&temp, text).map_err(io_error)?;
+    if let Err(first_err) = fs::rename(&temp, path) {
+        if path.exists() {
+            let _ = fs::remove_file(path);
+            if let Err(second_err) = fs::rename(&temp, path) {
+                let _ = fs::remove_file(&temp);
+                return Err(io_error(second_err));
+            }
+        } else {
+            let _ = fs::remove_file(&temp);
+            return Err(io_error(first_err));
+        }
+    }
+    Ok(())
+}
+
 fn write_index(paths: &LineagePaths, index: &LineageIndex) -> Result<(), DbCanonError> {
     paths.ensure_dir()?;
     let text = serde_json::to_string_pretty(index)
         .map_err(|error| DbCanonError::Parse(format!("lineage index: {error}")))?;
-    fs::write(paths.index_path(), text).map_err(io_error)
+    write_atomic(&paths.index_path(), &text)
 }
 
 /// Builds the list entry that mirrors a stored graph.
@@ -186,7 +208,7 @@ pub fn save_graph(
 
     let text = serde_json::to_string_pretty(graph)
         .map_err(|error| DbCanonError::Parse(format!("lineage graph: {error}")))?;
-    fs::write(paths.graph_path(&graph.id)?, text).map_err(io_error)?;
+    write_atomic(&paths.graph_path(&graph.id)?, &text)?;
 
     let mut index = load_index(&paths)?;
     let previous_id = index
@@ -343,7 +365,7 @@ pub fn review_edge(
     graph.status = GraphStatus::Saved;
     let text = serde_json::to_string_pretty(&graph)
         .map_err(|error| DbCanonError::Parse(format!("lineage graph: {error}")))?;
-    fs::write(paths.graph_path(&graph.id)?, text).map_err(io_error)?;
+    write_atomic(&paths.graph_path(&graph.id)?, &text)?;
     let mut index = load_index(&paths)?;
     if let Some(entry) = index
         .entries

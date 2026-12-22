@@ -2765,7 +2765,25 @@ fn save_state_file(root: &Path, state: &SemanticAuditState) -> Result<(), DbCano
     }
     let text =
         serde_json::to_string_pretty(state).map_err(|error| DbCanonError::Io(error.to_string()))?;
-    std::fs::write(&path, text).map_err(|error| DbCanonError::Io(error.to_string()))
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let temp = path.with_extension(format!("json.tmp.{}.{}", std::process::id(), nanos));
+    std::fs::write(&temp, &text).map_err(|error| DbCanonError::Io(error.to_string()))?;
+    if let Err(first_err) = std::fs::rename(&temp, &path) {
+        if path.exists() {
+            let _ = std::fs::remove_file(&path);
+            if let Err(second_err) = std::fs::rename(&temp, &path) {
+                let _ = std::fs::remove_file(&temp);
+                return Err(DbCanonError::Io(second_err.to_string()));
+            }
+        } else {
+            let _ = std::fs::remove_file(&temp);
+            return Err(DbCanonError::Io(first_err.to_string()));
+        }
+    }
+    Ok(())
 }
 
 fn read_state_file(root: &Path) -> Option<SemanticAuditState> {

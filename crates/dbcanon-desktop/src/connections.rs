@@ -61,7 +61,26 @@ fn write_meta_map(
     std::fs::create_dir_all(data_dir).map_err(|error| DbCanonError::Io(error.to_string()))?;
     let text = serde_json::to_string_pretty(map)
         .map_err(|error| DbCanonError::Parse(format!("connection meta failed: {error}")))?;
-    std::fs::write(meta_path(data_dir), text).map_err(|error| DbCanonError::Io(error.to_string()))
+    let path = meta_path(data_dir);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let temp = path.with_extension(format!("json.tmp.{}.{}", std::process::id(), nanos));
+    std::fs::write(&temp, &text).map_err(|error| DbCanonError::Io(error.to_string()))?;
+    if let Err(first_err) = std::fs::rename(&temp, &path) {
+        if path.exists() {
+            let _ = std::fs::remove_file(&path);
+            if let Err(second_err) = std::fs::rename(&temp, &path) {
+                let _ = std::fs::remove_file(&temp);
+                return Err(DbCanonError::Io(second_err.to_string()));
+            }
+        } else {
+            let _ = std::fs::remove_file(&temp);
+            return Err(DbCanonError::Io(first_err.to_string()));
+        }
+    }
+    Ok(())
 }
 
 pub fn meta_for(data_dir: &Path, connection_id: &str) -> ConnectionMeta {

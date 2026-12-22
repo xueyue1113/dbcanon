@@ -1251,9 +1251,15 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="canvas-container fluid-wide issues-page">
-    <div class="page-title-row">
+    <div class="page-title-row issues-header-row">
       <div class="page-title-main">
-        <h1 class="page-h1">{{ t("issueTitle") }}</h1>
+        <div class="issues-title-inline">
+          <h1 class="page-h1">{{ t("issueTitle") }}</h1>
+          <div class="tabs-line issues-inline-tabs" role="tablist">
+            <button class="tab-line" :class="{ active: tab === 'open' }" @click="tab = 'open'">{{ t("issueTabOpen") }}</button>
+            <button class="tab-line" :class="{ active: tab === 'semantic' }" @click="tab = 'semantic'">{{ t("issueTabSemantic") }}</button>
+          </div>
+        </div>
         <p class="page-subtitle">{{ t("issueDesc") }}</p>
       </div>
       <div class="title-actions">
@@ -1270,11 +1276,6 @@ onBeforeUnmount(() => {
         <button v-if="undoTarget" class="btn btn-sm" @click="undo()">{{ t("undoLastGroup") }}</button>
         <span v-if="undoTarget" class="section-note">{{ t("undoHint") }}</span>
       </div>
-    </div>
-
-    <div class="tabs-line" role="tablist">
-      <button class="tab-line" :class="{ active: tab === 'open' }" @click="tab = 'open'">{{ t("issueTabOpen") }}</button>
-      <button class="tab-line" :class="{ active: tab === 'semantic' }" @click="tab = 'semantic'">{{ t("issueTabSemantic") }}</button>
     </div>
 
     <template v-if="tab === 'open'">
@@ -1327,19 +1328,19 @@ onBeforeUnmount(() => {
               {{ t("facetRestoreAll") }}
             </button>
           </div>
-          <span class="mono tabular triage-count">
-            {{ t("issueQueue") }} {{ queueTotal }} {{ t("issueGroups") }}
-          </span>
+          <div class="triage-toolbar-meta">
+            <span class="mono tabular triage-count">
+              {{ t("issueQueue") }} {{ queueTotal }} {{ t("issueGroups") }}
+            </span>
+            <button type="button" class="btn btn-sm btn-quiet facet-guide-trigger" :aria-expanded="facetGuideOpen" @click="toggleGuide()">
+              {{ facetGuideOpen ? t("facetGuideCollapse") : t("facetGuideExpand") }}
+            </button>
+          </div>
         </div>
       </div>
 
-      <div class="facet-guide">
-        <div class="facet-guide-head">
-          <button type="button" class="btn btn-sm btn-quiet" :aria-expanded="facetGuideOpen" @click="toggleGuide()">
-            {{ facetGuideOpen ? t("facetGuideCollapse") : t("facetGuideExpand") }}
-          </button>
-        </div>
-        <div v-if="facetGuideOpen" class="facet-guide-body">
+      <div v-if="facetGuideOpen" class="facet-guide">
+        <div class="facet-guide-body">
           <div class="facet-guide-item">
             <span class="status-mark issue">{{ t("queueConflict") }}</span>
             <span>{{ t("facetGuideConflict") }}</span>

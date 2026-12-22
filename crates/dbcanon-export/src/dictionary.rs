@@ -4,6 +4,7 @@ use dbcanon_types::assets::is_temporary_object;
 use dbcanon_types::{AssetStatus, ExportLang, ScanSnapshot};
 use serde::Serialize;
 
+use crate::ai_assets::mask_pii_value;
 use crate::impact::{DownstreamReport, CONSUMER_SQL_FILE, CONSUMER_VIEW};
 use crate::registry::RegistryDocument;
 use crate::relations::{
@@ -22,10 +23,24 @@ pub struct DictionaryOptions<'a> {
 }
 
 #[derive(Serialize)]
+struct EnumCountNode {
+    v: String,
+    c: u64,
+}
+
+#[derive(Serialize)]
 struct ProfileNode {
     nr: Option<f64>,
     dc: Option<u64>,
     ev: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    min: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mv: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ec: Vec<EnumCountNode>,
 }
 
 #[derive(Serialize)]
@@ -287,17 +302,60 @@ fn build_data(
                             .iter()
                             .find(|entry| entry.column == column.name)
                     })
-                    .map(|entry| ProfileNode {
-                        nr: entry.null_ratio,
-                        dc: entry.distinct_count,
-                        ev: if entry
+                    .map(|entry| {
+                        let ev: Vec<String> = if entry
                             .distinct_count
                             .is_some_and(|count| count <= ENUM_DISTINCT_LIMIT)
                         {
-                            entry.masked_common_values.clone()
+                            entry
+                                .masked_common_values
+                                .iter()
+                                .map(|val| mask_pii_value(&column.name, val))
+                                .collect()
                         } else {
                             Vec::new()
-                        },
+                        };
+                        let mv: Vec<String> = if ev.is_empty() {
+                            entry
+                                .masked_common_values
+                                .iter()
+                                .take(6)
+                                .map(|val| mask_pii_value(&column.name, val))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        let mut sorted_enums = entry.enum_values.clone();
+                        sorted_enums.sort_by(|a, b| {
+                            b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value))
+                        });
+                        let ec = sorted_enums
+                            .into_iter()
+                            .take(12)
+                            .map(|item| EnumCountNode {
+                                v: mask_pii_value(&column.name, &item.value),
+                                c: item.count,
+                            })
+                            .collect();
+                        ProfileNode {
+                            nr: entry.null_ratio,
+                            dc: entry.distinct_count,
+                            ev,
+                            min: entry
+                                .min_value
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|value| !value.is_empty())
+                                .map(|val| mask_pii_value(&column.name, val)),
+                            max: entry
+                                .max_value
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|value| !value.is_empty())
+                                .map(|val| mask_pii_value(&column.name, val)),
+                            mv,
+                            ec,
+                        }
                     }),
                 iss: issue_list,
             });

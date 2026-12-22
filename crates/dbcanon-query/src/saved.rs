@@ -77,12 +77,7 @@ impl SavedSqlStore {
             _ => generated_file_name(&input.sql),
         };
         let path = queries.join(&file_name);
-        fs::write(&path, &input.sql).map_err(|error| {
-            DbCanonError::Io(format!(
-                "cannot write saved SQL {}: {error}",
-                path.display()
-            ))
-        })?;
+        write_file_atomically(&path, &input.sql, "saved SQL")?;
         let title = title_of(&path);
         let relative = format!("{QUERIES_DIR}/{file_name}");
         self.write_metadata(&root, &relative, &title, &input.target)?;
@@ -176,13 +171,38 @@ impl SavedSqlStore {
         let content = serde_json::to_string_pretty(&metadata).map_err(|error| {
             DbCanonError::Parse(format!("saved SQL metadata serialization failed: {error}"))
         })?;
-        fs::write(&path, content).map_err(|error| {
-            DbCanonError::Io(format!(
-                "cannot write saved SQL metadata {}: {error}",
-                path.display()
-            ))
-        })
+        write_file_atomically(&path, &content, "saved SQL metadata")
     }
+}
+
+fn write_file_atomically(path: &Path, content: &str, label: &str) -> Result<(), DbCanonError> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let temp = path.with_extension(format!("tmp.{}.{}", std::process::id(), nanos));
+    fs::write(&temp, content).map_err(|error| {
+        DbCanonError::Io(format!("cannot write {label} {}: {error}", path.display()))
+    })?;
+    if let Err(first_err) = fs::rename(&temp, path) {
+        if path.exists() {
+            let _ = fs::remove_file(path);
+            if let Err(second_err) = fs::rename(&temp, path) {
+                let _ = fs::remove_file(&temp);
+                return Err(DbCanonError::Io(format!(
+                    "cannot write {label} {}: {second_err}",
+                    path.display()
+                )));
+            }
+        } else {
+            let _ = fs::remove_file(&temp);
+            return Err(DbCanonError::Io(format!(
+                "cannot write {label} {}: {first_err}",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

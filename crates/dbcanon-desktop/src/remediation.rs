@@ -51,7 +51,7 @@ struct Descriptor {
     relative: &'static str,
 }
 
-const DESCRIPTORS: [Descriptor; 12] = [
+const DESCRIPTORS: [Descriptor; 16] = [
     Descriptor {
         key: "dictionary",
         group: Group::Human,
@@ -71,6 +71,26 @@ const DESCRIPTORS: [Descriptor; 12] = [
         key: "downstream",
         group: Group::Human,
         relative: "downstream.md",
+    },
+    Descriptor {
+        key: "manifest",
+        group: Group::Ai,
+        relative: "manifest.json",
+    },
+    Descriptor {
+        key: "ddl",
+        group: Group::Ai,
+        relative: "schema.ddl.sql",
+    },
+    Descriptor {
+        key: "joins",
+        group: Group::Ai,
+        relative: "joins.json",
+    },
+    Descriptor {
+        key: "recipes",
+        group: Group::Ai,
+        relative: "recipes.md",
     },
     Descriptor {
         key: "llms",
@@ -431,7 +451,25 @@ impl Workspace {
             &table_prefix,
             ".",
         )?;
+        let foreign_keys = self.foreign_keys();
+        let ddl = dbcanon_export::ai_assets::render_schema_ddl(&split.confirmed, &self.snapshot);
+        let joins = dbcanon_export::ai_assets::render_joins_json(
+            &self.snapshot,
+            Some(&self.downstream),
+            &foreign_keys,
+            &self.generated_at,
+            self.lang,
+        )?;
+        let recipes = dbcanon_export::ai_assets::render_recipes_markdown(
+            &split.confirmed,
+            &self.snapshot,
+            Some(&self.downstream),
+            &foreign_keys,
+        );
         let mut files: Vec<(&'static str, String)> = vec![
+            ("ddl", ddl),
+            ("joins", joins),
+            ("recipes", recipes),
             ("llms", llms),
             ("traps", traps),
             ("schema", schema),
@@ -469,7 +507,107 @@ impl Workspace {
         for (key, body) in self.ai_files()? {
             out.push((key, Group::Ai, body));
         }
+        let document = self.schema_document()?;
+        let split = split_confirmed_schema(&document);
+        let manifest_meta: Vec<(&'static str, String, &'static str, &'static str, &str)> = out
+            .iter()
+            .filter_map(|(key, group, body)| {
+                let descriptor = DESCRIPTORS.iter().find(|item| item.key == *key)?;
+                let audience = match group {
+                    Group::Ai => "ai",
+                    Group::Human => "human",
+                };
+                let path = match group {
+                    Group::Ai => format!(
+                        "{}/{}",
+                        dbcanon_core::publish::knowledge_dir_name(self.lang),
+                        descriptor.relative
+                    ),
+                    Group::Human => format!(
+                        "{}/{}",
+                        dbcanon_core::publish::report_dir_name(self.lang),
+                        descriptor.relative
+                    ),
+                };
+                let format = if descriptor.relative.ends_with(".sql") {
+                    "sql"
+                } else if descriptor.relative.ends_with(".json") {
+                    "json"
+                } else if descriptor.relative.ends_with(".html") {
+                    "html"
+                } else if descriptor.relative.ends_with(".csv") {
+                    "csv"
+                } else if descriptor.relative.ends_with(".md")
+                    || descriptor.relative.ends_with(".mdc")
+                {
+                    "markdown"
+                } else {
+                    "text"
+                };
+                Some((*key, path, audience, format, body.as_str()))
+            })
+            .collect();
+        let manifest_inputs: Vec<dbcanon_export::ai_assets::ManifestArtifactInput<'_>> =
+            manifest_meta
+                .iter()
+                .map(|(key, path, audience, format, content)| {
+                    dbcanon_export::ai_assets::ManifestArtifactInput {
+                        key,
+                        path: path.as_str(),
+                        audience,
+                        format,
+                        content,
+                        purpose: artifact_purpose(key, self.lang),
+                    }
+                })
+                .collect();
+        let manifest = dbcanon_export::ai_assets::render_manifest_json(
+            &split.confirmed,
+            &self.snapshot,
+            &manifest_inputs,
+        )?;
+        out.push(("manifest", Group::Ai, manifest));
         Ok(out)
+    }
+}
+
+fn artifact_purpose(key: &str, lang: ExportLang) -> &'static str {
+    match (key, lang) {
+        ("dictionary", ExportLang::Zh) => "离线交互式数据字典（含字段画像、脱敏样例与全局 ER 图）",
+        ("dictionary", ExportLang::En) => {
+            "Offline interactive data dictionary with profiles, masked samples and ER graph"
+        }
+        ("remediation", ExportLang::Zh) => "待补齐注释与语义冲突整改建议文档",
+        ("remediation", ExportLang::En) => "Remediation guide for missing comments and conflicts",
+        ("inventory", ExportLang::Zh) => "全库字段清单 CSV（适用于表格筛选与审计）",
+        ("inventory", ExportLang::En) => "Full field inventory CSV for spreadsheet review",
+        ("downstream", ExportLang::Zh) => "视图与 SQL 下游引用影响清单",
+        ("downstream", ExportLang::En) => "Downstream view and SQL consumer reference list",
+        ("ddl", ExportLang::Zh) => "AI 优先读取的紧凑 DDL（内嵌语义状态、枚举占比与值域）",
+        ("ddl", ExportLang::En) => "LLM-optimized compact DDL with inline enum and range hints",
+        ("joins", ExportLang::Zh) => "AI 专用可信关联路径图（含外键置信度与桥接表识别）",
+        ("joins", ExportLang::En) => "AI join graph with confidence labels and bridge tables",
+        ("recipes", ExportLang::Zh) => "已确认指标口径、推荐 JOIN 模板与防踩坑 SQL 范例",
+        ("recipes", ExportLang::En) => {
+            "Verified metric definitions, JOIN templates and SQL playbook"
+        }
+        ("llms", ExportLang::Zh) => "AI 入口总览与分表索引（llms.txt）",
+        ("llms", ExportLang::En) => "AI entry overview and table index (llms.txt)",
+        ("traps", ExportLang::Zh) => "写 SQL 前必读的语义陷阱与防踩坑清单",
+        ("traps", ExportLang::En) => "Semantic traps and pitfalls checklist before writing SQL",
+        ("schema", ExportLang::Zh) => "已确认的标准结构化元数据（schema.json）",
+        ("schema", ExportLang::En) => "Canonical confirmed metadata document (schema.json)",
+        ("concepts", ExportLang::Zh) => "待人工确认的推断概念与指标清单",
+        ("concepts", ExportLang::En) => "Unconfirmed inferred concepts and metrics",
+        ("agents", ExportLang::Zh) => "Codex / Windsurf / Antigravity 代理上下文规则",
+        ("agents", ExportLang::En) => "Agent context instructions (AGENTS.md)",
+        ("claude", ExportLang::Zh) => "Claude Code 项目上下文规则",
+        ("claude", ExportLang::En) => "Claude Code project context instructions",
+        ("cursor", ExportLang::Zh) => "Cursor IDE 自动挂载数据库规则",
+        ("cursor", ExportLang::En) => "Cursor IDE database context rule",
+        ("mcp", ExportLang::Zh) => "只读 MCP Server 示例配置（零数据库凭据）",
+        ("mcp", ExportLang::En) => "Read-only MCP server example configuration",
+        _ => "dbcanon export artifact",
     }
 }
 
@@ -544,6 +682,20 @@ fn write_ai(
                 .map_err(|error| DbCanonError::Io(format!("mkdir failed: {error}")))?;
         }
         dbcanon_export::write_text_atomic(&path, body)?;
+        if *key == "ddl" {
+            let document = workspace.schema_document()?;
+            let split = split_confirmed_schema(&document);
+            for (rel_slice, slice_body) in
+                dbcanon_export::ai_assets::render_domain_ddls(&split.confirmed, &workspace.snapshot)
+            {
+                let slice_path = directory.join(rel_slice);
+                if let Some(parent) = slice_path.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|error| DbCanonError::Io(format!("mkdir failed: {error}")))?;
+                }
+                dbcanon_export::write_text_atomic(&slice_path, &slice_body)?;
+            }
+        }
     }
     Ok(directory)
 }
@@ -911,6 +1063,14 @@ mod tests {
         assert!(inventory.contains("member_code"));
         let llms = fs::read_to_string(zh_knowledge_dir(&dir).join("llms.txt")).unwrap();
         assert!(llms.contains("orders"));
+        let ddl = fs::read_to_string(zh_knowledge_dir(&dir).join("schema.ddl.sql")).unwrap();
+        assert!(ddl.contains("CREATE TABLE"));
+        let joins = fs::read_to_string(zh_knowledge_dir(&dir).join("joins.json")).unwrap();
+        assert!(joins.contains("\"joins_version\""));
+        let recipes = fs::read_to_string(zh_knowledge_dir(&dir).join("recipes.md")).unwrap();
+        assert!(recipes.contains("recipes.md"));
+        let manifest = fs::read_to_string(zh_knowledge_dir(&dir).join("manifest.json")).unwrap();
+        assert!(manifest.contains("\"ai_readiness\""));
         let _ = fs::remove_dir_all(&dir);
     }
 

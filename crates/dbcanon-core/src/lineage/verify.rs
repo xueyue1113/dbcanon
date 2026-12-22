@@ -408,6 +408,10 @@ fn mark_ambiguities(
     ambiguities: &mut usize,
 ) {
     let mut flagged: BTreeSet<String> = BTreeSet::new();
+    let mut seen_issues: BTreeSet<(String, String)> = issues
+        .iter()
+        .map(|kept| (kept.code.clone(), kept.message.clone()))
+        .collect();
     for existing in graph_issues
         .iter()
         .filter(|existing| existing.code == "ambiguous_column")
@@ -416,10 +420,7 @@ fn mark_ambiguities(
         if let Some(edge_id) = &existing.edge_id {
             flagged.insert(edge_id.clone());
         }
-        if !issues
-            .iter()
-            .any(|kept| kept.code == existing.code && kept.message == existing.message)
-        {
+        if seen_issues.insert((existing.code.clone(), existing.message.clone())) {
             issues.push(existing.clone());
         }
     }
@@ -570,6 +571,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn edge(
         source_node: &str,
         target_node: &str,
