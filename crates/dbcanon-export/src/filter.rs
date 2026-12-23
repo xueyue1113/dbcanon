@@ -420,6 +420,8 @@ mod tests {
                     confidence: None,
                     evidence: Vec::new(),
                     draft: None,
+                    updated_at: None,
+                    updated_by: None,
                 },
                 FieldMapping {
                     field: ColumnRef {
@@ -431,6 +433,8 @@ mod tests {
                     confidence: None,
                     evidence: Vec::new(),
                     draft: None,
+                    updated_at: None,
+                    updated_by: None,
                 },
             ],
             metrics: vec![Metric {

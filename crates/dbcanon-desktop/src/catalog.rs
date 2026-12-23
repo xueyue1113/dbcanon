@@ -69,6 +69,8 @@ pub struct CatalogColumn {
     pub pii_state: Option<String>,
     pub pii_category: Option<String>,
     pub mask_policy: String,
+    pub note_updated_at: Option<String>,
+    pub note_updated_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -188,7 +190,7 @@ struct ProjectData {
     snapshot_tables: Vec<TableMeta>,
     foreign_keys: dbcanon_types::ForeignKeys,
     registry: Option<Arc<RegistryDocument>>,
-    human_notes: HashMap<(String, String), String>,
+    human_notes: HashMap<(String, String), HumanNote>,
     governance: GovernanceDocument,
     issue_mentions: Vec<IssueMention>,
     index: OnceLock<CatalogIndex>,
@@ -341,10 +343,16 @@ fn confirmed_note(mapping: &dbcanon_types::FieldMapping) -> Option<String> {
         .map(|entry| entry.summary.clone())
 }
 
+struct HumanNote {
+    text: String,
+    updated_at: Option<String>,
+    updated_by: Option<String>,
+}
+
 fn human_note_index(
     entries: &[dbcanon_types::annotations::AnnotationEntry],
-) -> HashMap<(String, String), String> {
-    let mut notes: HashMap<(String, String), String> = HashMap::new();
+) -> HashMap<(String, String), HumanNote> {
+    let mut notes: HashMap<(String, String), HumanNote> = HashMap::new();
     for entry in entries {
         if entry.source != AnnotationSource::Human {
             continue;
@@ -356,7 +364,14 @@ fn human_note_index(
         if text.is_empty() {
             continue;
         }
-        notes.insert((entry.table.clone(), column.clone()), text.to_string());
+        notes.insert(
+            (entry.table.clone(), column.clone()),
+            HumanNote {
+                text: text.to_string(),
+                updated_at: entry.updated_at.clone(),
+                updated_by: entry.updated_by.clone(),
+            },
+        );
     }
     notes
 }
@@ -366,17 +381,23 @@ fn column_view(
     column: &ColumnMeta,
     mappings: &HashMap<(String, String), &dbcanon_types::FieldMapping>,
     concepts: &HashMap<String, String>,
-    human_notes: &HashMap<(String, String), String>,
+    human_notes: &HashMap<(String, String), HumanNote>,
     governance: &GovernanceDocument,
 ) -> CatalogColumn {
     let (schema, bare) = table_parts(&table.name);
     let mapping = mappings
         .get(&(table.name.clone(), column.name.clone()))
         .or_else(|| mappings.get(&(bare.clone(), column.name.clone())));
-    let annotation_note = human_notes
+    let annotation_entry = human_notes
         .get(&(table.name.clone(), column.name.clone()))
-        .or_else(|| human_notes.get(&(bare.clone(), column.name.clone())))
-        .cloned();
+        .or_else(|| human_notes.get(&(bare.clone(), column.name.clone())));
+    let annotation_note = annotation_entry.map(|entry| entry.text.clone());
+    let note_updated_at = annotation_entry
+        .and_then(|entry| entry.updated_at.clone())
+        .or_else(|| mapping.and_then(|item| item.updated_at.clone()));
+    let note_updated_by = annotation_entry
+        .and_then(|entry| entry.updated_by.clone())
+        .or_else(|| mapping.and_then(|item| item.updated_by.clone()));
     let draft_state = mapping
         .and_then(|item| item.draft.as_ref())
         .map(|draft| draft.state.clone())
@@ -439,6 +460,8 @@ fn column_view(
             .pii_category
             .map(|cat| cat.as_str().to_string()),
         mask_policy: resolved_gov.mask_policy.as_str().to_string(),
+        note_updated_at,
+        note_updated_by,
     }
 }
 
@@ -1239,12 +1262,46 @@ pub struct AnnotationSaveInput {
     pub column: String,
     #[serde(default)]
     pub note: Option<String>,
+    #[serde(default)]
+    pub actor: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AnnotationSaveResult {
     pub note: Option<String>,
+    pub updated_at: Option<String>,
+    pub updated_by: Option<String>,
     pub counts: CatalogCounts,
+}
+
+fn read_project_actor(root: &Path) -> Option<String> {
+    let meta_path = ProjectPaths::new(root).meta_path();
+    let text = std::fs::read_to_string(meta_path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value
+        .get("actor")
+        .and_then(|item| item.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn resolve_note_actor(root: &Path, input_actor: Option<&str>) -> Option<String> {
+    if let Some(actor) = input_actor.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(actor.to_string());
+    }
+    if let Some(actor) = read_project_actor(root) {
+        return Some(actor);
+    }
+    for key in ["USER", "USERNAME"] {
+        if let Ok(value) = std::env::var(key) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
 }
 
 pub fn annotation_save(input: AnnotationSaveInput) -> Result<AnnotationSaveResult, String> {
@@ -1266,17 +1323,33 @@ pub fn annotation_save(input: AnnotationSaveInput) -> Result<AnnotationSaveResul
                 input.column, table.name
             )));
         }
+        let now = dbcanon_types::time::iso8601_utc(std::time::SystemTime::now());
+        let actor = resolve_note_actor(&root, input.actor.as_deref());
         let paths = ProjectPaths::new(&root);
-        let note = dbcanon_core::annotations::set_human_annotation(
+        let note = dbcanon_core::annotations::set_human_annotation_with_meta(
             &paths.annotations_path(),
             &table.name,
             column,
             input.note.as_deref(),
+            Some(&now),
+            actor.as_deref(),
         )?;
-        sync_registry_note(&paths, &table.name, column, note.as_deref())?;
+        sync_registry_note(
+            &paths,
+            &table.name,
+            column,
+            note.as_deref(),
+            Some(&now),
+            actor.as_deref(),
+        )?;
         let refreshed = load_project(&root)?;
         let counts = refreshed.catalog().counts.clone();
-        Ok(AnnotationSaveResult { note, counts })
+        Ok(AnnotationSaveResult {
+            note,
+            updated_at: Some(now),
+            updated_by: actor,
+            counts,
+        })
     })
 }
 
@@ -1923,6 +1996,8 @@ fn sync_registry_note(
     table: &str,
     column: &str,
     note: Option<&str>,
+    updated_at: Option<&str>,
+    updated_by: Option<&str>,
 ) -> Result<(), DbCanonError> {
     let Ok(mut registry) = paths.load_registry() else {
         return Ok(());
@@ -1971,8 +2046,28 @@ fn sync_registry_note(
             mapping.confidence = None;
             next_summary = Some(text.to_string());
         }
+        let next_updated_at = updated_at
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let next_updated_by = updated_by
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let meta_changed = (next_updated_at.is_some() && mapping.updated_at != next_updated_at)
+            || (next_updated_by.is_some() && mapping.updated_by != next_updated_by);
+        if let Some(at) = next_updated_at {
+            mapping.updated_at = Some(at);
+        }
+        if let Some(by) = next_updated_by {
+            mapping.updated_by = Some(by);
+        }
         let actor_changed = had_actor && previous_summary.as_deref() == next_summary.as_deref();
-        if previous_status != mapping.status || previous_summary != next_summary || actor_changed {
+        if previous_status != mapping.status
+            || previous_summary != next_summary
+            || actor_changed
+            || meta_changed
+        {
             changed = true;
         }
     }
@@ -2097,6 +2192,8 @@ mod tests {
                 data_verified: false,
             }],
             draft: None,
+            updated_at: None,
+            updated_by: None,
         });
         paths.save_registry_replace(&registry).unwrap();
         dir
@@ -2328,6 +2425,7 @@ mod tests {
             table: "orders".to_string(),
             column: "member_code".to_string(),
             note: Some("下单会员编号".to_string()),
+            actor: None,
         })
         .unwrap();
         assert_eq!(saved.note.as_deref(), Some("下单会员编号"));
@@ -2355,6 +2453,7 @@ mod tests {
             table: "orders".to_string(),
             column: "member_code".to_string(),
             note: None,
+            actor: None,
         })
         .unwrap();
         assert!(cleared.note.is_none());
@@ -2416,9 +2515,83 @@ mod tests {
             table: "orders".to_string(),
             column: "nope".to_string(),
             note: Some("x".to_string()),
+            actor: None,
         })
         .unwrap_err();
         assert!(error.contains("nope"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn annotation_save_persists_updated_at_and_backward_compat_yaml() {
+        let legacy_yaml = "tables:\n  orders:\n    columns:\n      member_code:\n        comment: legacy note\n        source: human\n        confirmed: true\n";
+        let legacy_entries = dbcanon_core::annotations::parse_annotations(legacy_yaml).unwrap();
+        assert_eq!(legacy_entries.len(), 1);
+        assert_eq!(legacy_entries[0].comment.as_deref(), Some("legacy note"));
+        assert!(legacy_entries[0].updated_at.is_none());
+        assert!(legacy_entries[0].updated_by.is_none());
+
+        let legacy_mapping_json = r#"{"field":{"table":"orders","column":"member_code"},"concept_id":null,"status":"Pending","confidence":null,"evidence":[]}"#;
+        let legacy_mapping: FieldMapping = serde_json::from_str(legacy_mapping_json).unwrap();
+        assert!(legacy_mapping.updated_at.is_none());
+        assert!(legacy_mapping.updated_by.is_none());
+
+        let dir = fixture("notemeta");
+        let root = dir.to_string_lossy().into_owned();
+        let paths = ProjectPaths::new(&dir);
+        fs::write(&paths.annotations_path(), legacy_yaml).unwrap();
+
+        let saved = annotation_save(AnnotationSaveInput {
+            project_root: root.clone(),
+            table: "members".to_string(),
+            column: "member_code".to_string(),
+            note: Some("会员业务说明".to_string()),
+            actor: Some("alice".to_string()),
+        })
+        .unwrap();
+        assert!(saved.updated_at.is_some());
+        assert_eq!(saved.updated_by.as_deref(), Some("alice"));
+
+        let detail = table_detail(TableDetailInput {
+            project_root: root.clone(),
+            table: "members".to_string(),
+            include_ignored: false,
+        })
+        .unwrap();
+        let col = detail
+            .columns
+            .iter()
+            .find(|item| item.name == "member_code")
+            .unwrap();
+        assert_eq!(col.note_updated_at.as_deref(), saved.updated_at.as_deref());
+        assert_eq!(col.note_updated_by.as_deref(), Some("alice"));
+
+        let registry = paths.load_registry().unwrap();
+        let mapping = registry
+            .field_mappings
+            .iter()
+            .find(|item| item.field.table == "members" && item.field.column == "member_code")
+            .unwrap();
+        assert_eq!(mapping.updated_at.as_deref(), saved.updated_at.as_deref());
+        assert_eq!(mapping.updated_by.as_deref(), Some("alice"));
+
+        let fields = catalog_fields(CatalogFieldsInput {
+            project_root: root,
+            q: "member_code".to_string(),
+            table: Some("members".to_string()),
+            status: Some("all".to_string()),
+            offset: 0,
+            limit: 20,
+        })
+        .unwrap();
+        let row = fields
+            .rows
+            .iter()
+            .find(|item| item.name == "member_code")
+            .unwrap();
+        assert_eq!(row.note_updated_at.as_deref(), saved.updated_at.as_deref());
+        assert_eq!(row.note_updated_by.as_deref(), Some("alice"));
+
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2431,6 +2604,7 @@ mod tests {
             table: "members".to_string(),
             column: "member_code".to_string(),
             note: Some("会员编号（人工）".to_string()),
+            actor: None,
         })
         .unwrap();
         assert_eq!(saved.note.as_deref(), Some("会员编号（人工）"));
@@ -2487,6 +2661,7 @@ mod tests {
             table: "members".to_string(),
             column: "member_code".to_string(),
             note: None,
+            actor: None,
         })
         .unwrap();
         assert!(cleared.note.is_none());

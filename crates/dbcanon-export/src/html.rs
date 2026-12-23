@@ -451,6 +451,8 @@ mod tests {
             confidence: None,
             evidence: Vec::new(),
             draft: None,
+            updated_at: None,
+            updated_by: None,
         });
         registry
             .coverage

@@ -361,6 +361,8 @@ pub fn analyze_concepts(
             confidence: mapping_confidence,
             evidence,
             draft: None,
+            updated_at: None,
+            updated_by: None,
         });
     }
 

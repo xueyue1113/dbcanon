@@ -796,6 +796,8 @@ mod tests {
                 confidence: None,
                 evidence: Vec::new(),
                 draft: None,
+                updated_at: None,
+                updated_by: None,
             }],
             metrics: Vec::new(),
             issues: vec![dbcanon_types::Issue {

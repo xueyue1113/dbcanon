@@ -132,6 +132,8 @@ fn sample_registry() -> RegistryDocument {
                 data_verified: false,
             }],
             draft: None,
+            updated_at: None,
+            updated_by: None,
         }],
         metrics: vec![
             Metric {

@@ -2447,6 +2447,8 @@ mod tests {
                 confidence: Some(if index % 2 == 0 { 0.9 } else { 0.5 }),
                 evidence: Vec::new(),
                 draft: None,
+                updated_at: None,
+                updated_by: None,
             });
         }
         doc.metrics.push(Metric {
@@ -2561,6 +2563,8 @@ mod tests {
                     prefill: true,
                     needs_translation: false,
                 }),
+                updated_at: None,
+                updated_by: None,
             });
         }
         for (table, comment) in [("ads_x", "所属部门"), ("dwd_y", "付款方式")] {
@@ -2580,6 +2584,8 @@ mod tests {
                     prefill: true,
                     needs_translation: false,
                 }),
+                updated_at: None,
+                updated_by: None,
             });
         }
         doc.field_mappings.push(FieldMapping {
@@ -2592,6 +2598,8 @@ mod tests {
             confidence: None,
             evidence: Vec::new(),
             draft: None,
+            updated_at: None,
+            updated_by: None,
         });
         doc.issues.push(Issue {
             id: "issue_sndm".to_string(),
@@ -2670,6 +2678,8 @@ mod tests {
                     prefill: true,
                     needs_translation: false,
                 }),
+                updated_at: None,
+                updated_by: None,
             });
         };
         push("ods_member", "member_code", Some("会员编号"));
@@ -2731,6 +2741,8 @@ mod tests {
                 prefill: true,
                 needs_translation: false,
             }),
+            updated_at: None,
+            updated_by: None,
         });
         doc.field_mappings.push(FieldMapping {
             field: ColumnRef {
@@ -2742,6 +2754,8 @@ mod tests {
             confidence: None,
             evidence: Vec::new(),
             draft: None,
+            updated_at: None,
+            updated_by: None,
         });
         doc.field_mappings.push(FieldMapping {
             field: ColumnRef {
@@ -2759,6 +2773,8 @@ mod tests {
                 data_verified: false,
             }],
             draft: None,
+            updated_at: None,
+            updated_by: None,
         });
         let index = RegistryIndex::build(Arc::new(doc));
         let refs = index.similar_references("pay_amount_60d");

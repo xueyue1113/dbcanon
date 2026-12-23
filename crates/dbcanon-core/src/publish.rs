@@ -544,6 +544,8 @@ mod tests {
             confidence: None,
             evidence: Vec::new(),
             draft: None,
+            updated_at: None,
+            updated_by: None,
         });
         let mut issue = Issue {
             id: "issue_metric_conflict_1".to_string(),
@@ -799,6 +801,8 @@ mod tests {
             confidence: Some(0.5),
             evidence: Vec::new(),
             draft: None,
+            updated_at: None,
+            updated_by: None,
         });
 
         let outcome = publish_knowledge(&root, &snapshot, &registry, "test", false).unwrap();

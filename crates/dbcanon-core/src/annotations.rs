@@ -26,6 +26,10 @@ struct RawTableAnnotation {
     #[serde(default)]
     confirmed: Option<bool>,
     #[serde(default)]
+    updated_at: Option<String>,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
     columns: BTreeMap<String, RawColumnAnnotation>,
 }
 
@@ -36,6 +40,8 @@ impl Default for RawTableAnnotation {
             source: default_source(),
             confidence: None,
             confirmed: None,
+            updated_at: None,
+            updated_by: None,
             columns: BTreeMap::new(),
         }
     }
@@ -51,6 +57,10 @@ struct RawColumnAnnotation {
     confidence: Option<f32>,
     #[serde(default)]
     confirmed: Option<bool>,
+    #[serde(default)]
+    updated_at: Option<String>,
+    #[serde(default)]
+    updated_by: Option<String>,
 }
 
 impl Default for RawColumnAnnotation {
@@ -60,6 +70,8 @@ impl Default for RawColumnAnnotation {
             source: default_source(),
             confidence: None,
             confirmed: None,
+            updated_at: None,
+            updated_by: None,
         }
     }
 }
@@ -94,6 +106,8 @@ pub fn parse_annotations(text: &str) -> Result<Vec<AnnotationEntry>, DbCanonErro
                 source: annotation.source,
                 confidence: annotation.confidence,
                 confirmed: default_confirmed(annotation.source, annotation.confirmed),
+                updated_at: annotation.updated_at.clone(),
+                updated_by: annotation.updated_by.clone(),
             });
         }
         for (column, column_annotation) in annotation.columns {
@@ -107,6 +121,8 @@ pub fn parse_annotations(text: &str) -> Result<Vec<AnnotationEntry>, DbCanonErro
                 source: column_annotation.source,
                 confidence: column_annotation.confidence,
                 confirmed: default_confirmed(column_annotation.source, column_annotation.confirmed),
+                updated_at: column_annotation.updated_at,
+                updated_by: column_annotation.updated_by,
             });
         }
     }
@@ -376,6 +392,17 @@ pub fn set_human_annotation(
     column: &str,
     comment: Option<&str>,
 ) -> Result<Option<String>, DbCanonError> {
+    set_human_annotation_with_meta(path, table, column, comment, None, None)
+}
+
+pub fn set_human_annotation_with_meta(
+    path: &Path,
+    table: &str,
+    column: &str,
+    comment: Option<&str>,
+    updated_at: Option<&str>,
+    updated_by: Option<&str>,
+) -> Result<Option<String>, DbCanonError> {
     let table_key = table.trim();
     let column_key = column.trim();
     if table_key.is_empty() || column_key.is_empty() {
@@ -401,6 +428,18 @@ pub fn set_human_annotation(
             Value::String(AnnotationSource::Human.as_str().to_string()),
         );
         entry.insert(Value::String("confirmed".to_string()), Value::Bool(true));
+        if let Some(at) = updated_at.map(str::trim).filter(|s| !s.is_empty()) {
+            entry.insert(
+                Value::String("updated_at".to_string()),
+                Value::String(at.to_string()),
+            );
+        }
+        if let Some(by) = updated_by.map(str::trim).filter(|s| !s.is_empty()) {
+            entry.insert(
+                Value::String("updated_by".to_string()),
+                Value::String(by.to_string()),
+            );
+        }
         columns.insert(Value::String(column_key.to_string()), Value::Mapping(entry));
     }
     put_mapping(&mut table_entry, "columns", columns);
@@ -477,6 +516,8 @@ mod tests {
                 None
             },
             confirmed: source == AnnotationSource::Human,
+            updated_at: None,
+            updated_by: None,
         }
     }
 

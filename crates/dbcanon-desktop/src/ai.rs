@@ -1259,6 +1259,8 @@ fn draft_mapping(table: &str, column: &str) -> FieldMapping {
         confidence: None,
         evidence: Vec::new(),
         draft: None,
+        updated_at: None,
+        updated_by: None,
     }
 }
 
@@ -1824,6 +1826,8 @@ mod tests {
                 prefill: false,
                 needs_translation: false,
             }),
+            updated_at: None,
+            updated_by: None,
         });
         registry.issues.push(Issue {
             id: "issue-1".to_string(),

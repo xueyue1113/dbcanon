@@ -1766,6 +1766,8 @@ mod tests {
             confidence: Some(0.95),
             evidence: Vec::new(),
             draft: None,
+            updated_at: None,
+            updated_by: None,
         });
         reg.metrics.push(Metric {
             id: "m_gmv".to_string(),
@@ -1996,6 +1998,8 @@ mod tests {
             confidence: Some(0.5),
             evidence: Vec::new(),
             draft: None,
+            updated_at: None,
+            updated_by: None,
         });
         registry.metrics.push(Metric {
             id: "m_guess".to_string(),

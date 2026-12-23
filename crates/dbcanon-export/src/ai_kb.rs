@@ -1714,6 +1714,8 @@ mod tests {
                     data_verified: true,
                 }],
                 draft: None,
+                updated_at: None,
+                updated_by: None,
             }],
             metrics: vec![
                 Metric {

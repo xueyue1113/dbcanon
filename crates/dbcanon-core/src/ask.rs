@@ -612,6 +612,8 @@ mod tests {
                     score: None,
                     data_verified: false,
                 }],
+                updated_at: None,
+                updated_by: None,
             }],
             metrics: vec![dbcanon_types::Metric {
                 id: "metric-sales".to_string(),

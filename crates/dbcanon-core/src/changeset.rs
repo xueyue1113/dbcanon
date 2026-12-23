@@ -652,6 +652,8 @@ mod tests {
             confidence: None,
             evidence: Vec::new(),
             draft: None,
+            updated_at: None,
+            updated_by: None,
         });
         registry
     }
@@ -743,6 +745,8 @@ mod tests {
             confidence: None,
             evidence: Vec::new(),
             draft: None,
+            updated_at: None,
+            updated_by: None,
         });
         let (set, suppressed) = review_changes(&from, &to, &registry, "prev", "curr");
         assert_eq!(suppressed, 2);

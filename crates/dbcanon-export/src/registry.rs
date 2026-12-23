@@ -327,6 +327,8 @@ mod tests {
                 confidence: Some(0.8),
                 evidence: vec![evidence],
                 draft: None,
+                updated_at: None,
+                updated_by: None,
             }],
             metrics: vec![Metric {
                 id: "metric-sales".to_string(),

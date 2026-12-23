@@ -184,12 +184,40 @@ watch(
 );
 
 const columns = computed(() => detail.value?.columns ?? []);
+const fieldFilterMode = ref<"all" | "recent7d">("all");
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
+function parseUpdatedAt(value?: string | null): number | null {
+  if (!value) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function isUpdatedWithin7d(row: CatalogColumn): boolean {
+  const ms = parseUpdatedAt(row.note_updated_at);
+  if (ms === null) return false;
+  return Date.now() - ms <= SEVEN_DAYS_MS;
+}
+
+const recent7dCount = computed(() => columns.value.filter(isUpdatedWithin7d).length);
+
+const filteredColumns = computed(() => {
+  if (fieldFilterMode.value === "recent7d") {
+    return columns.value.filter(isUpdatedWithin7d);
+  }
+  return columns.value;
+});
+
 const FIELD_PAGE = 40;
 const fieldPage = ref(0);
-const fieldPages = computed(() => Math.max(1, Math.ceil(columns.value.length / FIELD_PAGE)));
+const fieldPages = computed(() => Math.max(1, Math.ceil(filteredColumns.value.length / FIELD_PAGE)));
 const pagedColumns = computed(() => {
   const start = fieldPage.value * FIELD_PAGE;
-  return columns.value.slice(start, start + FIELD_PAGE);
+  return filteredColumns.value.slice(start, start + FIELD_PAGE);
+});
+
+watch(fieldFilterMode, () => {
+  fieldPage.value = 0;
 });
 
 const issues = computed(() => detail.value?.issues ?? []);
@@ -226,46 +254,39 @@ const drawerModal = useModal({
   },
 });
 
-const BUSINESS_UPDATED_KEY = "dbcanon.v3.businessUpdatedAt";
 const businessDraft = ref("");
 const businessSaving = ref(false);
-const businessUpdatedMap = ref<Record<string, string>>(loadBusinessUpdatedMap());
 
-function loadBusinessUpdatedMap(): Record<string, string> {
-  try {
-    const raw = localStorage.getItem(BUSINESS_UPDATED_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
-  } catch {
-    return {};
-  }
-}
-
-function saveBusinessUpdatedMap(next: Record<string, string>): void {
-  businessUpdatedMap.value = next;
-  try {
-    localStorage.setItem(BUSINESS_UPDATED_KEY, JSON.stringify(next));
-  } catch {
-  }
-}
-
-function formatNowTimestamp(): string {
-  const now = new Date();
+function formatRelativeTime(value?: string | null): string {
+  const ms = parseUpdatedAt(value);
+  if (ms === null) return value ?? "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 60) return t("tableUpdatedJustNow");
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return t("tableUpdatedMinutesAgo", diffMin);
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return t("tableUpdatedHoursAgo", diffHours);
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays <= 30) return t("tableUpdatedDaysAgo", diffDays);
+  const d = new Date(ms);
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-function businessStorageKey(tableName: string, columnName: string): string {
-  return `${projectRoot.value || ""}::${tableName}::${columnName}`;
+function formatFullNoteMeta(row?: CatalogColumn | null): string {
+  if (!row?.note_updated_at) return "";
+  const at = row.note_updated_at;
+  const by = (row.note_updated_by ?? "").trim();
+  return by ? `${at} (${t("tableUpdatedBy", by)})` : at;
 }
 
-const drawerBusinessUpdatedAt = computed(() => {
-  const current = table.value;
+const drawerBusinessUpdatedLabel = computed(() => {
   const col = drawer.value;
-  if (!current || !col) return "";
-  return businessUpdatedMap.value[businessStorageKey(current.name, col.name)] ?? "";
+  if (!col?.note_updated_at) return "";
+  return formatRelativeTime(col.note_updated_at);
 });
+
+const drawerBusinessUpdatedTitle = computed(() => formatFullNoteMeta(drawer.value));
 
 const businessDirty = computed(() => {
   const col = drawer.value;
@@ -281,21 +302,19 @@ async function saveBusinessNote(): Promise<void> {
   businessSaving.value = true;
   try {
     const cleaned = businessDraft.value.trim();
-    await annotationSave({
+    const res = await annotationSave({
       project_root: root,
       table: current.name,
       column: col.name,
       note: cleaned || null,
     });
-    const stamp = formatNowTimestamp();
-    const key = businessStorageKey(current.name, col.name);
-    saveBusinessUpdatedMap({ ...businessUpdatedMap.value, [key]: stamp });
     await loadTable(current.name, true);
     const refreshed = columns.value.find((item) => item.name === col.name);
     if (refreshed) {
       drawer.value = refreshed;
       businessDraft.value = businessOf(refreshed);
     }
+    const stamp = res.updated_at ? formatRelativeTime(res.updated_at) : t("tableUpdatedJustNow");
     showToast(t("businessSaved", stamp), { tone: "success" });
   } catch (err) {
     showToast(String(err), { tone: "error" });
@@ -809,6 +828,21 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
         <div v-else class="section-note">{{ t("downstreamEmpty") }}</div>
       </div>
 
+      <div class="gov-meta-chips" style="margin-bottom: 8px;">
+        <button
+          type="button"
+          class="dc-btn dc-btn--sm"
+          :class="{ 'dc-btn--primary': fieldFilterMode === 'all' }"
+          @click="fieldFilterMode = 'all'"
+        >{{ t("tableFilterAll") }} ({{ columns.length }})</button>
+        <button
+          type="button"
+          class="dc-btn dc-btn--sm"
+          :class="{ 'dc-btn--primary': fieldFilterMode === 'recent7d' }"
+          @click="fieldFilterMode = 'recent7d'"
+        >{{ t("tableFilterRecent7d") }} ({{ recent7dCount }})</button>
+      </div>
+
       <div class="table-wrap">
         <table class="precision-table">
           <thead>
@@ -872,6 +906,13 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
                       <span class="dc-status__dot"></span>
                       <span>{{ statusLabel(row) }}</span>
                     </span>
+                    <span
+                      v-if="row.note_updated_at"
+                      class="mono section-note"
+                      :title="formatFullNoteMeta(row)"
+                    >
+                      {{ formatRelativeTime(row.note_updated_at) }}<template v-if="row.note_updated_by"> · {{ t("tableUpdatedBy", row.note_updated_by) }}</template>
+                    </span>
                   </div>
                 </div>
               </td>
@@ -932,8 +973,12 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
         <section class="table-drawer-section">
           <div class="section-head">
             <h2 class="section-title">{{ t("colMeaning") }}</h2>
-            <span v-if="drawerBusinessUpdatedAt" class="mono section-note">
-              {{ t("businessUpdatedAt", drawerBusinessUpdatedAt) }}
+            <span
+              v-if="drawerBusinessUpdatedLabel"
+              class="mono section-note"
+              :title="drawerBusinessUpdatedTitle"
+            >
+              {{ t("businessUpdatedAt", drawerBusinessUpdatedLabel) }}<template v-if="drawer.note_updated_by"> · {{ t("tableUpdatedBy", drawer.note_updated_by) }}</template>
             </span>
           </div>
           <textarea

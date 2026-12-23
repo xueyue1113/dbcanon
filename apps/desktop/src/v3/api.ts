@@ -23,6 +23,8 @@ export interface CatalogColumn {
   pii_state?: string | null;
   pii_category?: string | null;
   mask_policy?: string;
+  note_updated_at?: string | null;
+  note_updated_by?: string | null;
 }
 
 export interface CatalogTable {
@@ -128,6 +130,8 @@ export interface ExportInventory {
 
 export interface AnnotationSaveResult {
   note: string | null;
+  updated_at?: string | null;
+  updated_by?: string | null;
   counts: CatalogCounts;
 }
 
@@ -136,6 +140,7 @@ export function annotationSave(input: {
   table: string;
   column: string;
   note: string | null;
+  actor?: string | null;
 }): Promise<AnnotationSaveResult> {
   return invoke<AnnotationSaveResult>("annotation_save", {
     input: {
@@ -143,6 +148,7 @@ export function annotationSave(input: {
       table: input.table,
       column: input.column,
       note: input.note,
+      actor: input.actor ?? null,
     },
   });
 }

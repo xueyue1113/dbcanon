@@ -60,6 +60,10 @@ pub struct AnnotationEntry {
     pub confidence: Option<f32>,
     #[serde(default)]
     pub confirmed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -140,6 +144,8 @@ mod tests {
             source: AnnotationSource::Ai,
             confidence: Some(0.62),
             confirmed: false,
+            updated_at: None,
+            updated_by: None,
         };
         let text = serde_json::to_string(&entry).unwrap();
         let parsed: AnnotationEntry = serde_json::from_str(&text).unwrap();

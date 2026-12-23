@@ -226,6 +226,8 @@ mod tests {
                 data_verified: false,
             }],
             draft: None,
+            updated_at: None,
+            updated_by: None,
         }
     }
 

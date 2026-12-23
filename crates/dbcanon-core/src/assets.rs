@@ -2893,6 +2893,8 @@ mod tests {
                 source: AnnotationSource::Human,
                 confidence: None,
                 confirmed: true,
+                updated_at: None,
+                updated_by: None,
             },
             AnnotationEntry {
                 table: "customers".to_string(),
@@ -2901,6 +2903,8 @@ mod tests {
                 source: AnnotationSource::Ai,
                 confidence: Some(0.5),
                 confirmed: false,
+                updated_at: None,
+                updated_by: None,
             },
         ];
         let out = temp_dir("annotated");
@@ -3003,6 +3007,8 @@ mod tests {
             source: AnnotationSource::Human,
             confidence: None,
             confirmed: true,
+            updated_at: None,
+            updated_by: None,
         }];
         let (out, generation) = run_annotation_generation(&snapshot, &annotations);
         let subjects = missing_column_gap_subjects(&generation);
@@ -3032,6 +3038,8 @@ mod tests {
             source: AnnotationSource::Ai,
             confidence: Some(0.5),
             confirmed: false,
+            updated_at: None,
+            updated_by: None,
         }];
         let (out, generation) = run_annotation_generation(&snapshot, &annotations);
         let subjects = missing_column_gap_subjects(&generation);
