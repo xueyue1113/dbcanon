@@ -143,9 +143,53 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), DbCanonError> {
     Ok(())
 }
 
+/// Sorts nodes, edges, and issues deterministically to prevent noisy Git diffs.
+pub fn sort_graph_deterministic(graph: &mut LineageGraph) {
+    graph.nodes.sort_by(|left, right| left.id.cmp(&right.id));
+    graph.edges.sort_by(|left, right| {
+        (
+            left.source_node_id.as_str(),
+            left.target_node_id.as_str(),
+            left.source_field_id.as_deref().unwrap_or(""),
+            left.target_field_id.as_deref().unwrap_or(""),
+            left.id.as_str(),
+        )
+            .cmp(&(
+                right.source_node_id.as_str(),
+                right.target_node_id.as_str(),
+                right.source_field_id.as_deref().unwrap_or(""),
+                right.target_field_id.as_deref().unwrap_or(""),
+                right.id.as_str(),
+            ))
+    });
+    graph.issues.sort_by(|left, right| {
+        (
+            left.code.as_str(),
+            left.file_id.as_deref().unwrap_or(""),
+            left.line.unwrap_or(0),
+            left.message.as_str(),
+            left.id.as_str(),
+        )
+            .cmp(&(
+                right.code.as_str(),
+                right.file_id.as_deref().unwrap_or(""),
+                right.line.unwrap_or(0),
+                right.message.as_str(),
+                right.id.as_str(),
+            ))
+    });
+}
+
 fn write_index(paths: &LineagePaths, index: &LineageIndex) -> Result<(), DbCanonError> {
     paths.ensure_dir()?;
-    let text = serde_json::to_string_pretty(index)
+    let mut ordered = index.clone();
+    ordered.entries.sort_by(|left, right| {
+        right
+            .updated_at
+            .cmp(&left.updated_at)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    let text = serde_json::to_string_pretty(&ordered)
         .map_err(|error| DbCanonError::Parse(format!("lineage index: {error}")))?;
     write_atomic(&paths.index_path(), &text)
 }
@@ -205,6 +249,7 @@ pub fn save_graph(
     }
     validate_id(&graph.id)?;
     graph.status = GraphStatus::Saved;
+    sort_graph_deterministic(graph);
 
     let text = serde_json::to_string_pretty(graph)
         .map_err(|error| DbCanonError::Parse(format!("lineage graph: {error}")))?;
@@ -246,9 +291,12 @@ pub fn load_graph(project_root: &Path, id: &str) -> Result<LineageGraph, DbCanon
 pub fn list_graphs(project_root: &Path) -> Result<Vec<LineageIndexEntry>, DbCanonError> {
     let paths = LineagePaths::new(project_root);
     let mut index = load_index(&paths)?;
-    index
-        .entries
-        .sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+    index.entries.sort_by(|left, right| {
+        right
+            .updated_at
+            .cmp(&left.updated_at)
+            .then_with(|| left.id.cmp(&right.id))
+    });
     Ok(index.entries)
 }
 

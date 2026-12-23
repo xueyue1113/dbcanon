@@ -1,5 +1,6 @@
 mod agent;
 mod ai;
+mod cache;
 mod catalog;
 mod confirm;
 mod connections;
@@ -51,7 +52,7 @@ use crate::ai::{
     ai_probe_draft,
 };
 use crate::catalog::{
-    annotation_save as save_annotation, catalog_fields, catalog_overview,
+    annotation_save as save_annotation, catalog_fields, catalog_overview as run_catalog_overview,
     export_ai_kb as run_export_ai_kb, export_inventory,
     export_standard_contract as run_export_standard_contract, gate_status,
     governance_add_pii_ignore as run_governance_add_pii_ignore,
@@ -61,7 +62,8 @@ use crate::catalog::{
     governance_prune_stale as run_governance_prune_stale,
     governance_remove_pii_ignore as run_governance_remove_pii_ignore,
     governance_save_column as save_governance_column,
-    governance_save_table as save_governance_table, project_status, relation_mark, table_detail,
+    governance_save_table as save_governance_table, project_status, relation_mark,
+    table_detail as run_table_detail,
 };
 use crate::connections::{
     app_data_dir, connection_test_draft, ConnectionSaveInput, ConnectionSaveResult,
@@ -69,8 +71,9 @@ use crate::connections::{
 };
 use crate::connections::{connection_meta_list, connection_meta_save};
 use crate::lineage::{
-    lineage_analyze, lineage_catalog_overview, lineage_delete, lineage_ego_graph,
-    lineage_export_file, lineage_get, lineage_list, lineage_review, lineage_save, lineage_search,
+    lineage_analyze, lineage_catalog_overview_cached, lineage_delete as run_lineage_delete,
+    lineage_ego_graph_cached, lineage_export_file, lineage_get, lineage_list,
+    lineage_review as run_lineage_review, lineage_save as run_lineage_save, lineage_search,
     lineage_staleness,
 };
 use crate::notify::{
@@ -655,12 +658,24 @@ struct ActiveWorkspace {
 
 #[tauri::command]
 async fn scan(input: ConnectionInput, app: tauri::AppHandle) -> Result<ScanResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let project_root = input.project_root.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let state = tauri::Manager::state::<DesktopState>(&app);
-        scan_impl(input, state.inner())
+        let output = scan_impl(input, state.inner());
+        if output.is_ok() {
+            tauri::Manager::state::<cache::AppCache>(&app)
+                .invalidate_project(Path::new(project_root.trim()));
+        }
+        output
     })
     .await
-    .map_err(|error| format!("scan task failed: {error}"))?
+    .map_err(|error| format!("scan task failed: {error}"))?;
+    result
+}
+
+#[tauri::command]
+fn cancel_running_task(task_id: String, registry: State<'_, cache::TaskCancelRegistry>) -> bool {
+    registry.cancel(task_id.trim())
 }
 
 #[tauri::command]
@@ -1446,8 +1461,10 @@ fn confirm_concept(
 fn annotation_save(
     input: crate::catalog::AnnotationSaveInput,
     state: State<'_, DesktopState>,
+    cache_state: State<'_, cache::AppCache>,
 ) -> Result<crate::catalog::AnnotationSaveResult, String> {
     let result = save_annotation(input.clone())?;
+    cache_state.invalidate_project(Path::new(input.project_root.trim()));
     if let Ok(mut guard) = state.active.lock() {
         if let Some(active) = guard.as_mut() {
             if active.root == Path::new(input.project_root.trim()) {
@@ -1534,10 +1551,89 @@ fn export_standard_contract(
 }
 
 #[tauri::command]
-fn export_ai_kb(
+async fn catalog_overview(
+    input: crate::catalog::ProjectRootInput,
+) -> Result<crate::catalog::CatalogOverview, String> {
+    tauri::async_runtime::spawn_blocking(move || run_catalog_overview(input))
+        .await
+        .map_err(|error| format!("catalog_overview task failed: {error}"))?
+}
+
+#[tauri::command]
+async fn table_detail(
+    input: crate::catalog::TableDetailInput,
+) -> Result<crate::catalog::TableDetail, String> {
+    tauri::async_runtime::spawn_blocking(move || run_table_detail(input))
+        .await
+        .map_err(|error| format!("table_detail task failed: {error}"))?
+}
+
+#[tauri::command]
+async fn export_ai_kb(
     input: crate::catalog::ExportAiKbInput,
 ) -> Result<crate::catalog::ExportAiKbResult, String> {
-    run_export_ai_kb(input)
+    tauri::async_runtime::spawn_blocking(move || run_export_ai_kb(input))
+        .await
+        .map_err(|error| format!("export_ai_kb task failed: {error}"))?
+}
+
+#[tauri::command]
+async fn lineage_catalog_overview(
+    input: crate::lineage::LineageProjectInput,
+    app: tauri::AppHandle,
+) -> Result<dbcanon_core::lineage::scale::CatalogLineageOverview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cache_state = tauri::Manager::state::<cache::AppCache>(&app);
+        lineage_catalog_overview_cached(input, cache_state.inner())
+    })
+    .await
+    .map_err(|error| format!("lineage_catalog_overview task failed: {error}"))?
+}
+
+#[tauri::command]
+async fn lineage_ego_graph(
+    input: crate::lineage::LineageEgoInput,
+    app: tauri::AppHandle,
+) -> Result<dbcanon_core::lineage::scale::EgoLineageResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cache_state = tauri::Manager::state::<cache::AppCache>(&app);
+        lineage_ego_graph_cached(input, cache_state.inner())
+    })
+    .await
+    .map_err(|error| format!("lineage_ego_graph task failed: {error}"))?
+}
+
+#[tauri::command]
+fn lineage_save(
+    input: crate::lineage::LineageSaveInput,
+    cache_state: State<'_, cache::AppCache>,
+) -> Result<dbcanon_core::lineage::LineageIndexEntry, String> {
+    let root = input.project_root.clone();
+    let result = run_lineage_save(input)?;
+    cache_state.invalidate_project(Path::new(root.trim()));
+    Ok(result)
+}
+
+#[tauri::command]
+fn lineage_delete(
+    input: crate::lineage::LineageIdInput,
+    cache_state: State<'_, cache::AppCache>,
+) -> Result<bool, String> {
+    let root = input.project_root.clone();
+    let result = run_lineage_delete(input)?;
+    cache_state.invalidate_project(Path::new(root.trim()));
+    Ok(result)
+}
+
+#[tauri::command]
+fn lineage_review(
+    input: crate::lineage::LineageReviewInput,
+    cache_state: State<'_, cache::AppCache>,
+) -> Result<dbcanon_core::lineage::LineageGraph, String> {
+    let root = input.project_root.clone();
+    let result = run_lineage_review(input)?;
+    cache_state.invalidate_project(Path::new(root.trim()));
+    Ok(result)
 }
 
 #[tauri::command]
@@ -3283,6 +3379,8 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(DesktopState::default())
+        .manage(cache::AppCache::default())
+        .manage(cache::TaskCancelRegistry::default())
         .manage(SemanticRuntime::default())
         .manage(query::QueryRuntime::new())
         .manage(scheduler::SchedulerRuntime::default())
@@ -3296,6 +3394,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             scan,
+            cancel_running_task,
             scan_progress,
             semantic_audit,
             semantic_fields,

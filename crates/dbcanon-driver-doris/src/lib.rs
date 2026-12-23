@@ -156,7 +156,11 @@ impl DorisDriver {
         let started = tokio::time::Instant::now();
         let max_rows = limits.max_rows as usize;
         let max_bytes = usize::try_from(limits.max_result_bytes).unwrap_or(usize::MAX);
-        let deadline = started + Duration::from_secs(u64::from(limits.timeout_seconds.max(1)));
+        let timeout_secs = u64::from(limits.timeout_seconds.max(1));
+        let deadline = started + Duration::from_secs(timeout_secs);
+        let _ = sqlx::query(&format!("SET query_timeout = {timeout_secs}"))
+            .execute(&mut *connection)
+            .await;
         let mut view = QueryResultView::default();
         let mut truncation = TruncationReason::None;
         let mut bytes = 0usize;

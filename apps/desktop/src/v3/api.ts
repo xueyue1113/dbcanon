@@ -1376,3 +1376,7 @@ export function lineageExportFile(input: {
 }): Promise<string> {
   return invoke<string>("lineage_export_file", { input });
 }
+
+export function cancelRunningTask(taskId: string): Promise<boolean> {
+  return invoke<boolean>("cancel_running_task", { taskId });
+}

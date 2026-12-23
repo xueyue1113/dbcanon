@@ -11,6 +11,18 @@ use dbcanon_types::{
 
 pub use context::{DatabaseCancelFuture, DatabaseCancelHook, QueryExecutionContext};
 pub use dbcanon_types::{DriverInfo, DriverKind};
+
+/// Default per-query execution timeout applied across drivers when unspecified.
+pub const DEFAULT_QUERY_TIMEOUT_SECS: u64 = 15;
+
+/// Normalizes a configured query timeout in seconds to a positive safe duration.
+pub fn effective_query_timeout_secs(configured: u64) -> u64 {
+    if configured == 0 {
+        DEFAULT_QUERY_TIMEOUT_SECS
+    } else {
+        configured
+    }
+}
 #[async_trait]
 pub trait Driver: Send + Sync {
     fn kind(&self) -> DriverKind;

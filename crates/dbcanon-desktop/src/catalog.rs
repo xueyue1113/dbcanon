@@ -798,7 +798,6 @@ pub fn project_status(input: ProjectRootInput) -> Result<ProjectStatus, String> 
     })
 }
 
-#[tauri::command]
 pub fn catalog_overview(input: ProjectRootInput) -> Result<CatalogOverview, String> {
     command_result(|| {
         let root = PathBuf::from(input.project_root.trim());
@@ -965,7 +964,6 @@ pub fn relation_mark(input: RelationMarkInput) -> Result<TableDetail, String> {
     })
 }
 
-#[tauri::command]
 pub fn table_detail(input: TableDetailInput) -> Result<TableDetail, String> {
     command_result(|| {
         let root = PathBuf::from(input.project_root.trim());

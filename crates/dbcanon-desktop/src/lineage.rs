@@ -145,18 +145,15 @@ pub async fn lineage_analyze(input: LineageAnalyzeInput) -> Result<LineageAnalyz
     })
 }
 
-fn sync_lineage_kb_markdown(project_root: &Path) {
-    let graphs = load_saved_graphs_for_scale(project_root);
-    if graphs.is_empty() {
-        return;
-    }
-    let dir = project_root.join("docs").join("lineage");
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
+pub(crate) fn render_lineage_kb_markdown(graphs: &[LineageGraph]) -> String {
+    let mut ordered_graphs: Vec<&LineageGraph> = graphs.iter().collect();
+    ordered_graphs.sort_by(|left, right| left.id.cmp(&right.id));
     let mut md = String::from("# Data Lineage Knowledge Base\n\n");
-    md.push_str(&format!("- Saved lineage graphs: {}\n\n", graphs.len()));
-    for graph in &graphs {
+    md.push_str(&format!(
+        "- Saved lineage graphs: {}\n\n",
+        ordered_graphs.len()
+    ));
+    for graph in ordered_graphs {
         let accepted = graph
             .edges
             .iter()
@@ -177,13 +174,31 @@ fn sync_lineage_kb_markdown(project_root: &Path) {
             accepted,
             graph.updated_at
         ));
-        let node_names: std::collections::HashMap<&str, &str> = graph
+        let node_names: std::collections::BTreeMap<&str, &str> = graph
             .nodes
             .iter()
             .map(|n| (n.id.as_str(), n.name.as_str()))
             .collect();
+        let mut sorted_edges: Vec<&dbcanon_core::lineage::LineageEdge> =
+            graph.edges.iter().collect();
+        sorted_edges.sort_by(|left, right| {
+            (
+                left.source_node_id.as_str(),
+                left.target_node_id.as_str(),
+                left.source_field_id.as_deref().unwrap_or(""),
+                left.target_field_id.as_deref().unwrap_or(""),
+                left.id.as_str(),
+            )
+                .cmp(&(
+                    right.source_node_id.as_str(),
+                    right.target_node_id.as_str(),
+                    right.source_field_id.as_deref().unwrap_or(""),
+                    right.target_field_id.as_deref().unwrap_or(""),
+                    right.id.as_str(),
+                ))
+        });
         md.push_str("| Upstream | Relation | Downstream | Status |\n| --- | --- | --- | --- |\n");
-        for edge in graph.edges.iter().take(200) {
+        for edge in sorted_edges.into_iter().take(200) {
             let src = node_names
                 .get(edge.source_node_id.as_str())
                 .copied()
@@ -206,10 +221,22 @@ fn sync_lineage_kb_markdown(project_root: &Path) {
         }
         md.push('\n');
     }
+    md
+}
+
+pub(crate) fn sync_lineage_kb_markdown(project_root: &Path) {
+    let graphs = load_saved_graphs_for_scale(project_root);
+    if graphs.is_empty() {
+        return;
+    }
+    let dir = project_root.join("docs").join("lineage");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let md = render_lineage_kb_markdown(&graphs);
     let _ = dbcanon_export::write_text_atomic(&dir.join("README.md"), &md);
 }
 
-#[tauri::command]
 pub fn lineage_save(input: LineageSaveInput) -> Result<LineageIndexEntry, String> {
     let mut graph = input.graph;
     command_result(|| {
@@ -230,14 +257,12 @@ pub fn lineage_get(input: LineageIdInput) -> Result<LineageGraph, String> {
     command_result(|| dbcanon_core::lineage::load_graph(Path::new(&input.project_root), &input.id))
 }
 
-#[tauri::command]
 pub fn lineage_delete(input: LineageIdInput) -> Result<bool, String> {
     command_result(|| {
         dbcanon_core::lineage::delete_graph(Path::new(&input.project_root), &input.id)
     })
 }
 
-#[tauri::command]
 pub fn lineage_review(input: LineageReviewInput) -> Result<LineageGraph, String> {
     let action = LineageReviewAction::parse(&input.action).ok_or_else(|| {
         format!(
@@ -286,14 +311,14 @@ fn load_saved_graphs_for_scale(root: &Path) -> Vec<LineageGraph> {
         .collect()
 }
 
-#[tauri::command]
-pub fn lineage_catalog_overview(
+pub(crate) fn lineage_catalog_overview_cached(
     input: LineageProjectInput,
+    cache: &crate::cache::AppCache,
 ) -> Result<CatalogLineageOverview, String> {
     command_result(|| {
         let root_text = input.project_root.trim();
         let paths = ProjectPaths::new(root_text);
-        let snapshot = paths.annotated_snapshot()?;
+        let snapshot = cache.get_or_load_annotated_snapshot(&paths.root)?;
         let governance = paths.load_governance().ok();
         let dialect = paths
             .load_meta()
@@ -310,7 +335,7 @@ pub fn lineage_catalog_overview(
             &sql_docs,
         )
         .ok();
-        let saved_graphs = load_saved_graphs_for_scale(&paths.root);
+        let saved_graphs = cache.get_or_load_lineage_graphs(&paths.root);
         Ok(build_catalog_lineage_overview(
             &snapshot,
             governance.as_ref(),
@@ -320,12 +345,14 @@ pub fn lineage_catalog_overview(
     })
 }
 
-#[tauri::command]
-pub fn lineage_ego_graph(input: LineageEgoInput) -> Result<EgoLineageResult, String> {
+pub(crate) fn lineage_ego_graph_cached(
+    input: LineageEgoInput,
+    cache: &crate::cache::AppCache,
+) -> Result<EgoLineageResult, String> {
     command_result(|| {
         let root_text = input.project_root.trim();
         let paths = ProjectPaths::new(root_text);
-        let snapshot = paths.annotated_snapshot()?;
+        let snapshot = cache.get_or_load_annotated_snapshot(&paths.root)?;
         let governance = paths.load_governance().ok();
         let dialect = paths
             .load_meta()
@@ -342,7 +369,7 @@ pub fn lineage_ego_graph(input: LineageEgoInput) -> Result<EgoLineageResult, Str
             &sql_docs,
         )
         .ok();
-        let saved_graphs = load_saved_graphs_for_scale(&paths.root);
+        let saved_graphs = cache.get_or_load_lineage_graphs(&paths.root);
         let options = EgoLineageOptions {
             focus_table: input.focus_table,
             direction: input
@@ -361,6 +388,18 @@ pub fn lineage_ego_graph(input: LineageEgoInput) -> Result<EgoLineageResult, Str
             &options,
         ))
     })
+}
+
+pub fn lineage_catalog_overview(
+    input: LineageProjectInput,
+) -> Result<CatalogLineageOverview, String> {
+    let cache = crate::cache::AppCache::default();
+    lineage_catalog_overview_cached(input, &cache)
+}
+
+pub fn lineage_ego_graph(input: LineageEgoInput) -> Result<EgoLineageResult, String> {
+    let cache = crate::cache::AppCache::default();
+    lineage_ego_graph_cached(input, &cache)
 }
 
 #[tauri::command]
@@ -733,5 +772,22 @@ mod tests {
         );
         assert_eq!(reviewed.edges[0].reviewed_by.as_deref(), Some("alice"));
         assert_eq!(reviewed.edges[0].review_note.as_deref(), Some("口径待确认"));
+    }
+
+    #[test]
+    fn lineage_kb_markdown_is_deterministic() {
+        let mut graph_a =
+            dbcanon_core::lineage::analyze_files(&[dbcanon_core::lineage::LineageInputFile::new(
+                "etl.sql",
+                "INSERT INTO dwd_orders SELECT id, amount FROM ods_orders;\nINSERT INTO dws_orders SELECT id FROM dwd_orders;",
+            )]);
+        graph_a.id = "g-det".to_string();
+        graph_a.name = "etl".to_string();
+        graph_a.updated_at = "2026-12-23T00:00:00Z".to_string();
+        let mut graph_b = graph_a.clone();
+        graph_b.edges.reverse();
+        let first = render_lineage_kb_markdown(&[graph_a]);
+        let second = render_lineage_kb_markdown(&[graph_b]);
+        assert_eq!(first, second);
     }
 }

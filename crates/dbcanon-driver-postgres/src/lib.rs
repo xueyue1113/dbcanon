@@ -154,7 +154,12 @@ impl PostgresDriver {
         let started = tokio::time::Instant::now();
         let max_rows = limits.max_rows as usize;
         let max_bytes = usize::try_from(limits.max_result_bytes).unwrap_or(usize::MAX);
-        let deadline = started + Duration::from_secs(u64::from(limits.timeout_seconds.max(1)));
+        let timeout_secs = u64::from(limits.timeout_seconds.max(1));
+        let deadline = started + Duration::from_secs(timeout_secs);
+        let timeout_ms = timeout_secs.saturating_mul(1000);
+        let _ = sqlx::query(&format!("SET statement_timeout = {timeout_ms}"))
+            .execute(&mut *connection)
+            .await;
         let mut view = QueryResultView::default();
         let mut truncation = TruncationReason::None;
         let mut bytes = 0usize;
