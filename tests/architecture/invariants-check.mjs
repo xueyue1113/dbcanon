@@ -9,13 +9,18 @@ function read(rel) {
   return readFileSync(path.join(root, rel), "utf8");
 }
 
-function walkRs(dir, out = []) {
+function walkExt(dir, ext, out = []) {
+  if (!existsSync(dir)) return out;
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) walkRs(full, out);
-    else if (entry.name.endsWith(".rs")) out.push(full);
+    if (entry.isDirectory()) walkExt(full, ext, out);
+    else if (entry.name.endsWith(ext)) out.push(full);
   }
   return out;
+}
+
+function walkRs(dir, out = []) {
+  return walkExt(dir, ".rs", out);
 }
 
 const rootToml = read("Cargo.toml");
@@ -93,27 +98,49 @@ for (const file of walkRs(path.join(root, "crates"))) {
   }
 }
 
-const i18nPath = path.join(root, "apps/desktop/src/v3/i18n.ts");
-if (existsSync(i18nPath)) {
-  const i18n = readFileSync(i18nPath, "utf8");
-  const zhMatch = i18n.match(/const\s+zh\b[^=]*=\s*\{([\s\S]*?)\n\};/i);
-  const enMatch = i18n.match(/const\s+en\b[^=]*=\s*\{([\s\S]*?)\n\};/i);
-  if (!zhMatch || !enMatch) {
-    violations.push("[i18n-parity] unable to locate ZH and EN dictionaries in apps/desktop/src/v3/i18n.ts");
+const i18nFiles = [];
+const i18nSinglePath = path.join(root, "apps/desktop/src/v3/i18n.ts");
+const i18nDirPath = path.join(root, "apps/desktop/src/v3/i18n");
+if (existsSync(i18nSinglePath)) i18nFiles.push(i18nSinglePath);
+i18nFiles.push(...walkExt(i18nDirPath, ".ts").sort());
+
+if (i18nFiles.length > 0) {
+  const zhBlocks = [];
+  const enBlocks = [];
+  for (const file of i18nFiles) {
+    const content = readFileSync(file, "utf8");
+    for (const m of content.matchAll(/(?:export\s+)?const\s+(?:ZH|zh)(?:_[A-Za-z0-9_]+)?\b[^=]*=\s*\{([\s\S]*?)\r?\n\};/g)) {
+      zhBlocks.push(m[1]);
+    }
+    for (const m of content.matchAll(/(?:export\s+)?const\s+(?:EN|en)(?:_[A-Za-z0-9_]+)?\b[^=]*=\s*\{([\s\S]*?)\r?\n\};/g)) {
+      enBlocks.push(m[1]);
+    }
+  }
+  if (zhBlocks.length === 0 || enBlocks.length === 0) {
+    violations.push("[i18n-parity] unable to locate ZH and EN dictionaries in apps/desktop/src/v3/i18n(.ts|/**/*.ts)");
   } else {
-    const extractKeys = (block) =>
-      new Set([...block.matchAll(/^\s+([A-Za-z0-9_]+)\s*:/gm)].map((m) => m[1]));
-    const zhKeys = extractKeys(zhMatch[1]);
-    const enKeys = extractKeys(enMatch[1]);
+    const extractKeys = (blocks) => {
+      const keys = new Set();
+      for (const block of blocks) {
+        for (const m of block.matchAll(/^\s+([A-Za-z0-9_]+)\s*:/gm)) {
+          keys.add(m[1]);
+        }
+      }
+      return keys;
+    };
+    const zhKeys = extractKeys(zhBlocks);
+    const enKeys = extractKeys(enBlocks);
     for (const key of zhKeys) {
       if (!enKeys.has(key)) violations.push(`[i18n-parity] key '${key}' in ZH missing from EN`);
     }
     for (const key of enKeys) {
       if (!zhKeys.has(key)) violations.push(`[i18n-parity] key '${key}' in EN missing from ZH`);
     }
-    for (const line of enMatch[1].split("\n")) {
-      if (/[\u4e00-\u9fff]/.test(line) && !line.includes("settingLangZh")) {
-        violations.push(`[i18n-parity] CJK leak in EN dictionary: ${line.trim()}`);
+    for (const block of enBlocks) {
+      for (const line of block.split(/\r?\n/)) {
+        if (/[\u4e00-\u9fff]/.test(line) && !line.includes("settingLangZh")) {
+          violations.push(`[i18n-parity] CJK leak in EN dictionary: ${line.trim()}`);
+        }
       }
     }
   }
