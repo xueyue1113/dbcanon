@@ -1,0 +1,538 @@
+import { computed, ref } from "vue";
+import { copyText } from "../clipboard";
+import {
+  lineageAnalyze,
+  lineageBatchReview,
+  lineageCatalogOverview,
+  lineageDelete,
+  lineageEgoGraph,
+  lineageExportFile,
+  lineageGet,
+  lineageList,
+  lineageReview,
+  lineageSave,
+  lineageSearch,
+  lineageStaleness,
+  type CatalogLineageOverview,
+  type EgoLineageResult,
+  type LineageEdge,
+  type LineageGraph,
+  type LineageIndexEntry,
+  type LineageReviewAction,
+  type LineageStaleInfo,
+} from "../api";
+import {
+  buildAiLineagePrompt,
+  exportLineageMermaid,
+  exportLineageSvgString,
+  type LineageNodeMeta,
+} from "../lineageViewer";
+import { aiConfig, describe, projectRoot, showToast, state, t } from "../state";
+import type { LineageInputFile } from "./LineageSourcePanel.vue";
+import {
+  MAX_FILES,
+  REVIEW_DONE_KEYS,
+  buildBranchesCsv,
+  readPickedFiles,
+  triggerBrowserDownload,
+} from "./lineageHelpers";
+import { prepareFilePayload, type CsvMappingConfig, type LineageTableRow } from "./useLineageGraph";
+
+export interface UseLineageWorkbenchOptions {
+  graph: ReturnType<typeof ref<LineageGraph | null>>;
+  displayGraph: { value: LineageGraph | null };
+  filteredTableRows: { value: LineageTableRow[] };
+  batchConfirmableEdges: { value: LineageEdge[] };
+  selectedEdge: { value: LineageEdge | null };
+  selectedEdgeId: ReturnType<typeof ref<string>>;
+  selectedNodeId: ReturnType<typeof ref<string>>;
+  selectedFieldId: ReturnType<typeof ref<string>>;
+  focusNodeId: ReturnType<typeof ref<string>>;
+  workingNodeMap: { value: Map<string, { name: string }> };
+  nodeMetaMap: { value: Map<string, LineageNodeMeta> };
+  canvasMode: ReturnType<typeof ref<"table" | "viewer" | "flow" | "swimlane">>;
+  applyGraph: (next: LineageGraph) => void;
+}
+
+export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
+  const {
+    graph,
+    displayGraph,
+    filteredTableRows,
+    batchConfirmableEdges,
+    selectedEdge,
+    selectedEdgeId,
+    selectedNodeId,
+    selectedFieldId,
+    focusNodeId,
+    workingNodeMap,
+    nodeMetaMap,
+    canvasMode,
+    applyGraph,
+  } = options;
+
+  const files = ref<LineageInputFile[]>([]);
+  const csvMappings = ref<Record<number, CsvMappingConfig>>({});
+  const busy = ref(false);
+  const error = ref("");
+  const aiUsed = ref(false);
+  const aiError = ref("");
+  const useAi = ref(true);
+  const currentId = ref("");
+  const saveName = ref("");
+  const saved = ref<LineageIndexEntry[]>([]);
+  const staleInfo = ref<LineageStaleInfo[]>([]);
+  const savedQuery = ref("");
+  const searchHits = ref<LineageIndexEntry[] | null>(null);
+  const actor = ref(localStorage.getItem("dbcanon.v3.actor") ?? "");
+  const catalogOverview = ref<CatalogLineageOverview | null>(null);
+  const catalogBusy = ref(false);
+  const egoFocusQuery = ref("");
+  const egoHistory = ref<string[]>([]);
+  const egoDirection = ref<"both" | "upstream" | "downstream">("both");
+  const egoDepth = ref<1 | 2 | 3>(2);
+  const egoMaxNodes = ref<40 | 60 | 100>(60);
+  const activeDomainFilter = ref("");
+  const activeEgo = ref<EgoLineageResult | null>(null);
+  const aiQuestion = ref("");
+  const mermaidCopied = ref(false);
+  const aiPromptCopied = ref(false);
+  const briefCopied = ref(false);
+  const pasteName = ref("");
+  const pasteContent = ref("");
+  const clearOpen = ref(false);
+  const saveOpen = ref(false);
+  const deleteOpen = ref(false);
+  const deleteTarget = ref<LineageIndexEntry | null>(null);
+  const reviewOpen = ref(false);
+  const reviewAction = ref<LineageReviewAction | "">("");
+  const reviewNote = ref("");
+  const reviewBusy = ref(false);
+  const batchReviewBusy = ref(false);
+
+  let nextId = 1;
+  let searchToken = 0;
+
+  const root = computed(() => projectRoot.value);
+  const providerReady = computed(() => Boolean(aiConfig.value && aiConfig.value.kind !== "disabled"));
+  const canReview = computed(() => Boolean(graph.value && graph.value.status === "saved" && graph.value.id));
+  const currentStale = computed(() => staleInfo.value.find((item) => item.id === currentId.value && item.stale) ?? null);
+  const visibleSaved = computed(() => searchHits.value ?? saved.value);
+  const runHint = computed(() =>
+    files.value.length
+      ? t("lineageRunHint", files.value.length, (files.value.reduce((s, f) => s + f.content.length, 0) / 1024).toFixed(1))
+      : "",
+  );
+  const aiNotice = computed(() => (graph.value && !aiUsed.value && aiError.value ? t("lineageAiSkipped", aiError.value) : ""));
+  const egoTableOptions = computed(() => [
+    ...new Set([
+      ...(catalogOverview.value?.hub_tables ?? []).map((h) => h.table),
+      ...(activeEgo.value?.graph?.nodes ?? []).map((n) => n.name || n.id),
+    ].filter(Boolean)),
+  ]);
+  const filteredHubTables = computed(() => {
+    const q = egoFocusQuery.value.trim().toLowerCase();
+    return (catalogOverview.value?.hub_tables ?? []).filter(
+      (h) =>
+        (!activeDomainFilter.value || h.domain === activeDomainFilter.value) &&
+        (!q || h.table.toLowerCase().includes(q) || (h.comment ?? "").toLowerCase().includes(q)),
+    );
+  });
+  const aiPromptText = computed(() =>
+    graph.value
+      ? buildAiLineagePrompt(
+          graph.value,
+          activeEgo.value?.focus_table ?? "",
+          aiQuestion.value,
+          activeEgo.value?.pii_alerts ?? [],
+          activeEgo.value?.impact_brief_markdown ?? "",
+        )
+      : "",
+  );
+
+  function flashCopied(flag: { value: boolean }, ms = 1600): void {
+    flag.value = true;
+    window.setTimeout(() => {
+      flag.value = false;
+    }, ms);
+  }
+
+  async function exportWithFallback(fileName: string, content: string, mime: string): Promise<void> {
+    try {
+      const savedPath = await lineageExportFile({ project_root: root.value || "", file_name: fileName, content });
+      showToast(t("lineageExportSaved", savedPath), { tone: "success" });
+    } catch {
+      triggerBrowserDownload(fileName, content, mime);
+      showToast(t("lineageExportDownloaded", fileName), { tone: "success" });
+    }
+  }
+
+  async function copyMermaid(): Promise<void> {
+    const target = displayGraph.value ?? graph.value;
+    if (!target) return;
+    await copyText(exportLineageMermaid(target));
+    flashCopied(mermaidCopied);
+  }
+
+  async function copyAiPrompt(): Promise<void> {
+    if (!aiPromptText.value) return;
+    await copyText(aiPromptText.value);
+    flashCopied(aiPromptCopied);
+  }
+
+  async function copyEgoBrief(): Promise<void> {
+    const md = activeEgo.value?.impact_brief_markdown;
+    if (!md) return;
+    await copyText(md);
+    flashCopied(briefCopied);
+  }
+
+  async function downloadSvg(): Promise<void> {
+    const target = displayGraph.value ?? graph.value;
+    if (!target) return;
+    const focusName = focusNodeId.value
+      ? (workingNodeMap.value.get(focusNodeId.value)?.name ?? "")
+      : (activeEgo.value?.focus_table ?? "");
+    const svg = exportLineageSvgString(
+      target,
+      nodeMetaMap.value,
+      focusName,
+      canvasMode.value === "swimlane" ? "swimlane" : "flow",
+    );
+    await exportWithFallback(
+      `${(target.name || "lineage").replace(/[^a-zA-Z0-9_-]/g, "_")}.svg`,
+      svg,
+      "image/svg+xml;charset=utf-8",
+    );
+  }
+
+  async function downloadTableCsv(): Promise<void> {
+    if (!filteredTableRows.value.length) return;
+    await exportWithFallback(
+      `${(graph.value?.name || "lineage").replace(/[^a-zA-Z0-9_-]/g, "_")}_branches.csv`,
+      buildBranchesCsv(filteredTableRows.value),
+      "text/csv;charset=utf-8",
+    );
+  }
+
+  function updateCsvMapping(fileId: number, patch: Partial<CsvMappingConfig>): void {
+    const prev = csvMappings.value[fileId];
+    if (prev) csvMappings.value = { ...csvMappings.value, [fileId]: { ...prev, ...patch } };
+  }
+
+  async function onPick(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const picked = [...(input.files ?? [])];
+    input.value = "";
+    const { added, errorMessage } = await readPickedFiles(picked, files.value.length, t);
+    for (const item of added) files.value.push({ id: nextId++, ...item });
+    error.value = errorMessage;
+  }
+
+  function addPasted(): void {
+    const content = pasteContent.value.trim();
+    if (!content) {
+      error.value = t("lineagePasteEmpty");
+      return;
+    }
+    if (files.value.length >= MAX_FILES) {
+      error.value = t("lineageTooManyFiles", MAX_FILES);
+      return;
+    }
+    error.value = "";
+    files.value.push({ id: nextId++, name: pasteName.value.trim() || t("lineagePasteDefaultName"), content });
+    pasteName.value = "";
+    pasteContent.value = "";
+  }
+
+  async function analyze(reuseId = ""): Promise<void> {
+    if (busy.value || !files.value.length) return;
+    error.value = "";
+    busy.value = true;
+    state.busy = "lineage";
+    try {
+      const view = await lineageAnalyze({
+        project_root: root.value,
+        files: files.value.map((f) => prepareFilePayload(f, csvMappings.value[f.id])),
+        use_ai: useAi.value && providerReady.value,
+      });
+      aiUsed.value = view.ai_used;
+      aiError.value = view.ai_error ?? "";
+      const next = reuseId ? { ...view.graph, id: reuseId } : view.graph;
+      currentId.value = next.id;
+      saveName.value = next.name || files.value[0]?.name || t("lineageDefaultName");
+      applyGraph(next);
+      showToast(t("lineageDone", next.edges.length), { tone: "success" });
+    } catch (reason) {
+      error.value = describe(reason);
+    } finally {
+      busy.value = false;
+      if (state.busy === "lineage") state.busy = "";
+    }
+  }
+
+  async function refreshSaved(): Promise<void> {
+    saved.value = root.value ? await lineageList({ project_root: root.value }).catch(() => []) : [];
+  }
+
+  async function refreshStale(): Promise<void> {
+    staleInfo.value = root.value ? await lineageStaleness({ project_root: root.value }).catch(() => []) : [];
+  }
+
+  async function refreshCatalogOverview(): Promise<void> {
+    if (!root.value) {
+      catalogOverview.value = null;
+      return;
+    }
+    catalogBusy.value = true;
+    catalogOverview.value = await lineageCatalogOverview(root.value).catch(() => null);
+    catalogBusy.value = false;
+  }
+
+  async function runSearch(): Promise<void> {
+    const q = savedQuery.value.trim();
+    if (!q) {
+      searchHits.value = null;
+      return;
+    }
+    if (!root.value) return;
+    const tok = ++searchToken;
+    const hits = await lineageSearch({ project_root: root.value, query: q }).catch(() => []);
+    if (tok === searchToken) searchHits.value = hits;
+  }
+
+  function requestSave(): void {
+    if (!graph.value) return;
+    if (!root.value) {
+      error.value = t("lineageNeedProject");
+      return;
+    }
+    saveName.value = saveName.value.trim() || graph.value.name || files.value[0]?.name || t("lineageDefaultName");
+    saveOpen.value = true;
+  }
+
+  async function confirmSave(): Promise<void> {
+    if (!graph.value || !root.value) return;
+    try {
+      const entry = await lineageSave({ project_root: root.value, name: saveName.value.trim(), graph: graph.value });
+      currentId.value = entry.id;
+      graph.value = { ...graph.value, id: entry.id, name: entry.name, status: "saved" };
+      saveOpen.value = false;
+      showToast(t("lineageSaved", entry.name), { tone: "success" });
+      await refreshSaved();
+      await refreshStale();
+      void refreshCatalogOverview();
+    } catch (reason) {
+      error.value = describe(reason);
+      saveOpen.value = false;
+    }
+  }
+
+  async function openSaved(entry: LineageIndexEntry): Promise<void> {
+    if (!root.value) return;
+    error.value = "";
+    try {
+      const loaded = await lineageGet({ project_root: root.value, id: entry.id });
+      currentId.value = loaded.id;
+      saveName.value = loaded.name;
+      aiUsed.value = false;
+      aiError.value = "";
+      selectedEdgeId.value = "";
+      selectedNodeId.value = "";
+      selectedFieldId.value = "";
+      applyGraph(loaded);
+      await refreshStale();
+      showToast(t("lineageOpened", loaded.name), { tone: "success" });
+    } catch (reason) {
+      error.value = describe(reason);
+    }
+  }
+
+  async function confirmDelete(): Promise<void> {
+    const target = deleteTarget.value;
+    if (!target || !root.value) return;
+    try {
+      await lineageDelete({ project_root: root.value, id: target.id });
+      if (currentId.value === target.id) currentId.value = "";
+      deleteOpen.value = false;
+      deleteTarget.value = null;
+      await refreshSaved();
+      await refreshStale();
+      showToast(t("lineageDeleted", target.name), { tone: "success" });
+    } catch (reason) {
+      error.value = describe(reason);
+      deleteOpen.value = false;
+    }
+  }
+
+  function requestReview(edge: LineageEdge, action: LineageReviewAction): void {
+    if (!canReview.value) return;
+    selectedEdgeId.value = edge.id;
+    reviewAction.value = action;
+    reviewNote.value = "";
+    reviewOpen.value = true;
+  }
+
+  async function confirmReview(): Promise<void> {
+    const edge = selectedEdge.value;
+    const action = reviewAction.value;
+    const cur = graph.value;
+    if (!edge || !action || !cur || !cur.id || !root.value) return;
+    reviewBusy.value = true;
+    const name = actor.value.trim();
+    try {
+      const next = await lineageReview({
+        project_root: root.value,
+        id: cur.id,
+        edge_id: edge.id,
+        action,
+        actor: name || t("lineageReviewActorDefault"),
+        note: reviewNote.value.trim() || null,
+      });
+      if (name) localStorage.setItem("dbcanon.v3.actor", name);
+      reviewBusy.value = false;
+      reviewOpen.value = false;
+      reviewAction.value = "";
+      applyGraph(next);
+      await refreshSaved();
+      showToast(t(REVIEW_DONE_KEYS[action]), { tone: "success" });
+    } catch (reason) {
+      reviewBusy.value = false;
+      reviewOpen.value = false;
+      reviewAction.value = "";
+      error.value = describe(reason);
+    }
+  }
+
+  async function batchConfirmCleanEdges(): Promise<void> {
+    const cur = graph.value;
+    if (!cur || !root.value) return;
+    if (!cur.id) {
+      showToast(t("lineageBatchConfirmNeedSave"), { tone: "error" });
+      return;
+    }
+    const edgeIds = batchConfirmableEdges.value.map((e) => e.id);
+    if (!edgeIds.length) {
+      showToast(t("lineageBatchConfirmEmpty"), { tone: "error" });
+      return;
+    }
+    batchReviewBusy.value = true;
+    error.value = "";
+    try {
+      const result = await lineageBatchReview({
+        project_root: root.value,
+        graph_id: cur.id,
+        edge_ids: edgeIds,
+        decision: "accept",
+      });
+      applyGraph(result.graph);
+      await refreshSaved();
+      showToast(t("lineageBatchConfirmDone", result.updated_count), { tone: "success" });
+    } catch (reason) {
+      error.value = describe(reason);
+    } finally {
+      batchReviewBusy.value = false;
+    }
+  }
+
+  async function openEgoGraph(tableName: string): Promise<void> {
+    const target = tableName.trim();
+    if (!root.value || !target) return;
+    busy.value = true;
+    error.value = "";
+    try {
+      const res = await lineageEgoGraph({
+        project_root: root.value,
+        focus_table: target,
+        direction: egoDirection.value,
+        max_depth: egoDepth.value,
+        max_nodes: egoMaxNodes.value,
+      });
+      activeEgo.value = res;
+      egoFocusQuery.value = res.focus_table;
+      if (res.focus_table) {
+        egoHistory.value = [res.focus_table, ...egoHistory.value.filter((i) => i !== res.focus_table)].slice(0, 6);
+      }
+      currentId.value = "";
+      aiUsed.value = false;
+      aiError.value = "";
+      selectedEdgeId.value = "";
+      selectedNodeId.value = "";
+      selectedFieldId.value = "";
+      applyGraph(res.graph);
+    } catch (reason) {
+      error.value = describe(reason);
+    } finally {
+      busy.value = false;
+    }
+  }
+
+  return {
+    files,
+    csvMappings,
+    busy,
+    error,
+    useAi,
+    currentId,
+    saveName,
+    saved,
+    staleInfo,
+    savedQuery,
+    actor,
+    catalogOverview,
+    catalogBusy,
+    egoFocusQuery,
+    egoHistory,
+    egoDirection,
+    egoDepth,
+    egoMaxNodes,
+    activeDomainFilter,
+    activeEgo,
+    aiQuestion,
+    mermaidCopied,
+    aiPromptCopied,
+    briefCopied,
+    pasteName,
+    pasteContent,
+    clearOpen,
+    saveOpen,
+    deleteOpen,
+    deleteTarget,
+    reviewOpen,
+    reviewAction,
+    reviewNote,
+    reviewBusy,
+    batchReviewBusy,
+    root,
+    providerReady,
+    canReview,
+    currentStale,
+    visibleSaved,
+    runHint,
+    aiNotice,
+    egoTableOptions,
+    filteredHubTables,
+    aiPromptText,
+    copyMermaid,
+    copyAiPrompt,
+    copyEgoBrief,
+    downloadSvg,
+    downloadTableCsv,
+    updateCsvMapping,
+    onPick,
+    addPasted,
+    analyze,
+    refreshSaved,
+    refreshStale,
+    refreshCatalogOverview,
+    runSearch,
+    requestSave,
+    confirmSave,
+    openSaved,
+    confirmDelete,
+    requestReview,
+    confirmReview,
+    batchConfirmCleanEdges,
+    openEgoGraph,
+  };
+}
