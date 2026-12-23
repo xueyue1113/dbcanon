@@ -1,4 +1,4 @@
-# 发布检查清单（v0.0.45）
+# 发布检查清单（v0.0.46）
 
 - [ ] `node tests/architecture/no-comments.test.mjs` 通过
 - [ ] `node tests/architecture/invariants-check.mjs` 通过

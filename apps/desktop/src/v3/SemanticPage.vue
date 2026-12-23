@@ -299,7 +299,7 @@ const matchedTables = computed(() => {
 const groups = computed(() => {
   const map = new Map<string, CatalogTable[]>();
   for (const table of matchedTables.value) {
-    const key = table.prefix || "";
+    const key = (table.prefix || "").toLowerCase();
     const list = map.get(key) ?? [];
     list.push(table);
     map.set(key, list);

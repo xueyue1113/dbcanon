@@ -758,7 +758,7 @@ export const recentTables = ref<string[]>(readRecent());
 
 export function rememberTable(name: string): void {
   if (!name) return;
-  const next = [name, ...recentTables.value.filter((item) => item !== name)].slice(0, 8);
+  const next = [name, ...recentTables.value.filter((item) => item !== name)].slice(0, 20);
   recentTables.value = next;
   localStorage.setItem(RECENT_KEY, JSON.stringify(next));
 }

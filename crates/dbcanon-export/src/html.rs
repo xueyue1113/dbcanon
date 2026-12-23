@@ -7,16 +7,17 @@ use crate::registry::{
 };
 
 const STYLE: &str = r#"
-:root{color-scheme:light;--ink:#18212b;--muted:#596675;--line:#dce3ea;--bg:#f6f8fa;--card:#fff;--accent:#1f6feb;--warn:#b26200;--bad:#b42318}
+:root,:root[data-theme="light"]{color-scheme:light;--ink:#0f1115;--muted:#4e5563;--line:#dce3ea;--line-sub:#e8edf2;--bg:#f4f6f8;--card:#ffffff;--glass:rgba(255,255,255,.86);--head-bg:#ffffff;--th-bg:#f8fafc;--accent:#0b8f63;--warn:#b26200;--bad:#ce2a48}
+:root[data-theme="dark"]{color-scheme:dark;--ink:#f3f4f6;--muted:#9ca3af;--line:rgba(255,255,255,.10);--line-sub:rgba(255,255,255,.06);--bg:#0c0d10;--card:#14161b;--glass:rgba(18,20,25,.88);--head-bg:#14161b;--th-bg:#1b1e25;--accent:#10b981;--warn:#fbbf24;--bad:#fb7185}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
-header{background:#12263a;color:#fff;padding:28px 32px}header h1{margin:0 0 6px;font-size:24px}header p{margin:0;color:#bfd0e0}
-main{max-width:1160px;margin:0 auto;padding:24px 32px 56px}section{background:var(--card);border:1px solid var(--line);border-radius:8px;margin-bottom:20px;overflow:hidden}
-h2{margin:0;padding:14px 18px;font-size:16px;border-bottom:1px solid var(--line);background:#f0f4f8}h3{margin:18px 0 6px;font-size:15px}
-table{width:100%;border-collapse:collapse}th,td{text-align:left;vertical-align:top;padding:9px 12px;border-bottom:1px solid var(--line)}th{color:var(--muted);font-weight:600;background:#fafbfc;white-space:nowrap}
+header{background:var(--head-bg);color:var(--ink);border-bottom:1px solid var(--line)}.hero{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;max-width:1160px;margin:0 auto;padding:22px 32px}.hero h1{margin:0 0 4px;font-size:22px;letter-spacing:-.02em}.hero p{margin:0;color:var(--muted);font-size:13px}.theme-btn{padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font-size:12px;cursor:pointer}.theme-btn:hover{border-color:var(--accent)}
+main{max-width:1160px;margin:0 auto;padding:24px 32px 56px}section{background:var(--card);border:1px solid var(--line);border-radius:10px;margin-bottom:20px;overflow:hidden}
+h2{margin:0;padding:12px 18px;font-size:15px;border-bottom:1px solid var(--line);background:var(--th-bg)}h3{margin:18px 0 6px;font-size:15px}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;vertical-align:top;padding:9px 12px;border-bottom:1px solid var(--line-sub)}th{color:var(--muted);font-weight:600;background:var(--th-bg);white-space:nowrap}
 tr:last-child td{border-bottom:none}td.mono,code,.mono{font-family:"SFMono-Regular",Consolas,"Liberation Mono",monospace;font-size:12px}
 .badge{display:inline-block;padding:1px 7px;border-radius:10px;border:1px solid var(--line);font-size:12px;white-space:nowrap}
-.badge.confirmed{color:#17603a;border-color:#9bd4b3;background:#eaf7ef}.badge.inferred{color:#1e4e8c;border-color:#9fc2ee;background:#eef4fd}
-.badge.conflict,.badge.high{color:var(--bad);border-color:#e6a7a2;background:#fef0ef}.badge.pending{color:var(--warn);border-color:#e0c08b;background:#fff8e9}
+.badge.confirmed{color:#0b8f63;border-color:rgba(11,143,99,.35);background:rgba(11,143,99,.10)}.badge.inferred{color:#2563eb;border-color:rgba(37,99,235,.35);background:rgba(37,99,235,.10)}
+.badge.conflict,.badge.high{color:var(--bad);border-color:rgba(206,42,72,.35);background:rgba(206,42,72,.10)}.badge.pending{color:var(--warn);border-color:rgba(178,98,0,.35);background:rgba(178,98,0,.10)}
 .meta{color:var(--muted);font-size:12px}.list{margin:4px 0 0;padding-left:20px}.empty{padding:18px;color:var(--muted)}
 .evidence{padding:8px 0;border-bottom:1px dashed var(--line)}.evidence:last-child{border-bottom:none}.evidence .summary{white-space:pre-wrap;word-break:break-word}
 .details{padding:12px 18px}.scroll{max-height:420px;overflow:auto}.wrap{white-space:pre-wrap;word-break:break-word}
@@ -73,8 +74,9 @@ fn push_head(out: &mut String, title: &str) {
         out,
         "<!DOCTYPE html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-         <title>{title}</title><style>{style}{brand_style}</style></head><body>\
-         <header>{brand}<h1>{title}</h1><p>本地离线报告 · 无需网络或外部脚本</p></header><main>",
+         <meta name=\"color-scheme\" content=\"light dark\">\
+         <title>{title}</title><style>{brand_style}{style}</style></head><body>\
+         <header>{brand}<div class=\"hero\"><div><h1>{title}</h1><p>本地离线报告 · 无需网络或外部脚本</p></div><button type=\"button\" class=\"theme-btn\" id=\"theme-toggle\">深色 / 浅色</button></div></header><main>",
         title = escape_html(title),
         style = STYLE,
         brand_style = crate::brand::BRAND_STYLE,
@@ -84,7 +86,7 @@ fn push_head(out: &mut String, title: &str) {
 
 fn push_foot(out: &mut String) {
     out.push_str(&format!(
-        "</main><footer>由 {} v{} 生成 · 纯本地渲染；内容均来自本地输入，未执行数据库访问。</footer></body></html>\n",
+        "</main><footer>由 {} v{} 生成 · 纯本地渲染；内容均来自本地输入，未执行数据库访问。</footer><script>(function(){{var t=(window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches)?'dark':'light';try{{var s=localStorage.getItem('dbcanon-report-theme');if(s==='dark'||s==='light')t=s}}catch(e){{}}document.documentElement.setAttribute('data-theme',t);var b=document.getElementById('theme-toggle');if(b)b.addEventListener('click',function(){{t=t==='dark'?'light':'dark';document.documentElement.setAttribute('data-theme',t);try{{localStorage.setItem('dbcanon-report-theme',t)}}catch(e){{}}}})}})();</script></body></html>\n",
         crate::brand::PRODUCT_NAME,
         crate::brand::PRODUCT_VERSION
     ));
@@ -402,7 +404,8 @@ mod tests {
         assert!(html.contains("lang=\"zh-CN\""));
         assert!(html.contains("成交金额"));
         assert!(html.contains("&lt;b&gt;不信任&lt;/b&gt;"));
-        assert!(!html.contains("<script"));
+        assert!(html.contains("<script>(function()"));
+        assert!(!html.contains("<script src="));
         assert!(!html.contains(concat!("http", ":", "/", "/")));
         assert!(!html.contains(concat!("https", ":", "/", "/")));
         assert!(!html.contains("<link"));

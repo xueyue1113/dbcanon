@@ -45,8 +45,8 @@ interface InputFile {
   content: string;
 }
 
-const MAX_FILES = 12;
-const MAX_FILE_BYTES = 1024 * 1024;
+const MAX_FILES = 50;
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const FALLBACK_LIMIT = 80;
 const REVIEWABLE: LineageVerificationStatus[] = ["inferred", "review_required", "accepted"];
 const STATUS_ICONS: Record<LineageVerificationStatus, string> = {
@@ -273,7 +273,11 @@ function setQuickAiPrompt(text: string): void {
 const activeDomainFilter = ref("");
 const activeEgo = ref<EgoLineageResult | null>(null);
 const sideCollapsed = ref(false);
-const detailCollapsed = ref(false);
+const detailCollapsed = ref(true);
+
+watch([selectedNodeId, selectedEdgeId, selectedFieldId], ([node, edge, field]) => {
+  if (node || edge || field) detailCollapsed.value = false;
+});
 const pasteName = ref("");
 const pasteContent = ref("");
 const reviewAction = ref<LineageReviewAction | "">("");
@@ -636,6 +640,164 @@ function applyGraph(next: LineageGraph): void {
   void syncViewer();
 }
 
+
+interface CsvMappingConfig {
+  mode: "auto" | "sql-batch" | "header-only";
+  headers: string[];
+  nameCol: number;
+  sqlCol: number;
+  rowCount: number;
+  sqlCount: number;
+  expanded: boolean;
+}
+
+const csvMappings = ref<Record<number, CsvMappingConfig>>({});
+
+function isCsvLikeFile(name: string): boolean {
+  const low = name.toLowerCase();
+  return low.endsWith(".csv") || low.endsWith(".tsv");
+}
+
+function parseCsvClient(content: string): string[][] {
+  const clean = content.startsWith("\uFEFF") ? content.slice(1) : content;
+  const firstLine = clean.split(/\r?\n/).find((l) => l.trim().length > 0) ?? "";
+  const tabs = (firstLine.match(/\t/g) ?? []).length;
+  const commas = (firstLine.match(/,/g) ?? []).length;
+  const delim = tabs > commas ? "\t" : ",";
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let inQuotes = false;
+  for (let i = 0; i < clean.length; i += 1) {
+    const ch = clean[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (clean[i + 1] === '"') {
+          field += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delim) {
+      row.push(field.trim());
+      field = "";
+    } else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && clean[i + 1] === "\n") i += 1;
+      row.push(field.trim());
+      field = "";
+      if (row.some((c) => c.length > 0)) rows.push(row);
+      row = [];
+    } else {
+      field += ch;
+    }
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field.trim());
+    if (row.some((c) => c.length > 0)) rows.push(row);
+  }
+  return rows;
+}
+
+function looksLikeSqlClient(text: string): boolean {
+  const up = text.toUpperCase();
+  const verb = /\b(SELECT|INSERT|CREATE|MERGE|WITH)\b/.test(up);
+  const clause = /\b(FROM|INTO|TABLE|VIEW|JOIN)\b/.test(up);
+  return verb && clause;
+}
+
+function inspectCsvFile(fileId: number, content: string): void {
+  const rows = parseCsvClient(content);
+  if (rows.length < 1 || rows[0].length === 0) return;
+  const headers = rows[0];
+  let bestSqlCol = -1;
+  let bestScore = 0;
+  for (let c = 0; c < headers.length; c += 1) {
+    let hits = 0;
+    for (let r = 1; r < Math.min(rows.length, 31); r += 1) {
+      if (looksLikeSqlClient(rows[r][c] ?? "")) hits += 1;
+    }
+    if (hits > 0) {
+      const h = headers[c].toLowerCase();
+      const bonus = /sql|hql|query|script|code|语句|脚本|内容/.test(h) ? 10 : 0;
+      const score = hits * 4 + bonus;
+      if (score > bestScore) {
+        bestScore = score;
+        bestSqlCol = c;
+      }
+    }
+  }
+  const sqlCol = bestSqlCol >= 0 ? bestSqlCol : Math.min(1, headers.length - 1);
+  let nameCol = 0;
+  for (let c = 0; c < headers.length; c += 1) {
+    if (c === sqlCol) continue;
+    if (/task|job|name|title|table|任务|作业|名称|表名/i.test(headers[c])) {
+      nameCol = c;
+      break;
+    }
+  }
+  let sqlCount = 0;
+  if (bestSqlCol >= 0) {
+    for (let r = 1; r < rows.length; r += 1) {
+      if (looksLikeSqlClient(rows[r][bestSqlCol] ?? "")) sqlCount += 1;
+    }
+  }
+  csvMappings.value[fileId] = {
+    mode: bestSqlCol >= 0 ? "sql-batch" : "auto",
+    headers,
+    nameCol,
+    sqlCol,
+    rowCount: Math.max(0, rows.length - 1),
+    sqlCount,
+    expanded: false,
+  };
+}
+
+function csvEscapeCell(val: string): string {
+  if (val.includes('"') || val.includes(",") || val.includes("\n") || val.includes("\r")) {
+    return `"${val.replace(/"/g, '""')}"`;
+  }
+  return val;
+}
+
+function prepareFileForAnalyze(file: { id: number; name: string; content: string }): { name: string; content: string } {
+  const cfg = csvMappings.value[file.id];
+  if (!cfg || !isCsvLikeFile(file.name) || cfg.mode === "auto") {
+    return { name: file.name, content: file.content };
+  }
+  if (cfg.mode === "header-only") {
+    const first = file.content.split(/\r?\n/).find((l) => l.trim().length > 0) ?? "";
+    return { name: file.name, content: first };
+  }
+  const rows = parseCsvClient(file.content);
+  if (rows.length < 2) return { name: file.name, content: file.content };
+  const out: string[] = ['"task_name","sql_content"'];
+  for (let r = 1; r < rows.length; r += 1) {
+    const tName = (rows[r][cfg.nameCol] ?? `row_${r}`).trim() || `row_${r}`;
+    const tSql = (rows[r][cfg.sqlCol] ?? "").trim();
+    out.push(`${csvEscapeCell(tName)},${csvEscapeCell(tSql)}`);
+  }
+  return { name: file.name, content: out.join("\n") };
+}
+
+watch(
+  files,
+  (list) => {
+    for (const f of list) {
+      if (isCsvLikeFile(f.name) && !csvMappings.value[f.id]) {
+        inspectCsvFile(f.id, f.content);
+      }
+    }
+  },
+  { deep: true },
+);
+
 async function analyze(reuseId = ""): Promise<void> {
   if (busy.value || !files.value.length) return;
   error.value = "";
@@ -644,7 +806,7 @@ async function analyze(reuseId = ""): Promise<void> {
   try {
     const view = await lineageAnalyze({
       project_root: root.value,
-      files: files.value.map((file) => ({ name: file.name, content: file.content })),
+      files: files.value.map((file) => prepareFileForAnalyze(file)),
       use_ai: useAi.value && providerReady.value,
     });
     aiUsed.value = view.ai_used;
@@ -1063,7 +1225,7 @@ onBeforeUnmount(() => {
                   class="lineage-file-input"
                   type="file"
                   multiple
-                  accept=".sql,.csv,.tsv,.markdown,.md,.txt,.xlsx"
+                  accept=".sql,.hql,.ddl,.dml,.csv,.tsv,.json,.jsonl,.yaml,.yml,.markdown,.md,.txt,.xlsx"
                   @change="onPick"
                 />
                 <button class="btn btn-sm" type="button" :disabled="busy" @click="picker?.click()">
@@ -1082,19 +1244,54 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <div v-if="files.length" class="lineage-file-list">
-              <div v-for="file in files" :key="file.id" class="lineage-file-chip">
-                <span class="mono lineage-file-name">{{ file.name }}</span>
-                <span class="section-note lineage-file-meta">{{ t("lineageFileSize", fileKb(file.content)) }}</span>
-                <span class="section-note lineage-file-meta">{{ t("lineageFileChars", file.content.length) }}</span>
-                <button
-                  type="button"
-                  class="btn btn-sm btn-quiet"
-                  :disabled="busy"
-                  :aria-label="`${t('lineageRemoveFile')} ${file.name}`"
-                  @click="removeFile(file.id)"
-                >
-                  <Icon name="close" :size="12" />
-                </button>
+              <div v-for="file in files" :key="file.id" class="lineage-file-item">
+                <div class="lineage-file-chip">
+                  <span class="mono lineage-file-name">{{ file.name }}</span>
+                  <span class="section-note lineage-file-meta">{{ t("lineageFileSize", fileKb(file.content)) }}</span>
+                  <span v-if="csvMappings[file.id]" class="badge lineage-chip lineage-chip-parsed">
+                    {{ csvMappings[file.id].sqlCount > 0 ? t("lineageCsvSqlBadge", csvMappings[file.id].sqlCount, csvMappings[file.id].rowCount) : t("lineageCsvHeaderBadge", csvMappings[file.id].headers.length) }}
+                  </span>
+                  <button
+                    v-if="csvMappings[file.id]"
+                    type="button"
+                    class="btn btn-sm btn-quiet"
+                    :disabled="busy"
+                    @click="csvMappings[file.id].expanded = !csvMappings[file.id].expanded"
+                  >
+                    {{ t("lineageCsvMapBtn") }}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-quiet"
+                    :disabled="busy"
+                    :aria-label="`${t('lineageRemoveFile')} ${file.name}`"
+                    @click="removeFile(file.id)"
+                  >
+                    <Icon name="close" :size="12" />
+                  </button>
+                </div>
+                <div v-if="csvMappings[file.id]?.expanded" class="lineage-csv-map-panel">
+                  <label class="lineage-csv-map-field">
+                    <span>{{ t("lineageCsvModeLabel") }}</span>
+                    <select v-model="csvMappings[file.id].mode" class="select select-sm">
+                      <option value="auto">{{ t("lineageCsvModeAuto") }}</option>
+                      <option value="sql-batch">{{ t("lineageCsvModeSqlBatch") }}</option>
+                      <option value="header-only">{{ t("lineageCsvModeHeaderOnly") }}</option>
+                    </select>
+                  </label>
+                  <label v-if="csvMappings[file.id].mode === 'sql-batch'" class="lineage-csv-map-field">
+                    <span>{{ t("lineageCsvNameCol") }}</span>
+                    <select v-model.number="csvMappings[file.id].nameCol" class="select select-sm">
+                      <option v-for="(h, idx) in csvMappings[file.id].headers" :key="idx" :value="idx">{{ h || `#${idx + 1}` }}</option>
+                    </select>
+                  </label>
+                  <label v-if="csvMappings[file.id].mode === 'sql-batch'" class="lineage-csv-map-field">
+                    <span>{{ t("lineageCsvSqlCol") }}</span>
+                    <select v-model.number="csvMappings[file.id].sqlCol" class="select select-sm">
+                      <option v-for="(h, idx) in csvMappings[file.id].headers" :key="idx" :value="idx">{{ h || `#${idx + 1}` }}</option>
+                    </select>
+                  </label>
+                </div>
               </div>
             </div>
             <p v-else class="section-note lineage-file-empty">{{ t("lineageNeedFiles") }}</p>

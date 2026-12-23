@@ -251,8 +251,8 @@ pub fn render_dictionary_html_with_governance(
     format!(
         "<!DOCTYPE html>\n<html lang=\"{html_lang}\"><head><meta charset=\"utf-8\">\
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-<meta name=\"color-scheme\" content=\"light\"><title>{title}</title>\
-<style>{style}{brand_style}</style></head><body>\
+<meta name=\"color-scheme\" content=\"light dark\"><title>{title}</title>\
+<style>{brand_style}{style}</style></head><body>\
 <div id=\"app\"></div>\
 <script type=\"application/json\" id=\"dbcanon-data\">{json}</script>\
 <script>{script}</script>\

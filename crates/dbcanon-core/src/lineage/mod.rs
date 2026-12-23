@@ -69,8 +69,69 @@ pub struct AiCandidateEdge {
     pub confidence: Option<f32>,
 }
 
+/// Expands container inputs (CSV/TSV SQL batches, JSON/dbt workflows, Markdown SQL blocks)
+/// into deterministic virtual SQL files while keeping plain CSVs and prose documents intact.
+pub fn expand_input_files(inputs: &[LineageInputFile]) -> Vec<LineageInputFile> {
+    let mut expanded = Vec::new();
+    for input in inputs {
+        let kind = parse_files::classify(&input.name, &input.content);
+        match kind {
+            FileKind::Csv => {
+                let (tasks, skipped) = parse_files::extract_csv_sql_tasks(&input.content);
+                if tasks.is_empty() {
+                    expanded.push(input.clone());
+                } else {
+                    for task in tasks {
+                        let safe = task.task_name.replace(['/', '\\', ':'], "_");
+                        expanded.push(LineageInputFile::new(
+                            format!("{}::{safe}.sql", input.name),
+                            task.sql,
+                        ));
+                    }
+                    if !skipped.is_empty() {
+                        let mut md = format!("# {} 未包含 SQL 的任务清单 ({})\n\n", input.name, skipped.len());
+                        for name in skipped.iter().take(200) {
+                            md.push_str(&format!("- {name}\n"));
+                        }
+                        expanded.push(LineageInputFile::new(
+                            format!("{}::non_sql_tasks.md", input.name),
+                            md,
+                        ));
+                    }
+                }
+            }
+            FileKind::Markdown | FileKind::Text => {
+                let ext = builder::file_extension(&input.name).unwrap_or_default();
+                let tasks = if ext == "json" || ext == "jsonl" {
+                    parse_files::extract_json_sql_tasks(&input.content)
+                } else {
+                    parse_files::extract_fenced_sql_blocks(&input.content)
+                };
+                if tasks.is_empty() {
+                    expanded.push(input.clone());
+                } else {
+                    for task in tasks {
+                        let safe = task.task_name.replace(['/', '\\', ':'], "_");
+                        expanded.push(LineageInputFile::new(
+                            format!("{}::{safe}.sql", input.name),
+                            task.sql,
+                        ));
+                    }
+                    if ext != "json" && ext != "jsonl" {
+                        expanded.push(input.clone());
+                    }
+                }
+            }
+            _ => expanded.push(input.clone()),
+        }
+    }
+    expanded
+}
+
 /// Deterministic analysis: no AI is involved and every edge carries a parsed quote.
 pub fn analyze_files(inputs: &[LineageInputFile]) -> LineageGraph {
+    let expanded = expand_input_files(inputs);
+    let inputs = expanded.as_slice();
     let now = now_iso8601();
     let name = inputs
         .first()
@@ -166,6 +227,8 @@ fn run_id_for(inputs: &[LineageInputFile], now: &str) -> String {
 }
 
 fn source_map(inputs: &[LineageInputFile], graph: &LineageGraph) -> BTreeMap<String, SourceFile> {
+    let expanded = expand_input_files(inputs);
+    let inputs = expanded.as_slice();
     let mut sources = BTreeMap::new();
     for (index, input) in inputs.iter().enumerate() {
         let file_id = graph
@@ -334,6 +397,8 @@ fn push_candidate_issue(graph: &mut LineageGraph, message: String, file_id: Opti
 
 /// Structured digest for the AI layer: structure, columns, quotes and documents, never row data.
 pub fn build_ai_digest(inputs: &[LineageInputFile], graph: &LineageGraph) -> String {
+    let expanded = expand_input_files(inputs);
+    let inputs = expanded.as_slice();
     let mut out = String::new();
     out.push_str("# dbcanon lineage digest\n");
     out.push_str(&format!(
@@ -348,7 +413,7 @@ pub fn build_ai_digest(inputs: &[LineageInputFile], graph: &LineageGraph) -> Str
     out.push_str("row_data=excluded\n");
 
     out.push_str("\n## files\n");
-    for file in &graph.files {
+    for file in graph.files.iter().take(40) {
         out.push_str(&format!(
             "- {} [{}] id={} sha256={} chars={}\n",
             file.name,

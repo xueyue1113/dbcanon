@@ -31,11 +31,11 @@ pub struct CsvReport {
 /// Classifies an input file by extension first, then by content.
 pub fn classify(name: &str, content: &str) -> FileKind {
     match file_extension(name).as_deref() {
-        Some("sql") => FileKind::Sql,
+        Some("sql") | Some("hql") | Some("ddl") | Some("dml") => FileKind::Sql,
         Some("xlsx") => FileKind::Excel,
         Some("csv") | Some("tsv") => FileKind::Csv,
         Some("md") | Some("markdown") => FileKind::Markdown,
-        Some("txt") | Some("text") => FileKind::Text,
+        Some("txt") | Some("text") | Some("json") | Some("jsonl") | Some("yaml") | Some("yml") | Some("log") => FileKind::Text,
         Some(_) => FileKind::Unsupported,
         None => sniff(content),
     }
@@ -181,6 +181,308 @@ pub fn dataset_node_id(name: &str) -> String {
     node_id_for(&file_stem(name))
 }
 
+
+/// A single SQL unit extracted from a container file (CSV/TSV task list, JSON workflow, or Markdown).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedSqlTask {
+    pub task_name: String,
+    pub sql: String,
+}
+
+fn looks_like_sql_statement(text: &str) -> bool {
+    let upper = text.to_ascii_uppercase();
+    let has_verb = upper.contains("SELECT ")
+        || upper.contains("SELECT\n")
+        || upper.contains("SELECT\t")
+        || upper.contains("INSERT ")
+        || upper.contains("CREATE ")
+        || upper.contains("MERGE ")
+        || upper.contains("WITH ");
+    let has_clause = upper.contains(" FROM ")
+        || upper.contains("\nFROM ")
+        || upper.contains("\tFROM ")
+        || upper.contains(" INTO ")
+        || upper.contains(" TABLE ")
+        || upper.contains(" VIEW ")
+        || upper.contains(" JOIN ");
+    has_verb && has_clause
+}
+
+/// Parses an RFC 4180 CSV/TSV string supporting multi-line quoted cells and escaped double quotes.
+pub fn parse_csv_records(content: &str, delim: char) -> Vec<Vec<String>> {
+    let trimmed = content.strip_prefix('\u{feff}').unwrap_or(content);
+    let mut records: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut chars = trimmed.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_quotes = true,
+            c if c == delim => {
+                row.push(field.trim().to_string());
+                field.clear();
+            }
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                row.push(field.trim().to_string());
+                field.clear();
+                if row.iter().any(|cell| !cell.is_empty()) {
+                    records.push(std::mem::take(&mut row));
+                } else {
+                    row.clear();
+                }
+            }
+            '\n' => {
+                row.push(field.trim().to_string());
+                field.clear();
+                if row.iter().any(|cell| !cell.is_empty()) {
+                    records.push(std::mem::take(&mut row));
+                } else {
+                    row.clear();
+                }
+            }
+            _ => field.push(ch),
+        }
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field.trim().to_string());
+        if row.iter().any(|cell| !cell.is_empty()) {
+            records.push(row);
+        }
+    }
+    records
+}
+
+fn score_sql_header(name: &str) -> i32 {
+    let low = name.trim().to_ascii_lowercase();
+    if low.contains("sql") || low.contains("hql") || low.contains("query") || low.contains("ddl") || low.contains("dml") {
+        return 10;
+    }
+    if low.contains("script") || low.contains("code") || low.contains("statement") || name.contains("脚本") || name.contains("语句") || name.contains("内容") {
+        return 6;
+    }
+    0
+}
+
+fn score_name_header(name: &str) -> i32 {
+    let low = name.trim().to_ascii_lowercase();
+    if low.contains("task") || low.contains("job") || name.contains("任务") || name.contains("作业") {
+        return 10;
+    }
+    if low.contains("name") || low.contains("title") || low.contains("table") || low == "id" || name.contains("名称") || name.contains("表名") {
+        return 6;
+    }
+    0
+}
+
+/// Extracts SQL tasks from a CSV/TSV scheduler export (e.g. `任务名称,SQL内容`).
+/// Returns empty vectors for normal business CSVs so row data is never copied.
+pub fn extract_csv_sql_tasks(content: &str) -> (Vec<ExtractedSqlTask>, Vec<String>) {
+    let first_line = content.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
+    let tab_count = first_line.chars().filter(|c| *c == '\t').count();
+    let comma_count = first_line.chars().filter(|c| *c == ',').count();
+    let delim = if tab_count > comma_count { '\t' } else { ',' };
+    let records = parse_csv_records(content, delim);
+    if records.len() < 2 {
+        return (Vec::new(), Vec::new());
+    }
+    let header = &records[0];
+    let col_count = header.len();
+    if col_count == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let mut best_sql_col: Option<(usize, i32)> = None;
+    for col in 0..col_count {
+        let mut sql_hits = 0i32;
+        for row in records.iter().skip(1).take(30) {
+            if let Some(cell) = row.get(col) {
+                if looks_like_sql_statement(cell) {
+                    sql_hits += 1;
+                }
+            }
+        }
+        if sql_hits > 0 {
+            let total = sql_hits * 4 + score_sql_header(&header[col]);
+            if best_sql_col.is_none_or(|(_, best)| total > best) {
+                best_sql_col = Some((col, total));
+            }
+        }
+    }
+    let Some((sql_col, _)) = best_sql_col else {
+        return (Vec::new(), Vec::new());
+    };
+    let name_col = (0..col_count)
+        .filter(|&c| c != sql_col)
+        .max_by_key(|&c| score_name_header(&header[c]));
+    let mut tasks = Vec::new();
+    let mut skipped = Vec::new();
+    for (idx, row) in records.iter().skip(1).enumerate() {
+        let raw_name = name_col
+            .and_then(|c| row.get(c))
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("row_{}", idx + 1));
+        let sql_cell = row.get(sql_col).map(|s| s.trim()).unwrap_or_default();
+        if looks_like_sql_statement(sql_cell) {
+            tasks.push(ExtractedSqlTask {
+                task_name: raw_name,
+                sql: sql_cell.to_string(),
+            });
+        } else if !raw_name.is_empty() {
+            skipped.push(raw_name);
+        }
+    }
+    (tasks, skipped)
+}
+
+/// Extracts fenced SQL code blocks from Markdown or plain text documents.
+pub fn extract_fenced_sql_blocks(content: &str) -> Vec<ExtractedSqlTask> {
+    let mut tasks = Vec::new();
+    let mut in_sql = false;
+    let mut buf = String::new();
+    let mut block_idx = 0usize;
+    for line in content.lines() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("```") {
+            if in_sql {
+                let sql = buf.trim().to_string();
+                if looks_like_sql_statement(&sql) {
+                    block_idx += 1;
+                    tasks.push(ExtractedSqlTask {
+                        task_name: format!("sql_block_{block_idx}"),
+                        sql,
+                    });
+                }
+                buf.clear();
+                in_sql = false;
+            } else {
+                let lang = rest.trim().to_ascii_lowercase();
+                if matches!(
+                    lang.as_str(),
+                    "sql" | "hive" | "hql" | "spark" | "sparksql" | "mysql" | "postgres" | "postgresql" | "tsql" | "doris" | "clickhouse"
+                ) {
+                    in_sql = true;
+                    buf.clear();
+                }
+            }
+            continue;
+        }
+        if in_sql {
+            buf.push_str(line);
+            buf.push('\n');
+        }
+    }
+    tasks
+}
+
+fn collect_json_sql_tasks(val: &serde_json::Value, out: &mut Vec<ExtractedSqlTask>, counter: &mut usize) {
+    match val {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_json_sql_tasks(item, out, counter);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            let mut found_sql: Option<&str> = None;
+            for key in ["sql", "sql_content", "query", "script", "rawScript", "code", "statement", "hql", "ddl", "dml", "content"] {
+                if let Some(serde_json::Value::String(s)) = map.get(key) {
+                    if looks_like_sql_statement(s) {
+                        found_sql = Some(s.as_str());
+                        break;
+                    }
+                }
+            }
+            if let Some(sql) = found_sql {
+                let name = ["task_name", "taskName", "job_name", "jobName", "name", "title", "id"]
+                    .iter()
+                    .find_map(|k| map.get(*k).and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()))
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_else(|| {
+                        *counter += 1;
+                        format!("json_task_{}", *counter)
+                    });
+                out.push(ExtractedSqlTask {
+                    task_name: name,
+                    sql: sql.trim().to_string(),
+                });
+            }
+            for child in map.values() {
+                if child.is_object() || child.is_array() {
+                    collect_json_sql_tasks(child, out, counter);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Extracts SQL tasks from dbt `manifest.json`, JSON workflow exports, or JSONL task lists.
+pub fn extract_json_sql_tasks(content: &str) -> Vec<ExtractedSqlTask> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if let Ok(dbt) = crate::governance_split::parse_dbt_manifest_json(trimmed) {
+        if !dbt.models.is_empty() && !dbt.edges.is_empty() {
+            let mut out = Vec::new();
+            for model in dbt.models {
+                if model.depends_on.is_empty() {
+                    continue;
+                }
+                let sources: Vec<String> = model
+                    .depends_on
+                    .iter()
+                    .map(|dep| dep.rsplit('.').next().unwrap_or(dep).to_string())
+                    .collect();
+                let mut sql = format!("INSERT OVERWRITE TABLE {}\nSELECT * FROM {}", model.name, sources[0]);
+                for src in sources.iter().skip(1) {
+                    sql.push_str(&format!("\nJOIN {src} ON 1 = 1"));
+                }
+                sql.push(';');
+                out.push(ExtractedSqlTask {
+                    task_name: model.name,
+                    sql,
+                });
+            }
+            if !out.is_empty() {
+                return out;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut counter = 0usize;
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        collect_json_sql_tasks(&val, &mut out, &mut counter);
+        return out;
+    }
+    for line in trimmed.lines() {
+        let t = line.trim();
+        if t.starts_with('{') {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(t) {
+                collect_json_sql_tasks(&val, &mut out, &mut counter);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,5 +580,34 @@ mod tests {
         assert!(node.fields.is_empty());
         assert!(graph.edges.is_empty());
         assert!(graph.issues.is_empty());
+    }
+
+    #[test]
+    fn csv_sql_batch_extracts_multiline_sql_tasks_and_tracks_non_sql_rows() {
+        let content = "\u{feff}\"任务名称\",\"SQL内容\"\n\"dwd_ord\",\"INSERT OVERWRITE TABLE dwd_ord\nSELECT a FROM ods_ord\"\n\"参数赋值\",\"set x=1\"\n";
+        let (tasks, skipped) = extract_csv_sql_tasks(content);
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].task_name, "dwd_ord");
+        assert!(tasks[0].sql.contains("dwd_ord"));
+        assert_eq!(skipped, vec!["参数赋值"]);
+    }
+
+    #[test]
+    fn plain_business_csv_never_triggers_sql_batch_extraction() {
+        let content = "order_id,amount,region\n1,10.5,east\n2,20.0,west\n";
+        let (tasks, skipped) = extract_csv_sql_tasks(content);
+        assert!(tasks.is_empty());
+        assert!(skipped.is_empty());
+    }
+
+    #[test]
+    fn markdown_fenced_sql_and_json_workflow_extract_tasks() {
+        let md = "# ETL\n```sql\nINSERT INTO ads_kpi SELECT * FROM dws_kpi;\n```\n";
+        let md_tasks = extract_fenced_sql_blocks(md);
+        assert_eq!(md_tasks.len(), 1);
+        let js = r#"[{"taskName":"job_a","sql":"INSERT INTO dwd_a SELECT * FROM ods_a"}]"#;
+        let js_tasks = extract_json_sql_tasks(js);
+        assert_eq!(js_tasks.len(), 1);
+        assert_eq!(js_tasks[0].task_name, "job_a");
     }
 }

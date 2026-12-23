@@ -4,27 +4,28 @@
 
 
   --dc-backdrop-mesh:
-    radial-gradient(620px 520px at 8% 12%, rgba(167, 243, 208, 0.36), transparent 62%),
-    radial-gradient(540px 480px at 16% 88%, rgba(191, 219, 254, 0.42), transparent 64%),
-    radial-gradient(480px 400px at 92% 6%, rgba(224, 231, 255, 0.30), transparent 60%),
-    linear-gradient(145deg, #EEF2F6 0%, #F5F7FA 48%, #EEF4F2 100%);
+    radial-gradient(760px 620px at 6% 10%, rgba(147, 197, 253, 0.48), transparent 60%),
+    radial-gradient(640px 540px at 18% 90%, rgba(167, 243, 208, 0.46), transparent 62%),
+    radial-gradient(680px 520px at 92% 8%, rgba(199, 210, 254, 0.44), transparent 58%),
+    radial-gradient(540px 440px at 78% 88%, rgba(186, 230, 253, 0.36), transparent 60%),
+    linear-gradient(145deg, #E7EEF7 0%, #F1F5FA 48%, #E8F2F0 100%);
 
 
-  --dc-glass-sidebar: rgba(255, 255, 255, 0.56);
-  --dc-glass-bar: rgba(255, 255, 255, 0.68);
-  --dc-glass-pill: rgba(255, 255, 255, 0.78);
-  --dc-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.92), inset -1px 0 0 rgba(255, 255, 255, 0.55);
+  --dc-glass-sidebar: rgba(250, 252, 255, 0.54);
+  --dc-glass-bar: rgba(255, 255, 255, 0.62);
+  --dc-glass-pill: rgba(255, 255, 255, 0.72);
+  --dc-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.96), inset -1px 0 0 rgba(255, 255, 255, 0.72);
 
 
-  --dc-canvas: #F2F4F7;
-  --dc-canvas-sheet: rgba(255, 255, 255, 0.95);
-  --dc-surface: #FFFFFF;
-  --dc-raised: #FFFFFF;
-  --dc-inset: rgba(15, 23, 42, 0.042);
-  --dc-inset-2: rgba(15, 23, 42, 0.065);
-  --dc-hover: rgba(15, 23, 42, 0.042);
-  --dc-selected: rgba(255, 255, 255, 0.80);
-  --dc-overlay: rgba(15, 23, 42, 0.20);
+  --dc-canvas: #ECF1F7;
+  --dc-canvas-sheet: rgba(248, 251, 255, 0.54);
+  --dc-surface: rgba(255, 255, 255, 0.74);
+  --dc-raised: rgba(255, 255, 255, 0.88);
+  --dc-inset: rgba(15, 23, 42, 0.048);
+  --dc-inset-2: rgba(15, 23, 42, 0.075);
+  --dc-hover: rgba(15, 23, 42, 0.048);
+  --dc-selected: rgba(255, 255, 255, 0.88);
+  --dc-overlay: rgba(15, 23, 42, 0.24);
 
 
   --dc-line-subtle: rgba(15, 23, 42, 0.065);
@@ -115,50 +116,51 @@
 
 
   --dc-backdrop-mesh:
-    radial-gradient(560px 480px at 6% 10%, rgba(16, 185, 129, 0.15), transparent 60%),
-    radial-gradient(520px 460px at 14% 92%, rgba(99, 102, 241, 0.12), transparent 62%),
-    radial-gradient(640px 360px at 60% -10%, rgba(255, 255, 255, 0.035), transparent 65%),
-    linear-gradient(160deg, #08090A 0%, #0A0B0D 55%, #07080A 100%);
+    radial-gradient(760px 600px at 8% 12%, rgba(56, 189, 248, 0.16), transparent 58%),
+    radial-gradient(680px 560px at 18% 92%, rgba(16, 185, 129, 0.16), transparent 60%),
+    radial-gradient(720px 520px at 88% 8%, rgba(99, 102, 241, 0.18), transparent 58%),
+    radial-gradient(560px 440px at 72% 84%, rgba(14, 165, 233, 0.10), transparent 60%),
+    linear-gradient(155deg, #0D1017 0%, #111622 52%, #0C1018 100%);
 
 
-  --dc-glass-sidebar: rgba(16, 17, 20, 0.64);
-  --dc-glass-bar: rgba(14, 15, 18, 0.74);
-  --dc-glass-pill: rgba(255, 255, 255, 0.055);
-  --dc-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.085), inset -1px 0 0 rgba(255, 255, 255, 0.04);
+  --dc-glass-sidebar: rgba(22, 26, 36, 0.64);
+  --dc-glass-bar: rgba(22, 27, 38, 0.72);
+  --dc-glass-pill: rgba(255, 255, 255, 0.09);
+  --dc-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset -1px 0 0 rgba(255, 255, 255, 0.08);
 
 
-  --dc-canvas: #08090A;
-  --dc-canvas-sheet: rgba(12, 13, 15, 0.92);
-  --dc-surface: #15161A;
-  --dc-raised: #1E2024;
-  --dc-inset: #08090B;
-  --dc-inset-2: #111215;
-  --dc-hover: rgba(255, 255, 255, 0.042);
-  --dc-selected: rgba(255, 255, 255, 0.085);
-  --dc-overlay: rgba(0, 0, 0, 0.64);
+  --dc-canvas: #0E121A;
+  --dc-canvas-sheet: rgba(15, 19, 28, 0.58);
+  --dc-surface: rgba(28, 33, 45, 0.74);
+  --dc-raised: rgba(38, 45, 61, 0.88);
+  --dc-inset: rgba(11, 14, 21, 0.56);
+  --dc-inset-2: rgba(17, 21, 31, 0.74);
+  --dc-hover: rgba(255, 255, 255, 0.07);
+  --dc-selected: rgba(255, 255, 255, 0.13);
+  --dc-overlay: rgba(4, 7, 13, 0.68);
 
 
-  --dc-line-subtle: rgba(255, 255, 255, 0.06);
-  --dc-line: rgba(255, 255, 255, 0.09);
-  --dc-line-strong: rgba(255, 255, 255, 0.16);
-  --dc-sidebar-border: rgba(255, 255, 255, 0.065);
-  --dc-line-focus: #10B981;
-  --dc-focus-ring: 0 0 0 3px rgba(16, 185, 129, 0.25);
+  --dc-line-subtle: rgba(255, 255, 255, 0.085);
+  --dc-line: rgba(255, 255, 255, 0.13);
+  --dc-line-strong: rgba(255, 255, 255, 0.22);
+  --dc-sidebar-border: rgba(255, 255, 255, 0.10);
+  --dc-line-focus: #34D399;
+  --dc-focus-ring: 0 0 0 3px rgba(52, 211, 153, 0.28);
 
 
-  --dc-text: #F7F8F8;
-  --dc-text-2: #A6AEBC;
-  --dc-text-3: #686E7A;
-  --dc-text-inverse: #08090A;
-  --dc-text-on-accent: #08090A;
+  --dc-text: #F2F5FA;
+  --dc-text-2: #B9C3D4;
+  --dc-text-3: #8996AC;
+  --dc-text-inverse: #0D1017;
+  --dc-text-on-accent: #0D1017;
 
 
-  --dc-accent: #F7F8F8;
+  --dc-accent: #E8EEF7;
   --dc-accent-hover: #FFFFFF;
-  --dc-accent-soft: rgba(255, 255, 255, 0.06);
-  --dc-accent-soft-2: rgba(255, 255, 255, 0.11);
-  --dc-accent-line: rgba(255, 255, 255, 0.16);
-  --dc-accent-ink: #F7F8F8;
+  --dc-accent-soft: rgba(255, 255, 255, 0.08);
+  --dc-accent-soft-2: rgba(255, 255, 255, 0.14);
+  --dc-accent-line: rgba(255, 255, 255, 0.20);
+  --dc-accent-ink: #F2F5FA;
 
   --dc-brand: #10B981;
   --dc-brand-hover: #0EA572;
@@ -200,24 +202,24 @@
   --dc-muted-line: rgba(255, 255, 255, 0.10);
 
 
-  --dc-shadow-focus: inset 0 1px 0 rgba(255, 255, 255, 0.11),
-                     0 0 0 1px rgba(255, 255, 255, 0.075),
-                     0 24px 56px -14px rgba(0, 0, 0, 0.82);
-  --dc-shadow-pill: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 6px rgba(0, 0, 0, 0.55);
-  --dc-shadow-modal: inset 0 1px 0 rgba(255, 255, 255, 0.12),
-                     0 0 0 1px rgba(255, 255, 255, 0.09),
-                     0 36px 90px -16px rgba(0, 0, 0, 0.92);
-  --dc-shadow-keycap: 0 1px 0 rgba(0, 0, 0, 0.80), inset 0 1px 0 rgba(255, 255, 255, 0.11);
-  --dc-btn-rim: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 1px 2px rgba(0, 0, 0, 0.45);
-  --dc-shadow-xs: 0 1px 1px rgba(0, 0, 0, 0.28);
-  --dc-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.34);
-  --dc-shadow-md: 0 2px 10px rgba(0, 0, 0, 0.4);
-  --dc-shadow-lg: 0 14px 36px rgba(0, 0, 0, 0.52);
-  --dc-shadow-xl: 0 26px 60px rgba(0, 0, 0, 0.6);
-  --dc-focus-ring-danger: 0 0 0 3px rgba(244, 63, 94, 0.22);
-  --dc-code-bg: #090A0C;
-  --dc-code-border: rgba(255, 255, 255, 0.065);
-  --dc-code-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.55);
+  --dc-shadow-focus: inset 0 1px 0 rgba(255, 255, 255, 0.15),
+                     0 0 0 1px rgba(255, 255, 255, 0.08),
+                     0 20px 48px -12px rgba(0, 0, 0, 0.62);
+  --dc-shadow-pill: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 2px 8px rgba(0, 0, 0, 0.36);
+  --dc-shadow-modal: inset 0 1px 0 rgba(255, 255, 255, 0.16),
+                     0 0 0 1px rgba(255, 255, 255, 0.11),
+                     0 32px 80px -14px rgba(0, 0, 0, 0.78);
+  --dc-shadow-keycap: 0 1px 0 rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.15);
+  --dc-btn-rim: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 1px 3px rgba(0, 0, 0, 0.34);
+  --dc-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --dc-shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.28);
+  --dc-shadow-md: 0 6px 18px rgba(0, 0, 0, 0.34);
+  --dc-shadow-lg: 0 16px 38px rgba(0, 0, 0, 0.44);
+  --dc-shadow-xl: 0 28px 64px rgba(0, 0, 0, 0.54);
+  --dc-focus-ring-danger: 0 0 0 3px rgba(244, 63, 94, 0.26);
+  --dc-code-bg: rgba(10, 13, 20, 0.72);
+  --dc-code-border: rgba(255, 255, 255, 0.10);
+  --dc-code-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.45);
 }
 
 

@@ -14,13 +14,14 @@ import {
   prefs,
   projectRoot,
   savePrefs,
+  showToast,
   state,
   t,
   toast,
 } from "./state";
 import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
 import { issueKindKey, objectKindKey } from "./i18n";
-import { governanceSaveColumn, governanceSaveTable, type CatalogColumn, type CatalogTable } from "./api";
+import { annotationSave, governanceSaveColumn, governanceSaveTable, type CatalogColumn, type CatalogTable } from "./api";
 import { useQueryPreset } from "./queryBus";
 import { useModal } from "./useModal";
 
@@ -127,8 +128,87 @@ const drawerModal = useModal({
   },
 });
 
+const BUSINESS_UPDATED_KEY = "dbcanon.v3.businessUpdatedAt";
+const businessDraft = ref("");
+const businessSaving = ref(false);
+const businessUpdatedMap = ref<Record<string, string>>(loadBusinessUpdatedMap());
+
+function loadBusinessUpdatedMap(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(BUSINESS_UPDATED_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveBusinessUpdatedMap(next: Record<string, string>): void {
+  businessUpdatedMap.value = next;
+  try {
+    localStorage.setItem(BUSINESS_UPDATED_KEY, JSON.stringify(next));
+  } catch {
+  }
+}
+
+function formatNowTimestamp(): string {
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+}
+
+function businessStorageKey(tableName: string, columnName: string): string {
+  return `${projectRoot.value || ""}::${tableName}::${columnName}`;
+}
+
+const drawerBusinessUpdatedAt = computed(() => {
+  const current = table.value;
+  const col = drawer.value;
+  if (!current || !col) return "";
+  return businessUpdatedMap.value[businessStorageKey(current.name, col.name)] ?? "";
+});
+
+const businessDirty = computed(() => {
+  const col = drawer.value;
+  if (!col) return false;
+  return businessDraft.value.trim() !== businessOf(col);
+});
+
+async function saveBusinessNote(): Promise<void> {
+  const root = projectRoot.value;
+  const current = table.value;
+  const col = drawer.value;
+  if (!root || !current || !col || businessSaving.value) return;
+  businessSaving.value = true;
+  try {
+    const cleaned = businessDraft.value.trim();
+    await annotationSave({
+      project_root: root,
+      table: current.name,
+      column: col.name,
+      note: cleaned || null,
+    });
+    const stamp = formatNowTimestamp();
+    const key = businessStorageKey(current.name, col.name);
+    saveBusinessUpdatedMap({ ...businessUpdatedMap.value, [key]: stamp });
+    await loadTable(current.name, true);
+    const refreshed = columns.value.find((item) => item.name === col.name);
+    if (refreshed) {
+      drawer.value = refreshed;
+      businessDraft.value = businessOf(refreshed);
+    }
+    showToast(t("businessSaved", stamp), { tone: "success" });
+  } catch (err) {
+    showToast(String(err), { tone: "error" });
+  } finally {
+    businessSaving.value = false;
+  }
+}
+
 function openDrawer(row: CatalogColumn): void {
   drawer.value = row;
+  businessDraft.value = businessOf(row);
 }
 
 function closeDrawer(): void {
@@ -708,9 +788,29 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
           </p>
         </section>
         <section class="table-drawer-section">
-          <div class="section-head"><h2 class="section-title">{{ t("colMeaning") }}</h2></div>
-          <p class="drawer-copy">{{ businessOf(drawer) || "—" }}</p>
-          <p class="section-note">{{ t("businessEditHint") }}</p>
+          <div class="section-head">
+            <h2 class="section-title">{{ t("colMeaning") }}</h2>
+            <span v-if="drawerBusinessUpdatedAt" class="mono section-note">
+              {{ t("businessUpdatedAt", drawerBusinessUpdatedAt) }}
+            </span>
+          </div>
+          <textarea
+            v-model="businessDraft"
+            class="gov-textarea business-note-input"
+            rows="3"
+            :placeholder="t('businessNotePlaceholder')"
+          />
+          <div class="business-note-actions">
+            <p class="section-note">{{ t("businessEditHint") }}</p>
+            <button
+              type="button"
+              class="btn btn-sm btn-primary"
+              :disabled="businessSaving || !businessDirty"
+              @click="saveBusinessNote"
+            >
+              {{ businessSaving ? t("businessSavingLabel") : t("businessSaveAction") }}
+            </button>
+          </div>
         </section>
         <section class="table-drawer-section">
           <div class="section-head"><h2 class="section-title">{{ t("colStatus") }}</h2></div>

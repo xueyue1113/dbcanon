@@ -38,6 +38,7 @@ import {
 const connMenuOpen = ref(false);
 const funnelOpen = ref(false);
 const prefixCaseSensitive = ref(false);
+const recentOpen = ref(true);
 const MAX_ITEMS = 200;
 
 const issueCount = computed(() => overview.value?.counts.issues ?? 0);
@@ -413,26 +414,36 @@ function iconFor(kind: string): string {
     <div class="tree-scroll" role="list">
       <div v-if="!plan.groups.length" class="tree-empty">{{ t("treeNoMatch") }}</div>
       <template v-if="recentRows.length && !searching">
-        <div class="domain-group-btn is-static">
-          <span>{{ t("treeRecent") }}</span>
-          <span class="mono tree-group-count">{{ recentRows.length }}</span>
-        </div>
         <button
-          v-for="table in recentRows"
-          :key="`recent:${table.name}`"
-          class="tree-item"
-          :class="{ active: state.surface === 'table' && state.table === table.name }"
-          role="listitem"
-          @click="openTable(table.name)"
+          type="button"
+          class="domain-group-btn"
+          :aria-expanded="recentOpen"
+          @click="recentOpen = !recentOpen"
         >
-          <span class="tree-item-left">
-            <Icon :name="iconFor(table.kind)" :size="13" />
-            <span class="tree-name">{{ table.name }}</span>
+          <span class="domain-group-left">
+            <Icon :name="recentOpen ? 'chev-down' : 'chev-right'" :size="12" />
+            <span>{{ t("treeRecent") }}</span>
           </span>
-          <span class="tree-badges">
-            <span class="dot-indicator" :class="{ 'dot-issue': tableState(table) === 'issue', 'dot-warn': tableState(table) === 'missing' }"></span>
-          </span>
+          <span class="mono tree-group-count">{{ recentRows.length }}</span>
         </button>
+        <template v-if="recentOpen">
+          <button
+            v-for="table in recentRows"
+            :key="`recent:${table.name}`"
+            class="tree-item"
+            :class="{ active: state.surface === 'table' && state.table === table.name }"
+            role="listitem"
+            @click="openTable(table.name)"
+          >
+            <span class="tree-item-left">
+              <Icon :name="iconFor(table.kind)" :size="13" />
+              <span class="tree-name">{{ table.name }}</span>
+            </span>
+            <span class="tree-badges">
+              <span class="dot-indicator" :class="{ 'dot-issue': tableState(table) === 'issue', 'dot-warn': tableState(table) === 'missing' }"></span>
+            </span>
+          </button>
+        </template>
       </template>
       <template v-for="group in plan.groups" :key="group.key">
         <button class="domain-group-btn" :aria-expanded="group.open" @click="toggleGroup(group.key)">
