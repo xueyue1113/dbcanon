@@ -6,12 +6,15 @@ use dbcanon_export::context::{
     build_schema_document, render_agent_integration_files, render_llms_txt, render_traps_markdown,
     split_confirmed_schema, ContextExportInput, LlmsTxtOptions,
 };
-use dbcanon_export::dictionary::{render_dictionary_html_with_governance, DictionaryOptions};
+use dbcanon_export::dictionary::{render_dictionary_html_with_options, DictionaryOptions};
 use dbcanon_export::filter::{
     filter_downstream, filter_snapshot, parse_filter, prefix_groups, ExportFilter, PrefixGroup,
 };
 use dbcanon_export::impact::{analyze_downstream, DownstreamReport};
 use dbcanon_export::knowledge::KnowledgeRenderOptions;
+use dbcanon_export::presets::{
+    render_preset_bundle, ExportAudience, ExportPreset, PresetRenderOptions, WikiLinkStyle,
+};
 use dbcanon_export::registry::RegistryDocument;
 use dbcanon_export::relations::ForeignKey;
 use dbcanon_export::remediation::{
@@ -134,7 +137,7 @@ const DESCRIPTORS: [Descriptor; 16] = [
     },
 ];
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct ExportInput {
     pub project_root: String,
     #[serde(default)]
@@ -143,6 +146,12 @@ pub struct ExportInput {
     pub keys: Vec<String>,
     #[serde(default)]
     pub prefixes: Option<Vec<String>>,
+    #[serde(default)]
+    pub preset: ExportPreset,
+    #[serde(default)]
+    pub audience: ExportAudience,
+    #[serde(default)]
+    pub wiki_link_style: WikiLinkStyle,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -217,6 +226,8 @@ struct Workspace {
     lang: ExportLang,
     generated_at: String,
     filter: Option<ExportFilter>,
+    audience: ExportAudience,
+    wiki_link_style: WikiLinkStyle,
 }
 
 impl Workspace {
@@ -224,6 +235,22 @@ impl Workspace {
         root_text: &str,
         lang: Option<&str>,
         prefixes: Option<Vec<String>>,
+    ) -> Result<Self, DbCanonError> {
+        Self::load_with_options(
+            root_text,
+            lang,
+            prefixes,
+            ExportAudience::Full,
+            WikiLinkStyle::Relative,
+        )
+    }
+
+    fn load_with_options(
+        root_text: &str,
+        lang: Option<&str>,
+        prefixes: Option<Vec<String>>,
+        audience: ExportAudience,
+        wiki_link_style: WikiLinkStyle,
     ) -> Result<Self, DbCanonError> {
         let filter = parse_filter(prefixes)?;
         let text = root_text.trim();
@@ -291,6 +318,8 @@ impl Workspace {
             lang,
             generated_at: dbcanon_types::time::now_iso8601(),
             filter,
+            audience,
+            wiki_link_style,
         })
     }
 
@@ -325,7 +354,7 @@ impl Workspace {
 
     fn dictionary(&self) -> String {
         let governance = self.paths.load_governance().ok();
-        render_dictionary_html_with_governance(
+        render_dictionary_html_with_options(
             &self.snapshot,
             Some(&self.registry),
             Some(&self.downstream),
@@ -336,6 +365,7 @@ impl Workspace {
                 generated_at: &self.generated_at,
                 source_label: &self.source_label(),
             },
+            self.audience,
         )
     }
 
@@ -835,14 +865,88 @@ pub fn export_prefix_groups(input: ExportInput) -> Result<Vec<PrefixGroup>, Stri
     })
 }
 
+fn preset_dir(workspace: &Workspace, preset: ExportPreset) -> PathBuf {
+    workspace.paths.root.join("export").join(preset.dir_name())
+}
+
+fn collect_preset_files(dir: &Path, root: &Path, out: &mut Vec<ArtifactInfo>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            collect_preset_files(&path, root, out);
+        } else if path.is_file() {
+            let rel = path
+                .strip_prefix(root)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| path.to_string_lossy().into_owned());
+            let mut info = info_for(&rel, Group::Human, &path, &rel);
+            info.group = "preset".to_string();
+            out.push(info);
+        }
+    }
+}
+
+fn write_preset(
+    workspace: &Workspace,
+    preset: ExportPreset,
+) -> Result<(String, Vec<ArtifactInfo>), DbCanonError> {
+    let governance = workspace.paths.load_governance().ok();
+    let foreign_keys = workspace.foreign_keys();
+    let bundle = render_preset_bundle(
+        &workspace.snapshot,
+        Some(&workspace.registry),
+        Some(&workspace.downstream),
+        &foreign_keys,
+        governance.as_ref(),
+        PresetRenderOptions {
+            preset,
+            audience: workspace.audience,
+            wiki_link_style: workspace.wiki_link_style,
+            lang: workspace.lang,
+            generated_at: &workspace.generated_at,
+            source_label: &workspace.source_label(),
+            max_rag_chunk_tokens: None,
+        },
+    );
+    let dir = preset_dir(workspace, preset);
+    let refs: Vec<(&str, &str)> = bundle
+        .files
+        .iter()
+        .map(|(path, body)| (path.as_str(), body.as_str()))
+        .collect();
+    dbcanon_export::replace_directory_atomically(&dir, &refs)?;
+    let mut files = Vec::with_capacity(bundle.files.len());
+    for (rel, _) in &bundle.files {
+        let mut info = info_for(rel, Group::Human, &dir.join(rel), rel);
+        info.group = "preset".to_string();
+        files.push(info);
+    }
+    Ok((dir.to_string_lossy().into_owned(), files))
+}
+
 #[tauri::command]
 pub fn export_status(input: ExportInput) -> Result<ExportBundleResult, String> {
     command_result(|| {
-        let workspace = Workspace::load(
+        let workspace = Workspace::load_with_options(
             &input.project_root,
             input.lang.as_deref(),
             input.prefixes.clone(),
+            input.audience,
+            input.wiki_link_style,
         )?;
+        if input.preset != ExportPreset::HtmlPortal {
+            let dir = preset_dir(&workspace, input.preset);
+            let mut files = Vec::new();
+            collect_preset_files(&dir, &dir, &mut files);
+            return Ok(ExportBundleResult {
+                directory: dir.to_string_lossy().into_owned(),
+                files,
+            });
+        }
         let mut files = Vec::new();
         for descriptor in DESCRIPTORS.iter() {
             let group = descriptor.group;
@@ -867,11 +971,17 @@ pub fn export_status(input: ExportInput) -> Result<ExportBundleResult, String> {
 #[tauri::command]
 pub fn export_bundle(input: ExportInput) -> Result<ExportBundleResult, String> {
     command_result(|| {
-        let workspace = Workspace::load(
+        let workspace = Workspace::load_with_options(
             &input.project_root,
             input.lang.as_deref(),
             input.prefixes.clone(),
+            input.audience,
+            input.wiki_link_style,
         )?;
+        if input.preset != ExportPreset::HtmlPortal {
+            let (directory, files) = write_preset(&workspace, input.preset)?;
+            return Ok(ExportBundleResult { directory, files });
+        }
         let selected = if input.keys.is_empty() {
             None
         } else {
@@ -1054,6 +1164,7 @@ mod tests {
             lang: Some("zh".to_string()),
             keys: Vec::new(),
             prefixes: None,
+            ..Default::default()
         })
         .unwrap();
         assert_eq!(result.files.len(), DESCRIPTORS.len());
@@ -1105,6 +1216,7 @@ mod tests {
             lang: Some("zh".to_string()),
             keys: Vec::new(),
             prefixes: None,
+            ..Default::default()
         })
         .unwrap();
         assert_eq!(preview.total, 1);
@@ -1119,6 +1231,7 @@ mod tests {
             lang: None,
             keys: Vec::new(),
             prefixes: None,
+            ..Default::default()
         })
         .unwrap();
         assert!(!resolved.has_previous);
@@ -1136,6 +1249,7 @@ mod tests {
             lang: None,
             keys: Vec::new(),
             prefixes: None,
+            ..Default::default()
         })
         .unwrap_err();
         assert!(error.contains("snapshot"));
@@ -1158,6 +1272,7 @@ mod tests {
             lang: Some("zh".to_string()),
             keys: Vec::new(),
             prefixes: None,
+            ..Default::default()
         })
         .unwrap();
         assert!(preview.sql_draft.contains("ALTER TABLE"));
@@ -1243,6 +1358,7 @@ mod tests {
             lang: None,
             keys: Vec::new(),
             prefixes: None,
+            ..Default::default()
         })
         .unwrap();
         assert_eq!(groups.len(), 2);
@@ -1263,6 +1379,7 @@ mod tests {
             lang: Some("zh".to_string()),
             keys: Vec::new(),
             prefixes: Some(vec!["ods_".to_string()]),
+            ..Default::default()
         })
         .unwrap();
         assert_eq!(result.files.len(), DESCRIPTORS.len());
@@ -1314,6 +1431,7 @@ mod tests {
             lang: Some("zh".to_string()),
             keys: Vec::new(),
             prefixes: Some(vec!["dwd_".to_string()]),
+            ..Default::default()
         })
         .unwrap();
         assert!(preview.markdown.contains("dwd_customer"));
@@ -1329,6 +1447,7 @@ mod tests {
             lang: Some("zh".to_string()),
             keys: Vec::new(),
             prefixes: Some(Vec::new()),
+            ..Default::default()
         })
         .unwrap_err();
         assert!(error.contains("prefix"));
@@ -1338,6 +1457,7 @@ mod tests {
             lang: Some("zh".to_string()),
             keys: Vec::new(),
             prefixes: None,
+            ..Default::default()
         })
         .unwrap();
         let full_inventory =
@@ -1347,6 +1467,7 @@ mod tests {
             lang: Some("zh".to_string()),
             keys: Vec::new(),
             prefixes: Some(vec!["dwd_".to_string(), "ods_".to_string()]),
+            ..Default::default()
         })
         .unwrap();
         let all_inventory =
@@ -1372,6 +1493,7 @@ mod tests {
             lang: Some("zh".to_string()),
             keys: Vec::new(),
             prefixes: None,
+            ..Default::default()
         })
         .unwrap();
         let knowledge = zh_knowledge_dir(&dir);

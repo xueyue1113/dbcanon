@@ -155,7 +155,7 @@ export function annotationSave(input: {
 
 export interface ArtifactInfo {
   key: string;
-  group: "report" | "knowledge";
+  group: "report" | "knowledge" | "preset";
   path: string;
   relative: string;
   bytes: number;
@@ -168,11 +168,25 @@ export interface ExportBundleResult {
   files: ArtifactInfo[];
 }
 
+export type ExportPreset =
+  | "html_portal"
+  | "kb_wiki"
+  | "kb_rag"
+  | "kb_feishu_notion"
+  | "csv_bundle";
+
+export type ExportAudience = "full" | "business_safe";
+
+export type WikiLinkStyle = "relative" | "wikilink";
+
 export interface ExportInput {
   project_root: string;
   lang?: string;
   keys?: string[];
   prefixes?: string[] | null;
+  preset?: ExportPreset;
+  audience?: ExportAudience;
+  wiki_link_style?: WikiLinkStyle;
 }
 
 export interface ExportPrefixGroup {
@@ -194,6 +208,9 @@ export function exportStatus(input: ExportInput): Promise<ExportBundleResult> {
       lang: input.lang ?? null,
       keys: input.keys ?? [],
       prefixes: input.prefixes ?? null,
+      preset: input.preset ?? "html_portal",
+      audience: input.audience ?? "full",
+      wiki_link_style: input.wiki_link_style ?? "relative",
     },
   });
 }
@@ -205,6 +222,9 @@ export function exportBundle(input: ExportInput): Promise<ExportBundleResult> {
       lang: input.lang ?? null,
       keys: input.keys ?? [],
       prefixes: input.prefixes ?? null,
+      preset: input.preset ?? "html_portal",
+      audience: input.audience ?? "full",
+      wiki_link_style: input.wiki_link_style ?? "relative",
     },
   });
 }

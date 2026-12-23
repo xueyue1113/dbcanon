@@ -2368,3 +2368,111 @@ border: 1px solid var(--dc-line);
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.export-preset-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.export-preset-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.export-preset-options {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.export-opt-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.export-opt-pills {
+  display: inline-flex;
+  border: 1px solid var(--dc-line);
+  border-radius: var(--dc-r-sm);
+  overflow: hidden;
+  background: var(--dc-inset);
+}
+
+.export-opt-pill {
+  padding: 3px 9px;
+  border: 0;
+  border-right: 1px solid var(--dc-line);
+  background: transparent;
+  color: var(--dc-text-2);
+  font-size: var(--dc-fs-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.export-opt-pill:last-child {
+  border-right: 0;
+}
+
+.export-opt-pill.active {
+  background: var(--dc-accent);
+  color: var(--dc-text-on-accent);
+  font-weight: 600;
+}
+
+.export-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.export-preset-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 9px 10px;
+  border-radius: var(--dc-r-md);
+  border: 1px solid var(--dc-line);
+  background: var(--dc-surface);
+  color: var(--dc-text);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dc-dur-fast) var(--dc-ease), border-color var(--dc-dur-fast) var(--dc-ease);
+}
+
+.export-preset-card:hover {
+  background: var(--dc-hover);
+  border-color: var(--dc-line-strong);
+}
+
+.export-preset-card.active {
+  background: var(--dc-selected);
+  border-color: var(--dc-accent);
+  box-shadow: inset 2.5px 0 0 var(--dc-accent);
+}
+
+.export-preset-card-title {
+  font-size: var(--dc-fs-sm);
+  font-weight: 600;
+  color: var(--dc-text);
+  line-height: 1.3;
+}
+
+.export-preset-card-hint {
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-text-3);
+  line-height: 1.35;
+}
+
+@media (max-width: 980px) {
+  .export-preset-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

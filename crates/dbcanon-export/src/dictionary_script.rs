@@ -1,9 +1,10 @@
 pub const SCRIPT: &str = r##"(function(){
 'use strict';
 var data=JSON.parse(document.getElementById('dbcanon-data').textContent);
+window.__DBCANON_DICT__=data;
 var T={
-zh:{title:'离线数据字典',sub:'单文件离线版 · 搜索、关联与下游引用都在本文件内完成',search:'搜索表名、字段名或注释',tables:'表与视图',noMatch:'没有匹配的表，换个关键词试试',more:'还有 {n} 张表未列出，请缩小搜索范围',table:'表',view:'视图',tmp:'临时表',copy:'复制给 AI',copyDdl:'复制 DDL',sqlTitle:'分析师即用 SQL',sqlPreview:'安全预览',sqlKpi:'KPI 聚合',sqlJoin:'关联模板',copySql:'复制 SQL',grainLabel:'粒度',filterLabel:'常用过滤',alertLabel:'质量告警',roleLabel:'角色',cfAll:'全部字段',cfKeys:'键字段',cfTime:'时间字段',cfPii:'脱敏/密级',cfMiss:'缺注释',cfAlert:'有告警',copyColLink:'复制字段链接',themeDark:'深色',themeLight:'浅色',copied:'已复制',copyFailed:'复制失败，请手动选择文本',fields:'字段',comment:'注释',type:'类型',nullable:'可空',key:'键',source:'注释来源',status:'口径状态',profile:'画像',yes:'是',no:'否',pk:'主键',uq:'唯一',none:'—',miss:'缺注释',unassigned:'未归类',confirmed:'已确认',inferred:'推断',pending:'待确认',conflict:'冲突',srcDb:'源库',srcHuman:'人工',srcAi:'AI 建议',profileDone:'空值率与去重数来自只读采样，不包含任何数据行',profilePending:'画像下一阶段：本次未采集空值率与去重数',nullRate:'空值率',distinct:'去重数',values:'低基数取值（已脱敏）',range:'值域',samples:'常见值（已脱敏）',enumDist:'枚举分布',viewDetail:'表详情',viewEr:'全局 ER 图',erAllDomains:'全部业务域',erShowInfer:'显示同名推断',erEmpty:'当前筛选范围内暂无可绘制的表节点',erHint:'点击任意表卡片可跳转到该表详情',sampleTitle:'脱敏样例值预览',sampleNote:'基于字段画像与脱敏规则生成的代表性取值矩阵，不含原始明细行',fieldsCount:'{n} 个字段',missCount:'{n} 个缺注释',issueCount:'{n} 个问题',noComment:'这张表没有表注释',relations:'关联',noRel:'未发现可画的关联：没有外键数据，也没有同名的键字段',legendFk:'实线：外键',legendView:'实线：视图引用（已解析）',legendInfer:'虚线：同名字段推断（未确认）',outer:'外圈：2 跳邻居',omitted:'另有 {n} 个关联未画出',clickHint:'点击节点可跳到那张表',downstream:'下游引用',noDown:'已解析的视图与 SQL 文件里没有引用这张表',kindView:'视图',kindFile:'SQL 文件',kindRoutine:'例程',line:'第 {n} 行',refCols:'被引用的字段',issues:'问题',noIssues:'这张表的字段没有记录在案的问题',open:'待处理',resolved:'已处置',high:'高',medium:'中',low:'低',involved:'涉及字段',notes:'说明',noteRel:'虚线关联只是根据“同名的键字段”推断，未经过确认；同名超过 20 张表的字段不参与推断，每张表最多画 12 个直接关联。',noteNoFk:'本次没有外键数据，实线只来自已解析的视图引用。',noteNoDs:'本次没有解析视图与 SQL 文件，因此没有下游引用。',noteDs:'下游引用只统计解析成功的查询；只有带表名或别名前缀的列才归到具体字段，不带前缀的列和 SELECT * 只计入表。',notePartial:'有 {n} 条非查询语句（如 INSERT … SELECT）只按 FROM 和 JOIN 定位了表，未归到字段。',noteFail:'有 {n} 个来源未能解析，未计入下游引用。',noteNoReg:'本次没有口径记录，字段不显示口径状态与问题。',copyHead:'表 {name}（{kind}）',copyComment:'表注释：{text}',copyCols:'字段：',copyRel:'关联：',copyDown:'下游引用：',copyInfer:'推断',copySource:'来源',noneText:'无',stats:'{t} 张表 · {v} 个视图 · {f} 个字段 · {m} 个字段缺注释 · {mc} 张表缺表注释 · {i} 个记录在案的问题',generated:'生成时间 {time} · 来源 {source}'},
-en:{title:'Offline Data Dictionary',sub:'Single-file offline edition · search, relations and downstream references all run inside this file',search:'Search tables, columns or comments',tables:'Tables and views',noMatch:'No table matches, try another keyword',more:'{n} more tables not shown, narrow the search',table:'table',view:'view',tmp:'temporary',copy:'Copy for AI',copyDdl:'Copy DDL',sqlTitle:'Quick-Start SQL',sqlPreview:'Safe Preview',sqlKpi:'KPI Agg',sqlJoin:'JOIN Starter',copySql:'Copy SQL',grainLabel:'Grain',filterLabel:'Filters',alertLabel:'Quality Alerts',roleLabel:'Role',cfAll:'All',cfKeys:'Keys',cfTime:'Time',cfPii:'PII/Sec',cfMiss:'Missing',cfAlert:'Alerts',copyColLink:'Copy link',themeDark:'Dark',themeLight:'Light',copied:'Copied',copyFailed:'Copy failed, please select the text manually',fields:'Columns',comment:'Comment',type:'Type',nullable:'Nullable',key:'Key',source:'Comment source',status:'Status',profile:'Profile',yes:'yes',no:'no',pk:'PK',uq:'unique',none:'—',miss:'no comment',unassigned:'unassigned',confirmed:'Confirmed',inferred:'Inferred',pending:'Pending',conflict:'Conflict',srcDb:'Source DB',srcHuman:'Human',srcAi:'AI suggestion',profileDone:'Null rate and distinct counts come from read-only sampling and include no data rows',profilePending:'Profiling comes in a later phase: null rate and distinct counts were not collected',nullRate:'null rate',distinct:'distinct',values:'low-cardinality values (masked)',range:'range',samples:'common values (masked)',enumDist:'enum distribution',viewDetail:'Table Detail',viewEr:'Global ER Graph',erAllDomains:'All domains',erShowInfer:'Show inferred links',erEmpty:'No tables match the current domain filter',erHint:'Click any table card to open its detail view',sampleTitle:'Masked Value Preview',sampleNote:'Representative masked value matrix derived from column profiles with PII auto-masking (no raw rows)',fieldsCount:'{n} columns',missCount:'{n} without comment',issueCount:'{n} issues',noComment:'This table has no comment',relations:'Relations',noRel:'No relation to draw: no foreign key data and no shared key column',legendFk:'Solid: foreign key',legendView:'Solid: view dependency (parsed)',legendInfer:'Dashed: inferred from a shared column name (unconfirmed)',outer:'Outer ring: 2-hop neighbours',omitted:'{n} more relations not drawn',clickHint:'Click a node to open that table',downstream:'Downstream references',noDown:'No parsed view or SQL file references this table',kindView:'view',kindFile:'SQL file',kindRoutine:'routine',line:'line {n}',refCols:'Referenced columns',issues:'Issues',noIssues:'No recorded issues on the columns of this table',open:'Open',resolved:'Resolved',high:'high',medium:'medium',low:'low',involved:'Columns',notes:'Notes',noteRel:'Dashed relations are inferred only from a shared key-like column name and are not confirmed. Columns shared by more than 20 tables are skipped and at most 12 direct relations are drawn per table.',noteNoFk:'No foreign key data was provided, so solid lines come only from parsed view dependencies.',noteNoDs:'No view or SQL file was parsed, so there are no downstream references.',noteDs:'Downstream references cover parsed queries only. A column is attributed only when it is written with a table name or alias prefix; unqualified columns and SELECT * count at table level.',notePartial:'{n} non-query statements (such as INSERT … SELECT) only located tables through FROM and JOIN.',noteFail:'{n} sources could not be parsed and are not counted.',noteNoReg:'No registry was provided, so status and issues are not shown.',copyHead:'Table {name} ({kind})',copyComment:'Table comment: {text}',copyCols:'Columns:',copyRel:'Relations:',copyDown:'Downstream references:',copyInfer:'inferred',copySource:'source',noneText:'none',stats:'{t} tables · {v} views · {f} columns · {m} columns without comment · {mc} tables without comment · {i} recorded issues',generated:'Generated {time} · source {source}'}};
+zh:{title:'离线数据字典',sub:'单文件离线版 · 搜索、关联与下游引用都在本文件内完成',search:'搜索表名、字段名或注释',cmdkPlaceholder:'模糊搜索表名、注释、业务说明、字段、分层或问题…',cmdkEmpty:'没有匹配的条目',tables:'表与视图',noMatch:'没有匹配的表，换个关键词试试',more:'还有 {n} 张表未列出，请缩小搜索范围',table:'表',view:'视图',tmp:'临时表',copy:'复制给 AI',copyDdl:'复制 DDL',sqlTitle:'分析师即用 SQL',sqlPreview:'安全预览',sqlKpi:'KPI 聚合',sqlJoin:'关联模板',copySql:'复制 SQL',grainLabel:'粒度',filterLabel:'常用过滤',alertLabel:'质量告警',roleLabel:'角色',cfAll:'全部字段',cfKeys:'键字段',cfTime:'时间字段',cfPii:'脱敏/密级',cfMiss:'缺注释',cfAlert:'有告警',copyColLink:'复制字段链接',themeDark:'深色',themeLight:'浅色',audDev:'研发模式',audBiz:'业务模式',lineageTitle:'上下游血缘迷你图',lineageUp:'上游',lineageDown:'下游',lineageNone:'当前表暂无已知上下游血缘边',lineageJump:'点击节点跳转至对应表',layerLabel:'分层',copied:'已复制',copyFailed:'复制失败，请手动选择文本',fields:'字段',comment:'注释',type:'类型',nullable:'可空',key:'键',source:'注释来源',status:'口径状态',profile:'画像',yes:'是',no:'否',pk:'主键',uq:'唯一',none:'—',miss:'缺注释',unassigned:'未归类',confirmed:'已确认',inferred:'推断',pending:'待确认',conflict:'冲突',srcDb:'源库',srcHuman:'人工',srcAi:'AI 建议',profileDone:'空值率与去重数来自只读采样，不包含任何数据行',profilePending:'画像下一阶段：本次未采集空值率与去重数',nullRate:'空值率',distinct:'去重数',values:'低基数取值（已脱敏）',range:'值域',samples:'常见值（已脱敏）',enumDist:'枚举分布',viewDetail:'表详情',viewEr:'全局 ER 图',erAllDomains:'全部业务域',erShowInfer:'显示同名推断',erEmpty:'当前筛选范围内暂无可绘制的表节点',erHint:'点击任意表卡片可跳转到该表详情',sampleTitle:'脱敏样例值预览',sampleNote:'基于字段画像与脱敏规则生成的代表性取值矩阵，不含原始明细行',fieldsCount:'{n} 个字段',missCount:'{n} 个缺注释',issueCount:'{n} 个问题',noComment:'这张表没有表注释',relations:'关联',noRel:'未发现可画的关联：没有外键数据，也没有同名的键字段',legendFk:'实线：外键',legendView:'实线：视图引用（已解析）',legendInfer:'虚线：同名字段推断（未确认）',outer:'外圈：2 跳邻居',omitted:'另有 {n} 个关联未画出',clickHint:'点击节点可跳到那张表',downstream:'下游引用',noDown:'已解析的视图与 SQL 文件里没有引用这张表',kindView:'视图',kindFile:'SQL 文件',kindRoutine:'例程',line:'第 {n} 行',refCols:'被引用的字段',issues:'问题',noIssues:'这张表的字段没有记录在案的问题',open:'待处理',resolved:'已处置',high:'高',medium:'中',low:'低',involved:'涉及字段',notes:'说明',noteRel:'虚线关联只是根据“同名的键字段”推断，未经过确认；同名超过 20 张表的字段不参与推断，每张表最多画 12 个直接关联。',noteNoFk:'本次没有外键数据，实线只来自已解析的视图引用。',noteNoDs:'本次没有解析视图与 SQL 文件，因此没有下游引用。',noteDs:'下游引用只统计解析成功的查询；只有带表名或别名前缀的列才归到具体字段，不带前缀的列和 SELECT * 只计入表。',notePartial:'有 {n} 条非查询语句（如 INSERT … SELECT）只按 FROM 和 JOIN 定位了表，未归到字段。',noteFail:'有 {n} 个来源未能解析，未计入下游引用。',noteNoReg:'本次没有口径记录，字段不显示口径状态与问题。',copyHead:'表 {name}（{kind}）',copyComment:'表注释：{text}',copyCols:'字段：',copyRel:'关联：',copyDown:'下游引用：',copyInfer:'推断',copySource:'来源',noneText:'无',stats:'{t} 张表 · {v} 个视图 · {f} 个字段 · {m} 个字段缺注释 · {mc} 张表缺表注释 · {i} 个记录在案的问题',generated:'生成时间 {time} · 来源 {source}'},
+en:{title:'Offline Data Dictionary',sub:'Single-file offline edition · search, relations and downstream references all run inside this file',search:'Search tables, columns or comments',cmdkPlaceholder:'Fuzzy search table, comment, description, column, layer or issue…',cmdkEmpty:'No matching entries',tables:'Tables and views',noMatch:'No table matches, try another keyword',more:'{n} more tables not shown, narrow the search',table:'table',view:'view',tmp:'temporary',copy:'Copy for AI',copyDdl:'Copy DDL',sqlTitle:'Quick-Start SQL',sqlPreview:'Safe Preview',sqlKpi:'KPI Agg',sqlJoin:'JOIN Starter',copySql:'Copy SQL',grainLabel:'Grain',filterLabel:'Filters',alertLabel:'Quality Alerts',roleLabel:'Role',cfAll:'All',cfKeys:'Keys',cfTime:'Time',cfPii:'PII/Sec',cfMiss:'Missing',cfAlert:'Alerts',copyColLink:'Copy link',themeDark:'Dark',themeLight:'Light',audDev:'Dev mode',audBiz:'Business mode',lineageTitle:'Mini Lineage Graph',lineageUp:'Upstream',lineageDown:'Downstream',lineageNone:'No recorded upstream or downstream lineage edges',lineageJump:'Click a node to jump to that table',layerLabel:'Layer',copied:'Copied',copyFailed:'Copy failed, please select the text manually',fields:'Columns',comment:'Comment',type:'Type',nullable:'Nullable',key:'Key',source:'Comment source',status:'Status',profile:'Profile',yes:'yes',no:'no',pk:'PK',uq:'unique',none:'—',miss:'no comment',unassigned:'unassigned',confirmed:'Confirmed',inferred:'Inferred',pending:'Pending',conflict:'Conflict',srcDb:'Source DB',srcHuman:'Human',srcAi:'AI suggestion',profileDone:'Null rate and distinct counts come from read-only sampling and include no data rows',profilePending:'Profiling comes in a later phase: null rate and distinct counts were not collected',nullRate:'null rate',distinct:'distinct',values:'low-cardinality values (masked)',range:'range',samples:'common values (masked)',enumDist:'enum distribution',viewDetail:'Table Detail',viewEr:'Global ER Graph',erAllDomains:'All domains',erShowInfer:'Show inferred links',erEmpty:'No tables match the current domain filter',erHint:'Click any table card to open its detail view',sampleTitle:'Masked Value Preview',sampleNote:'Representative masked value matrix derived from column profiles with PII auto-masking (no raw rows)',fieldsCount:'{n} columns',missCount:'{n} without comment',issueCount:'{n} issues',noComment:'This table has no comment',relations:'Relations',noRel:'No relation to draw: no foreign key data and no shared key column',legendFk:'Solid: foreign key',legendView:'Solid: view dependency (parsed)',legendInfer:'Dashed: inferred from a shared column name (unconfirmed)',outer:'Outer ring: 2-hop neighbours',omitted:'{n} more relations not drawn',clickHint:'Click a node to open that table',downstream:'Downstream references',noDown:'No parsed view or SQL file references this table',kindView:'view',kindFile:'SQL file',kindRoutine:'routine',line:'line {n}',refCols:'Referenced columns',issues:'Issues',noIssues:'No recorded issues on the columns of this table',open:'Open',resolved:'Resolved',high:'high',medium:'medium',low:'low',involved:'Columns',notes:'Notes',noteRel:'Dashed relations are inferred only from a shared key-like column name and are not confirmed. Columns shared by more than 20 tables are skipped and at most 12 direct relations are drawn per table.',noteNoFk:'No foreign key data was provided, so solid lines come only from parsed view dependencies.',noteNoDs:'No view or SQL file was parsed, so there are no downstream references.',noteDs:'Downstream references cover parsed queries only. A column is attributed only when it is written with a table name or alias prefix; unqualified columns and SELECT * count at table level.',notePartial:'{n} non-query statements (such as INSERT … SELECT) only located tables through FROM and JOIN.',noteFail:'{n} sources could not be parsed and are not counted.',noteNoReg:'No registry was provided, so status and issues are not shown.',copyHead:'Table {name} ({kind})',copyComment:'Table comment: {text}',copyCols:'Columns:',copyRel:'Relations:',copyDown:'Downstream references:',copyInfer:'inferred',copySource:'source',noneText:'none',stats:'{t} tables · {v} views · {f} columns · {m} columns without comment · {mc} tables without comment · {i} recorded issues',generated:'Generated {time} · source {source}'}};
 var K={same_name_different_meaning:['同名字段不同含义','Same column name, different meanings'],sql_parse_failure:['SQL 解析失败','SQL parse failure'],metric_conflict:['指标口径冲突','Metric conflict'],missing_table_comment:['缺表注释','Missing table comment'],missing_column_comment:['缺字段注释','Missing column comment'],duplicate_table_name:['表名重复','Duplicate table name'],cross_table_field_name:['跨表同名字段','Cross-table column name'],source_failure:['来源读取失败','Source failure']};
 var L={zh:{brandHint:'单文件离线 · 本机生成',gapExport:'导出缺口清单',gapDone:'已导出缺口清单',gapName:'dbcanon-字段缺口.csv',all:'全部',miss_table:'缺表注释',miss_col:'缺字段注释',issue:'有问题',alert:'有告警',view:'视图',tables:'表',views:'视图',columns:'字段',issues:'问题'},en:{brandHint:'single file offline · generated locally',gapExport:'Export gap list',gapDone:'Gap list exported',gapName:'dbcanon-field-gaps.csv',all:'All',miss_table:'Missing table comment',miss_col:'Missing column comment',issue:'With issues',alert:'With alerts',view:'Views',tables:'Tables',views:'Views',columns:'Columns',issues:'Issues'}};
 var FILTERS=['all','miss_table','miss_col','issue','alert','view'];
@@ -15,13 +16,32 @@ function fmt(s,o){return s.replace(/\{(\w+)\}/g,function(m,k){return o[k]===unde
 function esc(v){return String(v===null||v===undefined?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 function kindLabel(k){return K[k]?K[k][lang==='zh'?0:1]:k}
 function l(k){return L[lang][k]||k}
+var ACCENTS=['emerald','sapphire','graphite','amber'];
+var accent='emerald';
+try{var ac=localStorage.getItem('dbcanon-dict-accent');if(ACCENTS.indexOf(ac)>=0){accent=ac}}catch(e){}
+var audience='dev';
+try{var au=localStorage.getItem('dbcanon-dict-audience');if(au==='biz'||au==='dev'){audience=au}}catch(e){}
 function brandBar(){return '<div class="brandbar"><span class="brand-logo">'+data.bm+'</span><span class="brand-name">'+esc(data.bn)+'</span><span class="brand-version">v'+esc(data.bv)+'</span><span class="brand-hint">'+esc(l('brandHint'))+'</span></div>'}
 var app=document.getElementById('app');
 var theme=(window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches)?'dark':'light';try{var st=localStorage.getItem('dbcanon-dict-theme');if(st==='dark'||st==='light'){theme=st}}catch(e){}
-var state={q:'',sel:-1,match:[],filter:'all',colFilter:'all',colTarget:'',mode:'detail',erDomain:'all',erInfer:true,erZoom:1};
+var state={q:'',sel:-1,match:[],filter:'all',colFilter:'all',colTarget:'',mode:'detail',erDomain:'all',erInfer:true,erZoom:1,audience:audience,cmdkOpen:false,cmdkQ:'',cmdkIdx:0,cmdkHits:[]};
 var haystack=null;
 function text(v){return v===null||v===undefined?'':String(v)}
-function buildHaystack(){haystack=data.tables.map(function(tb){var parts=[tb.n,text(tb.c),text(tb.sec),text(tb.owner),text(tb.dom)];tb.cs.forEach(function(c){parts.push(c.n);parts.push(text(c.c));if(c.sec){parts.push(c.sec)}if(c.pii){parts.push('pii '+c.pii)}});return parts.join('\n').toLowerCase()})}
+function buildHaystack(){haystack=data.tables.map(function(tb){var parts=[tb.n,text(tb.c),text(tb.ly),text(tb.role),text(tb.grain),text(tb.sec),text(tb.owner),text(tb.dom)];tb.iss.forEach(function(idx){if(data.issues[idx]){parts.push(text(data.issues[idx].sub));parts.push(text(data.issues[idx].k))}});tb.cs.forEach(function(c){parts.push(c.n);parts.push(text(c.c));if(c.sec){parts.push(c.sec)}if(c.pii){parts.push('pii '+c.pii)}});return parts.join('\n').toLowerCase()})}
+function fuzzyScore(hay,q){
+ if(!q){return 1}
+ var idx=hay.indexOf(q);
+ if(idx>=0){return 100-Math.min(idx,60)}
+ var pos=0,score=0,run=0;
+ for(var i=0;i<q.length;i++){
+  var found=hay.indexOf(q[i],pos);
+  if(found<0){return 0}
+  run=found===pos?run+2:1;
+  score+=run;
+  pos=found+1;
+ }
+ return Math.min(39,score);
+}
 function tableMissing(table){return !text(table.c).trim()}
 function columnsMissing(table){return table.cs.some(function(c){return !text(c.c).trim()})}
 function countFor(filter){
@@ -110,21 +130,45 @@ function passColFilter(col,cf){
  return true;
 }
 function columnsPanel(tb,q){
+ var isBiz=state.audience==='biz';
  var cfs=[['all','cfAll'],['keys','cfKeys'],['time','cfTime'],['pii','cfPii'],['miss','cfMiss'],['alert','cfAlert']];
  var colBar='<div class="col-filters">'+cfs.map(function(pair){var cnt=tb.cs.filter(function(c){return passColFilter(c,pair[0])}).length;return '<button type="button" class="col-filter'+(state.colFilter===pair[0]?' on':'')+'" data-cf="'+pair[0]+'">'+esc(t(pair[1]))+' '+cnt+'</button>'}).join('')+'</div>';
  var visible=tb.cs.filter(function(c){return passColFilter(c,state.colFilter)});
  var profileHead=tb.pp?'':'<th>'+esc(t('profile'))+'</th>';
- var head='<table class="cols"><thead><tr><th>'+esc(t('fields'))+'</th><th>'+esc(t('type'))+'</th><th>'+esc(t('nullable'))+'</th><th>'+esc(t('key'))+'</th><th>'+esc(t('comment'))+'</th><th>'+esc(t('source'))+'</th><th>'+esc(t('status'))+'</th>'+profileHead+'</tr></thead><tbody>';
+ var techHead=isBiz?'':'<th>'+esc(t('type'))+'</th><th>'+esc(t('nullable'))+'</th><th>'+esc(t('key'))+'</th>';
+ var head='<table class="cols"><thead><tr><th>'+esc(t('fields'))+'</th>'+techHead+'<th>'+esc(t('comment'))+'</th><th>'+esc(t('source'))+'</th><th>'+esc(t('status'))+'</th>'+profileHead+'</tr></thead><tbody>';
  var rows=visible.map(function(col){
   var hit=isHit(col,q)?' hit':'';
   var isTgt=state.colTarget&&col.n.toLowerCase()===state.colTarget;
   var rCls=(hit+(isTgt?' col-target':'')).trim();
   var comment=text(col.c).trim()?esc(col.c):'<span class="miss">'+esc(t('miss'))+'</span>';
   var keys=[];if(col.pk){keys.push(t('pk'))}if(col.uq){keys.push(t('uq'))}
-  var govTags='';if(col.sec&&(col.sec==='L3'||col.sec==='L4')){govTags+='<span class="badge sec-'+esc(col.sec.toLowerCase())+'">'+esc(col.sec)+'</span>'}if(col.pii){govTags+='<span class="badge pii">PII'+(col.mask?' · '+esc(col.mask):'')+'</span>'}if(col.al&&col.al.length){govTags+=col.al.slice(0,2).map(alertPill).join('')}var colHash='#'+encodeURIComponent(tb.n)+'/'+encodeURIComponent(col.n);return '<tr id="col-'+esc(col.n.toLowerCase())+'" class="'+rCls+'"><td class="mono"><span>'+esc(col.n)+'</span> <button type="button" class="col-link-btn" data-copy-link="'+esc(colHash)+'" title="'+esc(t('copyColLink'))+'">#</button>'+(govTags?'<div class="col-gov">'+govTags+'</div>':'')+'</td><td class="mono muted">'+esc(col.t)+'</td><td class="muted">'+esc(col.nu?t('yes'):t('no'))+'</td><td class="muted">'+esc(keys.join(' / ')||t('none'))+'</td><td>'+comment+'</td><td class="src">'+esc(text(col.c).trim()?srcLabel(col.src):t('none'))+'</td><td>'+(col.st?badge(col.st):'<span class="muted">'+esc(t('unassigned'))+'</span>')+(col.cp?'<div class="muted">→ '+esc(col.cp)+'</div>':'')+'</td>'+(tb.pp?'':profileCell(col,q))+'</tr>';
+  var techCells=isBiz?'':'<td class="mono muted">'+esc(col.t)+'</td><td class="muted">'+esc(col.nu?t('yes'):t('no'))+'</td><td class="muted">'+esc(keys.join(' / ')||t('none'))+'</td>';
+  var govTags='';if(col.sec&&(col.sec==='L3'||col.sec==='L4')){govTags+='<span class="badge sec-'+esc(col.sec.toLowerCase())+'">'+esc(col.sec)+'</span>'}if(col.pii){govTags+='<span class="badge pii">PII'+(col.mask?' · '+esc(col.mask):'')+'</span>'}if(col.al&&col.al.length){govTags+=col.al.slice(0,2).map(alertPill).join('')}var colHash='#'+encodeURIComponent(tb.n)+'/'+encodeURIComponent(col.n);return '<tr id="col-'+esc(col.n.toLowerCase())+'" class="'+rCls+'"><td class="mono"><span>'+esc(col.n)+'</span> <button type="button" class="col-link-btn" data-copy-link="'+esc(colHash)+'" title="'+esc(t('copyColLink'))+'">#</button>'+(govTags?'<div class="col-gov">'+govTags+'</div>':'')+'</td>'+techCells+'<td>'+comment+'</td><td class="src">'+esc(text(col.c).trim()?srcLabel(col.src):t('none'))+'</td><td>'+(col.st?badge(col.st):'<span class="muted">'+esc(t('unassigned'))+'</span>')+(col.cp?'<div class="muted">→ '+esc(col.cp)+'</div>':'')+'</td>'+(tb.pp?'':profileCell(col,q))+'</tr>';
  }).join('');
  var note=tb.pp?'<small>'+esc(t('profilePending'))+'</small>':'<small>'+esc(t('profileDone'))+'</small>';
  return '<section class="panel"><h2>'+esc(t('fields'))+' <small>'+esc(fmt(t('fieldsCount'),{n:visible.length}))+'</small>'+note+'</h2>'+colBar+'<div class="scroll">'+head+rows+'</tbody></table></div></section>';
+}
+function lineagePanel(tb,index){
+ var ups=(tb.up||[]).slice(0,6);
+ var dns=(tb.dn||[]).slice(0,6);
+ if(!ups.length&&!dns.length){return '<section class="panel"><h2>'+esc(t('lineageTitle'))+'</h2><div class="body"><p class="empty">'+esc(t('lineageNone'))+'</p></div></section>'}
+ var rows=Math.max(ups.length,dns.length,1);
+ var W=680,H=Math.max(110,rows*42+36),cy=H/2;
+ var cx=W/2,ux=110,dx=W-110,bw=160,bh=28;
+ var svg='<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="'+esc(t('lineageTitle'))+'">';
+ ups.forEach(function(ti,i){
+  var y=(H/(ups.length+1))*(i+1);
+  svg+='<path class="edge lin" d="M '+(ux+bw/2)+' '+y+' C '+((ux+bw/2+cx-bw/2)/2)+' '+y+' '+((ux+bw/2+cx-bw/2)/2)+' '+cy+' '+(cx-bw/2)+' '+cy+'"/>';
+  svg+='<g class="node up" data-i="'+ti+'"><rect x="'+(ux-bw/2)+'" y="'+(y-bh/2)+'" width="'+bw+'" height="'+bh+'" rx="7"/><text x="'+ux+'" y="'+(y+4)+'" text-anchor="middle">'+esc(short(data.tables[ti].n))+'</text></g>';
+ });
+ dns.forEach(function(ti,i){
+  var y=(H/(dns.length+1))*(i+1);
+  svg+='<path class="edge lin" d="M '+(cx+bw/2)+' '+cy+' C '+((cx+bw/2+dx-bw/2)/2)+' '+cy+' '+((cx+bw/2+dx-bw/2)/2)+' '+y+' '+(dx-bw/2)+' '+y+'"/>';
+  svg+='<g class="node dn" data-i="'+ti+'"><rect x="'+(dx-bw/2)+'" y="'+(y-bh/2)+'" width="'+bw+'" height="'+bh+'" rx="7"/><text x="'+dx+'" y="'+(y+4)+'" text-anchor="middle">'+esc(short(data.tables[ti].n))+'</text></g>';
+ });
+ svg+='<g class="node center" data-i="'+index+'"><rect x="'+(cx-bw/2)+'" y="'+(cy-bh/2)+'" width="'+bw+'" height="'+bh+'" rx="7"/><text x="'+cx+'" y="'+(cy+4)+'" text-anchor="middle">'+esc(short(tb.n))+'</text></g></svg>';
+ return '<section class="panel"><h2>'+esc(t('lineageTitle'))+' <small>'+esc(t('lineageUp'))+' '+ups.length+' · '+esc(t('lineageDown'))+' '+dns.length+' · '+esc(t('lineageJump'))+'</small></h2><div class="body"><div class="mini-lineage">'+svg+'</div></div></section>';
 }
 function short(name){return name.length>22?name.slice(0,21)+'…':name}
 function graphPanel(tb,index){
@@ -274,14 +318,16 @@ function renderDetail(){
  var host=document.getElementById('detail');
  if(state.sel<0){host.innerHTML='<p class="empty">'+esc(t('noMatch'))+'</p>';return}
  var tb=data.tables[state.sel];
+ var isBiz=state.audience==='biz';
  var q=state.q.trim().toLowerCase();
- var badges='<span class="badge view">'+esc(t(tb.k))+'</span>'+(tb.tmp?'<span class="badge tmp">'+esc(t('tmp'))+'</span>':'')+'<span class="badge">'+esc(fmt(t('fieldsCount'),{n:tb.cs.length}))+'</span>'+(tb.sec?'<span class="badge sec-'+esc(tb.sec.toLowerCase())+'">'+esc(tb.sec)+'</span>':'')+(tb.dom?'<span class="badge">'+esc(tb.dom)+'</span>':'')+(tb.owner?'<span class="badge">@'+esc(tb.owner)+'</span>':'');
+ var badges='<span class="badge view">'+esc(t(tb.k))+'</span>'+(tb.ly?'<span class="badge">'+esc(tb.ly)+'</span>':'')+(tb.tmp?'<span class="badge tmp">'+esc(t('tmp'))+'</span>':'')+'<span class="badge">'+esc(fmt(t('fieldsCount'),{n:tb.cs.length}))+'</span>'+(tb.sec?'<span class="badge sec-'+esc(tb.sec.toLowerCase())+'">'+esc(tb.sec)+'</span>':'')+(tb.dom?'<span class="badge">'+esc(tb.dom)+'</span>':'')+(tb.owner?'<span class="badge">@'+esc(tb.owner)+'</span>':'');
  var missing=tb.cs.filter(function(c){return !text(c.c).trim()}).length;
  if(missing){badges+='<span class="badge warn">'+esc(fmt(t('missCount'),{n:missing}))+'</span>'}
  if(tb.iss.length){badges+='<span class="badge bad">'+esc(fmt(t('issueCount'),{n:tb.iss.length}))+'</span>'}
- host.innerHTML='<div class="thead"><h2 class="tname">'+esc(tb.n)+'</h2><div class="badges">'+badges+'</div><div class="tactions"><button type="button" class="copy ghost" id="copy-ddl">'+esc(t('copyDdl'))+'</button><button type="button" class="copy" id="copy">'+esc(t('copy'))+'</button></div></div>'
+ var ddlBtn=isBiz?'':'<button type="button" class="copy ghost" id="copy-ddl">'+esc(t('copyDdl'))+'</button>';
+ host.innerHTML='<div class="thead"><h2 class="tname">'+esc(tb.n)+'</h2><div class="badges">'+badges+'</div><div class="tactions">'+ddlBtn+'<button type="button" class="copy" id="copy">'+esc(t('copy'))+'</button></div></div>'
   +'<p class="comment">'+(text(tb.c).trim()?esc(tb.c):'<span class="miss">'+esc(t('noComment'))+'</span>')+'</p>'
-  +insightBanner(tb)+columnsPanel(tb,q)+sqlPanel(tb)+samplePanel(tb)+graphPanel(tb,state.sel)+downstreamPanel(tb)+issuesPanel(tb)+notesPanel();
+  +insightBanner(tb)+lineagePanel(tb,state.sel)+columnsPanel(tb,q)+(isBiz?'':sqlPanel(tb))+samplePanel(tb)+graphPanel(tb,state.sel)+downstreamPanel(tb)+issuesPanel(tb)+notesPanel();
  if(state.colTarget){var tgtEl=document.getElementById('col-'+state.colTarget);if(tgtEl&&tgtEl.scrollIntoView){tgtEl.scrollIntoView({block:'center'})}}
 }
 function copyText(){
@@ -446,17 +492,70 @@ function fromHash(){
  for(var i=0;i<data.tables.length;i++){if(data.tables[i].n.toLowerCase()===key){return i}}
  return -1;
 }
+function renderCmdkList(){
+ var list=document.getElementById('cmdk-list');
+ if(!list){return}
+ if(!haystack){buildHaystack()}
+ var q=state.cmdkQ.trim().toLowerCase();
+ var scored=[];
+ data.tables.forEach(function(tb,i){
+  var sc=fuzzyScore(haystack[i],q);
+  if(tb.n.toLowerCase().indexOf(q)>=0){sc+=40}
+  if(sc>0){scored.push([sc,i])}
+ });
+ scored.sort(function(a,b){return b[0]-a[0]||a[1]-b[1]});
+ state.cmdkHits=scored.slice(0,24).map(function(x){return x[1]});
+ if(state.cmdkIdx>=state.cmdkHits.length){state.cmdkIdx=0}
+ if(!state.cmdkHits.length){list.innerHTML='<p class="empty">'+esc(t('cmdkEmpty'))+'</p>';return}
+ list.innerHTML=state.cmdkHits.map(function(ti,k){
+  var tb=data.tables[ti];
+  var sub=[tb.ly,text(tb.c).trim()||t('noComment'),fmt(t('fieldsCount'),{n:tb.cs.length}),tb.iss.length?fmt(t('issueCount'),{n:tb.iss.length}):''].filter(Boolean).join(' · ');
+  return '<button type="button" class="cmdk-item'+(k===state.cmdkIdx?' on':'')+'" data-cmdk="'+ti+'"><span class="cmdk-item-top"><span>'+esc(tb.n)+'</span><span class="badge">'+esc(t(tb.k))+'</span></span><span class="cmdk-item-sub">'+esc(sub)+'</span></button>';
+ }).join('');
+}
+function openCmdk(){
+ state.cmdkOpen=true;
+ state.cmdkQ='';
+ state.cmdkIdx=0;
+ var mask=document.getElementById('cmdk-mask');
+ var inp=document.getElementById('cmdk-input');
+ if(mask){mask.className='cmdk-mask open'}
+ renderCmdkList();
+ if(inp){inp.value='';inp.focus()}
+}
+function closeCmdk(){
+ state.cmdkOpen=false;
+ var mask=document.getElementById('cmdk-mask');
+ if(mask){mask.className='cmdk-mask'}
+}
+function jumpToTable(idx){
+ state.mode='detail';
+ state.sel=idx;
+ closeCmdk();
+ selectHash();
+ renderSide();
+ renderDetail();
+ var item=document.querySelector('.side-item.on');
+ if(item&&item.scrollIntoView){item.scrollIntoView({block:'nearest'})}
+}
 function render(){
  document.documentElement.lang=lang==='zh'?'zh-CN':'en';
  document.documentElement.setAttribute('data-theme',theme);
+ document.documentElement.setAttribute('data-accent',accent);
  document.title=t('title');
- var c=data.counts;
- app.innerHTML=brandBar()+'<header class="top"><div class="brand"><h1>'+esc(t('title'))+'</h1><p>'+esc(t('sub'))+'</p></div>'
+ var swatches=ACCENTS.map(function(ac){return '<button type="button" class="accent-dot'+(accent===ac?' on':'')+'" data-ac="'+ac+'" title="'+ac+'" aria-label="'+ac+'"></button>'}).join('');
+ app.innerHTML='<header class="top brandbar"><div class="brand-id"><span class="brand-logo">'+data.bm+'</span><span class="brand-name">'+esc(data.bn)+'</span><span class="brand-version">v'+esc(data.bv)+'</span><span class="brand-title">'+esc(t('title'))+'</span></div>'
   +'<input class="search" id="search" type="search" autocomplete="off" placeholder="'+esc(t('search'))+'（Ctrl+K）" value="'+esc(state.q)+'">'
-  +'<div class="view-switch"><button type="button" class="vtab'+(state.mode==='detail'?' on':'')+'" data-mode="detail">'+esc(t('viewDetail'))+'</button><button type="button" class="vtab'+(state.mode==='er'?' on':'')+'" data-mode="er">'+esc(t('viewEr'))+'</button></div>'+'<button type="button" class="toggle" id="theme-toggle">'+esc(t(theme==='dark'?'themeLight':'themeDark'))+'</button>'+'<button type="button" class="toggle" id="toggle">'+(lang==='zh'?'English':'中文')+'</button></header>'
+  +'<div class="top-tools">'
+  +'<div class="mode-switch"><button type="button" class="vtab'+(state.audience==='biz'?' on':'')+'" data-aud="biz">'+esc(t('audBiz'))+'</button><button type="button" class="vtab'+(state.audience==='dev'?' on':'')+'" data-aud="dev">'+esc(t('audDev'))+'</button></div>'
+  +'<div class="view-switch"><button type="button" class="vtab'+(state.mode==='detail'?' on':'')+'" data-mode="detail">'+esc(t('viewDetail'))+'</button><button type="button" class="vtab'+(state.mode==='er'?' on':'')+'" data-mode="er">'+esc(t('viewEr'))+'</button></div>'
+  +'<div class="accent-swatches">'+swatches+'</div>'
+  +'<button type="button" class="toggle" id="theme-toggle">'+esc(t(theme==='dark'?'themeLight':'themeDark'))+'</button>'
+  +'<button type="button" class="toggle" id="toggle">'+(lang==='zh'?'English':'中文')+'</button></div></header>'
   +'<div class="kpis" id="kpis">'+kpiHtml()+'</div>'
   +'<div class="stats">'+esc(fmt(t('generated'),{time:data.generated_at,source:data.source_label}))+'</div>'
- +'<div class="toast" id="toast"></div>'
+  +'<div class="toast" id="toast"></div>'
+  +'<div class="cmdk-mask" id="cmdk-mask"><div class="cmdk-box"><input class="cmdk-input" id="cmdk-input" type="search" autocomplete="off" placeholder="'+esc(t('cmdkPlaceholder'))+'"><div class="cmdk-list" id="cmdk-list"></div></div></div>'
   +'<div class="layout"><aside class="side"><div class="side-head">'+esc(t('tables'))+' '+state.match.length+' / '+data.tables.length+'</div><div class="filters" id="filters">'+FILTERS.map(function(f){return '<button type="button" class="filter'+(state.filter===f?' on':'')+'" data-f="'+f+'">'+esc(chipLabel(f))+'</button>'}).join('')+'<button type="button" class="gapdl" id="gapdl">'+esc(l('gapExport'))+'</button></div><div class="side-list" id="side-list"></div></aside><main class="main" id="detail"></main></div>';
  renderSide();
  renderDetail();
@@ -467,12 +566,25 @@ function render(){
    var at=state.match.indexOf(state.sel);var step=e.key==='ArrowDown'?1:-1;
    state.sel=state.match[(at+step+state.match.length)%state.match.length];renderSide();renderDetail();
    var item=document.querySelector('.side-item.on');if(item){item.scrollIntoView({block:'nearest'})}}});
+ var cmdkInput=document.getElementById('cmdk-input');
+ cmdkInput.addEventListener('input',function(){state.cmdkQ=cmdkInput.value;state.cmdkIdx=0;renderCmdkList()});
+ cmdkInput.addEventListener('keydown',function(e){
+  if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(!state.cmdkHits.length){return}
+   state.cmdkIdx=(state.cmdkIdx+(e.key==='ArrowDown'?1:-1)+state.cmdkHits.length)%state.cmdkHits.length;renderCmdkList();return}
+  if(e.key==='Enter'){e.preventDefault();if(state.cmdkHits.length){jumpToTable(state.cmdkHits[state.cmdkIdx])}}});
+ document.getElementById('cmdk-mask').addEventListener('click',function(e){if(e.target.id==='cmdk-mask'){closeCmdk()}});
  document.getElementById('toggle').addEventListener('click',function(){lang=lang==='zh'?'en':'zh';try{localStorage.setItem('dbcanon-dict-lang',lang)}catch(e){}render()});
  document.getElementById('theme-toggle').addEventListener('click',function(){theme=theme==='dark'?'light':'dark';try{localStorage.setItem('dbcanon-dict-theme',theme)}catch(e){}render()});
  app.querySelector('.side-list').addEventListener('click',function(e){var item=e.target.closest('.side-item');if(!item){return}state.mode='detail';state.sel=Number(item.getAttribute('data-i'));selectHash();render();});
  app.addEventListener('click',function(e){if(e.target.closest('#copy')){copyForAI();return}
   if(e.target.closest('#copy-ddl')){copyDdl();return}
   if(e.target.closest('#gapdl')){if(exportGaps()){toastLike(l('gapDone'))}return}
+  var acBtn=e.target.closest('[data-ac]');
+  if(acBtn){accent=acBtn.getAttribute('data-ac');try{localStorage.setItem('dbcanon-dict-accent',accent)}catch(err){}render();return}
+  var audBtn=e.target.closest('[data-aud]');
+  if(audBtn){state.audience=audBtn.getAttribute('data-aud');try{localStorage.setItem('dbcanon-dict-audience',state.audience)}catch(err){}render();return}
+  var cmdkBtn=e.target.closest('[data-cmdk]');
+  if(cmdkBtn){jumpToTable(Number(cmdkBtn.getAttribute('data-cmdk')));return}
   var linkBtn=e.target.closest('[data-copy-link]');
   if(linkBtn){var hv=linkBtn.getAttribute('data-copy-link');var fullUrl=location.href.split('#')[0]+hv;try{history.replaceState(null,'',hv)}catch(err){}copyRawText(fullUrl,function(ok){toastLike(t(ok?'copied':'copyFailed'))});return}
   var cfBtn=e.target.closest('[data-cf]');
@@ -482,11 +594,11 @@ function render(){
   var vtab=e.target.closest('[data-mode]');if(vtab){state.mode=vtab.getAttribute('data-mode');render();return}
   var erd=e.target.closest('[data-erd]');if(erd){state.erDomain=erd.getAttribute('data-erd');renderErView();return}
   var erz=e.target.closest('[data-erz]');if(erz){var act=erz.getAttribute('data-erz');state.erZoom=act==='in'?Math.min(1.8,state.erZoom+0.15):(act==='out'?Math.max(0.55,state.erZoom-0.15):1);renderErView();return}
-  var node=e.target.closest('.node');if(node&&node.getAttribute('data-i')!==null){state.mode='detail';state.q='';var search=document.getElementById('search');search.value='';runSearch();state.sel=Number(node.getAttribute('data-i'));render();}});
+  var node=e.target.closest('.node');if(node&&node.getAttribute('data-i')!==null){state.mode='detail';state.q='';var search=document.getElementById('search');search.value='';runSearch();state.sel=Number(node.getAttribute('data-i'));selectHash();render();}});
  app.addEventListener('change',function(e){if(e.target&&e.target.id==='er-infer'){state.erInfer=!!e.target.checked;renderErView()}});
 }
-document.addEventListener('keydown',function(e){if((e.ctrlKey||e.metaKey)&&(e.key==='k'||e.key==='K')){e.preventDefault();document.getElementById('search').focus();return}
- if(e.key==='Escape'){var search=document.getElementById('search');if(!search){return}search.value='';state.q='';runSearch();state.sel=state.match.length?state.match[0]:-1;selectHash();renderSide();renderDetail()}});
+document.addEventListener('keydown',function(e){if((e.ctrlKey||e.metaKey)&&(e.key==='k'||e.key==='K')){e.preventDefault();openCmdk();return}
+ if(e.key==='Escape'){if(state.cmdkOpen){closeCmdk();return}var search=document.getElementById('search');if(!search){return}search.value='';state.q='';runSearch();state.sel=state.match.length?state.match[0]:-1;selectHash();renderSide();renderDetail()}});
 runSearch();
 var fromLink=fromHash();
 state.sel=fromLink>=0?fromLink:(state.match.length?state.match[0]:-1);

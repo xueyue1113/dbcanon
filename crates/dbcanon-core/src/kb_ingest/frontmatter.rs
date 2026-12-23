@@ -199,4 +199,88 @@ mod tests {
         let parsed = parse("tables: bseg, vbrk\n");
         assert_eq!(parsed.tables, vec!["bseg", "vbrk"]);
     }
+
+    #[test]
+    fn kb_wiki_frontmatter_roundtrips_with_kb_ingest() {
+        let snapshot = dbcanon_types::ScanSnapshot {
+            catalog: dbcanon_types::Catalog {
+                tables: vec![
+                    dbcanon_types::TableMeta {
+                        name: "dwd_order".to_string(),
+                        kind: "table".to_string(),
+                        comment: Some("订单宽表".to_string()),
+                        columns: vec![dbcanon_types::ColumnMeta {
+                            name: "order_id".to_string(),
+                            data_type: "bigint".to_string(),
+                            nullable: false,
+                            primary_key: true,
+                            unique: true,
+                            comment: Some("订单号".to_string()),
+                            comment_source: Some("source_db".to_string()),
+                        }],
+                    },
+                    dbcanon_types::TableMeta {
+                        name: "ods_order".to_string(),
+                        kind: "table".to_string(),
+                        comment: Some("原始订单".to_string()),
+                        columns: vec![dbcanon_types::ColumnMeta {
+                            name: "order_id".to_string(),
+                            data_type: "bigint".to_string(),
+                            nullable: false,
+                            primary_key: true,
+                            unique: true,
+                            comment: Some("订单号".to_string()),
+                            comment_source: Some("source_db".to_string()),
+                        }],
+                    },
+                ],
+                foreign_keys: Default::default(),
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        let fks = [dbcanon_export::relations::ForeignKey {
+            table: "dwd_order".to_string(),
+            column: "order_id".to_string(),
+            ref_table: "ods_order".to_string(),
+            ref_column: "order_id".to_string(),
+        }];
+        let bundle = dbcanon_export::presets::render_preset_bundle(
+            &snapshot,
+            None,
+            None,
+            &fks,
+            None,
+            dbcanon_export::presets::PresetRenderOptions {
+                preset: dbcanon_export::ExportPreset::KbWiki,
+                audience: dbcanon_export::ExportAudience::Full,
+                wiki_link_style: dbcanon_export::WikiLinkStyle::Relative,
+                lang: dbcanon_types::ExportLang::Zh,
+                generated_at: "2026-12-23T00:00:00Z",
+                source_label: "demo",
+                max_rag_chunk_tokens: None,
+            },
+        );
+        let dwd_md = bundle
+            .files
+            .iter()
+            .find(|(path, _)| path == "tables/dwd_order.md")
+            .map(|(_, body)| body.as_str())
+            .expect("dwd_order.md missing");
+        let (block, body) = split(dwd_md);
+        let block = block.expect("frontmatter block missing");
+        assert!(block.contains("upstream:"));
+        assert!(block.contains("downstream:"));
+        assert!(block.contains("layer:"));
+        assert!(block.contains("updated_at:"));
+        assert!(block.contains("tags:"));
+        assert!(block.contains("issue_count:"));
+        assert!(block.contains("schema:"));
+        assert!(body.contains("# dwd_order"));
+        let parsed = parse(&block);
+        assert!(parsed.notes.is_empty(), "{:?}", parsed.notes);
+        assert_eq!(parsed.source_type, Some(SourceType::TableDoc));
+        assert_eq!(parsed.title.as_deref(), Some("dwd_order"));
+        assert_eq!(parsed.tables, vec!["dwd_order"]);
+    }
 }

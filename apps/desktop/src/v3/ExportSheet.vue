@@ -16,9 +16,12 @@ import {
   type ArtifactInfo,
   type CatalogCounts,
   type ExportAiKbResult,
+  type ExportAudience,
   type ExportBundleResult,
   type ExportPrefixGroup,
+  type ExportPreset,
   type ExportStandardContractResult,
+  type WikiLinkStyle,
 } from "./api";
 import { gateStatus, type GateReportView } from "../api";
 import { projectRoot, showToast, state, t, toast } from "./state";
@@ -35,6 +38,24 @@ const selectedPrefixes = ref<string[]>([]);
 const groupsLoaded = ref(false);
 const groupQuery = ref("");
 const pendingOverwrite = ref<{ kind: "all" | "one"; key: string; count: number } | null>(null);
+const selectedPreset = ref<ExportPreset>("html_portal");
+const selectedAudience = ref<ExportAudience>("full");
+const wikiLinkStyle = ref<WikiLinkStyle>("relative");
+
+const PRESET_CARDS: { id: ExportPreset; titleKey: string; hintKey: string }[] = [
+  { id: "html_portal", titleKey: "exportPresetHtmlTitle", hintKey: "exportPresetHtmlHint" },
+  { id: "kb_wiki", titleKey: "exportPresetWikiTitle", hintKey: "exportPresetWikiHint" },
+  { id: "kb_rag", titleKey: "exportPresetRagTitle", hintKey: "exportPresetRagHint" },
+  { id: "kb_feishu_notion", titleKey: "exportPresetFeishuTitle", hintKey: "exportPresetFeishuHint" },
+  { id: "csv_bundle", titleKey: "exportPresetCsvTitle", hintKey: "exportPresetCsvHint" },
+];
+
+async function selectPreset(preset: ExportPreset): Promise<void> {
+  if (selectedPreset.value === preset) return;
+  selectedPreset.value = preset;
+  selectedKey.value = "";
+  await refresh();
+}
 
 const sheetOpen = computed({
   get: () => state.exportOpen,
@@ -72,9 +93,14 @@ const files = computed(() => result.value?.files ?? []);
 
 const current = computed(() => files.value.find((file) => file.key === selectedKey.value) ?? files.value[0] ?? null);
 
-const labelOf = (key: string): string => t(`artifact_${key}`);
+const labelOf = (key: string): string => {
+  const file = files.value.find((item) => item.key === key);
+  if (file?.group === "preset") return file.relative;
+  return t(`artifact_${key}`);
+};
 
 const folderOf = (file: ArtifactInfo): string => {
+  if (file.group === "preset") return `${selectedPreset.value}/`;
   const zh = state.lang === "zh";
   if (file.group === "knowledge") return zh ? "知识库/" : "knowledge/";
   return zh ? "报告/" : "report/";
@@ -162,7 +188,13 @@ async function refresh(): Promise<void> {
   if (!root) return;
   error.value = "";
   try {
-    result.value = await exportStatus({ project_root: root, lang: state.lang });
+    result.value = await exportStatus({
+      project_root: root,
+      lang: state.lang,
+      preset: selectedPreset.value,
+      audience: selectedAudience.value,
+      wiki_link_style: wikiLinkStyle.value,
+    });
     if (!files.value.some((file) => file.key === selectedKey.value)) {
       selectedKey.value = files.value[0]?.key ?? "";
     }
@@ -222,11 +254,22 @@ async function exportAll(): Promise<void> {
   busy.value = true;
   error.value = "";
   try {
-    const bundle = await exportBundle({ project_root: root, lang: state.lang, prefixes: exportPrefixes() });
+    const bundle = await exportBundle({
+      project_root: root,
+      lang: state.lang,
+      prefixes: exportPrefixes(),
+      preset: selectedPreset.value,
+      audience: selectedAudience.value,
+      wiki_link_style: wikiLinkStyle.value,
+    });
     result.value = bundle;
     const first = files.value[0];
     if (first) selectedKey.value = first.key;
-    showExportSuccess(t("exportDone", bundle.files.length), bundle.directory || outputDirectory());
+    const msg =
+      selectedPreset.value === "html_portal"
+        ? t("exportDone", bundle.files.length)
+        : t("exportPresetDone", bundle.files.length);
+    showExportSuccess(msg, bundle.directory || outputDirectory());
   } catch (reason) {
     error.value = String(reason);
   } finally {
@@ -467,6 +510,73 @@ onMounted(() => {
         </button>
       </div>
       <div class="modal-body">
+        <div class="export-preset-panel">
+          <div class="export-preset-head">
+            <span class="export-prefix-title">{{ t("exportPresetTitle") }}</span>
+            <div class="export-preset-options">
+              <div class="export-opt-group">
+                <span class="section-note">{{ t("exportAudienceLabel") }}</span>
+                <div class="export-opt-pills" role="group" :aria-label="t('exportAudienceLabel')">
+                  <button
+                    type="button"
+                    class="export-opt-pill"
+                    :class="{ active: selectedAudience === 'full' }"
+                    :aria-pressed="selectedAudience === 'full'"
+                    @click="selectedAudience = 'full'"
+                  >
+                    {{ t("exportAudienceFull") }}
+                  </button>
+                  <button
+                    type="button"
+                    class="export-opt-pill"
+                    :class="{ active: selectedAudience === 'business_safe' }"
+                    :aria-pressed="selectedAudience === 'business_safe'"
+                    @click="selectedAudience = 'business_safe'"
+                  >
+                    {{ t("exportAudienceSafe") }}
+                  </button>
+                </div>
+              </div>
+              <div v-if="selectedPreset === 'kb_wiki'" class="export-opt-group">
+                <span class="section-note">{{ t("exportLinkStyleLabel") }}</span>
+                <div class="export-opt-pills" role="group" :aria-label="t('exportLinkStyleLabel')">
+                  <button
+                    type="button"
+                    class="export-opt-pill"
+                    :class="{ active: wikiLinkStyle === 'relative' }"
+                    :aria-pressed="wikiLinkStyle === 'relative'"
+                    @click="wikiLinkStyle = 'relative'"
+                  >
+                    {{ t("exportLinkRelative") }}
+                  </button>
+                  <button
+                    type="button"
+                    class="export-opt-pill"
+                    :class="{ active: wikiLinkStyle === 'wikilink' }"
+                    :aria-pressed="wikiLinkStyle === 'wikilink'"
+                    @click="wikiLinkStyle = 'wikilink'"
+                  >
+                    {{ t("exportLinkWiki") }}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="export-preset-grid" role="group" :aria-label="t('exportPresetTitle')">
+            <button
+              v-for="card in PRESET_CARDS"
+              :key="card.id"
+              type="button"
+              class="export-preset-card"
+              :class="{ active: selectedPreset === card.id }"
+              :aria-pressed="selectedPreset === card.id"
+              @click="selectPreset(card.id)"
+            >
+              <span class="export-preset-card-title">{{ t(card.titleKey) }}</span>
+              <span class="export-preset-card-hint">{{ t(card.hintKey) }}</span>
+            </button>
+          </div>
+        </div>
         <div v-if="readinessCounts || readinessGate" class="export-readiness-bar tabular">
           <span v-if="readinessCounts?.raw_comment_coverage_pct !== undefined" class="export-readiness-chip">
             {{ t("exportReadinessRaw") }} <strong>{{ readinessCounts.raw_comment_coverage_pct.toFixed(1) }}%</strong>

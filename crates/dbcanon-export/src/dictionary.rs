@@ -8,9 +8,11 @@ use dbcanon_types::governance::{
 use dbcanon_types::{AssetStatus, ExportLang, ScanSnapshot};
 use serde::Serialize;
 
-use crate::ai_assets::mask_value_with_governance;
 use crate::analyst::{analyze_table, classify_join_cardinality};
 use crate::impact::{DownstreamReport, CONSUMER_SQL_FILE, CONSUMER_VIEW};
+use crate::presets::{
+    infer_layer, redact_sql_literals, sanitize_business_text, sanitize_sample_value, ExportAudience,
+};
 use crate::registry::RegistryDocument;
 use crate::relations::{
     build_relations, relations_for_table, ForeignKey, RELATION_FOREIGN_KEY, RELATION_SAME_NAME,
@@ -144,6 +146,12 @@ struct TableNode {
     owner: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dom: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    ly: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    up: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dn: Vec<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -190,6 +198,7 @@ struct Counts {
 #[derive(Serialize)]
 struct Data {
     lang: &'static str,
+    aud: &'static str,
     bn: &'static str,
     bv: &'static str,
     bm: &'static str,
@@ -208,13 +217,14 @@ pub fn render_dictionary_html(
     foreign_keys: &[ForeignKey],
     options: DictionaryOptions,
 ) -> String {
-    render_dictionary_html_with_governance(
+    render_dictionary_html_with_options(
         snapshot,
         registry,
         downstream,
         foreign_keys,
         None,
         options,
+        ExportAudience::Full,
     )
 }
 
@@ -226,6 +236,26 @@ pub fn render_dictionary_html_with_governance(
     governance: Option<&GovernanceDocument>,
     options: DictionaryOptions,
 ) -> String {
+    render_dictionary_html_with_options(
+        snapshot,
+        registry,
+        downstream,
+        foreign_keys,
+        governance,
+        options,
+        ExportAudience::Full,
+    )
+}
+
+pub fn render_dictionary_html_with_options(
+    snapshot: &ScanSnapshot,
+    registry: Option<&RegistryDocument>,
+    downstream: Option<&DownstreamReport>,
+    foreign_keys: &[ForeignKey],
+    governance: Option<&GovernanceDocument>,
+    options: DictionaryOptions,
+    audience: ExportAudience,
+) -> String {
     let data = build_data(
         snapshot,
         registry,
@@ -233,6 +263,7 @@ pub fn render_dictionary_html_with_governance(
         foreign_keys,
         governance,
         &options,
+        audience,
     );
     let json = serde_json::to_string(&data).unwrap_or_else(|_| "{}".to_string());
     let json = json.replace('<', "\\u003c");
@@ -249,7 +280,7 @@ pub fn render_dictionary_html_with_governance(
         "Search, relation graphs and copy need scripts enabled in the browser. Everything is inside this file and nothing is loaded from the network."
     };
     format!(
-        "<!DOCTYPE html>\n<html lang=\"{html_lang}\"><head><meta charset=\"utf-8\">\
+        "<!DOCTYPE html>\n<html lang=\"{html_lang}\" data-accent=\"emerald\"><head><meta charset=\"utf-8\">\
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
 <meta name=\"color-scheme\" content=\"light dark\"><title>{title}</title>\
 <style>{brand_style}{style}</style></head><body>\
@@ -271,8 +302,10 @@ fn build_data(
     foreign_keys: &[ForeignKey],
     governance: Option<&GovernanceDocument>,
     options: &DictionaryOptions,
+    audience: ExportAudience,
 ) -> Data {
     let relations = build_relations(&snapshot.catalog, downstream, foreign_keys);
+    let biz_safe = audience.is_business_safe();
     let positions: BTreeMap<String, usize> = snapshot
         .catalog
         .tables
@@ -398,7 +431,13 @@ fn build_data(
                 nu: column.nullable,
                 pk: column.primary_key,
                 uq: column.unique,
-                c: column.comment.clone(),
+                c: column.comment.as_deref().map(|val| {
+                    if biz_safe {
+                        sanitize_business_text(val)
+                    } else {
+                        val.to_string()
+                    }
+                }),
                 src: column.comment_source.clone(),
                 st: mapping
                     .map(|mapping| status_code(mapping.status))
@@ -422,8 +461,13 @@ fn build_data(
                             entry
                                 .masked_common_values
                                 .iter()
-                                .map(|val| {
-                                    mask_value_with_governance(&column.name, val, col_gov.as_ref())
+                                .filter_map(|val| {
+                                    sanitize_sample_value(
+                                        &column.name,
+                                        val,
+                                        col_gov.as_ref(),
+                                        audience,
+                                    )
                                 })
                                 .collect()
                         } else {
@@ -434,8 +478,13 @@ fn build_data(
                                 .masked_common_values
                                 .iter()
                                 .take(6)
-                                .map(|val| {
-                                    mask_value_with_governance(&column.name, val, col_gov.as_ref())
+                                .filter_map(|val| {
+                                    sanitize_sample_value(
+                                        &column.name,
+                                        val,
+                                        col_gov.as_ref(),
+                                        audience,
+                                    )
                                 })
                                 .collect()
                         } else {
@@ -448,13 +497,14 @@ fn build_data(
                         let ec = sorted_enums
                             .into_iter()
                             .take(12)
-                            .map(|item| EnumCountNode {
-                                v: mask_value_with_governance(
+                            .filter_map(|item| {
+                                sanitize_sample_value(
                                     &column.name,
                                     &item.value,
                                     col_gov.as_ref(),
-                                ),
-                                c: item.count,
+                                    audience,
+                                )
+                                .map(|v| EnumCountNode { v, c: item.count })
                             })
                             .collect();
                         ProfileNode {
@@ -466,16 +516,26 @@ fn build_data(
                                 .as_deref()
                                 .map(str::trim)
                                 .filter(|value| !value.is_empty())
-                                .map(|val| {
-                                    mask_value_with_governance(&column.name, val, col_gov.as_ref())
+                                .and_then(|val| {
+                                    sanitize_sample_value(
+                                        &column.name,
+                                        val,
+                                        col_gov.as_ref(),
+                                        audience,
+                                    )
                                 }),
                             max: entry
                                 .max_value
                                 .as_deref()
                                 .map(str::trim)
                                 .filter(|value| !value.is_empty())
-                                .map(|val| {
-                                    mask_value_with_governance(&column.name, val, col_gov.as_ref())
+                                .and_then(|val| {
+                                    sanitize_sample_value(
+                                        &column.name,
+                                        val,
+                                        col_gov.as_ref(),
+                                        audience,
+                                    )
                                 }),
                             mv,
                             ec,
@@ -569,10 +629,64 @@ fn build_data(
                 }
             }
         }
+        let mut up_nodes: Vec<usize> = Vec::new();
+        let mut dn_nodes: Vec<usize> = Vec::new();
+        for fk in foreign_keys {
+            if fk.table.eq_ignore_ascii_case(&table.name) {
+                if let Some(&idx) = positions.get(&fk.ref_table.to_ascii_lowercase()) {
+                    if idx != positions[&table.name.to_ascii_lowercase()]
+                        && !up_nodes.contains(&idx)
+                    {
+                        up_nodes.push(idx);
+                    }
+                }
+            }
+            if fk.ref_table.eq_ignore_ascii_case(&table.name) {
+                if let Some(&idx) = positions.get(&fk.table.to_ascii_lowercase()) {
+                    if idx != positions[&table.name.to_ascii_lowercase()]
+                        && !dn_nodes.contains(&idx)
+                    {
+                        dn_nodes.push(idx);
+                    }
+                }
+            }
+        }
+        if let Some(ds_report) = downstream {
+            for item in &ds_report.tables {
+                if item
+                    .uses
+                    .iter()
+                    .any(|u| u.consumer.eq_ignore_ascii_case(&table.name))
+                {
+                    if let Some(&idx) = positions.get(&item.table.to_ascii_lowercase()) {
+                        if idx != positions[&table.name.to_ascii_lowercase()]
+                            && !up_nodes.contains(&idx)
+                        {
+                            up_nodes.push(idx);
+                        }
+                    }
+                }
+            }
+        }
+        for u in &down {
+            if let Some(&idx) = positions.get(&u.c.to_ascii_lowercase()) {
+                if idx != positions[&table.name.to_ascii_lowercase()] && !dn_nodes.contains(&idx) {
+                    dn_nodes.push(idx);
+                }
+            }
+        }
+        up_nodes.sort_unstable();
+        dn_nodes.sort_unstable();
         tables.push(TableNode {
             n: table.name.clone(),
             k: if view { "view" } else { "table" },
-            c: table.comment.clone(),
+            c: table.comment.as_deref().map(|val| {
+                if biz_safe {
+                    sanitize_business_text(val)
+                } else {
+                    val.to_string()
+                }
+            }),
             tmp: !view && is_temporary_object(&table.name),
             cs: columns,
             iss: table_issues,
@@ -596,6 +710,9 @@ fn build_data(
                 .and_then(|doc| lookup_table_governance(doc, &table.name))
                 .and_then(|entry| entry.domain.clone())
                 .filter(|v| !v.trim().is_empty()),
+            ly: infer_layer(&table.name),
+            up: up_nodes,
+            dn: dn_nodes,
             role: Some(insights.role),
             grain: Some(insights.grain),
             fh: (!insights.filter_hints.is_empty()).then_some(FilterHintNode {
@@ -610,23 +727,48 @@ fn build_data(
                 .map(|a| AlertNode {
                     c: a.code,
                     s: a.severity,
-                    d: a.detail,
+                    d: if biz_safe {
+                        sanitize_business_text(&a.detail)
+                    } else {
+                        a.detail
+                    },
                 })
                 .collect(),
             sq: Some(SqlSnippetNode {
-                pv: insights.snippets.preview,
-                kp: insights.snippets.kpi_agg,
-                jn: insights.snippets.join_starter,
+                pv: if biz_safe {
+                    redact_sql_literals(&sanitize_business_text(&insights.snippets.preview))
+                } else {
+                    insights.snippets.preview
+                },
+                kp: insights.snippets.kpi_agg.map(|s| {
+                    if biz_safe {
+                        redact_sql_literals(&sanitize_business_text(&s))
+                    } else {
+                        s
+                    }
+                }),
+                jn: insights.snippets.join_starter.map(|s| {
+                    if biz_safe {
+                        redact_sql_literals(&sanitize_business_text(&s))
+                    } else {
+                        s
+                    }
+                }),
             }),
         });
     }
     Data {
         lang: options.lang.as_str(),
+        aud: audience.as_str(),
         bn: crate::brand::PRODUCT_NAME,
         bv: crate::brand::PRODUCT_VERSION,
         bm: crate::brand::MARK,
         generated_at: options.generated_at.to_string(),
-        source_label: options.source_label.to_string(),
+        source_label: if biz_safe {
+            sanitize_business_text(options.source_label)
+        } else {
+            options.source_label.to_string()
+        },
         counts,
         flags: Flags {
             fk: foreign_keys.iter().any(|key| {
@@ -912,6 +1054,7 @@ mod tests {
             &[],
             None,
             &options(ExportLang::Zh),
+            ExportAudience::Full,
         );
         let orders = &data.tables[0];
         assert_eq!(orders.cs[0].st, "confirmed");
@@ -955,6 +1098,7 @@ mod tests {
             }],
             None,
             &options(ExportLang::Zh),
+            ExportAudience::Full,
         );
         let orders = &data.tables[0];
         let pair = orders
@@ -985,6 +1129,7 @@ mod tests {
             &[],
             None,
             &options(ExportLang::Zh),
+            ExportAudience::Full,
         );
         assert!(pending.tables[0].pp);
         assert!(pending.tables[0].cs.iter().all(|column| column.p.is_none()));
@@ -995,6 +1140,7 @@ mod tests {
             &[],
             None,
             &options(ExportLang::Zh),
+            ExportAudience::Full,
         );
         assert!(!collected.tables[0].pp);
         assert_eq!(collected.tables[0].cs[2].p.as_ref().unwrap().dc, Some(1200));
@@ -1018,6 +1164,7 @@ mod tests {
             &[],
             None,
             &options(ExportLang::Zh),
+            ExportAudience::Full,
         );
         assert!(!bare.flags.fk && !bare.flags.ds && !bare.flags.reg);
         let with = build_data(
@@ -1027,7 +1174,59 @@ mod tests {
             &[],
             None,
             &options(ExportLang::Zh),
+            ExportAudience::Full,
         );
         assert!(with.flags.ds && with.flags.reg && !with.flags.fk);
+    }
+
+    #[test]
+    fn html_portal_embeds_lineage_and_dual_theme() {
+        let html = render_dictionary_html_with_options(
+            &snapshot(true),
+            Some(&registry()),
+            None,
+            &[ForeignKey {
+                table: "orders".into(),
+                column: "shop_id".into(),
+                ref_table: "dim_shop".into(),
+                ref_column: "shop_id".into(),
+            }],
+            None,
+            options(ExportLang::Zh),
+            ExportAudience::Full,
+        );
+        assert!(html.contains("#0B0E14"));
+        assert!(html.contains("#161C26"));
+        assert!(html.contains("#1E2533"));
+        assert!(html.contains("#5E6778"));
+        assert!(html.contains("#95A2B8"));
+        for accent in ["emerald", "sapphire", "graphite", "amber"] {
+            assert!(
+                html.contains(&format!("data-accent=\"{accent}\"")),
+                "missing accent {accent}"
+            );
+        }
+        assert!(html.contains("window.__DBCANON_DICT__"));
+        assert!(html.contains("lineagePanel"));
+        assert!(html.contains("cmdk-mask"));
+        assert!(html.contains("@media print"));
+        assert!(!html.contains("http"));
+        assert!(!html.contains("//"));
+        let json = html
+            .split("id=\"dbcanon-data\">")
+            .nth(1)
+            .unwrap()
+            .split("</script>")
+            .next()
+            .unwrap();
+        let data: serde_json::Value = serde_json::from_str(json).unwrap();
+        let orders = data["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["n"] == "orders")
+            .unwrap();
+        assert!(!orders["up"].as_array().unwrap().is_empty());
+        assert_eq!(orders["ly"], "CORE");
     }
 }
