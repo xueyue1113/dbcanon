@@ -10,6 +10,7 @@ import {
   go,
   loadOverview,
   loadTable,
+  openLineageForTable,
   openTable,
   prefs,
   projectRoot,
@@ -21,7 +22,7 @@ import {
 } from "./state";
 import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
 import { issueKindKey, objectKindKey } from "./i18n";
-import { annotationSave, governanceSaveColumn, governanceSaveTable, type CatalogColumn, type CatalogTable } from "./api";
+import { annotationSave, governanceSaveColumn, governanceSaveTable, lineageEgoGraph, type CatalogColumn, type CatalogTable, type EgoLineageResult } from "./api";
 import { useQueryPreset } from "./queryBus";
 import { useModal } from "./useModal";
 
@@ -84,6 +85,103 @@ function resetDrawerResize(): void {
 }
 
 const table = computed(() => detail.value?.table ?? null);
+const egoLineage = ref<EgoLineageResult | null>(null);
+const egoLineageLoading = ref(false);
+let egoLineageSeq = 0;
+
+const fullTableName = computed(() => {
+  if (!table.value) return "";
+  return table.value.schema ? `${table.value.schema}.${table.value.name}` : table.value.name;
+});
+
+const directUpstreamTables = computed(() => {
+  const result = egoLineage.value;
+  const focus = fullTableName.value.toLowerCase();
+  const bare = (table.value?.name ?? "").toLowerCase();
+  if (!result) return [] as string[];
+  const nodeLabel = new Map(result.graph.nodes.map((node) => [node.id, node.name || node.id]));
+  const focusIds = new Set(
+    result.graph.nodes
+      .filter((node) => {
+        const name = (node.name || node.id).toLowerCase();
+        return name === focus || name === bare || node.id.toLowerCase() === focus;
+      })
+      .map((node) => node.id),
+  );
+  const seen = new Set<string>();
+  const list: string[] = [];
+  for (const edge of result.graph.edges) {
+    if (!focusIds.has(edge.target_node_id) || focusIds.has(edge.source_node_id)) continue;
+    const label = nodeLabel.get(edge.source_node_id) ?? edge.source_node_id;
+    const key = label.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      list.push(label);
+    }
+  }
+  return list.sort((a, b) => a.localeCompare(b));
+});
+
+const directDownstreamTables = computed(() => {
+  const result = egoLineage.value;
+  const focus = fullTableName.value.toLowerCase();
+  const bare = (table.value?.name ?? "").toLowerCase();
+  if (!result) return [] as string[];
+  const nodeLabel = new Map(result.graph.nodes.map((node) => [node.id, node.name || node.id]));
+  const focusIds = new Set(
+    result.graph.nodes
+      .filter((node) => {
+        const name = (node.name || node.id).toLowerCase();
+        return name === focus || name === bare || node.id.toLowerCase() === focus;
+      })
+      .map((node) => node.id),
+  );
+  const seen = new Set<string>();
+  const list: string[] = [];
+  for (const edge of result.graph.edges) {
+    if (!focusIds.has(edge.source_node_id) || focusIds.has(edge.target_node_id)) continue;
+    const label = nodeLabel.get(edge.target_node_id) ?? edge.target_node_id;
+    const key = label.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      list.push(label);
+    }
+  }
+  return list.sort((a, b) => a.localeCompare(b));
+});
+
+watch(
+  [() => projectRoot.value, () => fullTableName.value],
+  async ([root, name]) => {
+    const seq = ++egoLineageSeq;
+    egoLineage.value = null;
+    if (!root || !name) {
+      egoLineageLoading.value = false;
+      return;
+    }
+    egoLineageLoading.value = true;
+    try {
+      const res = await lineageEgoGraph({
+        project_root: root,
+        focus_table: name,
+        direction: "both",
+        max_depth: 1,
+      });
+      if (seq === egoLineageSeq) {
+        egoLineage.value = res;
+      }
+    } catch {
+      if (seq === egoLineageSeq) {
+        egoLineage.value = null;
+      }
+    } finally {
+      if (seq === egoLineageSeq) {
+        egoLineageLoading.value = false;
+      }
+    }
+  },
+  { immediate: true },
+);
 
 const columns = computed(() => detail.value?.columns ?? []);
 const FIELD_PAGE = 40;
@@ -637,6 +735,50 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
             </button>
           </div>
         </div>
+      </div>
+
+      <div class="well downstream-well">
+        <div class="downstream-row">
+          <strong>{{ t("tableLineageCardTitle") }}</strong>
+          <button
+            type="button"
+            class="dc-btn dc-btn--sm"
+            :disabled="!fullTableName"
+            @click="openLineageForTable(fullTableName)"
+          >
+            {{ t("tableLineageOpenFull") }}
+          </button>
+        </div>
+        <div v-if="egoLineageLoading" class="section-note">{{ t("tableLineageLoading") }}</div>
+        <template v-else-if="directUpstreamTables.length || directDownstreamTables.length">
+          <div class="downstream-row downstream-row-start">
+            <span class="downstream-label">{{ t("tableLineageUpstream") }}:</span>
+            <div v-if="directUpstreamTables.length" class="gov-meta-chips">
+              <button
+                v-for="name in directUpstreamTables"
+                :key="`up:${name}`"
+                type="button"
+                class="dc-btn dc-btn--sm mono"
+                @click="openTable(name)"
+              >{{ name }}</button>
+            </div>
+            <span v-else class="section-note">-</span>
+          </div>
+          <div class="downstream-row downstream-row-start">
+            <span class="downstream-label">{{ t("tableLineageDownstream") }}:</span>
+            <div v-if="directDownstreamTables.length" class="gov-meta-chips">
+              <button
+                v-for="name in directDownstreamTables"
+                :key="`down:${name}`"
+                type="button"
+                class="dc-btn dc-btn--sm mono"
+                @click="openTable(name)"
+              >{{ name }}</button>
+            </div>
+            <span v-else class="section-note">-</span>
+          </div>
+        </template>
+        <div v-else class="section-note">{{ t("tableLineageEmpty") }}</div>
       </div>
 
       <div class="well downstream-well">

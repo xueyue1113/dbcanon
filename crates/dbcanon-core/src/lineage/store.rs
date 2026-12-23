@@ -427,6 +427,75 @@ pub fn review_edge(
     Ok(graph)
 }
 
+/// Applies one human review action to multiple stored edges in a single deterministic rewrite.
+pub fn review_edges_batch(
+    project_root: &Path,
+    id: &str,
+    edge_ids: &[String],
+    action: LineageReviewAction,
+    actor: &str,
+    note: Option<&str>,
+) -> Result<(LineageGraph, usize), DbCanonError> {
+    let paths = LineagePaths::new(project_root);
+    let mut graph = load_graph(project_root, id)?;
+    let target_ids: BTreeSet<&str> = edge_ids.iter().map(String::as_str).collect();
+    if target_ids.is_empty() {
+        return Ok((graph, 0));
+    }
+    let now = now_iso8601();
+    let actor_owned = actor.to_string();
+    let note_owned = note.map(str::to_string);
+    let mut updated_count = 0usize;
+    for edge in &mut graph.edges {
+        if !target_ids.contains(edge.id.as_str()) {
+            continue;
+        }
+        match action {
+            LineageReviewAction::Accept => {
+                edge.verification_status = VerificationStatus::Accepted;
+                edge.reviewed_by = Some(actor_owned.clone());
+                edge.reviewed_at = Some(now.clone());
+                edge.review_note = note_owned.clone();
+            }
+            LineageReviewAction::Reject => {
+                edge.verification_status = VerificationStatus::Rejected;
+                edge.reviewed_by = Some(actor_owned.clone());
+                edge.reviewed_at = Some(now.clone());
+                edge.review_note = note_owned.clone();
+            }
+            LineageReviewAction::Reopen => {
+                edge.verification_status = reopen_status(edge);
+                edge.reviewed_by = None;
+                edge.reviewed_at = None;
+                edge.review_note = note_owned.clone();
+            }
+        }
+        updated_count += 1;
+    }
+    if updated_count == 0 {
+        return Ok((graph, 0));
+    }
+    sort_graph_deterministic(&mut graph);
+    let suffix = crate::lineage::quality::ai_coverage_suffix(&graph);
+    graph.quality = build_quality(&graph, &suffix);
+    graph.updated_at = now;
+    graph.status = GraphStatus::Saved;
+    let text = serde_json::to_string_pretty(&graph)
+        .map_err(|error| DbCanonError::Parse(format!("lineage graph: {error}")))?;
+    write_atomic(&paths.graph_path(&graph.id)?, &text)?;
+    let mut index = load_index(&paths)?;
+    if let Some(entry) = index
+        .entries
+        .iter_mut()
+        .find(|existing| existing.id == graph.id)
+    {
+        let previous = entry.previous_id.clone();
+        *entry = index_entry(&graph, previous);
+    }
+    write_index(&paths, &index)?;
+    Ok((graph, updated_count))
+}
+
 fn reopen_status(edge: &crate::lineage::model::LineageEdge) -> VerificationStatus {
     match edge.evidence_type {
         crate::lineage::model::EvidenceType::ParserAst

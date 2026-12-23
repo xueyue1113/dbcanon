@@ -20,10 +20,22 @@ pub const CHUNKS_JSONL_FILE: &str = "chunks.jsonl";
 pub const L0_INDEX_MD_FILE: &str = "l0-index.md";
 pub const EVAL_PAIRS_JSONL_FILE: &str = "eval-pairs.jsonl";
 pub const KB_MANIFEST_JSON_FILE: &str = "kb-manifest.json";
+pub const LINEAGE_SUMMARY_MD_FILE: &str = "lineage-summary.md";
 
 const MAX_ENUM_ITEMS_PER_COLUMN: usize = 8;
 const MAX_SAMPLE_ITEMS_PER_COLUMN: usize = 5;
 const MAX_LINEAGE_CONSUMERS_PER_TABLE: usize = 12;
+const HIGH_CONFIDENCE_LINEAGE_BPS: u16 = 8_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiKbLineageEdge {
+    pub source: String,
+    pub target: String,
+    pub relation_type: String,
+    pub verification_status: String,
+    pub confidence_bps: u16,
+    pub graph_name: String,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AiKbOptions {
@@ -45,6 +57,7 @@ pub struct AiKbContext<'a> {
     pub governance: Option<&'a GovernanceDocument>,
     pub registry: Option<&'a RegistryDocument>,
     pub downstream: Option<&'a DownstreamReport>,
+    pub lineage_edges: Option<&'a [AiKbLineageEdge]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,6 +152,8 @@ pub struct AiKbManifest {
     pub tables_with_time_axis: usize,
     #[serde(default)]
     pub tables_with_tenant_key: usize,
+    #[serde(default)]
+    pub confirmed_lineage_edges: usize,
     pub bundle_fingerprint: String,
     pub chunks_index: Vec<AiKbChunkIndexEntry>,
 }
@@ -149,6 +164,7 @@ pub struct AiKbBundle {
     pub l0_index_md: String,
     pub eval_pairs_jsonl: String,
     pub manifest_json: String,
+    pub lineage_summary_md: String,
     pub manifest: AiKbManifest,
 }
 
@@ -891,6 +907,86 @@ fn build_eval_pairs(
     pairs
 }
 
+fn build_lineage_summary_md(
+    edges: &[AiKbLineageEdge],
+    excluded_lower: &BTreeSet<String>,
+    zh: bool,
+) -> (String, usize) {
+    let mut grouped: BTreeMap<(String, String, String), (&str, u16, BTreeSet<&str>)> =
+        BTreeMap::new();
+    for edge in edges {
+        let status = edge.verification_status.as_str();
+        let accepted = status == "accepted";
+        let high_parsed = status == "parsed" && edge.confidence_bps >= HIGH_CONFIDENCE_LINEAGE_BPS;
+        if !accepted && !high_parsed {
+            continue;
+        }
+        let source = edge.source.trim();
+        let target = edge.target.trim();
+        if source.is_empty() || target.is_empty() {
+            continue;
+        }
+        if excluded_lower.contains(&source.to_ascii_lowercase())
+            || excluded_lower.contains(&target.to_ascii_lowercase())
+        {
+            continue;
+        }
+        let key = (
+            source.to_string(),
+            target.to_string(),
+            edge.relation_type.trim().to_string(),
+        );
+        let entry = grouped
+            .entry(key)
+            .or_insert((status, edge.confidence_bps, BTreeSet::new()));
+        if accepted && entry.0 != "accepted" {
+            entry.0 = "accepted";
+        }
+        if edge.confidence_bps > entry.1 {
+            entry.1 = edge.confidence_bps;
+        }
+        let gname = edge.graph_name.trim();
+        if !gname.is_empty() {
+            entry.2.insert(gname);
+        }
+    }
+
+    let mut md = String::new();
+    if zh {
+        md.push_str("# 已确认血缘摘要\n\n");
+        md.push_str("> 仅包含已人工确认（accepted）或高置信度解析（parsed >= 0.80）的血缘边。\n\n");
+    } else {
+        md.push_str("# Confirmed Lineage Summary\n\n");
+        md.push_str("> Includes only accepted or high-confidence parsed (confidence >= 0.80) lineage edges.\n\n");
+    }
+    if grouped.is_empty() {
+        md.push_str(if zh {
+            "_当前无已确认或高置信度解析血缘边。_\n"
+        } else {
+            "_No confirmed or high-confidence parsed lineage edges available._\n"
+        });
+        return (md, 0);
+    }
+    if zh {
+        md.push_str("| 上游表 | 下游表 | 关系类型 | 状态 | 置信度 | 来源图谱 |\n");
+    } else {
+        md.push_str("| Upstream | Downstream | Relation | Status | Confidence | Graphs |\n");
+    }
+    md.push_str("| --- | --- | --- | --- | --- | --- |\n");
+    for ((source, target, relation), (status, confidence_bps, graphs)) in &grouped {
+        let graph_list = if graphs.is_empty() {
+            "-".to_string()
+        } else {
+            graphs.iter().copied().collect::<Vec<_>>().join(", ")
+        };
+        let conf_text = format!("{:.2}", f64::from(*confidence_bps) / 10_000.0);
+        md.push_str(&format!(
+            "| `{source}` | `{target}` | `{relation}` | `{status}` | {conf_text} | {graph_list} |\n"
+        ));
+    }
+    (md, grouped.len())
+}
+
 pub fn build_ai_kb_bundle(
     snapshot: &ScanSnapshot,
     gov: Option<&GovernanceDocument>,
@@ -902,6 +998,7 @@ pub fn build_ai_kb_bundle(
             governance: gov,
             registry: None,
             downstream: None,
+            lineage_edges: None,
         },
         options,
     )
@@ -1330,6 +1427,8 @@ pub fn build_ai_kb_bundle_with_context(
         eval_pairs_jsonl.push('\n');
     }
 
+    let (lineage_summary_md, confirmed_lineage_edges) =
+        build_lineage_summary_md(ctx.lineage_edges.unwrap_or(&[]), &excluded_lower, zh);
     let bundle_fingerprint = content_fingerprint(&chunks_jsonl);
     let manifest = AiKbManifest {
         schema_version: AI_KB_SCHEMA_VERSION.to_string(),
@@ -1345,6 +1444,7 @@ pub fn build_ai_kb_bundle_with_context(
         tables_with_soft_delete,
         tables_with_time_axis,
         tables_with_tenant_key,
+        confirmed_lineage_edges,
         bundle_fingerprint,
         chunks_index,
     };
@@ -1356,6 +1456,7 @@ pub fn build_ai_kb_bundle_with_context(
         l0_index_md: l0,
         eval_pairs_jsonl,
         manifest_json,
+        lineage_summary_md,
         manifest,
     })
 }
@@ -1681,6 +1782,7 @@ mod tests {
                 governance: Some(&gov),
                 registry: Some(&registry),
                 downstream: Some(&downstream),
+                lineage_edges: None,
             },
             AiKbOptions {
                 max_security_level: SecurityLevel::L2,
@@ -1936,5 +2038,82 @@ mod v43_eval_tests {
         assert_eq!(rep.total_pairs, 3);
         assert_eq!(rep.passed, 1);
         assert_eq!(rep.failed, 2);
+    }
+
+    #[test]
+    fn ai_kb_includes_confirmed_lineage_summary() {
+        let snap = sample_snapshot();
+        let edges_a = vec![
+            AiKbLineageEdge {
+                source: "ods_orders".to_string(),
+                target: "orders".to_string(),
+                relation_type: "table_flow".to_string(),
+                verification_status: "accepted".to_string(),
+                confidence_bps: 9_000,
+                graph_name: "g1".to_string(),
+            },
+            AiKbLineageEdge {
+                source: "orders".to_string(),
+                target: "dws_orders".to_string(),
+                relation_type: "table_flow".to_string(),
+                verification_status: "parsed".to_string(),
+                confidence_bps: 8_500,
+                graph_name: "g2".to_string(),
+            },
+            AiKbLineageEdge {
+                source: "tmp_a".to_string(),
+                target: "tmp_b".to_string(),
+                relation_type: "table_flow".to_string(),
+                verification_status: "inferred".to_string(),
+                confidence_bps: 9_500,
+                graph_name: "g2".to_string(),
+            },
+            AiKbLineageEdge {
+                source: "low_a".to_string(),
+                target: "low_b".to_string(),
+                relation_type: "table_flow".to_string(),
+                verification_status: "parsed".to_string(),
+                confidence_bps: 5_000,
+                graph_name: "g2".to_string(),
+            },
+        ];
+        let mut edges_b = edges_a.clone();
+        edges_b.reverse();
+
+        let bundle_a = build_ai_kb_bundle_with_context(
+            &snap,
+            AiKbContext {
+                governance: None,
+                registry: None,
+                downstream: None,
+                lineage_edges: Some(&edges_a),
+            },
+            AiKbOptions {
+                max_security_level: SecurityLevel::L4,
+                lang: ExportLang::En,
+            },
+        )
+        .unwrap();
+        let bundle_b = build_ai_kb_bundle_with_context(
+            &snap,
+            AiKbContext {
+                governance: None,
+                registry: None,
+                downstream: None,
+                lineage_edges: Some(&edges_b),
+            },
+            AiKbOptions {
+                max_security_level: SecurityLevel::L4,
+                lang: ExportLang::En,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(bundle_a.manifest.confirmed_lineage_edges, 2);
+        assert!(bundle_a.lineage_summary_md.contains("ods_orders"));
+        assert!(bundle_a.lineage_summary_md.contains("dws_orders"));
+        assert!(!bundle_a.lineage_summary_md.contains("tmp_a"));
+        assert!(!bundle_a.lineage_summary_md.contains("low_a"));
+        assert_eq!(bundle_a.lineage_summary_md, bundle_b.lineage_summary_md);
     }
 }

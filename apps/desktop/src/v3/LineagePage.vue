@@ -5,6 +5,7 @@ import Icon from "./Icon.vue";
 import { copyText } from "./clipboard";
 import {
   lineageAnalyze,
+  lineageBatchReview,
   lineageCatalogOverview,
   lineageDelete,
   lineageEgoGraph,
@@ -36,7 +37,7 @@ import {
   type LineageNodeMeta,
   type LineageViewerHandle,
 } from "./lineageViewer";
-import { aiConfig, describe, lineageEnabled, openTable, projectRoot, showToast, state, t } from "./state";
+import { aiConfig, describe, lineageEnabled, lineageFocusTable, openTable, projectRoot, showToast, state, t } from "./state";
 import { formatStamp } from "./time";
 import { useModal } from "./useModal";
 
@@ -1614,16 +1615,99 @@ async function openEgoGraph(tableName: string): Promise<void> {
   }
 }
 
+const batchReviewBusy = ref(false);
+
+const batchConfirmableEdges = computed(() => {
+  const current = graph.value;
+  if (!current) return [] as LineageEdge[];
+  const rows = canvasMode.value === "table" ? filteredTableRows.value : null;
+  if (rows) {
+    return rows
+      .filter(
+        (row) =>
+          row.problems.length === 0 &&
+          row.edge.verification_status !== "accepted" &&
+          row.edge.verification_status !== "rejected" &&
+          row.edge.verification_status !== "superseded",
+      )
+      .map((row) => row.edge);
+  }
+  const conflictEdgeIds = new Set<string>();
+  for (const issue of current.issues) {
+    const code = issue.code.toLowerCase();
+    if (
+      issue.severity !== "info" &&
+      issue.edge_id &&
+      (code.includes("conflict") || code.includes("ambig") || code.includes("cycle"))
+    ) {
+      conflictEdgeIds.add(issue.edge_id);
+    }
+  }
+  return current.edges.filter(
+    (edge) =>
+      !conflictEdgeIds.has(edge.id) &&
+      edge.verification_status !== "accepted" &&
+      edge.verification_status !== "rejected" &&
+      edge.verification_status !== "superseded",
+  );
+});
+
+async function batchConfirmCleanEdges(): Promise<void> {
+  const current = graph.value;
+  if (!current || !root.value) return;
+  if (!current.id) {
+    showToast(t("lineageBatchConfirmNeedSave"), { tone: "error" });
+    return;
+  }
+  const edgeIds = batchConfirmableEdges.value.map((edge) => edge.id);
+  if (!edgeIds.length) {
+    showToast(t("lineageBatchConfirmEmpty"), { tone: "error" });
+    return;
+  }
+  batchReviewBusy.value = true;
+  error.value = "";
+  try {
+    const result = await lineageBatchReview({
+      project_root: root.value,
+      graph_id: current.id,
+      edge_ids: edgeIds,
+      decision: "accept",
+    });
+    applyGraph(result.graph);
+    await refreshSaved();
+    showToast(t("lineageBatchConfirmDone", result.updated_count), { tone: "success" });
+  } catch (reason) {
+    error.value = describe(reason);
+  } finally {
+    batchReviewBusy.value = false;
+  }
+}
+
+async function consumeFocusRequest(): Promise<void> {
+  const target = lineageFocusTable.value.trim();
+  if (!target || !root.value) return;
+  lineageFocusTable.value = "";
+  sideTab.value = "catalog";
+  canvasMode.value = "flow";
+  await openEgoGraph(target);
+}
+
 watch(root, () => {
   void refreshSaved();
   void refreshStale();
   void refreshCatalogOverview();
+  void consumeFocusRequest();
+});
+
+watch(lineageFocusTable, () => {
+  void consumeFocusRequest();
 });
 
 onMounted(() => {
   void refreshSaved();
   void refreshStale();
   void refreshCatalogOverview();
+  void consumeFocusRequest();
 });
 
 onBeforeUnmount(() => {
@@ -2199,6 +2283,15 @@ onBeforeUnmount(() => {
                   {{ t("lineageModeViewer") }}
                 </button>
               </div>
+              <button
+                class="btn btn-sm"
+                type="button"
+                :disabled="!graph || !graph.id || !batchConfirmableEdges.length || batchReviewBusy"
+                @click="batchConfirmCleanEdges"
+              >
+                <Icon name="check" :size="12" />
+                <span>{{ t("lineageBatchConfirmBtn", batchConfirmableEdges.length) }}</span>
+              </button>
               <button class="btn btn-sm" type="button" :disabled="!graph" @click="copyMermaid">
                 <span>{{ mermaidCopied ? t("lineageExportCopied") : t("lineageExportMermaid") }}</span>
               </button>
@@ -2442,15 +2535,26 @@ onBeforeUnmount(() => {
                 <span class="section-note tabular">
                   {{ t("lineageTableSummary", filteredTableRows.length, branchCatalog.branches.length, filterCounts.problemEdges) }}
                 </span>
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  :disabled="!filteredTableRows.length"
-                  @click="downloadTableCsv"
-                >
-                  <Icon name="download" :size="12" />
-                  <span>{{ t("lineageExportCsv") }}</span>
-                </button>
+                <div class="lineage-head-actions">
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    :disabled="!graph || !graph.id || !batchConfirmableEdges.length || batchReviewBusy"
+                    @click="batchConfirmCleanEdges"
+                  >
+                    <Icon name="check" :size="12" />
+                    <span>{{ t("lineageBatchConfirmBtn", batchConfirmableEdges.length) }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    :disabled="!filteredTableRows.length"
+                    @click="downloadTableCsv"
+                  >
+                    <Icon name="download" :size="12" />
+                    <span>{{ t("lineageExportCsv") }}</span>
+                  </button>
+                </div>
               </div>
               <div v-if="!filteredTableRows.length" class="lineage-empty">
                 <p class="section-note">{{ t("lineageTableEmpty") }}</p>

@@ -479,6 +479,7 @@ fn synthesize_ai_kb_chunks(
             governance: Some(governance),
             registry,
             downstream: None,
+            lineage_edges: None,
         },
         AiKbOptions::default(),
     )

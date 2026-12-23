@@ -90,6 +90,7 @@ pub fn ai_kb_command(args: &AiKbArgs) -> CliResult {
             governance: governance.as_ref(),
             registry: registry.as_ref(),
             downstream: downstream.as_ref(),
+            lineage_edges: None,
         },
         AiKbOptions {
             max_security_level,

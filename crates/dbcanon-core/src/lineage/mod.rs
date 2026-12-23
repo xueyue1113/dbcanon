@@ -19,8 +19,8 @@ mod eval;
 
 pub use model::*;
 pub use store::{
-    delete_graph, list_graphs, load_graph, review_edge, save_graph, search_graphs,
-    sort_graph_deterministic, staleness,
+    delete_graph, list_graphs, load_graph, review_edge, review_edges_batch, save_graph,
+    search_graphs, sort_graph_deterministic, staleness,
 };
 
 use std::collections::BTreeMap;

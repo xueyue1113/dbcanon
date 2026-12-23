@@ -100,6 +100,22 @@ pub struct LineageReviewInput {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct LineageBatchReviewInput {
+    pub project_root: String,
+    pub graph_id: String,
+    pub edge_ids: Vec<String>,
+    pub decision: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LineageBatchReviewResult {
+    pub graph: LineageGraph,
+    pub updated_count: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct LineageSearchInput {
     pub project_root: String,
     #[serde(default)]
@@ -284,6 +300,44 @@ pub fn lineage_review(input: LineageReviewInput) -> Result<LineageGraph, String>
         let updated = dbcanon_core::lineage::review_edge(root, &input.id, &review)?;
         sync_lineage_kb_markdown(root);
         Ok(updated)
+    })
+}
+
+pub(crate) fn lineage_batch_review_sync(
+    input: LineageBatchReviewInput,
+) -> Result<LineageBatchReviewResult, String> {
+    let action = LineageReviewAction::parse(&input.decision).ok_or_else(|| {
+        format!(
+            "未知的血缘批量审核动作：{}（可用 accept、reject）",
+            input.decision
+        )
+    })?;
+    if !matches!(
+        action,
+        LineageReviewAction::Accept | LineageReviewAction::Reject
+    ) {
+        return Err(format!(
+            "批量审核仅支持 accept 或 reject，收到：{}",
+            input.decision
+        ));
+    }
+    command_result(|| {
+        let root = Path::new(&input.project_root);
+        let (graph, updated_count) = dbcanon_core::lineage::review_edges_batch(
+            root,
+            &input.graph_id,
+            &input.edge_ids,
+            action,
+            "batch-review",
+            input.note.as_deref(),
+        )?;
+        if updated_count > 0 {
+            sync_lineage_kb_markdown(root);
+        }
+        Ok(LineageBatchReviewResult {
+            graph,
+            updated_count,
+        })
     })
 }
 
@@ -789,5 +843,53 @@ mod tests {
         let first = render_lineage_kb_markdown(&[graph_a]);
         let second = render_lineage_kb_markdown(&[graph_b]);
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn lineage_batch_review_updates_multiple_edges_and_syncs_kb() {
+        let root = temp_root("batch-review");
+        let project_root = root.to_string_lossy().into_owned();
+        let view = run_analyze(analyze_input(false));
+        assert!(view.graph.edges.len() >= 2);
+        let edge_ids: Vec<String> = view
+            .graph
+            .edges
+            .iter()
+            .take(2)
+            .map(|edge| edge.id.clone())
+            .collect();
+        let entry = lineage_save(LineageSaveInput {
+            project_root: project_root.clone(),
+            name: "批量审核测试".to_string(),
+            graph: view.graph,
+        })
+        .unwrap();
+
+        let result = lineage_batch_review_sync(LineageBatchReviewInput {
+            project_root: project_root.clone(),
+            graph_id: entry.id.clone(),
+            edge_ids: edge_ids.clone(),
+            decision: "accept".to_string(),
+            note: Some("批量确认无冲突边".to_string()),
+        })
+        .unwrap();
+        assert_eq!(result.updated_count, edge_ids.len());
+        for target_id in &edge_ids {
+            let edge = result
+                .graph
+                .edges
+                .iter()
+                .find(|item| &item.id == target_id)
+                .unwrap();
+            assert_eq!(
+                edge.verification_status,
+                dbcanon_core::lineage::VerificationStatus::Accepted
+            );
+            assert_eq!(edge.review_note.as_deref(), Some("批量确认无冲突边"));
+        }
+        let kb_path = root.join("docs").join("lineage").join("README.md");
+        assert!(kb_path.is_file());
+        let kb_text = std::fs::read_to_string(&kb_path).unwrap();
+        assert!(kb_text.contains("批量审核测试"));
     }
 }

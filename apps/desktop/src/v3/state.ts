@@ -23,6 +23,12 @@ export type Surface = "overview" | "table" | "query" | "issues" | "semantic" | "
 
 export const aiConfig = ref<AiConfigView | null>(null);
 export const lineageEnabled = computed(() => aiConfig.value?.lineage_enabled === true);
+export const lineageFocusTable = ref("");
+
+export function openLineageForTable(tableName: string): void {
+  lineageFocusTable.value = tableName.trim();
+  go("lineage");
+}
 
 export async function loadAiConfig(): Promise<void> {
   try {

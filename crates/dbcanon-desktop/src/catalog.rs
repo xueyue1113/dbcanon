@@ -1805,12 +1805,75 @@ pub fn export_ai_kb(input: ExportAiKbInput) -> Result<ExportAiKbResult, String> 
             &sql_docs,
         )
         .ok();
+        let mut lineage_edges = Vec::new();
+        if let Ok(entries) = dbcanon_core::lineage::list_graphs(&paths.root) {
+            for entry in entries.into_iter().take(50) {
+                let Ok(graph) = dbcanon_core::lineage::load_graph(&paths.root, &entry.id) else {
+                    continue;
+                };
+                let graph_name = if graph.name.trim().is_empty() {
+                    graph.id.clone()
+                } else {
+                    graph.name.clone()
+                };
+                let node_names: std::collections::BTreeMap<&str, &str> = graph
+                    .nodes
+                    .iter()
+                    .map(|node| {
+                        let label = if node.name.trim().is_empty() {
+                            node.id.as_str()
+                        } else {
+                            node.name.as_str()
+                        };
+                        (node.id.as_str(), label)
+                    })
+                    .collect();
+                for edge in &graph.edges {
+                    let status = match edge.verification_status {
+                        dbcanon_core::lineage::VerificationStatus::Accepted => "accepted",
+                        dbcanon_core::lineage::VerificationStatus::Parsed => "parsed",
+                        _ => continue,
+                    };
+                    let confidence_bps = match edge.confidence_level {
+                        dbcanon_core::lineage::ConfidenceLevel::High => 9_000,
+                        dbcanon_core::lineage::ConfidenceLevel::Medium => 6_000,
+                        dbcanon_core::lineage::ConfidenceLevel::Low => 3_000,
+                    };
+                    if status == "parsed" && confidence_bps < 8_000 {
+                        continue;
+                    }
+                    let source = node_names
+                        .get(edge.source_node_id.as_str())
+                        .copied()
+                        .unwrap_or(edge.source_node_id.as_str())
+                        .to_string();
+                    let target = node_names
+                        .get(edge.target_node_id.as_str())
+                        .copied()
+                        .unwrap_or(edge.target_node_id.as_str())
+                        .to_string();
+                    let relation_type = serde_json::to_value(edge.relation_type)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_else(|| "table_flow".to_string());
+                    lineage_edges.push(dbcanon_export::ai_kb::AiKbLineageEdge {
+                        source,
+                        target,
+                        relation_type,
+                        verification_status: status.to_string(),
+                        confidence_bps,
+                        graph_name: graph_name.clone(),
+                    });
+                }
+            }
+        }
         let bundle = dbcanon_export::ai_kb::build_ai_kb_bundle_with_context(
             &snapshot,
             dbcanon_export::ai_kb::AiKbContext {
                 governance: Some(&gov),
                 registry: registry.as_ref(),
                 downstream: downstream.as_ref(),
+                lineage_edges: Some(&lineage_edges),
             },
             dbcanon_export::ai_kb::AiKbOptions {
                 max_security_level,
@@ -1831,6 +1894,10 @@ pub fn export_ai_kb(input: ExportAiKbInput) -> Result<ExportAiKbResult, String> 
         dbcanon_export::write_text_atomic(
             &out_dir.join(dbcanon_export::ai_kb::EVAL_PAIRS_JSONL_FILE),
             &bundle.eval_pairs_jsonl,
+        )?;
+        dbcanon_export::write_text_atomic(
+            &out_dir.join(dbcanon_export::ai_kb::LINEAGE_SUMMARY_MD_FILE),
+            &bundle.lineage_summary_md,
         )?;
         dbcanon_export::write_text_atomic(
             &out_dir.join(dbcanon_export::ai_kb::KB_MANIFEST_JSON_FILE),

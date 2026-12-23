@@ -71,10 +71,10 @@ use crate::connections::{
 };
 use crate::connections::{connection_meta_list, connection_meta_save};
 use crate::lineage::{
-    lineage_analyze, lineage_catalog_overview_cached, lineage_delete as run_lineage_delete,
-    lineage_ego_graph_cached, lineage_export_file, lineage_get, lineage_list,
-    lineage_review as run_lineage_review, lineage_save as run_lineage_save, lineage_search,
-    lineage_staleness,
+    lineage_analyze, lineage_batch_review_sync, lineage_catalog_overview_cached,
+    lineage_delete as run_lineage_delete, lineage_ego_graph_cached, lineage_export_file,
+    lineage_get, lineage_list, lineage_review as run_lineage_review,
+    lineage_save as run_lineage_save, lineage_search, lineage_staleness,
 };
 use crate::notify::{
     notify_config_get, notify_config_save, notify_preview_digest, notify_send_test,
@@ -1632,6 +1632,20 @@ fn lineage_review(
 ) -> Result<dbcanon_core::lineage::LineageGraph, String> {
     let root = input.project_root.clone();
     let result = run_lineage_review(input)?;
+    cache_state.invalidate_project(Path::new(root.trim()));
+    Ok(result)
+}
+
+#[tauri::command]
+async fn lineage_batch_review(
+    input: crate::lineage::LineageBatchReviewInput,
+    app: tauri::AppHandle,
+) -> Result<crate::lineage::LineageBatchReviewResult, String> {
+    let root = input.project_root.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || lineage_batch_review_sync(input))
+        .await
+        .map_err(|error| format!("lineage_batch_review task failed: {error}"))??;
+    let cache_state = tauri::Manager::state::<cache::AppCache>(&app);
     cache_state.invalidate_project(Path::new(root.trim()));
     Ok(result)
 }
@@ -3490,6 +3504,7 @@ pub fn run() {
             lineage_get,
             lineage_delete,
             lineage_review,
+            lineage_batch_review,
             lineage_search,
             lineage_staleness,
             lineage_catalog_overview,

@@ -1071,6 +1071,19 @@ export interface LineageReviewInput {
   expression?: string | null;
 }
 
+export interface LineageBatchReviewInput {
+  project_root: string;
+  graph_id: string;
+  edge_ids: string[];
+  decision: "accept" | "reject";
+  note?: string;
+}
+
+export interface LineageBatchReviewResult {
+  graph: LineageGraph;
+  updated_count: number;
+}
+
 export function lineageAnalyze(input: LineageAnalyzeInput): Promise<LineageAnalyzeView> {
   return invoke<LineageAnalyzeView>("lineage_analyze", { input });
 }
@@ -1093,6 +1106,10 @@ export function lineageDelete(input: { project_root: string; id: string }): Prom
 
 export function lineageReview(input: LineageReviewInput): Promise<LineageGraph> {
   return invoke<LineageGraph>("lineage_review", { input });
+}
+
+export function lineageBatchReview(input: LineageBatchReviewInput): Promise<LineageBatchReviewResult> {
+  return invoke<LineageBatchReviewResult>("lineage_batch_review", { input });
 }
 
 export function lineageSearch(input: { project_root: string; query: string }): Promise<LineageIndexEntry[]> {
