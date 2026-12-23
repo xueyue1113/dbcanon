@@ -471,6 +471,7 @@ fn run_archive(
         lang,
         now: std::time::SystemTime::now(),
         metrics: None,
+        downstream_impact: &[],
     })?;
     println!("entry: {}", entry.id);
     println!("entry files: {}", store.entry_dir(&entry.id).display());
@@ -516,6 +517,7 @@ fn run_archive(
                     archive: &store.entry_dir(&entry.id).display().to_string(),
                     digest,
                     details: &details,
+                    downstream_impact: &[],
                 },
                 lang,
             );

@@ -2,6 +2,7 @@
 import Icon from "../Icon.vue";
 import type {
   EvidenceRef,
+  LineageAiRepairCandidate,
   LineageEdge,
   LineageField,
   LineageNode,
@@ -41,6 +42,11 @@ const props = defineProps<{
   statusIcon: (value: LineageVerificationStatus) => string;
   kindLabel: (value: string) => string;
   originLabel: (value: string) => string;
+  repairBusy?: boolean;
+  repairError?: string;
+  repairCandidates?: LineageAiRepairCandidate[];
+  repairQuarantined?: number;
+  repairCompleted?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -49,7 +55,19 @@ const emit = defineEmits<{
   requestReview: [edge: LineageEdge, action: LineageReviewAction];
   openEgo: [tableName: string];
   openTable: [tableName: string];
+  requestRepair: [edge: LineageEdge];
+  acceptRepair: [candidate: LineageAiRepairCandidate];
+  rejectRepair: [candidate: LineageAiRepairCandidate];
 }>();
+
+function isRepairCandidateEdge(edge: LineageEdge): boolean {
+  if (edge.verification_status === "review_required" || edge.verification_status === "rejected") {
+    return true;
+  }
+  const expr = `${edge.expression ?? ""} ${edge.source_expression ?? ""} ${edge.inference_reason ?? ""}`;
+  if (/select\s+\*/i.test(expr)) return true;
+  return edge.evidence_refs.some((item) => /select\s+\*/i.test(item.quote));
+}
 
 function isReviewable(edge: LineageEdge): boolean {
   return REVIEWABLE.includes(edge.verification_status);
@@ -135,6 +153,55 @@ function stepLocation(step: ColumnFormulaStep): string {
         <div v-for="(item, index) in selectedEdge.evidence_refs" :key="index" class="lineage-evidence-item">
           <p class="section-note lineage-evidence-where">{{ evidenceRefLabel(item) }}</p>
           <pre class="lineage-quote">{{ item.quote }}</pre>
+        </div>
+      </section>
+
+      <section v-if="isRepairCandidateEdge(selectedEdge) || (repairCandidates && repairCandidates.length) || repairCompleted" class="lineage-detail-block lineage-repair-block">
+        <div class="lineage-repair-head">
+          <h3 class="lineage-block-title">{{ t("lineageRepairTitle") }}</h3>
+          <button
+            class="btn btn-sm"
+            type="button"
+            :disabled="repairBusy"
+            @click="emit('requestRepair', selectedEdge)"
+          >
+            <Icon name="sparkle" :size="12" />
+            <span>{{ repairBusy ? t("lineageRepairBusy") : t("lineageRepairAction") }}</span>
+          </button>
+        </div>
+        <p v-if="repairError" class="section-note setting-inline-error" role="alert">{{ repairError }}</p>
+        <p v-if="repairQuarantined && repairQuarantined > 0" class="section-note">
+          {{ t("lineageRepairQuarantined", repairQuarantined) }}
+        </p>
+        <p v-if="repairCompleted && !(repairCandidates && repairCandidates.length)" class="section-note">
+          {{ t("lineageRepairEmpty") }}
+        </p>
+        <div v-if="repairCandidates && repairCandidates.length" class="lineage-repair-list">
+          <div
+            v-for="candidate in repairCandidates"
+            :key="candidate.edge.id"
+            class="lineage-repair-item"
+            :class="`lineage-repair-${candidate.change_kind}`"
+          >
+            <div class="lineage-repair-meta">
+              <span class="badge mono" :class="`lineage-repair-badge-${candidate.change_kind}`">
+                {{ candidate.change_kind === "added" ? t("lineageRepairAdded") : t("lineageRepairModified") }}
+              </span>
+              <span class="mono">{{ candidate.diff_summary }}</span>
+            </div>
+            <p v-if="candidate.edge.inference_reason" class="section-note">{{ candidate.edge.inference_reason }}</p>
+            <pre v-if="candidate.edge.evidence_refs.length" class="lineage-quote">{{ candidate.edge.evidence_refs[0].quote }}</pre>
+            <div class="lineage-detail-actions">
+              <button class="btn btn-sm" type="button" @click="emit('acceptRepair', candidate)">
+                <Icon name="check" :size="12" />
+                <span>{{ t("lineageRepairAccept") }}</span>
+              </button>
+              <button class="btn btn-sm btn-quiet" type="button" @click="emit('rejectRepair', candidate)">
+                <Icon name="close" :size="12" />
+                <span>{{ t("lineageRepairReject") }}</span>
+              </button>
+            </div>
+          </div>
         </div>
       </section>
 

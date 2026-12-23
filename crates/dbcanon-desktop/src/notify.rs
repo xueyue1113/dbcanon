@@ -669,6 +669,7 @@ pub fn notify_preview_digest(input: DigestInput) -> Result<DigestPreview, String
                 archive: &archive_label,
                 digest,
                 details: &details,
+                downstream_impact: &[],
             },
             lang,
         );

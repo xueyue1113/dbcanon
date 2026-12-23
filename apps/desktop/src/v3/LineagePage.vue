@@ -1,12 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
-import type { EvidenceRef, LineageEdge, LineageGraph } from "./api";
+import {
+  lineageAiRepairScript,
+  type EvidenceRef,
+  type LineageAiRepairCandidate,
+  type LineageEdge,
+  type LineageGraph,
+} from "./api";
 import {
   buildLineageAdjacency, computeLineageLayout, mountLineageViewer,
   traceConnectedChainFromAdj, type LineageNodeMeta, type LineageViewerHandle,
 } from "./lineageViewer";
-import { lineageEnabled, lineageFocusTable, openTable, overview, state, t } from "./state";
+import { lineageEnabled, lineageFocusTable, openTable, overview, state, t, toast } from "./state";
 import LineageSourcePanel from "./lineage/LineageSourcePanel.vue";
 import LineageBranchTable from "./lineage/LineageBranchTable.vue";
 import LineageGraphCanvas from "./lineage/LineageGraphCanvas.vue";
@@ -41,6 +47,69 @@ const nodeRiskFilter = ref<"all" | "pii" | "risk">("all");
 const aiPanelOpen = ref(false);
 const sideCollapsed = ref(typeof window !== "undefined" && window.innerWidth <= 1360);
 const detailCollapsed = ref(true);
+const repairBusy = ref(false);
+const repairError = ref("");
+const repairCandidates = ref<LineageAiRepairCandidate[]>([]);
+const repairQuarantined = ref(0);
+const repairCompleted = ref(false);
+
+async function requestRepair(edge: LineageEdge): Promise<void> {
+  repairError.value = "";
+  repairCandidates.value = [];
+  repairQuarantined.value = 0;
+  repairCompleted.value = false;
+  const refFileId = edge.evidence_refs[0]?.file_id ?? "";
+  const fileMeta = graph.value?.files.find((f) => f.file_id === refFileId) ?? graph.value?.files[0];
+  const matchedInput =
+    files.value.find((f) => f.name === fileMeta?.name) ??
+    files.value.find((f) => fileMeta?.name && f.name.endsWith(fileMeta.name)) ??
+    files.value[0];
+  const sqlText = matchedInput?.content ?? "";
+  if (!sqlText.trim()) {
+    repairError.value = t("lineageRepairNoSql");
+    return;
+  }
+  repairBusy.value = true;
+  try {
+    const result = await lineageAiRepairScript({
+      project_root: root.value,
+      graph_id: graph.value?.id ?? "",
+      file_id: fileMeta?.name ?? matchedInput?.name ?? refFileId,
+      sql_text: sqlText,
+    });
+    repairCandidates.value = result.candidates;
+    repairQuarantined.value = result.quarantined_count;
+    repairCompleted.value = true;
+  } catch (err) {
+    repairError.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    repairBusy.value = false;
+  }
+}
+
+function acceptRepair(candidate: LineageAiRepairCandidate): void {
+  if (graph.value) {
+    const nextEdges = graph.value.edges.slice();
+    const idx = nextEdges.findIndex((item) => item.id === candidate.edge.id);
+    if (idx >= 0) {
+      nextEdges[idx] = candidate.edge;
+    } else {
+      nextEdges.push(candidate.edge);
+    }
+    graph.value = { ...graph.value, edges: nextEdges };
+  }
+  repairCandidates.value = repairCandidates.value.filter(
+    (item) => item.edge.id !== candidate.edge.id,
+  );
+  toast(t("lineageRepairAccepted"));
+}
+
+function rejectRepair(candidate: LineageAiRepairCandidate): void {
+  repairCandidates.value = repairCandidates.value.filter(
+    (item) => item.edge.id !== candidate.edge.id,
+  );
+  toast(t("lineageRepairRejected"));
+}
 const viewerFailed = ref(false);
 const canvasRef = ref<InstanceType<typeof LineageGraphCanvas> | null>(null);
 
@@ -415,7 +484,10 @@ onBeforeUnmount(() => { viewerClosed = true; destroyViewer(); });
           :edge-end-label="edgeEndLabel" :evidence-ref-label="evidenceRefLabel" :relation-label="relationLabel"
           :transform-label="transformLabel" :evidence-label="evidenceLabel" :confidence-label="confidenceLabel"
           :status-label="statusLabel" :status-icon="statusIcon" :kind-label="kindLabel" :origin-label="originLabel"
+          :repair-busy="repairBusy" :repair-error="repairError" :repair-candidates="repairCandidates"
+          :repair-quarantined="repairQuarantined" :repair-completed="repairCompleted"
           @request-review="requestReview" @open-ego="openEgoGraph" @open-table="openTable"
+          @request-repair="requestRepair" @accept-repair="acceptRepair" @reject-repair="rejectRepair"
         />
       </div>
     </template>

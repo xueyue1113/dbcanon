@@ -333,6 +333,7 @@ fn dispatch_notification(
     root: &Path,
     digest: dbcanon_notify::NotificationDigest,
     details: &[String],
+    downstream_impact: &[dbcanon_patrol::DownstreamImpact],
     lang: ExportLang,
 ) -> (String, Vec<String>) {
     let stored = read_notify();
@@ -356,6 +357,7 @@ fn dispatch_notification(
             archive: &entry_id(SystemTime::now()),
             digest,
             details,
+            downstream_impact,
         },
         lang,
     );
@@ -405,7 +407,20 @@ pub fn patrol_run_now(input: PatrolRootInput) -> Result<PatrolRunResult, String>
             .map(dbcanon_patrol::structural_changes)
             .unwrap_or(0);
         let new_issues = new_issue_count(previous_entry.as_ref(), &registry.issues);
-        let gate_metrics = dbcanon_core::gate::metrics_for_project(&ProjectPaths::new(&root)).ok();
+        let paths = ProjectPaths::new(&root);
+        let gov = paths.load_governance().ok();
+        let saved_graphs = dbcanon_core::lineage::list_graphs(&root)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|entry| dbcanon_core::lineage::load_graph(&root, &entry.id).ok())
+            .collect::<Vec<_>>();
+        let downstream_impact = dbcanon_patrol::compute_downstream_impact(
+            &snapshot,
+            changes.as_ref(),
+            gov.as_ref(),
+            &saved_graphs,
+        );
+        let gate_metrics = dbcanon_core::gate::metrics_for_project(&paths).ok();
         let archive_metrics = gate_metrics.map(|metrics| dbcanon_patrol::ArchiveMetrics {
             tables: metrics.total_tables,
             views: metrics.total_views,
@@ -426,6 +441,7 @@ pub fn patrol_run_now(input: PatrolRootInput) -> Result<PatrolRunResult, String>
                 lang,
                 now: SystemTime::now(),
                 metrics: archive_metrics.as_ref(),
+                downstream_impact: &downstream_impact,
             })
             .map_err(|error| DbCanonError::Io(error.to_string()))?;
         let pruned = store
@@ -477,7 +493,7 @@ pub fn patrol_run_now(input: PatrolRootInput) -> Result<PatrolRunResult, String>
             })
             .collect();
         let (notify_decision, notify_channels) =
-            dispatch_notification(&root, digest, &details, lang);
+            dispatch_notification(&root, digest, &details, &downstream_impact, lang);
         Ok(PatrolRunResult {
             entry,
             new_issues,

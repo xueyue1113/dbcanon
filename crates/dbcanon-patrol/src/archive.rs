@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
-use dbcanon_types::changeset::ChangeSet;
+use dbcanon_types::changeset::{ChangeSet, DownstreamImpact};
 use dbcanon_types::{AssetStatus, ExportLang, Issue, ScanSnapshot};
 use serde::{Deserialize, Serialize};
 
@@ -96,6 +96,8 @@ pub struct ArchiveEntry {
     pub change_total: usize,
     #[serde(default)]
     pub metrics: Option<ArchiveMetrics>,
+    #[serde(default)]
+    pub downstream_impact: Vec<DownstreamImpact>,
 }
 
 impl ArchiveEntry {
@@ -117,6 +119,7 @@ pub struct RecordRequest<'a> {
     pub lang: ExportLang,
     pub now: SystemTime,
     pub metrics: Option<&'a ArchiveMetrics>,
+    pub downstream_impact: &'a [DownstreamImpact],
 }
 
 pub struct ArchiveStore {
@@ -271,6 +274,7 @@ impl ArchiveStore {
                     .cloned()
                     .unwrap_or_else(|| compute_metrics(request.snapshot, request.issues)),
             ),
+            downstream_impact: request.downstream_impact.to_vec(),
         };
         let snapshot_body = serde_json::to_string_pretty(request.snapshot)
             .map_err(|error| PatrolError::write(&self.root, error.to_string()))?;
@@ -436,6 +440,7 @@ impl ArchiveStore {
                 issue_ids: Vec::new(),
                 change_total: 0,
                 metrics: Some(compute_metrics(&snapshot, &[])),
+                downstream_impact: Vec::new(),
             });
             changed = true;
         }
@@ -543,6 +548,7 @@ mod tests {
                 lang: ExportLang::Zh,
                 now,
                 metrics: None,
+                downstream_impact: &[],
             })
             .unwrap();
     }
@@ -684,6 +690,7 @@ mod tests {
                 lang: ExportLang::En,
                 now,
                 metrics: None,
+                downstream_impact: &[],
             })
             .unwrap();
         let second = store.latest().unwrap().id.clone();

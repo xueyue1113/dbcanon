@@ -743,7 +743,7 @@ pub fn extract_ego_lineage(
     saved_graphs: &[LineageGraph],
     options: &EgoLineageOptions,
 ) -> EgoLineageResult {
-    let max_depth = options.max_depth.clamp(1, 4);
+    let max_depth = options.max_depth.clamp(1, 5);
     let max_nodes = options.max_nodes.clamp(10, 200);
     let (exact, unique_bare) = build_catalog_name_map(snapshot);
     let edges = collect_canonical_edges(snapshot, downstream, saved_graphs, &exact, &unique_bare);

@@ -621,6 +621,14 @@ export function patrolConfigSave(input: {
   return invoke<PatrolView>("patrol_config_save", { input });
 }
 
+export interface DownstreamImpactView {
+  source_table: string;
+  affected_table: string;
+  layer: string;
+  hops: number;
+  path: string[];
+}
+
 export interface ArchiveEntryView {
   id: string;
   created_at: string;
@@ -630,6 +638,7 @@ export interface ArchiveEntryView {
   issue_count: number;
   issue_ids: string[];
   change_total: number;
+  downstream_impact?: DownstreamImpactView[];
 }
 
 export interface PatrolRunResultView {
@@ -1398,6 +1407,31 @@ export function lineageExportFile(input: {
   content: string;
 }): Promise<string> {
   return invoke<string>("lineage_export_file", { input });
+}
+
+export interface LineageAiRepairInput {
+  project_root: string;
+  graph_id: string;
+  file_id: string;
+  sql_text: string;
+}
+
+export interface LineageAiRepairCandidate {
+  edge: LineageEdge;
+  change_kind: "added" | "modified";
+  diff_summary: string;
+}
+
+export interface LineageAiRepairResult {
+  file_id: string;
+  candidates: LineageAiRepairCandidate[];
+  quarantined_count: number;
+  summary: string;
+  prompt_version: string | null;
+}
+
+export function lineageAiRepairScript(input: LineageAiRepairInput): Promise<LineageAiRepairResult> {
+  return invoke<LineageAiRepairResult>("lineage_ai_repair_script", { input });
 }
 
 export function cancelRunningTask(taskId: string): Promise<boolean> {

@@ -382,6 +382,61 @@ pub fn parse_lineage_evidence_response(
     Ok(analysis)
 }
 
+pub const LINEAGE_REPAIR_PROMPT_VERSION: &str = "lineage-repair-v1";
+
+pub const LINEAGE_REPAIR_SYSTEM_PROMPT: &str = "你是数据库血缘修复助手。用户会提供单个存在解析错误或包含 SELECT * 的 SQL 脚本，以及相关的表目录摘要。请仅依据该脚本内容与目录摘要推断被遗漏或损坏的表级与字段级数据血缘关系。只输出一个 JSON 对象，不要输出 Markdown 代码块或任何额外解释。严格使用以下结构：{\"summary\":\"一句话中文总结\",\"edges\":[{\"source\":\"上游表\",\"target\":\"下游表\",\"source_field\":\"上游字段或null\",\"target_field\":\"下游字段或null\",\"relation_type\":\"table|field\",\"transform_type\":\"direct|aggregate|expression|case|lookup|filter|unknown\",\"expression\":\"原始表达式或null\",\"evidence_file\":\"文件名\",\"evidence_quote\":\"必须逐字来自该脚本的原文片段\",\"reason\":\"补全理由\",\"confidence\":0.8}],\"unresolved\":[],\"warnings\":[]}。要求：evidence_quote 必须是脚本中真实存在的逐字原文；禁止编造不存在的表或字段。";
+
+pub fn build_single_script_repair_request(
+    file_name: &str,
+    sql_text: &str,
+    catalog_digest: &str,
+) -> (ChatRequest, Vec<LineageFileInfo>, bool) {
+    let files = vec![LineageFile {
+        name: file_name.to_string(),
+        content: sql_text.to_string(),
+    }];
+    let (prepared, infos, truncated) = prepared_files(&files);
+    let digest_text = catalog_digest.trim();
+    let digest_text = if digest_text.is_empty() {
+        "（无相关表目录摘要）"
+    } else {
+        digest_text
+    };
+    let mut user = String::from("以下是与该脚本相关的表目录摘要：\n");
+    user.push_str(digest_text);
+    user.push_str("\n\n请修复并补全以下单个脚本中的表级与字段级血缘关系，每条候选边必须提供逐字原文引用，只输出符合约定的 JSON 对象：\n");
+    for file in &prepared {
+        user.push_str(&format!(
+            "\n===== 文件: {} =====\n{}\n",
+            file.name, file.content
+        ));
+    }
+    let request = ChatRequest::new(vec![
+        ChatMessage::system(LINEAGE_REPAIR_SYSTEM_PROMPT),
+        ChatMessage::user(user),
+    ]);
+    (request, infos, truncated)
+}
+
+pub async fn repair_single_script_lineage(
+    model: &dyn Model,
+    file_name: &str,
+    sql_text: &str,
+    catalog_digest: &str,
+) -> Result<LineageEvidenceAnalysis, ModelError> {
+    let (request, infos, truncated) =
+        build_single_script_repair_request(file_name, sql_text, catalog_digest);
+    if infos.is_empty() {
+        return Err(ModelError::Rejected(
+            "请先提供包含内容的 SQL 脚本".to_string(),
+        ));
+    }
+    let response = model.complete(&request).await?;
+    let mut analysis = parse_lineage_evidence_response(&response.content, infos, truncated)?;
+    analysis.prompt_version = LINEAGE_REPAIR_PROMPT_VERSION.to_string();
+    Ok(analysis)
+}
+
 pub async fn analyze_lineage_with_evidence(
     model: &dyn Model,
     files: &[LineageFile],

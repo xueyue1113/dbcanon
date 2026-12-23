@@ -4,11 +4,9 @@ use dbcanon_core::lineage::scale::{
     build_catalog_lineage_overview, extract_ego_lineage, CatalogLineageOverview, EgoDirection,
     EgoLineageOptions, EgoLineageResult,
 };
-#[cfg(feature = "ai")]
-use dbcanon_core::lineage::AiCandidateEdge;
 use dbcanon_core::lineage::{
-    LineageGraph, LineageIndexEntry, LineageInputFile, LineageReview, LineageReviewAction,
-    LineageStaleInfo,
+    AiCandidateEdge as VerifyCandidateEdge, LineageEdge, LineageGraph, LineageIndexEntry,
+    LineageInputFile, LineageReview, LineageReviewAction, LineageStaleInfo,
 };
 use dbcanon_core::project::ProjectPaths;
 use serde::{Deserialize, Serialize};
@@ -127,6 +125,236 @@ pub struct LineageExportFileInput {
     pub project_root: String,
     pub file_name: String,
     pub content: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LineageAiRepairInput {
+    pub project_root: String,
+    pub graph_id: String,
+    pub file_id: String,
+    pub sql_text: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LineageAiRepairCandidate {
+    pub edge: LineageEdge,
+    pub change_kind: String,
+    pub diff_summary: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LineageAiRepairResult {
+    pub file_id: String,
+    pub candidates: Vec<LineageAiRepairCandidate>,
+    pub quarantined_count: usize,
+    pub summary: String,
+    pub prompt_version: Option<String>,
+}
+
+pub(crate) fn build_verified_repair_candidates(
+    file_id: &str,
+    file_name: &str,
+    sql_text: &str,
+    existing_graph: Option<&LineageGraph>,
+    raw_candidates: &[VerifyCandidateEdge],
+    model_name: &str,
+) -> (Vec<LineageAiRepairCandidate>, usize) {
+    let inputs = vec![LineageInputFile::new(file_name, sql_text)];
+    let mut repair_graph = dbcanon_core::lineage::analyze_files(&inputs);
+    let before_issues = repair_graph.issues.len();
+    dbcanon_core::lineage::apply_ai_candidates(
+        &inputs,
+        &mut repair_graph,
+        raw_candidates,
+        model_name,
+        false,
+    );
+    let quarantined_count = repair_graph
+        .issues
+        .iter()
+        .skip(before_issues)
+        .filter(|issue| {
+            issue.code == "ai_candidate_rejected"
+                || issue.code == "invalid_quote"
+                || issue.code == "missing_evidence"
+                || issue.message.contains("找不到")
+                || issue.message.contains("未知文件")
+                || issue.message.contains("不可访问")
+        })
+        .count();
+    let existing_by_id: std::collections::BTreeMap<&str, &LineageEdge> = existing_graph
+        .map(|graph| {
+            graph
+                .edges
+                .iter()
+                .map(|edge| (edge.id.as_str(), edge))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut verified_candidates = Vec::new();
+    for edge in repair_graph.edges {
+        if !edge
+            .evidence_refs
+            .iter()
+            .any(|item| !item.quote.trim().is_empty())
+        {
+            continue;
+        }
+        let is_ai_edge = edge.ai_model.is_some()
+            || edge.verification_status == dbcanon_core::lineage::VerificationStatus::Inferred
+            || edge.verification_status
+                == dbcanon_core::lineage::VerificationStatus::ReviewRequired;
+        if let Some(prev) = existing_by_id.get(edge.id.as_str()) {
+            let changed = prev.expression != edge.expression
+                || prev.transform_type != edge.transform_type
+                || prev.source_field_id != edge.source_field_id
+                || prev.target_field_id != edge.target_field_id;
+            if changed {
+                verified_candidates.push(LineageAiRepairCandidate {
+                    diff_summary: format!(
+                        "{} -> {} (modified)",
+                        edge.source_node_id, edge.target_node_id
+                    ),
+                    edge,
+                    change_kind: "modified".to_string(),
+                });
+            }
+        } else if is_ai_edge || existing_graph.is_some() {
+            verified_candidates.push(LineageAiRepairCandidate {
+                diff_summary: format!("{} -> {} (added)", edge.source_node_id, edge.target_node_id),
+                edge,
+                change_kind: "added".to_string(),
+            });
+        }
+    }
+    let _ = file_id;
+    (verified_candidates, quarantined_count)
+}
+
+#[cfg(feature = "ai")]
+#[tauri::command]
+pub async fn lineage_ai_repair_script(
+    input: LineageAiRepairInput,
+) -> Result<LineageAiRepairResult, String> {
+    if input.sql_text.trim().is_empty() {
+        return Err("SQL 脚本内容为空，无法执行 AI 补全".to_string());
+    }
+    let stored = read_ai_config()?;
+    if !stored.lineage_enabled {
+        return Err("数据血缘 AI 分析未开启，请在「设置 → AI 协作」中开启后再试".to_string());
+    }
+    let existing_graph =
+        if !input.project_root.trim().is_empty() && !input.graph_id.trim().is_empty() {
+            dbcanon_core::lineage::load_graph(
+                Path::new(input.project_root.trim()),
+                input.graph_id.trim(),
+            )
+            .ok()
+        } else {
+            None
+        };
+    let file_name = existing_graph
+        .as_ref()
+        .and_then(|graph| {
+            graph
+                .files
+                .iter()
+                .find(|file| file.id == input.file_id || file.name == input.file_id)
+                .map(|file| file.name.clone())
+        })
+        .unwrap_or_else(|| {
+            if input.file_id.trim().is_empty() {
+                "repair_script.sql".to_string()
+            } else {
+                input.file_id.clone()
+            }
+        });
+    let inputs = vec![LineageInputFile::new(
+        file_name.clone(),
+        input.sql_text.clone(),
+    )];
+    let temp_graph = dbcanon_core::lineage::analyze_files(&inputs);
+    let catalog_digest = if !input.project_root.trim().is_empty() {
+        let paths = ProjectPaths::new(input.project_root.trim());
+        match paths.annotated_snapshot() {
+            Ok(snap) => {
+                let gov = paths.load_governance().ok();
+                let registry = paths.load_registry().ok();
+                let grounding = dbcanon_core::lineage::scale::build_catalog_grounding_digest(
+                    &inputs,
+                    &temp_graph,
+                    &snap,
+                    gov.as_ref(),
+                    registry.as_ref(),
+                    6_000,
+                );
+                clipped_digest(grounding)
+            }
+            Err(_) => String::new(),
+        }
+    } else {
+        String::new()
+    };
+    let client = ai_client(&stored)?;
+    let model_name = client.identity().model.clone();
+    let model = client.configured().model();
+    let file_name_req = file_name.clone();
+    let sql_text_req = input.sql_text.clone();
+    let analysis = call_model(LINEAGE_DEADLINE_SECS, async move {
+        dbcanon_ai::lineage::repair_single_script_lineage(
+            model.as_ref(),
+            &file_name_req,
+            &sql_text_req,
+            &catalog_digest,
+        )
+        .await
+    })
+    .await?;
+    let raw_candidates: Vec<VerifyCandidateEdge> = analysis
+        .edges
+        .iter()
+        .map(|edge| VerifyCandidateEdge {
+            source: edge.source.clone(),
+            target: edge.target.clone(),
+            source_field: edge.source_field.clone(),
+            target_field: edge.target_field.clone(),
+            relation_type: edge.relation_type.clone(),
+            transform_type: edge.transform_type.clone(),
+            expression: edge.expression.clone(),
+            evidence_file: if edge.evidence_file.trim().is_empty() {
+                file_name.clone()
+            } else {
+                edge.evidence_file.clone()
+            },
+            evidence_quote: edge.evidence_quote.clone(),
+            reason: edge.reason.clone(),
+            confidence: edge.confidence,
+        })
+        .collect();
+    let (candidates, quarantined_count) = build_verified_repair_candidates(
+        &input.file_id,
+        &file_name,
+        &input.sql_text,
+        existing_graph.as_ref(),
+        &raw_candidates,
+        &model_name,
+    );
+    Ok(LineageAiRepairResult {
+        file_id: input.file_id,
+        candidates,
+        quarantined_count,
+        summary: analysis.summary,
+        prompt_version: Some(analysis.prompt_version),
+    })
+}
+
+#[cfg(not(feature = "ai"))]
+#[tauri::command]
+pub async fn lineage_ai_repair_script(
+    input: LineageAiRepairInput,
+) -> Result<LineageAiRepairResult, String> {
+    let _ = input;
+    Err(AI_DISABLED_TEXT.to_string())
 }
 
 struct LineageAiOutcome {
@@ -630,10 +858,10 @@ async fn analyze_with_ai(
         dbcanon_ai::lineage::analyze_lineage_with_evidence(model.as_ref(), &files, &digest).await
     })
     .await?;
-    let candidates: Vec<AiCandidateEdge> = analysis
+    let candidates: Vec<VerifyCandidateEdge> = analysis
         .edges
         .iter()
-        .map(|edge| AiCandidateEdge {
+        .map(|edge| VerifyCandidateEdge {
             source: edge.source.clone(),
             target: edge.target.clone(),
             source_field: edge.source_field.clone(),
@@ -891,5 +1119,66 @@ mod tests {
         assert!(kb_path.is_file());
         let kb_text = std::fs::read_to_string(&kb_path).unwrap();
         assert!(kb_text.contains("批量审核测试"));
+    }
+
+    #[test]
+    fn ai_repair_candidates_pass_verifier() {
+        let sql =
+            "INSERT INTO dws_sales SELECT * FROM ods_order;\n-- derive gmv from ods_order.amount";
+        let existing = dbcanon_core::lineage::analyze_files(&[LineageInputFile::new(
+            "repair.sql",
+            "INSERT INTO dws_sales SELECT id FROM ods_order;",
+        )]);
+        let raw_candidates = vec![
+            VerifyCandidateEdge {
+                source: "ods_order".to_string(),
+                target: "dws_sales".to_string(),
+                source_field: Some("amount".to_string()),
+                target_field: Some("gmv".to_string()),
+                relation_type: "field".to_string(),
+                transform_type: Some("direct".to_string()),
+                expression: None,
+                evidence_file: "repair.sql".to_string(),
+                evidence_quote: "SELECT * FROM ods_order;".to_string(),
+                reason: "SELECT * 补全金额字段映射".to_string(),
+                confidence: Some(0.85),
+            },
+            VerifyCandidateEdge {
+                source: "ghost_src".to_string(),
+                target: "dws_sales".to_string(),
+                source_field: Some("fake_col".to_string()),
+                target_field: Some("fake_out".to_string()),
+                relation_type: "field".to_string(),
+                transform_type: Some("direct".to_string()),
+                expression: None,
+                evidence_file: "repair.sql".to_string(),
+                evidence_quote: "THIS QUOTE DOES NOT EXIST IN SQL".to_string(),
+                reason: "hallucinated edge".to_string(),
+                confidence: Some(0.5),
+            },
+        ];
+        let (verified, quarantined) = build_verified_repair_candidates(
+            "f1",
+            "repair.sql",
+            sql,
+            Some(&existing),
+            &raw_candidates,
+            "test-model",
+        );
+        assert!(
+            quarantined >= 1,
+            "expected hallucinated edge to be quarantined"
+        );
+        assert!(
+            verified.iter().any(|item| item.change_kind == "added"
+                && item.edge.target_field_id.as_deref() == Some("gmv")),
+            "expected verified added candidate: {verified:?}"
+        );
+        assert!(
+            !verified
+                .iter()
+                .any(|item| item.edge.source_node_id.contains("ghost_src")),
+            "hallucinated edge must not pass verifier"
+        );
     }
 }

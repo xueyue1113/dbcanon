@@ -626,3 +626,52 @@ box-shadow: var(--dc-shadow-sm);
   padding: 0;
   box-shadow: none;
 }
+
+.patrol-impact-card {
+  border-color: var(--amber-line, var(--line-well));
+}
+
+.patrol-impact-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.patrol-impact-group {
+  border-top: 1px solid var(--line-hair);
+  padding-top: 8px;
+}
+
+.patrol-impact-head {
+  margin-bottom: 6px;
+}
+
+.patrol-impact-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.patrol-impact-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.patrol-impact-path {
+  word-break: break-all;
+}
+
+.patrol-layer-dws {
+  border-color: var(--amber, var(--line-well));
+  color: var(--amber, var(--ink-1));
+}
+
+.patrol-layer-ads {
+  border-color: var(--red, var(--line-well));
+  color: var(--red, var(--ink-1));
+}

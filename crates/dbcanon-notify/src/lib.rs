@@ -10,6 +10,7 @@ pub mod smtp;
 pub mod webhook;
 
 pub use config::NotifyConfig;
+pub use dbcanon_types::changeset::DownstreamImpact;
 pub use dispatch::{send_test, ChannelResult, DispatchReport, Dispatcher};
 pub use error::NotifyError;
 pub use http::{HttpResponse, HttpTransport, RustlsHttpClient};

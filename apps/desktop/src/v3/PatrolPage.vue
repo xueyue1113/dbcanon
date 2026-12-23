@@ -17,6 +17,7 @@ import {
   patrolScheduleScript,
   agentEnv,
   type ArchiveEntryView,
+  type DownstreamImpactView,
   type DigestPreviewView,
   type PatrolDetailView,
   type PatrolHistoryView,
@@ -92,6 +93,29 @@ const previewModal = useModal({
 });
 
 const entries = computed<ArchiveEntryView[]>(() => history.value?.entries ?? []);
+const impactGroups = computed(() => {
+  const latest = entries.value[0];
+  const impacts: DownstreamImpactView[] = latest?.downstream_impact ?? [];
+  const grouped = new Map<string, DownstreamImpactView[]>();
+  for (const item of impacts) {
+    const list = grouped.get(item.source_table) ?? [];
+    list.push(item);
+    grouped.set(item.source_table, list);
+  }
+  return Array.from(grouped.entries())
+    .map(([source, items]) => ({
+      source,
+      items: items.slice().sort((a, b) => a.hops - b.hops || a.affected_table.localeCompare(b.affected_table)),
+    }))
+    .sort((a, b) => b.items.length - a.items.length || a.source.localeCompare(b.source));
+});
+const totalImpactedTables = computed(() => {
+  const seen = new Set<string>();
+  for (const group of impactGroups.value) {
+    for (const item of group.items) seen.add(item.affected_table);
+  }
+  return seen.size;
+});
 
 const intervalValid = computed(() => {
   const value = Number(form.value.interval_hours);
@@ -340,6 +364,28 @@ onMounted(() => {
         <Icon name="alert" :size="13" />
         <span>{{ error }}</span>
       </p>
+
+      <div v-if="impactGroups.length" class="well patrol-well patrol-impact-card" role="alert">
+        <div class="section-head">
+          <h2 class="section-title">{{ t("patrolImpactTitle") }}</h2>
+          <span class="badge mono patrol-impact-badge">{{ t("patrolImpactBadge", totalImpactedTables) }}</span>
+        </div>
+        <div class="patrol-impact-groups">
+          <div v-for="group in impactGroups" :key="group.source" class="patrol-impact-group">
+            <div class="patrol-impact-head">
+              <strong class="mono">{{ t("patrolImpactSource", group.source, group.items.length) }}</strong>
+            </div>
+            <ul class="patrol-impact-list">
+              <li v-for="item in group.items" :key="`${item.source_table}-${item.affected_table}`" class="patrol-impact-row">
+                <span class="badge mono patrol-layer-badge" :class="`patrol-layer-${item.layer.toLowerCase()}`">{{ item.layer }}</span>
+                <span class="mono">{{ item.affected_table }}</span>
+                <span class="section-note tabular">{{ t("patrolImpactHops", item.hops) }}</span>
+                <span class="section-note mono patrol-impact-path">{{ item.path.join(" → ") }}</span>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </div>
 
       <div class="well patrol-well">
         <div class="section-head">

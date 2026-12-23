@@ -1,3 +1,4 @@
+use dbcanon_types::changeset::DownstreamImpact;
 use dbcanon_types::ExportLang;
 
 use crate::policy::NotificationDigest;
@@ -9,6 +10,7 @@ pub struct MessageContext<'a> {
     pub archive: &'a str,
     pub digest: NotificationDigest,
     pub details: &'a [String],
+    pub downstream_impact: &'a [DownstreamImpact],
 }
 
 pub fn render(context: &MessageContext<'_>, lang: ExportLang) -> (String, String) {
@@ -62,6 +64,40 @@ pub fn render(context: &MessageContext<'_>, lang: ExportLang) -> (String, String
             }
         }
     }
+    if !context.downstream_impact.is_empty() {
+        body.push('\n');
+        match lang {
+            ExportLang::Zh => body.push_str(&format!(
+                "下游影响清单（{} 个 DWS/ADS 表）：\n",
+                context.downstream_impact.len()
+            )),
+            ExportLang::En => body.push_str(&format!(
+                "Downstream impact ({} DWS/ADS tables):\n",
+                context.downstream_impact.len()
+            )),
+        }
+        for impact in context.downstream_impact.iter().take(DETAIL_LIMIT) {
+            match lang {
+                ExportLang::Zh => body.push_str(&format!(
+                    "- {} -> {}（{}，{} 跳）\n",
+                    impact.source_table, impact.affected_table, impact.layer, impact.hops
+                )),
+                ExportLang::En => body.push_str(&format!(
+                    "- {} -> {} ({}, {} hops)\n",
+                    impact.source_table, impact.affected_table, impact.layer, impact.hops
+                )),
+            }
+        }
+        if context.downstream_impact.len() > DETAIL_LIMIT {
+            let hidden = context.downstream_impact.len() - DETAIL_LIMIT;
+            match lang {
+                ExportLang::Zh => body.push_str(&format!("- 其余 {hidden} 条下游影响见留档\n")),
+                ExportLang::En => body.push_str(&format!(
+                    "- {hidden} more downstream impacts in the archive\n"
+                )),
+            }
+        }
+    }
     body.push('\n');
     body.push_str(match lang {
         ExportLang::Zh => "这是一次只读巡查，没有改动项目文件。\n",
@@ -102,6 +138,7 @@ mod tests {
                 archive: "archives/20261211T141500Z",
                 digest,
                 details: &details,
+                downstream_impact: &[],
             },
             ExportLang::Zh,
         );
@@ -127,6 +164,7 @@ mod tests {
                 archive: "archives/x",
                 digest,
                 details: &details,
+                downstream_impact: &[],
             },
             ExportLang::En,
         );

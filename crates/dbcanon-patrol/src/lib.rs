@@ -10,9 +10,12 @@ pub use archive::{
     ARCHIVE_INDEX_FILE, ARCHIVE_ISSUES_FILE, ARCHIVE_SNAPSHOT_FILE, DEFAULT_ARCHIVE_DIR,
     DEFAULT_RETAIN,
 };
+pub use dbcanon_types::changeset::DownstreamImpact;
 pub use error::PatrolError;
 pub use git::{
     commit_archive, CommitContext, GitCommitOptions, GitOutcome, DEFAULT_COMMIT_TEMPLATE,
 };
-pub use summary::{new_issue_count, structural_changes};
+pub use summary::{
+    changed_source_tables, compute_downstream_impact, new_issue_count, structural_changes,
+};
 pub use time::{created_at, entry_id};

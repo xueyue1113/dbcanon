@@ -3098,3 +3098,54 @@ box-shadow: var(--dc-shadow-sm);
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.lineage-repair-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lineage-repair-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.lineage-repair-item {
+  border: 1px solid var(--line-hair);
+  border-radius: var(--r-md);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lineage-repair-added {
+  border-left: 3px solid var(--teal);
+  background: var(--teal-wash);
+}
+
+.lineage-repair-modified {
+  border-left: 3px solid var(--amber, var(--line-well));
+  background: var(--bg-well);
+}
+
+.lineage-repair-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lineage-repair-badge-added {
+  color: var(--teal);
+  border-color: var(--teal-line);
+}
+
+.lineage-repair-badge-modified {
+  color: var(--amber, var(--ink-1));
+  border-color: var(--amber-line, var(--line-well));
+}

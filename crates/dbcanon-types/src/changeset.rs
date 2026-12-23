@@ -34,6 +34,15 @@ pub struct TableKeyChange {
     pub after: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DownstreamImpact {
+    pub source_table: String,
+    pub affected_table: String,
+    pub layer: String,
+    pub hops: usize,
+    pub path: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewItem {
     pub kind: String,
