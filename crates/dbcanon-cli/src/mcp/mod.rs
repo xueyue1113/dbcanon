@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::Args;
@@ -17,6 +17,7 @@ mod catalog;
 mod context;
 mod governance_tools;
 mod handlers;
+mod lineage_tools;
 mod protocol;
 mod query_tool;
 mod schema;
@@ -55,6 +56,7 @@ pub struct McpArgs {
 
 #[derive(Debug, Clone)]
 struct McpContext {
+    root_dir: PathBuf,
     tables: Vec<SchemaTable>,
     concepts: Vec<Concept>,
     metrics: Vec<Metric>,

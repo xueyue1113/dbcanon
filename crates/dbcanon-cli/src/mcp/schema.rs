@@ -145,6 +145,32 @@ impl<'a> McpServer<'a> {
                     "additionalProperties": false
                 }
             }),
+            json!({
+                "name": "get_table_lineage",
+                "description": "Read stored lineage graphs under .dbcanon/lineage/ and return bounded upstream/downstream lineage for one table without connecting to a database.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "table": { "type": "string", "description": "Table name to inspect." },
+                        "direction": { "type": "string", "description": "Traversal direction: upstream, downstream, or both (default both)." },
+                        "depth": { "type": "integer", "minimum": 1, "maximum": 6, "description": "Maximum traversal depth (default 2)." }
+                    },
+                    "required": ["table"],
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "list_lineage_issues",
+                "description": "List stored lineage issues and reverse warehouse layer dependencies from .dbcanon/lineage/ without connecting to a database.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "severity": { "type": "string", "description": "Optional severity filter: error, warning, or info." },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum issues to return (default 50)." }
+                    },
+                    "additionalProperties": false
+                }
+            }),
         ];
         if self.readonly.is_some() {
             tools.push(json!({

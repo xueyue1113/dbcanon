@@ -64,6 +64,8 @@ impl<'a> McpServer<'a> {
             "search_ai_kb" => self.call_search_ai_kb(req_id, args),
             "explain_metric" => self.call_explain_metric(req_id, args),
             "get_governance_conflicts" => self.call_get_governance_conflicts(req_id, args),
+            "get_table_lineage" => self.call_get_table_lineage(req_id, args),
+            "list_lineage_issues" => self.call_list_lineage_issues(req_id, args),
             "query_readonly" => self.call_query_readonly(req_id, args),
             other => jsonrpc_error(
                 req_id,

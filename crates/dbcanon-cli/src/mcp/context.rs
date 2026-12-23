@@ -86,6 +86,7 @@ impl McpContext {
                 .ok()
             });
             return Ok(Self {
+                root_dir: dir.to_path_buf(),
                 tables: schema.tables,
                 concepts: schema.concepts,
                 metrics: schema.metrics,
@@ -135,6 +136,7 @@ impl McpContext {
         )
         .ok();
         Ok(Self {
+            root_dir: dir.to_path_buf(),
             tables,
             concepts: reg.concepts,
             metrics: reg.metrics,

@@ -26,8 +26,8 @@ export const lineageEnabled = computed(() => aiConfig.value?.lineage_enabled ===
 export const lineageFocusTable = ref("");
 
 export function openLineageForTable(tableName: string): void {
-  lineageFocusTable.value = tableName.trim();
-  go("lineage");
+  const focus = tableName.trim();
+  go("lineage", "", focus);
 }
 
 export async function loadAiConfig(): Promise<void> {
@@ -395,38 +395,58 @@ export function runToastAction(): boolean {
   return true;
 }
 
-const historyStack = ref<{ surface: Surface; table: string }[]>([
-  { surface: "overview", table: "" },
-]);
+export interface NavHistoryEntry {
+  surface: Surface;
+  table?: string;
+  lineageFocus?: string;
+}
+
+const MAX_NAV_HISTORY = 30;
+const historyStack = ref<NavHistoryEntry[]>([{ surface: "overview" }]);
 const historyIndex = ref(0);
 
 export const canGoBack = computed(() => historyIndex.value > 0);
 export const canGoForward = computed(() => historyIndex.value < historyStack.value.length - 1);
 
-export function go(surface: Surface, table = ""): void {
-  if (state.surface === surface && state.table === table) return;
-  historyStack.value = historyStack.value.slice(0, historyIndex.value + 1);
-  historyStack.value.push({ surface, table });
-  historyIndex.value = historyStack.value.length - 1;
-  state.surface = surface;
-  state.table = table;
+function applyHistoryEntry(entry: NavHistoryEntry): void {
+  state.surface = entry.surface;
+  state.table = entry.table ?? "";
+  lineageFocusTable.value = entry.lineageFocus ?? "";
+}
+
+export function go(surface: Surface, table = "", lineageFocus?: string): void {
+  const nextFocus = surface === "lineage" ? (lineageFocus ?? lineageFocusTable.value) : "";
+  if (
+    state.surface === surface &&
+    state.table === table &&
+    (surface !== "lineage" || lineageFocusTable.value === nextFocus)
+  ) {
+    return;
+  }
+  const next = historyStack.value.slice(0, historyIndex.value + 1);
+  const entry: NavHistoryEntry = { surface };
+  if (table) entry.table = table;
+  if (surface === "lineage" && nextFocus) entry.lineageFocus = nextFocus;
+  next.push(entry);
+  if (next.length > MAX_NAV_HISTORY) {
+    next.splice(0, next.length - MAX_NAV_HISTORY);
+  }
+  historyStack.value = next;
+  historyIndex.value = next.length - 1;
+  applyHistoryEntry(entry);
   state.railOpen = false;
 }
 
 export function goBack(): void {
   if (!canGoBack.value) return;
   historyIndex.value -= 1;
-  const target = historyStack.value[historyIndex.value];
-  state.surface = target.surface;
-  state.table = target.table;
+  applyHistoryEntry(historyStack.value[historyIndex.value]);
 }
 
 export function goForward(): void {
   if (!canGoForward.value) return;
   historyIndex.value += 1;
-  const target = historyStack.value[historyIndex.value];
-  state.surface = target.surface;
-  state.table = target.table;
+  applyHistoryEntry(historyStack.value[historyIndex.value]);
 }
 
 export const connections = ref<ConnectionRecord[]>([]);

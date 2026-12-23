@@ -8,6 +8,7 @@ mod doctor_cmd;
 mod eval;
 mod gate_cmd;
 mod kb_cmd;
+mod lineage_cmd;
 mod mcp;
 mod patrol_cmd;
 mod policy_cmd;
@@ -23,6 +24,7 @@ use diff_cmd::DiffArgs;
 use doctor_cmd::DoctorArgs;
 use gate_cmd::GateArgs;
 use kb_cmd::KbCommand;
+use lineage_cmd::LineageCommand;
 use mcp::McpArgs;
 use patrol_cmd::PatrolCommand;
 use policy_cmd::PolicyCommand;
@@ -314,6 +316,11 @@ enum Command {
         #[command(subcommand)]
         command: PatrolCommand,
     },
+    #[command(about = "Analyze, check, and export local evidence-first data lineage graphs.")]
+    Lineage {
+        #[command(subcommand)]
+        command: LineageCommand,
+    },
 }
 
 fn main() -> std::process::ExitCode {
@@ -442,6 +449,7 @@ fn run() -> CliResult {
             let runtime = build_runtime()?;
             patrol_cmd::run_patrol(&runtime, command)?;
         }
+        Some(Command::Lineage { command }) => lineage_cmd::run_lineage(command)?,
     }
     Ok(())
 }

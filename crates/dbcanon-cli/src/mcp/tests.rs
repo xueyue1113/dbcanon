@@ -302,7 +302,9 @@ fn mcp_stdio_lifecycle_and_five_readonly_tools_work_without_credentials() {
             "lineage_impact",
             "search_ai_kb",
             "explain_metric",
-            "get_governance_conflicts"
+            "get_governance_conflicts",
+            "get_table_lineage",
+            "list_lineage_issues"
         ]
     );
 
@@ -700,6 +702,77 @@ fn mcp_lineage_impact_and_search_ai_kb_work() {
     let kb_json = parse_tool_json(&kb_resp);
     assert!(kb_json["matched"].as_u64().unwrap() >= 1);
     assert!(!kb_json["chunks"].as_array().unwrap().is_empty());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_get_table_lineage_reads_stored_graph() {
+    let dir = temp_dir("get-table-lineage");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("snapshot.json"),
+        serde_json::to_string_pretty(&sample_snapshot()).unwrap(),
+    )
+    .unwrap();
+    let sql = "INSERT INTO dwd_orders SELECT * FROM ods_orders;\nINSERT INTO ads_orders SELECT * FROM dwd_orders;\n";
+    let mut graph =
+        dbcanon_core::lineage::analyze_files(&[dbcanon_core::lineage::LineageInputFile::new(
+            "orders.sql",
+            sql,
+        )]);
+    let paths = crate::lineage_cmd::lineage_store_paths(&dir);
+    paths.ensure_dir().unwrap();
+    dbcanon_core::lineage::save_graph(paths.root(), "orders", &mut graph).unwrap();
+
+    let runtime = test_runtime();
+    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+    let resp = server
+        .handle_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_table_lineage","arguments":{"table":"dwd_orders","direction":"both","depth":2}}}"#,
+        )
+        .unwrap();
+    let payload = parse_tool_json(&resp);
+    assert_eq!(payload["found"], true);
+    assert_eq!(payload["upstream_tables"], json!(["ods_orders"]));
+    assert_eq!(payload["downstream_tables"], json!(["ads_orders"]));
+    assert!(payload["summary"].as_str().unwrap().contains("dwd_orders"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_list_lineage_issues_filters_and_detects_reverse_layer() {
+    let dir = temp_dir("list-lineage-issues");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("snapshot.json"),
+        serde_json::to_string_pretty(&sample_snapshot()).unwrap(),
+    )
+    .unwrap();
+    let sql = "INSERT INTO ods_orders SELECT * FROM ads_order_summary;\n";
+    let mut graph =
+        dbcanon_core::lineage::analyze_files(&[dbcanon_core::lineage::LineageInputFile::new(
+            "reverse.sql",
+            sql,
+        )]);
+    let paths = crate::lineage_cmd::lineage_store_paths(&dir);
+    paths.ensure_dir().unwrap();
+    dbcanon_core::lineage::save_graph(paths.root(), "reverse", &mut graph).unwrap();
+
+    let runtime = test_runtime();
+    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+    let resp = server
+        .handle_line(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_lineage_issues","arguments":{"severity":"error","limit":10}}}"#,
+        )
+        .unwrap();
+    let payload = parse_tool_json(&resp);
+    assert!(payload["total_matched"].as_u64().unwrap() >= 1);
+    let issues = payload["issues"].as_array().unwrap();
+    assert!(issues
+        .iter()
+        .any(|item| item["code"] == "reverse_layer_dependency"));
 
     let _ = fs::remove_dir_all(&dir);
 }
