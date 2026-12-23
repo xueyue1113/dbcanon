@@ -1,5 +1,7 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 
+use dbcanon_core::lineage::impact::{trace_column_impact, ColumnImpactReport};
 use dbcanon_core::lineage::scale::{
     build_catalog_lineage_overview, extract_ego_lineage, CatalogLineageOverview, EgoDirection,
     EgoLineageOptions, EgoLineageResult,
@@ -9,6 +11,7 @@ use dbcanon_core::lineage::{
     LineageInputFile, LineageReview, LineageReviewAction, LineageStaleInfo,
 };
 use dbcanon_core::project::ProjectPaths;
+use dbcanon_types::governance::{GovernanceDocument, PiiState, SecurityLevel};
 use serde::{Deserialize, Serialize};
 
 use crate::command_result;
@@ -50,6 +53,15 @@ pub struct LineageEgoInput {
     pub max_depth: Option<usize>,
     #[serde(default)]
     pub max_nodes: Option<usize>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LineageColumnImpactInput {
+    pub project_root: String,
+    pub table: String,
+    pub column: String,
+    #[serde(default)]
+    pub max_depth: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -684,6 +696,163 @@ pub fn lineage_ego_graph(input: LineageEgoInput) -> Result<EgoLineageResult, Str
     lineage_ego_graph_cached(input, &cache)
 }
 
+fn merge_lineage_graphs(graphs: &[LineageGraph]) -> LineageGraph {
+    let mut merged = LineageGraph::default();
+    for (idx, graph) in graphs.iter().enumerate() {
+        let prefix = format!("g{idx}:");
+        for file in &graph.files {
+            let mut next = file.clone();
+            next.file_id = format!("{prefix}{}", file.file_id);
+            merged.files.push(next);
+        }
+        for node in &graph.nodes {
+            let mut next = node.clone();
+            next.id = format!("{prefix}{}", node.id);
+            merged.nodes.push(next);
+        }
+        for edge in &graph.edges {
+            let mut next = edge.clone();
+            next.id = format!("{prefix}{}", edge.id);
+            next.source_node_id = format!("{prefix}{}", edge.source_node_id);
+            next.target_node_id = format!("{prefix}{}", edge.target_node_id);
+            for ev in &mut next.evidence_refs {
+                ev.file_id = format!("{prefix}{}", ev.file_id);
+            }
+            merged.edges.push(next);
+        }
+    }
+    merged
+}
+
+fn collect_sensitive_columns(
+    governance: Option<&GovernanceDocument>,
+    graph: &LineageGraph,
+) -> BTreeSet<(String, String)> {
+    let mut sensitive = BTreeSet::new();
+    let Some(gov) = governance else {
+        return sensitive;
+    };
+    let mut sensitive_tables = BTreeSet::new();
+    let mut downgraded_columns = BTreeSet::new();
+    for (table_name, table_gov) in &gov.tables {
+        let table_lower = table_name.trim().to_ascii_lowercase();
+        let table_high = matches!(
+            table_gov.security_level,
+            Some(SecurityLevel::L3 | SecurityLevel::L4)
+        );
+        if table_high {
+            sensitive_tables.insert(table_lower.clone());
+        }
+        for (col_name, col_gov) in &table_gov.columns {
+            let col_lower = col_name.trim().to_ascii_lowercase();
+            let effective_level = col_gov.security_level.or(table_gov.security_level);
+            let level_high = matches!(effective_level, Some(SecurityLevel::L3 | SecurityLevel::L4));
+            let pii_high = matches!(
+                col_gov.pii_state,
+                Some(PiiState::Confirmed | PiiState::Suspected)
+            ) && !gov.is_pii_ignored(table_name, col_name);
+            if level_high || pii_high {
+                sensitive.insert((table_lower.clone(), col_lower));
+            } else if matches!(
+                col_gov.security_level,
+                Some(SecurityLevel::L1 | SecurityLevel::L2)
+            ) {
+                downgraded_columns.insert((table_lower.clone(), col_lower));
+            }
+        }
+    }
+    if !sensitive_tables.is_empty() {
+        for node in &graph.nodes {
+            let table_lower = node.name.trim().to_ascii_lowercase();
+            if !sensitive_tables.contains(&table_lower) {
+                continue;
+            }
+            for field in &node.fields {
+                let key = (table_lower.clone(), field.name.trim().to_ascii_lowercase());
+                if !downgraded_columns.contains(&key) {
+                    sensitive.insert(key);
+                }
+            }
+        }
+        let node_map: std::collections::BTreeMap<&str, &dbcanon_core::lineage::model::LineageNode> =
+            graph
+                .nodes
+                .iter()
+                .map(|node| (node.id.as_str(), node))
+                .collect();
+        for edge in &graph.edges {
+            for (node_id, field_id) in [
+                (
+                    edge.source_node_id.as_str(),
+                    edge.source_field_id.as_deref(),
+                ),
+                (
+                    edge.target_node_id.as_str(),
+                    edge.target_field_id.as_deref(),
+                ),
+            ] {
+                let (Some(node), Some(field_id)) = (node_map.get(node_id), field_id) else {
+                    continue;
+                };
+                let table_lower = node.name.trim().to_ascii_lowercase();
+                if !sensitive_tables.contains(&table_lower) {
+                    continue;
+                }
+                let col_name = node
+                    .fields
+                    .iter()
+                    .find(|field| field.id == field_id)
+                    .map(|field| field.name.as_str())
+                    .unwrap_or(field_id);
+                let key = (table_lower, col_name.trim().to_ascii_lowercase());
+                if !downgraded_columns.contains(&key) {
+                    sensitive.insert(key);
+                }
+            }
+        }
+    }
+    sensitive
+}
+
+pub(crate) fn lineage_column_impact_cached(
+    input: LineageColumnImpactInput,
+    cache: &crate::cache::AppCache,
+) -> Result<ColumnImpactReport, String> {
+    let table = input.table.trim().to_string();
+    let column = input.column.trim().to_string();
+    if table.is_empty() || column.is_empty() {
+        return Err("表名和字段名不能为空".to_string());
+    }
+    let max_depth = input.max_depth.unwrap_or(4).clamp(1, 6);
+    command_result(|| {
+        let paths = ProjectPaths::new(input.project_root.trim());
+        let saved_graphs = cache.get_or_load_lineage_graphs(&paths.root);
+        let governance = paths.load_governance().ok();
+        let merged = merge_lineage_graphs(&saved_graphs);
+        let sensitive_columns = collect_sensitive_columns(governance.as_ref(), &merged);
+        Ok(trace_column_impact(
+            &merged,
+            &table,
+            &column,
+            max_depth,
+            &sensitive_columns,
+        ))
+    })
+}
+
+#[tauri::command]
+pub async fn lineage_column_impact(
+    input: LineageColumnImpactInput,
+    app: tauri::AppHandle,
+) -> Result<ColumnImpactReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cache_state = tauri::Manager::state::<crate::cache::AppCache>(&app);
+        lineage_column_impact_cached(input, cache_state.inner())
+    })
+    .await
+    .map_err(|error| format!("lineage_column_impact task failed: {error}"))?
+}
+
 #[tauri::command]
 pub fn lineage_export_file(input: LineageExportFileInput) -> Result<String, String> {
     command_result(|| {
@@ -1180,5 +1349,70 @@ mod tests {
                 .any(|item| item.edge.source_node_id.contains("ghost_src")),
             "hallucinated edge must not pass verifier"
         );
+    }
+
+    #[test]
+    fn lineage_column_impact_aggregates_saved_graphs_and_sensitivity() {
+        let root = temp_root("column-impact");
+        let project_root = root.to_string_lossy().to_string();
+        let paths = ProjectPaths::new(&root);
+        let mut graph_one = dbcanon_core::lineage::analyze_files(&[LineageInputFile::new(
+            "ods_to_dwd.sql",
+            "INSERT INTO dwd_orders (buyer_phone) SELECT o.phone FROM ods_orders o;",
+        )]);
+        let mut graph_two = dbcanon_core::lineage::analyze_files(&[LineageInputFile::new(
+            "dwd_to_ads.sql",
+            "INSERT INTO ads_kpi (contact_phone) SELECT d.buyer_phone FROM dwd_orders d;",
+        )]);
+        lineage_save(LineageSaveInput {
+            project_root: project_root.clone(),
+            name: "图谱一".to_string(),
+            graph: std::mem::take(&mut graph_one),
+        })
+        .unwrap();
+        lineage_save(LineageSaveInput {
+            project_root: project_root.clone(),
+            name: "图谱二".to_string(),
+            graph: std::mem::take(&mut graph_two),
+        })
+        .unwrap();
+        dbcanon_core::governance::upsert_column_governance(
+            &paths.governance_path(),
+            "ods_orders",
+            "phone",
+            Some(SecurityLevel::L3),
+            Some(PiiState::Confirmed),
+            None,
+            None,
+            Some("steward"),
+        )
+        .unwrap();
+
+        let cache = crate::cache::AppCache::default();
+        let report = lineage_column_impact_cached(
+            LineageColumnImpactInput {
+                project_root,
+                table: "ods_orders".to_string(),
+                column: "phone".to_string(),
+                max_depth: Some(4),
+            },
+            &cache,
+        )
+        .unwrap();
+
+        assert_eq!(report.source_table, "ods_orders");
+        assert_eq!(report.source_column, "phone");
+        assert_eq!(report.impacted.len(), 2);
+        assert_eq!(report.dws_ads_count, 1);
+        assert_eq!(report.sensitive_count, 2);
+        assert_eq!(report.impacted[0].table, "dwd_orders");
+        assert_eq!(report.impacted[0].column, "buyer_phone");
+        assert_eq!(report.impacted[0].hops, 1);
+        assert!(report.impacted[0].sensitive_propagation);
+        assert_eq!(report.impacted[1].table, "ads_kpi");
+        assert_eq!(report.impacted[1].column, "contact_phone");
+        assert_eq!(report.impacted[1].hops, 2);
+        assert_eq!(report.impacted[1].layer, "ADS");
+        assert!(report.impacted[1].sensitive_propagation);
     }
 }

@@ -1,18 +1,24 @@
 <script setup lang="ts">
+import { computed, ref, watch } from "vue";
 import Icon from "../Icon.vue";
-import type {
-  EvidenceRef,
-  LineageAiRepairCandidate,
-  LineageEdge,
-  LineageField,
-  LineageNode,
-  LineageReviewAction,
-  LineageVerificationStatus,
+import {
+  lineageColumnImpact,
+  type ColumnImpactNode,
+  type ColumnImpactReport,
+  type EvidenceRef,
+  type LineageAiRepairCandidate,
+  type LineageEdge,
+  type LineageField,
+  type LineageNode,
+  type LineageReviewAction,
+  type LineageVerificationStatus,
 } from "../api";
 import type { Lang } from "../i18n";
 import { t } from "../state";
 import { formatStamp } from "../time";
 import type { CatalogMatchStatus, ColumnFormulaStep } from "./useLineageGraph";
+
+const MAX_IMPACT_ROWS = 12;
 
 const REVIEWABLE: LineageVerificationStatus[] = ["inferred", "review_required", "accepted"];
 
@@ -76,6 +82,68 @@ function isReviewable(edge: LineageEdge): boolean {
 function stepLocation(step: ColumnFormulaStep): string {
   if (!step.fileName) return "";
   return step.line ? `${step.fileName}:${step.line}` : step.fileName;
+}
+
+const impactReport = ref<ColumnImpactReport | null>(null);
+const impactLoading = ref(false);
+let impactRequestSeq = 0;
+
+watch(
+  () => [props.root, props.selectedNode?.name ?? "", props.selectedField?.name ?? ""] as const,
+  async ([root, table, column]) => {
+    const reqId = ++impactRequestSeq;
+    impactReport.value = null;
+    if (!root || !table || !column) {
+      impactLoading.value = false;
+      return;
+    }
+    impactLoading.value = true;
+    try {
+      const result = await lineageColumnImpact({ project_root: root, table, column });
+      if (reqId !== impactRequestSeq) return;
+      if (result && typeof result === "object" && Array.isArray(result.impacted)) {
+        impactReport.value = result;
+      }
+    } catch {
+      if (reqId === impactRequestSeq) impactReport.value = null;
+    } finally {
+      if (reqId === impactRequestSeq) impactLoading.value = false;
+    }
+  },
+  { immediate: true },
+);
+
+const impactTableCount = computed(() => {
+  const tables = new Set<string>();
+  for (const node of impactReport.value?.impacted ?? []) {
+    tables.add(node.table.toLowerCase());
+  }
+  return tables.size;
+});
+
+const impactMaxHop = computed(() => {
+  let max = 0;
+  for (const node of impactReport.value?.impacted ?? []) {
+    if (node.hops > max) max = node.hops;
+  }
+  return max;
+});
+
+const visibleImpactNodes = computed<ColumnImpactNode[]>(() =>
+  (impactReport.value?.impacted ?? []).slice(0, MAX_IMPACT_ROWS),
+);
+
+const hiddenImpactCount = computed(() =>
+  Math.max(0, (impactReport.value?.impacted.length ?? 0) - visibleImpactNodes.value.length),
+);
+
+function impactNodeLocation(node: ColumnImpactNode): string {
+  if (!node.file_name) return "";
+  return node.line ? `${node.file_name}:${node.line}` : node.file_name;
+}
+
+function impactLayerLabel(layer: string): string {
+  return layer ? layer.toUpperCase() : "";
 }
 </script>
 
@@ -343,6 +411,58 @@ function stepLocation(step: ColumnFormulaStep): string {
             </ol>
           </div>
         </div>
+
+        <div v-if="impactLoading || impactReport" class="lineage-impact-card">
+          <div class="lineage-impact-head">
+            <h4 class="lineage-block-title">{{ t("lineageImpactTitle") }}</h4>
+            <span v-if="impactReport && impactReport.sensitive_count > 0" class="lineage-impact-pii">
+              <Icon name="alert" :size="11" />
+              <span>{{ t("lineageImpactPiiBadge", impactReport.sensitive_count) }}</span>
+            </span>
+          </div>
+          <p v-if="impactLoading" class="section-note">{{ t("lineageImpactLoading") }}</p>
+          <template v-else-if="impactReport">
+            <div class="lineage-impact-badges">
+              <span class="lineage-impact-stat tabular">
+                {{ t("lineageImpactTables", impactTableCount) }}
+              </span>
+              <span v-if="impactReport.dws_ads_count > 0" class="lineage-impact-stat lineage-impact-layer tabular">
+                {{ t("lineageImpactDwsAds", impactReport.dws_ads_count) }}
+              </span>
+              <span v-if="impactMaxHop > 0" class="lineage-impact-stat tabular">
+                {{ t("lineageImpactMaxHop", impactMaxHop) }}
+              </span>
+            </div>
+            <p v-if="!visibleImpactNodes.length" class="section-note">{{ t("lineageImpactEmpty") }}</p>
+            <ul v-else class="lineage-impact-list">
+              <li
+                v-for="(node, idx) in visibleImpactNodes"
+                :key="`${node.table}-${node.column}-${idx}`"
+                class="lineage-impact-item"
+                :title="node.path.join(' → ')"
+              >
+                <div class="lineage-impact-row">
+                  <button
+                    type="button"
+                    class="lineage-impact-target mono"
+                    @click="emit('openTable', node.table)"
+                  >
+                    {{ node.table }}.{{ node.column }}
+                  </button>
+                  <span v-if="node.layer" class="lineage-impact-tag mono">{{ impactLayerLabel(node.layer) }}</span>
+                  <span class="lineage-impact-hop tabular">{{ t("lineageImpactHop", node.hops) }}</span>
+                </div>
+                <div v-if="node.sensitive_propagation || impactNodeLocation(node)" class="lineage-impact-meta">
+                  <span v-if="node.sensitive_propagation" class="lineage-impact-node-pii">{{ t("lineageImpactNodePii") }}</span>
+                  <span v-if="impactNodeLocation(node)" class="lineage-impact-loc mono">{{ impactNodeLocation(node) }}</span>
+                </div>
+              </li>
+            </ul>
+            <p v-if="hiddenImpactCount > 0" class="section-note">
+              {{ t("lineageImpactMore", hiddenImpactCount) }}
+            </p>
+          </template>
+        </div>
       </section>
 
       <section class="lineage-detail-block">
@@ -373,3 +493,148 @@ function stepLocation(step: ColumnFormulaStep): string {
     <p v-else class="section-note lineage-detail-empty">{{ t("lineageDetailEmpty") }}</p>
   </aside>
 </template>
+
+<style scoped>
+.lineage-impact-card {
+  margin-top: var(--dc-s3);
+  padding: var(--dc-s3);
+  border: 1px solid var(--dc-line-subtle);
+  border-radius: var(--dc-r-md);
+  background: var(--dc-inset);
+  display: flex;
+  flex-direction: column;
+  gap: var(--dc-s2);
+}
+
+.lineage-impact-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dc-s2);
+  flex-wrap: wrap;
+}
+
+.lineage-impact-head .lineage-block-title {
+  margin: 0;
+}
+
+.lineage-impact-pii,
+.lineage-impact-node-pii {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dc-s1);
+  padding: 1px var(--dc-s2);
+  border-radius: var(--dc-r-pill);
+  border: 1px solid var(--dc-warn-line);
+  background: var(--dc-warn-soft);
+  color: var(--dc-warn-ink);
+  font-size: 10px;
+  font-weight: var(--dc-fw-medium);
+  white-space: nowrap;
+}
+
+.lineage-impact-badges {
+  display: flex;
+  align-items: center;
+  gap: var(--dc-s1);
+  flex-wrap: wrap;
+}
+
+.lineage-impact-stat {
+  padding: 1px var(--dc-s2);
+  border-radius: var(--dc-r-xs);
+  border: 1px solid var(--dc-line);
+  background: var(--dc-surface);
+  color: var(--dc-text-2);
+  font-size: var(--dc-fs-11);
+  white-space: nowrap;
+}
+
+.lineage-impact-layer {
+  border-color: var(--dc-accent-line);
+  background: var(--dc-accent-soft);
+  color: var(--dc-accent-ink);
+  font-weight: var(--dc-fw-medium);
+}
+
+.lineage-impact-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--dc-s1);
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.lineage-impact-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--dc-s1) var(--dc-s2);
+  border: 1px solid var(--dc-line-subtle);
+  border-radius: var(--dc-r-sm);
+  background: var(--dc-surface);
+}
+
+.lineage-impact-row {
+  display: flex;
+  align-items: center;
+  gap: var(--dc-s1);
+  min-width: 0;
+}
+
+.lineage-impact-target {
+  min-width: 0;
+  flex: 1;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dc-text);
+  font-size: var(--dc-fs-11);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.lineage-impact-target:hover {
+  color: var(--dc-accent-ink);
+  text-decoration: underline;
+}
+
+.lineage-impact-tag {
+  flex-shrink: 0;
+  padding: 0 var(--dc-s1);
+  border-radius: var(--dc-r-xs);
+  border: 1px solid var(--dc-line);
+  background: var(--dc-inset);
+  color: var(--dc-text-2);
+  font-size: 10px;
+}
+
+.lineage-impact-hop {
+  flex-shrink: 0;
+  color: var(--dc-text-3);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.lineage-impact-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--dc-s2);
+  min-width: 0;
+}
+
+.lineage-impact-loc {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dc-text-3);
+  font-size: 10px;
+}
+</style>

@@ -305,6 +305,7 @@ fn mcp_stdio_lifecycle_and_five_readonly_tools_work_without_credentials() {
             "get_governance_conflicts",
             "get_table_lineage",
             "list_lineage_issues",
+            "get_column_impact",
             "request_human_review",
             "list_ai_requests",
             "audit_field_standards"
@@ -917,6 +918,73 @@ fn mcp_audit_field_standards_reports_findings_and_filters() {
     let filtered_body = parse_tool_json(&filtered);
     assert_eq!(filtered_body["total_matched"], 1);
     assert_eq!(filtered_body["findings"][0]["suggestion"], "order_time");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_get_column_impact_traces_downstream_and_sensitivity() {
+    let dir = temp_dir("get-column-impact");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("snapshot.json"),
+        serde_json::to_string_pretty(&sample_snapshot()).unwrap(),
+    )
+    .unwrap();
+    dbcanon_core::governance::upsert_column_governance(
+        &dir.join(dbcanon_core::governance::GOVERNANCE_FILE),
+        "ods_orders",
+        "phone",
+        Some(dbcanon_types::governance::SecurityLevel::L3),
+        Some(dbcanon_types::governance::PiiState::Confirmed),
+        None,
+        None,
+        Some("steward"),
+    )
+    .unwrap();
+    let sql_one = "INSERT INTO dwd_orders (buyer_phone) SELECT o.phone FROM ods_orders o;\n";
+    let sql_two = "INSERT INTO dws_sales (contact_phone) SELECT d.buyer_phone FROM dwd_orders d;\n";
+    let mut graph_one =
+        dbcanon_core::lineage::analyze_files(&[dbcanon_core::lineage::LineageInputFile::new(
+            "ods_to_dwd.sql",
+            sql_one,
+        )]);
+    let mut graph_two =
+        dbcanon_core::lineage::analyze_files(&[dbcanon_core::lineage::LineageInputFile::new(
+            "dwd_to_dws.sql",
+            sql_two,
+        )]);
+    let paths = crate::lineage_cmd::lineage_store_paths(&dir);
+    paths.ensure_dir().unwrap();
+    dbcanon_core::lineage::save_graph(paths.root(), "g1", &mut graph_one).unwrap();
+    dbcanon_core::lineage::save_graph(paths.root(), "g2", &mut graph_two).unwrap();
+
+    let runtime = test_runtime();
+    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+    let resp = server
+        .handle_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_column_impact","arguments":{"table":"ods_orders","column":"phone","max_depth":4}}}"#,
+        )
+        .unwrap();
+    let payload = parse_tool_json(&resp);
+    assert_eq!(payload["source_table"], "ods_orders");
+    assert_eq!(payload["source_column"], "phone");
+    assert_eq!(payload["max_depth"], 4);
+    assert_eq!(payload["dws_ads_count"], 1);
+    assert_eq!(payload["sensitive_count"], 2);
+    assert_eq!(payload["impacted"].as_array().unwrap().len(), 2);
+    assert_eq!(payload["impacted"][0]["table"], "dwd_orders");
+    assert_eq!(payload["impacted"][0]["column"], "buyer_phone");
+    assert_eq!(payload["impacted"][0]["hops"], 1);
+    assert_eq!(payload["impacted"][0]["sensitive_propagation"], true);
+    assert_eq!(payload["impacted"][1]["table"], "dws_sales");
+    assert_eq!(payload["impacted"][1]["column"], "contact_phone");
+    assert_eq!(payload["impacted"][1]["hops"], 2);
+    assert_eq!(payload["impacted"][1]["layer"], "DWS");
+    assert_eq!(payload["impacted"][1]["sensitive_propagation"], true);
+    let summary = payload["summary"].as_str().unwrap();
+    assert!(summary.contains("1 in DWS/ADS"));
+    assert!(summary.contains("2 with sensitive propagation"));
 
     let _ = fs::remove_dir_all(&dir);
 }

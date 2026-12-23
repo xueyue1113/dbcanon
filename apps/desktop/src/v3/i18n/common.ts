@@ -181,6 +181,14 @@ export const ZH_COMMON = {
   errorDetailsShow: "展开技术详情",
   errorDetailsHide: "收起技术详情",
   errorCopyDiagnostics: "复制诊断信息",
+  querySemanticViewTable: "查看表详情",
+  querySemanticViewLineage: "查看血缘",
+  querySemanticFieldCount: (n: unknown) => `${n} 字段`,
+  querySemanticSelectStar: "建议显式列出字段，避免 SELECT * 扩大查询与脱敏范围",
+  querySemanticSensitiveHint: (cols: unknown) => `含个人敏感信息字段：${cols}，请注意脱敏`,
+  querySemanticSensitiveBadge: "个人敏感信息",
+  querySemanticNoComment: "暂无业务说明",
+  querySemanticBarLabel: "资产语义上下文",
 };
 
 export const EN_COMMON = {
@@ -358,4 +366,12 @@ export const EN_COMMON = {
   errorDetailsShow: "Show technical details",
   errorDetailsHide: "Hide technical details",
   errorCopyDiagnostics: "Copy diagnostics",
+  querySemanticViewTable: "Table details",
+  querySemanticViewLineage: "View lineage",
+  querySemanticFieldCount: (n: unknown) => `${n} fields`,
+  querySemanticSelectStar: "Prefer explicit columns instead of SELECT * to narrow query and masking scope",
+  querySemanticSensitiveHint: (cols: unknown) => `Contains sensitive fields: ${cols}; apply masking as needed`,
+  querySemanticSensitiveBadge: "Sensitive",
+  querySemanticNoComment: "No description",
+  querySemanticBarLabel: "Asset semantic context",
 };

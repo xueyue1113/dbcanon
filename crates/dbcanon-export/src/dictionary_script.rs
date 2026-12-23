@@ -140,11 +140,11 @@ function columnsPanel(tb,q){
  var rows=visible.map(function(col){
   var hit=isHit(col,q)?' hit':'';
   var isTgt=state.colTarget&&col.n.toLowerCase()===state.colTarget;
-  var rCls=(hit+(isTgt?' col-target':'')).trim();
+  var rCls=(hit+(isTgt?' col-target':'')+(col.sec==='L4'?' row-sec-l4':(col.sec==='L3'?' row-sec-l3':(col.pii?' row-pii':'')))).trim();
   var comment=text(col.c).trim()?esc(col.c):'<span class="miss">'+esc(t('miss'))+'</span>';
   var keys=[];if(col.pk){keys.push(t('pk'))}if(col.uq){keys.push(t('uq'))}
   var techCells=isBiz?'':'<td class="mono muted">'+esc(col.t)+'</td><td class="muted">'+esc(col.nu?t('yes'):t('no'))+'</td><td class="muted">'+esc(keys.join(' / ')||t('none'))+'</td>';
-  var govTags='';if(col.sec&&(col.sec==='L3'||col.sec==='L4')){govTags+='<span class="badge sec-'+esc(col.sec.toLowerCase())+'">'+esc(col.sec)+'</span>'}if(col.pii){govTags+='<span class="badge pii">PII'+(col.mask?' · '+esc(col.mask):'')+'</span>'}if(col.al&&col.al.length){govTags+=col.al.slice(0,2).map(alertPill).join('')}var colHash='#'+encodeURIComponent(tb.n)+'/'+encodeURIComponent(col.n);return '<tr id="col-'+esc(col.n.toLowerCase())+'" class="'+rCls+'"><td class="mono"><span>'+esc(col.n)+'</span> <button type="button" class="col-link-btn" data-copy-link="'+esc(colHash)+'" title="'+esc(t('copyColLink'))+'">#</button>'+(govTags?'<div class="col-gov">'+govTags+'</div>':'')+'</td>'+techCells+'<td>'+comment+'</td><td class="src">'+esc(text(col.c).trim()?srcLabel(col.src):t('none'))+'</td><td>'+(col.st?badge(col.st):'<span class="muted">'+esc(t('unassigned'))+'</span>')+(col.cp?'<div class="muted">→ '+esc(col.cp)+'</div>':'')+'</td>'+(tb.pp?'':profileCell(col,q))+'</tr>';
+  var govTags='';if(col.sec&&(col.sec==='L3'||col.sec==='L4')){govTags+='<span class="badge sec-'+esc(col.sec.toLowerCase())+'" title="'+esc(col.sec==='L4'?'L4':'L3')+'">'+esc(col.sec)+'</span>'}if(col.pii){govTags+='<span class="badge pii" title="PII">PII'+(col.mask?' · '+esc(col.mask):'')+'</span>'}if(col.al&&col.al.length){govTags+=col.al.slice(0,2).map(alertPill).join('')}var colHash='#'+encodeURIComponent(tb.n)+'/'+encodeURIComponent(col.n);return '<tr id="col-'+esc(col.n.toLowerCase())+'" class="'+rCls+'"><td class="mono"><span>'+esc(col.n)+'</span> <button type="button" class="col-link-btn" data-copy-link="'+esc(colHash)+'" title="'+esc(t('copyColLink'))+'">#</button>'+(govTags?'<div class="col-gov">'+govTags+'</div>':'')+'</td>'+techCells+'<td>'+comment+'</td><td class="src">'+esc(text(col.c).trim()?srcLabel(col.src):t('none'))+'</td><td>'+(col.st?badge(col.st):'<span class="muted">'+esc(t('unassigned'))+'</span>')+(col.cp?'<div class="muted">→ '+esc(col.cp)+'</div>':'')+'</td>'+(tb.pp?'':profileCell(col,q))+'</tr>';
  }).join('');
  var note=tb.pp?'<small>'+esc(t('profilePending'))+'</small>':'<small>'+esc(t('profileDone'))+'</small>';
  return '<section class="panel"><h2>'+esc(t('fields'))+' <small>'+esc(fmt(t('fieldsCount'),{n:visible.length}))+'</small>'+note+'</h2>'+colBar+'<div class="scroll">'+head+rows+'</tbody></table></div></section>';
@@ -159,15 +159,20 @@ function lineagePanel(tb,index){
  var svg='<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="'+esc(t('lineageTitle'))+'">';
  ups.forEach(function(ti,i){
   var y=(H/(ups.length+1))*(i+1);
+  var ut=data.tables[ti];
+  var utip=t('lineageUp')+' · '+ut.n+(text(ut.c).trim()?' · '+text(ut.c).trim():'')+' · '+t('lineageJump');
   svg+='<path class="edge lin" d="M '+(ux+bw/2)+' '+y+' C '+((ux+bw/2+cx-bw/2)/2)+' '+y+' '+((ux+bw/2+cx-bw/2)/2)+' '+cy+' '+(cx-bw/2)+' '+cy+'"/>';
-  svg+='<g class="node up" data-i="'+ti+'"><rect x="'+(ux-bw/2)+'" y="'+(y-bh/2)+'" width="'+bw+'" height="'+bh+'" rx="7"/><text x="'+ux+'" y="'+(y+4)+'" text-anchor="middle">'+esc(short(data.tables[ti].n))+'</text></g>';
+  svg+='<g class="node up" data-i="'+ti+'" aria-label="'+esc(utip)+'"><title>'+esc(utip)+'</title><rect x="'+(ux-bw/2)+'" y="'+(y-bh/2)+'" width="'+bw+'" height="'+bh+'" rx="7"/><text x="'+ux+'" y="'+(y+4)+'" text-anchor="middle">'+esc(short(ut.n))+'</text></g>';
  });
  dns.forEach(function(ti,i){
   var y=(H/(dns.length+1))*(i+1);
+  var dt=data.tables[ti];
+  var dtip=t('lineageDown')+' · '+dt.n+(text(dt.c).trim()?' · '+text(dt.c).trim():'')+' · '+t('lineageJump');
   svg+='<path class="edge lin" d="M '+(cx+bw/2)+' '+cy+' C '+((cx+bw/2+dx-bw/2)/2)+' '+cy+' '+((cx+bw/2+dx-bw/2)/2)+' '+y+' '+(dx-bw/2)+' '+y+'"/>';
-  svg+='<g class="node dn" data-i="'+ti+'"><rect x="'+(dx-bw/2)+'" y="'+(y-bh/2)+'" width="'+bw+'" height="'+bh+'" rx="7"/><text x="'+dx+'" y="'+(y+4)+'" text-anchor="middle">'+esc(short(data.tables[ti].n))+'</text></g>';
+  svg+='<g class="node dn" data-i="'+ti+'" aria-label="'+esc(dtip)+'"><title>'+esc(dtip)+'</title><rect x="'+(dx-bw/2)+'" y="'+(y-bh/2)+'" width="'+bw+'" height="'+bh+'" rx="7"/><text x="'+dx+'" y="'+(y+4)+'" text-anchor="middle">'+esc(short(dt.n))+'</text></g>';
  });
- svg+='<g class="node center" data-i="'+index+'"><rect x="'+(cx-bw/2)+'" y="'+(cy-bh/2)+'" width="'+bw+'" height="'+bh+'" rx="7"/><text x="'+cx+'" y="'+(cy+4)+'" text-anchor="middle">'+esc(short(tb.n))+'</text></g></svg>';
+ var ctip=tb.n+(text(tb.c).trim()?' · '+text(tb.c).trim():'');
+ svg+='<g class="node center" data-i="'+index+'" aria-label="'+esc(ctip)+'"><title>'+esc(ctip)+'</title><rect x="'+(cx-bw/2)+'" y="'+(cy-bh/2)+'" width="'+bw+'" height="'+bh+'" rx="7"/><text x="'+cx+'" y="'+(cy+4)+'" text-anchor="middle">'+esc(short(tb.n))+'</text></g></svg>';
  return '<section class="panel"><h2>'+esc(t('lineageTitle'))+' <small>'+esc(t('lineageUp'))+' '+ups.length+' · '+esc(t('lineageDown'))+' '+dns.length+' · '+esc(t('lineageJump'))+'</small></h2><div class="body"><div class="mini-lineage">'+svg+'</div></div></section>';
 }
 function short(name){return name.length>22?name.slice(0,21)+'…':name}
@@ -320,7 +325,7 @@ function renderDetail(){
  var tb=data.tables[state.sel];
  var isBiz=state.audience==='biz';
  var q=state.q.trim().toLowerCase();
- var badges='<span class="badge view">'+esc(t(tb.k))+'</span>'+(tb.ly?'<span class="badge">'+esc(tb.ly)+'</span>':'')+(tb.tmp?'<span class="badge tmp">'+esc(t('tmp'))+'</span>':'')+'<span class="badge">'+esc(fmt(t('fieldsCount'),{n:tb.cs.length}))+'</span>'+(tb.sec?'<span class="badge sec-'+esc(tb.sec.toLowerCase())+'">'+esc(tb.sec)+'</span>':'')+(tb.dom?'<span class="badge">'+esc(tb.dom)+'</span>':'')+(tb.owner?'<span class="badge">@'+esc(tb.owner)+'</span>':'');
+ var badges='<span class="badge view">'+esc(t(tb.k))+'</span>'+(tb.ly?'<span class="badge">'+esc(tb.ly)+'</span>':'')+(tb.tmp?'<span class="badge tmp">'+esc(t('tmp'))+'</span>':'')+'<span class="badge">'+esc(fmt(t('fieldsCount'),{n:tb.cs.length}))+'</span>'+(tb.sec?'<span class="badge sec-'+esc(tb.sec.toLowerCase())+'" title="'+esc(tb.sec)+'">'+esc(tb.sec)+'</span>':'')+(tb.dom?'<span class="badge">'+esc(tb.dom)+'</span>':'')+(tb.owner?'<span class="badge">@'+esc(tb.owner)+'</span>':'');
  var missing=tb.cs.filter(function(c){return !text(c.c).trim()}).length;
  if(missing){badges+='<span class="badge warn">'+esc(fmt(t('missCount'),{n:missing}))+'</span>'}
  if(tb.iss.length){badges+='<span class="badge bad">'+esc(fmt(t('issueCount'),{n:tb.iss.length}))+'</span>'}
@@ -509,9 +514,12 @@ function renderCmdkList(){
  if(!state.cmdkHits.length){list.innerHTML='<p class="empty">'+esc(t('cmdkEmpty'))+'</p>';return}
  list.innerHTML=state.cmdkHits.map(function(ti,k){
   var tb=data.tables[ti];
+  var secBadge=(tb.sec&&(tb.sec==='L3'||tb.sec==='L4'))?'<span class="badge sec-'+esc(tb.sec.toLowerCase())+'">'+esc(tb.sec)+'</span>':'';
   var sub=[tb.ly,text(tb.c).trim()||t('noComment'),fmt(t('fieldsCount'),{n:tb.cs.length}),tb.iss.length?fmt(t('issueCount'),{n:tb.iss.length}):''].filter(Boolean).join(' · ');
-  return '<button type="button" class="cmdk-item'+(k===state.cmdkIdx?' on':'')+'" data-cmdk="'+ti+'"><span class="cmdk-item-top"><span>'+esc(tb.n)+'</span><span class="badge">'+esc(t(tb.k))+'</span></span><span class="cmdk-item-sub">'+esc(sub)+'</span></button>';
+  return '<button type="button" role="option" aria-selected="'+(k===state.cmdkIdx?'true':'false')+'" id="cmdk-opt-'+k+'" class="cmdk-item'+(k===state.cmdkIdx?' on':'')+'" data-cmdk="'+ti+'"><span class="cmdk-item-top"><span>'+esc(tb.n)+'</span><span class="badge">'+esc(t(tb.k))+'</span>'+secBadge+'</span><span class="cmdk-item-sub">'+esc(sub)+'</span></button>';
  }).join('');
+ var activeEl=list.querySelector('.cmdk-item.on');
+ if(activeEl&&activeEl.scrollIntoView){activeEl.scrollIntoView({block:'nearest'})}
 }
 function openCmdk(){
  state.cmdkOpen=true;
@@ -571,7 +579,8 @@ function render(){
  cmdkInput.addEventListener('keydown',function(e){
   if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(!state.cmdkHits.length){return}
    state.cmdkIdx=(state.cmdkIdx+(e.key==='ArrowDown'?1:-1)+state.cmdkHits.length)%state.cmdkHits.length;renderCmdkList();return}
-  if(e.key==='Enter'){e.preventDefault();if(state.cmdkHits.length){jumpToTable(state.cmdkHits[state.cmdkIdx])}}});
+  if(e.key==='Enter'){e.preventDefault();if(state.cmdkHits.length){jumpToTable(state.cmdkHits[state.cmdkIdx])}return}
+  if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeCmdk();return}});
  document.getElementById('cmdk-mask').addEventListener('click',function(e){if(e.target.id==='cmdk-mask'){closeCmdk()}});
  document.getElementById('toggle').addEventListener('click',function(){lang=lang==='zh'?'en':'zh';try{localStorage.setItem('dbcanon-dict-lang',lang)}catch(e){}render()});
  document.getElementById('theme-toggle').addEventListener('click',function(){theme=theme==='dark'?'light':'dark';try{localStorage.setItem('dbcanon-dict-theme',theme)}catch(e){}render()});
@@ -605,3 +614,37 @@ state.sel=fromLink>=0?fromLink:(state.match.length?state.match[0]:-1);
 render();
 })();
 "##;
+
+#[cfg(test)]
+mod tests {
+    use super::SCRIPT;
+    use crate::dictionary_style::STYLE;
+
+    #[test]
+    fn html_dictionary_25_keyboard_search_and_sensitive_badges() {
+        assert!(!SCRIPT.contains("http"));
+        assert!(!STYLE.contains("http"));
+        assert!(!SCRIPT.contains("//"));
+        assert!(!STYLE.contains("//"));
+
+        assert!(SCRIPT.contains("ArrowDown"));
+        assert!(SCRIPT.contains("ArrowUp"));
+        assert!(SCRIPT.contains("Enter"));
+        assert!(SCRIPT.contains("Escape"));
+        assert!(SCRIPT.contains("jumpToTable"));
+        assert!(SCRIPT.contains("closeCmdk"));
+        assert!(SCRIPT.contains("scrollIntoView"));
+        assert!(SCRIPT.contains("row-sec-l4"));
+        assert!(SCRIPT.contains("row-sec-l3"));
+        assert!(SCRIPT.contains("<title>"));
+        assert!(SCRIPT.contains("aria-selected"));
+
+        assert!(STYLE.contains(".cmdk-item.on"));
+        assert!(STYLE.contains("inset 2.5px 0 0 var(--accent)"));
+        assert!(STYLE.contains(".badge.sec-l3"));
+        assert!(STYLE.contains(".badge.sec-l4"));
+        assert!(STYLE.contains(".badge.pii"));
+        assert!(STYLE.contains(".cols tr.row-sec-l4"));
+        assert!(STYLE.contains(".mini-lineage .node:hover rect"));
+    }
+}

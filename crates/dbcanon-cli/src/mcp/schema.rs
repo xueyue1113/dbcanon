@@ -172,6 +172,20 @@ impl<'a> McpServer<'a> {
                 }
             }),
             json!({
+                "name": "get_column_impact",
+                "description": "Trace bounded downstream column-level blast radius and sensitive data propagation across stored lineage graphs under .dbcanon/lineage/.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "table": { "type": "string", "description": "Source table name." },
+                        "column": { "type": "string", "description": "Source column name." },
+                        "max_depth": { "type": "integer", "minimum": 1, "maximum": 6, "description": "Maximum downstream hop depth (default 4)." }
+                    },
+                    "required": ["table", "column"],
+                    "additionalProperties": false
+                }
+            }),
+            json!({
                 "name": "request_human_review",
                 "description": "Submit an unconfirmed business meaning, conflicting metric, field standard question, ambiguous lineage, or masking decision to .dbcanon/ai-requests/ for human review instead of guessing. Duplicate questions are automatically deduplicated.",
                 "inputSchema": {

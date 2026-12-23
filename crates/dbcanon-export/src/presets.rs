@@ -138,6 +138,111 @@ pub struct RagQaPair {
     pub tags: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KbSyncDiff {
+    pub added: Vec<String>,
+    pub modified: Vec<String>,
+    pub removed: Vec<String>,
+    pub unchanged: usize,
+}
+
+impl KbSyncDiff {
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.modified.is_empty() && self.removed.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComplianceSummary {
+    pub audience: ExportAudience,
+    pub redacted_samples: usize,
+    pub redacted_paths: usize,
+    pub total_files: usize,
+}
+
+pub fn compute_kb_sync_diff(
+    prev: &BTreeMap<String, String>,
+    curr: &BTreeMap<String, String>,
+) -> KbSyncDiff {
+    let mut added = Vec::new();
+    let mut modified = Vec::new();
+    let mut removed = Vec::new();
+    let mut unchanged = 0usize;
+
+    for (path, hash) in curr {
+        match prev.get(path) {
+            None => added.push(path.clone()),
+            Some(prev_hash) if prev_hash == hash => unchanged += 1,
+            Some(_) => modified.push(path.clone()),
+        }
+    }
+
+    for path in prev.keys() {
+        if !curr.contains_key(path) {
+            removed.push(path.clone());
+        }
+    }
+
+    KbSyncDiff {
+        added,
+        modified,
+        removed,
+        unchanged,
+    }
+}
+
+pub fn render_kb_sync_diff_markdown(
+    diff: &KbSyncDiff,
+    compliance: Option<&ComplianceSummary>,
+) -> String {
+    let mut out = String::new();
+    out.push_str("# KB Sync Diff\n\n");
+    if diff.is_empty() {
+        out.push_str(&format!(
+            "No changes detected ({} unchanged).\n",
+            diff.unchanged
+        ));
+    } else {
+        out.push_str(&format!(
+            "- Added: {}\n- Modified: {}\n- Removed: {}\n- Unchanged: {}\n",
+            diff.added.len(),
+            diff.modified.len(),
+            diff.removed.len(),
+            diff.unchanged
+        ));
+        if !diff.added.is_empty() {
+            out.push_str("\n## Added\n");
+            for path in &diff.added {
+                out.push_str(&format!("- `{path}`\n"));
+            }
+        }
+        if !diff.modified.is_empty() {
+            out.push_str("\n## Modified\n");
+            for path in &diff.modified {
+                out.push_str(&format!("- `{path}`\n"));
+            }
+        }
+        if !diff.removed.is_empty() {
+            out.push_str("\n## Removed\n");
+            for path in &diff.removed {
+                out.push_str(&format!("- `{path}`\n"));
+            }
+        }
+    }
+
+    if let Some(summary) = compliance {
+        out.push_str("\n## Compliance Summary\n");
+        out.push_str(&format!(
+            "- Audience: `{}`\n- Redacted samples: {}\n- Redacted paths: {}\n- Total files: {}\n",
+            summary.audience.as_str(),
+            summary.redacted_samples,
+            summary.redacted_paths,
+            summary.total_files
+        ));
+    }
+    out
+}
+
 struct TableLineage {
     upstream: BTreeSet<String>,
     downstream: BTreeSet<String>,
@@ -2035,5 +2140,54 @@ mod tests {
         assert!(!dwd.contains("<b>"));
         assert!(!dwd.contains("<br>"));
         assert!(dwd.contains("> **"));
+    }
+
+    #[test]
+    fn kb_sync_diff_tracks_added_modified_removed_and_unchanged() {
+        let mut prev = BTreeMap::new();
+        prev.insert("kb_tables/b_orders.md".to_string(), "hash_same".to_string());
+        prev.insert("kb_tables/a_users.md".to_string(), "hash_old".to_string());
+        prev.insert("kb_lineage/c_old.md".to_string(), "hash_gone".to_string());
+
+        let mut curr = BTreeMap::new();
+        curr.insert("kb_tables/d_new.md".to_string(), "hash_new".to_string());
+        curr.insert("kb_tables/b_orders.md".to_string(), "hash_same".to_string());
+        curr.insert(
+            "kb_tables/a_users.md".to_string(),
+            "hash_new_v2".to_string(),
+        );
+        curr.insert("kb_lineage/a_new.md".to_string(), "hash_lin".to_string());
+
+        let diff = compute_kb_sync_diff(&prev, &curr);
+        assert_eq!(
+            diff.added,
+            vec!["kb_lineage/a_new.md", "kb_tables/d_new.md"]
+        );
+        assert_eq!(diff.modified, vec!["kb_tables/a_users.md"]);
+        assert_eq!(diff.removed, vec!["kb_lineage/c_old.md"]);
+        assert_eq!(diff.unchanged, 1);
+
+        let compliance = ComplianceSummary {
+            audience: ExportAudience::BusinessSafe,
+            redacted_samples: 12,
+            redacted_paths: 3,
+            total_files: 4,
+        };
+        let md = render_kb_sync_diff_markdown(&diff, Some(&compliance));
+        assert!(md.contains("- Added: 2"));
+        assert!(md.contains("- Modified: 1"));
+        assert!(md.contains("- Removed: 1"));
+        assert!(md.contains("- Unchanged: 1"));
+        assert!(md.contains("## Compliance Summary"));
+        assert!(md.contains("`business_safe`"));
+        assert!(md.contains("Redacted samples: 12"));
+
+        let same_diff = compute_kb_sync_diff(&curr, &curr);
+        assert!(same_diff.is_empty());
+        assert_eq!(same_diff.unchanged, 4);
+        let zero_md_a = render_kb_sync_diff_markdown(&same_diff, None);
+        let zero_md_b = render_kb_sync_diff_markdown(&same_diff, None);
+        assert_eq!(zero_md_a, zero_md_b);
+        assert!(zero_md_a.contains("No changes detected (4 unchanged)."));
     }
 }

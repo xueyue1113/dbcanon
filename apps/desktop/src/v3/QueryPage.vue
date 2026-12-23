@@ -144,18 +144,32 @@ import { tauriQueryBackend } from "../api/query-backend";
 import { validateSql } from "../ipc";
 import type { ConnectionTarget, QueryHistoryListResult, SavedSqlEntry, TruncationReason } from "../types";
 import { catalogFields, type CatalogColumn } from "./api";
-import { activeConnection, detail, overview, prefs, projectRoot, state, t, toast } from "./state";
+import {
+  activeConnection,
+  detail,
+  openLineageForTable,
+  openTable,
+  overview,
+  prefs,
+  projectRoot,
+  state,
+  t,
+  toast,
+} from "./state";
 import { formatStamp } from "./time";
 import { pendingSql } from "./queryBus";
 import {
   applyCompletion,
   buildSqlCatalog,
   completionCandidates,
+  extractAliases,
+  getWordContext,
   type SqlCatalog,
   type SqlCompletionItem,
   type SqlCompletionKind,
 } from "./sqlCompletion";
 import { highlightText, type SqlTokenKind } from "./sqlHighlight";
+import type { CatalogTable } from "./api";
 
 const limit = ref(prefs.defaultLimit);
 const timeout = ref(prefs.defaultTimeout);
@@ -201,6 +215,7 @@ const errorSuggestion = computed(() => {
 const editorRef = ref<HTMLTextAreaElement | null>(null);
 const gutterRef = ref<HTMLDivElement | null>(null);
 const highlightRef = ref<HTMLPreElement | null>(null);
+const caretPos = ref(0);
 const sqlLineCount = computed(() => Math.max(1, (active.value?.sql ?? "").split("\n").length));
 const lineNumbers = computed(() => Array.from({ length: sqlLineCount.value }, (_, index) => index + 1));
 const highlightedTokens = computed(() => highlightText(active.value?.sql ?? ""));
@@ -303,6 +318,194 @@ function updateCompletion(manual = false): void {
   positionCompletion(result.start);
 }
 
+function shortTableName(name: string): string {
+  const dot = name.lastIndexOf(".");
+  return dot === -1 ? name : name.slice(dot + 1);
+}
+
+function inferLayerTag(table: CatalogTable): string {
+  if (table.kind === "view") return "VIEW";
+  const lower = shortTableName(table.name).toLowerCase();
+  const match = /^(ods|dim|dwd|dws|ads|stg|tmp|bak)_/.exec(lower);
+  if (match) return match[1].toUpperCase();
+  if (table.domain) return table.domain;
+  if (table.prefix) return table.prefix.toUpperCase();
+  return "";
+}
+
+function isSensitiveColumn(column: CatalogColumn): boolean {
+  if (column.pii_state === "confirmed" || column.pii_state === "suspected") return true;
+  const level = (column.security_level ?? "").toLowerCase();
+  return level === "l3" || level === "l4" || level === "restricted" || level === "confidential" || level === "sensitive";
+}
+
+function columnMeaning(column: CatalogColumn): string {
+  return (column.confirmed_note || column.source_comment || column.meaning || "").trim();
+}
+
+const tableIndex = computed(() => {
+  const byFull = new Map<string, CatalogTable>();
+  const byShort = new Map<string, CatalogTable>();
+  for (const table of overview.value?.tables ?? []) {
+    byFull.set(table.name.toLowerCase(), table);
+    const shortKey = shortTableName(table.name).toLowerCase();
+    if (!byShort.has(shortKey)) byShort.set(shortKey, table);
+  }
+  return { byFull, byShort };
+});
+
+const allCatalogColumns = computed<CatalogColumn[]>(() => {
+  const map = new Map<string, CatalogColumn>();
+  for (const column of loadedColumns.value) {
+    map.set(`${column.table.toLowerCase()}.${column.name.toLowerCase()}`, column);
+  }
+  for (const column of detail.value?.columns ?? []) {
+    map.set(`${column.table.toLowerCase()}.${column.name.toLowerCase()}`, column);
+  }
+  return Array.from(map.values());
+});
+
+const sqlCodeText = computed(() =>
+  highlightedTokens.value
+    .filter((token) => token.kind !== "comment" && token.kind !== "string")
+    .map((token) => token.text)
+    .join(""),
+);
+
+const sqlHasSelectStar = computed(() =>
+  /\bselect\s+(?:distinct\s+)?(?:[a-z0-9_$.]+\.)?\*(?!\w)/i.test(sqlCodeText.value),
+);
+
+const referencedTables = computed<CatalogTable[]>(() => {
+  const aliases = extractAliases(sqlCodeText.value);
+  const found: CatalogTable[] = [];
+  const seen = new Set<string>();
+  const { byFull, byShort } = tableIndex.value;
+  for (const target of aliases.values()) {
+    const table = byFull.get(target) ?? byShort.get(target);
+    if (!table || seen.has(table.name.toLowerCase())) continue;
+    seen.add(table.name.toLowerCase());
+    found.push(table);
+  }
+  return found;
+});
+
+const semanticContext = computed(() => {
+  const sql = active.value?.sql ?? "";
+  const { byFull, byShort } = tableIndex.value;
+  const wordCtx = getWordContext(sql, caretPos.value);
+  const fullWord = wordCtx.word
+    ? wordCtx.word + sql.slice(caretPos.value, wordCtx.end)
+    : "";
+  const lowerWord = fullWord.toLowerCase();
+  const aliases = extractAliases(sqlCodeText.value);
+  const qualifierLower = wordCtx.qualifier?.toLowerCase() ?? "";
+  const resolvedQualifierTable = qualifierLower
+    ? byFull.get(aliases.get(qualifierLower) ?? qualifierLower) ??
+      byShort.get(aliases.get(qualifierLower) ?? qualifierLower) ??
+      null
+    : null;
+
+  let activeTable: CatalogTable | null = null;
+  let activeColumn: CatalogColumn | null = null;
+
+  if (resolvedQualifierTable) {
+    activeTable = resolvedQualifierTable;
+    if (lowerWord) {
+      activeColumn =
+        allCatalogColumns.value.find(
+          (col) =>
+            shortTableName(col.table).toLowerCase() === shortTableName(resolvedQualifierTable.name).toLowerCase() &&
+            col.name.toLowerCase() === lowerWord,
+        ) ?? null;
+    }
+  } else if (lowerWord) {
+    activeTable = byFull.get(lowerWord) ?? byShort.get(lowerWord) ?? null;
+  }
+
+  if (!activeTable && lowerWord) {
+    for (const refTable of referencedTables.value) {
+      const refShort = shortTableName(refTable.name).toLowerCase();
+      const hit = allCatalogColumns.value.find(
+        (col) => shortTableName(col.table).toLowerCase() === refShort && col.name.toLowerCase() === lowerWord,
+      );
+      if (hit) {
+        activeTable = refTable;
+        activeColumn = hit;
+        break;
+      }
+    }
+  }
+
+  if (!activeTable && referencedTables.value.length) {
+    activeTable = referencedTables.value[0];
+  }
+
+  if (!activeTable && state.table) {
+    const selected = state.table.toLowerCase();
+    activeTable = byFull.get(selected) ?? byShort.get(shortTableName(selected)) ?? null;
+  }
+
+  if (activeTable && !activeColumn && lowerWord && lowerWord !== shortTableName(activeTable.name).toLowerCase()) {
+    const targetShort = shortTableName(activeTable.name).toLowerCase();
+    activeColumn =
+      allCatalogColumns.value.find(
+        (col) => shortTableName(col.table).toLowerCase() === targetShort && col.name.toLowerCase() === lowerWord,
+      ) ?? null;
+  }
+
+  const refShorts = new Set(referencedTables.value.map((item) => shortTableName(item.name).toLowerCase()));
+  const sensitiveNames: string[] = [];
+  if (refShorts.size > 0) {
+    const identTokens = new Set(
+      highlightedTokens.value
+        .filter((token) => token.kind === "identifier" || token.kind === "plain")
+        .map((token) => token.text.toLowerCase()),
+    );
+    const seenCols = new Set<string>();
+    for (const col of allCatalogColumns.value) {
+      const colShort = shortTableName(col.table).toLowerCase();
+      if (!refShorts.has(colShort) || !isSensitiveColumn(col)) continue;
+      const key = col.name.toLowerCase();
+      if (seenCols.has(key)) continue;
+      if (sqlHasSelectStar.value || identTokens.has(key)) {
+        seenCols.add(key);
+        sensitiveNames.push(col.name);
+      }
+    }
+  }
+
+  const showSelectStarHint = sqlHasSelectStar.value && referencedTables.value.length > 0;
+  const layerTag = activeTable ? inferLayerTag(activeTable) : "";
+  const sensitiveSummary = sensitiveNames.slice(0, 3).join(", ");
+  const hasContent = Boolean(activeTable || showSelectStarHint || sensitiveSummary);
+  return {
+    hasContent,
+    table: activeTable,
+    layerTag,
+    column: activeColumn,
+    columnComment: activeColumn ? columnMeaning(activeColumn) : "",
+    columnSensitive: activeColumn ? isSensitiveColumn(activeColumn) : false,
+    showSelectStarHint,
+    sensitiveSummary,
+  };
+});
+
+function syncCaret(): void {
+  const editor = editorRef.value;
+  if (!editor) return;
+  caretPos.value = editor.selectionStart ?? 0;
+}
+
+function onEditorClick(): void {
+  syncCaret();
+  closeCompletion();
+}
+
+function onEditorKeyup(): void {
+  syncCaret();
+}
+
 function acceptCompletion(index: number): void {
   const item = completionItems.value[index];
   const editor = editorRef.value;
@@ -310,6 +513,7 @@ function acceptCompletion(index: number): void {
   if (!item || !editor || !tab) return;
   const next = applyCompletion(editor.value, completionStart.value, completionEnd.value, item.insert);
   tab.sql = next.sql;
+  caretPos.value = next.caret;
   closeCompletion();
   void nextTick(() => {
     const target = editorRef.value;
@@ -320,6 +524,7 @@ function acceptCompletion(index: number): void {
 }
 
 function onEditorInput(): void {
+  syncCaret();
   updateCompletion(false);
 }
 
@@ -730,8 +935,10 @@ onMounted(() => {
               :aria-label="t('queryTitle')"
               @scroll="syncEditorScroll"
               @keydown="onEditorKeydown"
+              @keyup="onEditorKeyup"
               @input="onEditorInput"
-              @click="closeCompletion"
+              @click="onEditorClick"
+              @select="syncCaret"
             ></textarea>
             <div
               v-if="completionOpen && completionItems.length"
@@ -765,6 +972,67 @@ onMounted(() => {
             <span v-if="!validation.ok" class="sql-editor-error">{{ validation.reason }}</span>
           </div>
           <span class="sql-editor-shortcut">{{ t("queryRunHint") }}</span>
+        </div>
+      </div>
+
+      <div
+        v-if="semanticContext.hasContent"
+        class="query-semantic-bar"
+        role="region"
+        :aria-label="t('querySemanticBarLabel')"
+      >
+        <div v-if="semanticContext.table" class="query-semantic-main">
+          <span class="query-semantic-table mono">{{ semanticContext.table.name }}</span>
+          <span v-if="semanticContext.layerTag" class="query-semantic-layer">{{ semanticContext.layerTag }}</span>
+          <span
+            class="query-semantic-comment"
+            :title="semanticContext.table.comment || t('querySemanticNoComment')"
+          >
+            {{ semanticContext.table.comment || t("querySemanticNoComment") }}
+          </span>
+          <span class="query-semantic-count tabular">
+            {{ t("querySemanticFieldCount", semanticContext.table.column_count) }}
+          </span>
+          <template v-if="semanticContext.column">
+            <span class="query-semantic-sep" aria-hidden="true"></span>
+            <span class="query-semantic-col mono">{{ semanticContext.column.name }}</span>
+            <span v-if="semanticContext.column.data_type" class="query-semantic-type mono">
+              {{ semanticContext.column.data_type }}
+            </span>
+            <span v-if="semanticContext.columnComment" class="query-semantic-col-note" :title="semanticContext.columnComment">
+              {{ semanticContext.columnComment }}
+            </span>
+            <span v-if="semanticContext.columnSensitive" class="query-semantic-pill query-semantic-pill-warn">
+              {{ t("querySemanticSensitiveBadge") }}
+            </span>
+          </template>
+        </div>
+        <div class="query-semantic-hints">
+          <span v-if="semanticContext.sensitiveSummary" class="query-semantic-pill query-semantic-pill-warn">
+            <Icon name="alert" :size="11" />
+            <span>{{ t("querySemanticSensitiveHint", semanticContext.sensitiveSummary) }}</span>
+          </span>
+          <span v-if="semanticContext.showSelectStarHint" class="query-semantic-pill query-semantic-pill-info">
+            <span>{{ t("querySemanticSelectStar") }}</span>
+          </span>
+        </div>
+        <div v-if="semanticContext.table" class="query-semantic-actions">
+          <button
+            type="button"
+            class="query-semantic-link"
+            @click="openTable(semanticContext.table.name)"
+          >
+            <Icon name="table" :size="12" />
+            <span>{{ t("querySemanticViewTable") }}</span>
+          </button>
+          <button
+            type="button"
+            class="query-semantic-link"
+            @click="openLineageForTable(semanticContext.table.name)"
+          >
+            <Icon name="arrowRight" :size="12" />
+            <span>{{ t("querySemanticViewLineage") }}</span>
+          </button>
         </div>
       </div>
 

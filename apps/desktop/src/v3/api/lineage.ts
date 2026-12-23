@@ -413,3 +413,32 @@ export interface LineageAiRepairResult {
 export function lineageAiRepairScript(input: LineageAiRepairInput): Promise<LineageAiRepairResult> {
   return invoke<LineageAiRepairResult>("lineage_ai_repair_script", { input });
 }
+
+export interface ColumnImpactNode {
+  table: string;
+  column: string;
+  layer: string;
+  hops: number;
+  path: string[];
+  file_name: string | null;
+  line: number | null;
+  sensitive_propagation: boolean;
+}
+
+export interface ColumnImpactReport {
+  source_table: string;
+  source_column: string;
+  max_depth: number;
+  impacted: ColumnImpactNode[];
+  dws_ads_count: number;
+  sensitive_count: number;
+}
+
+export function lineageColumnImpact(input: {
+  project_root: string;
+  table: string;
+  column: string;
+  max_depth?: number;
+}): Promise<ColumnImpactReport> {
+  return invoke<ColumnImpactReport>("lineage_column_impact", { input });
+}

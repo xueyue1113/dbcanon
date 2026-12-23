@@ -8,7 +8,7 @@
 
 只读连接存量数据库，确定性解析 SQL 血缘，完成 L1–L4 资产密级与 PII 人工确认（带 UTC 审计时间），在 CI 中输出 SARIF 2.1.0 门禁与 PR 评分卡，一键导出 ODCS v3.0.2 与 dbt `schema.yml` 数据契约，并为 Claude Code、Cursor、Codex、Windsurf 与 Antigravity 提供零凭据 MCP 服务。
 
-![Release](https://img.shields.io/badge/release-v0.1.2-10b981?style=flat-square)
+![Release](https://img.shields.io/badge/release-v0.1.3-10b981?style=flat-square)
 ![License](https://img.shields.io/badge/license-Apache--2.0%20%2B%20NOTICE-2563eb?style=flat-square)
 ![TLS](https://img.shields.io/badge/TLS-pure%20Rust%20(zero%20OpenSSL)-0f172a?style=flat-square)
 ![CI](https://img.shields.io/github/actions/workflow/status/xueyue1113/dbcanon/ci.yml?branch=main&style=flat-square&label=CI)
@@ -17,7 +17,7 @@
 
 安装包约 5.6 MB · 冷启动约 0.7 秒 · 内存 < 50 MB · 1.6 万字段离线字典约 58 毫秒
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [更新日志](docs/CHANGELOG-v0.1.2.md) · [路线图](docs/ROADMAP.md) · [愿景与信任](docs/VISION-AND-TRUST.md) · [参与贡献](CONTRIBUTING.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [更新日志](docs/CHANGELOG-v0.1.3.md) · [路线图](docs/ROADMAP.md) · [愿景与信任](docs/VISION-AND-TRUST.md) · [参与贡献](CONTRIBUTING.md)
 
 > 如果 dbcanon 对你有帮助，请帮忙点个 Star ⭐，这是项目持续迭代的最大动力！
 
@@ -43,7 +43,7 @@
 | **L1–L4 密级与 PII 审计** | 在 `governance.yaml` 中管理表/字段级 `L1`–`L4` 密级、Data Owner、业务域与有序标签；三态 PII 审核（`suspected` → `confirmed` / `dismissed`）自动记录审核人与 UTC `reviewed_at` 时间戳，并联动导出自动脱敏。 |
 | **开放标准与 CI 门禁** | 一键导出 Linux Foundation Bitol **ODCS v3.0.2** YAML 与 **dbt v2 `schema.yml`**；`dbcanon gate` 输出 **SARIF 2.1.0**、GitHub Actions 注解与 Markdown PR 评分卡。 |
 | **双主题视觉系统** | **Apple Liquid Glass**（浅色）& **Smoked Obsidian**（深色），搭配 4 套强调色（`emerald` 翠绿 / `sapphire` 宝石蓝 / `graphite` 石墨 / `amber` 琥珀）与 2 套密度（`comfortable` / `compact`）。 |
-| **零凭据 MCP 服务** | `dbcanon mcp <dir>` 默认直接读取本地 Git 上下文（无需数据库凭据），暴露 **16 个 MCP 工具**（含 AI 找人治理工单与字段规范体检；可选显式开启 `query_readonly`）。 |
+| **零凭据 MCP 服务** | `dbcanon mcp <dir>` 默认直接读取本地 Git 上下文（无需数据库凭据），暴露 **17 个 MCP 工具**（含列级影响评估、AI 找人治理工单与字段规范体检；可选显式开启 `query_readonly`）。 |
 
 ## 核心工作区
 
@@ -79,7 +79,7 @@
 | **Git 原生与漂移审计** | `registry.yaml` + `governance.yaml` + 僵尸规则审计与清理 | 数据库 UI 状态 | 数据库 UI 状态 | 仅 dbt 模型 YAML | HCL/SQL 迁移状态 | 每次无状态重写 HTML |
 | **L1–L4 / PII 与脱敏** | 原生 L1–L4、Owner、三态 PII + UTC 审计 + `BusinessSafe` 脱敏 | 企业画像与标签 | 标签与术语表 | 手工 `meta` 字段 | 无 | 无 |
 | **开放标准生态** | **ODCS v3.0.2**、**dbt `schema.yml`**、**SARIF 2.1.0**、`llms.txt` | OpenMetadata JSON | GraphQL / GMS | dbt `manifest.json` | HCL / SQL | HTML / XML |
-| **AI 与 MCP 护栏** | 零凭据 MCP（13 工具）+ `lint_sql_governance` + 血缘工具 | 需部署服务端 MCP | 需部署服务端 MCP | 无内置 | 无 | 无 |
+| **AI 与 MCP 护栏** | 零凭据 MCP（17 工具）+ `lint_sql_governance` + 血缘与影响分析工具 | 需部署服务端 MCP | 需部署服务端 MCP | 无内置 | 无 | 无 |
 | **多库覆盖** | 5 大原生引擎 + 10+ 线协议兼容方言 | 90+ 连接器（重） | 80+ 连接器（重） | 数仓适配器 | 10+ SQL 引擎 | JDBC 驱动 |
 
 ## 支持的数据库与线协议生态
@@ -102,11 +102,11 @@
 dbcanon mcp ./demo-project
 ```
 
-`v0.1.1` 默认暴露 **16 个零凭据 MCP 工具**（与 `crates/dbcanon-cli/src/mcp/schema.rs` 严格一致）：
+`v0.1.3` 默认暴露 **17 个零凭据 MCP 工具**（与 `crates/dbcanon-cli/src/mcp/schema.rs` 严格一致）：
 
 - **目录与语义**：`list_tables`、`describe_table`、`search_semantics`、`get_traps`、`get_metrics`
-- **血缘与影响**：`get_table_lineage`、`list_lineage_issues`、`lineage_impact`
-- **AI 找人治理与字段规范**（*v0.1.1 新增*）：`request_human_review`、`list_ai_requests`、`audit_field_standards`
+- **血缘与影响**：`get_table_lineage`、`list_lineage_issues`、`lineage_impact`、`get_column_impact`（*v0.1.3 新增*）
+- **AI 找人治理与字段规范**：`request_human_review`、`list_ai_requests`、`audit_field_standards`
 - **AI 治理与知识库护栏**：`lint_sql_governance`、`find_join_path`、`search_ai_kb`、`explain_metric`、`get_governance_conflicts`
 - **可选只读查询**：仅在显式传入 `--allow-readonly-query` 时才暴露 `query_readonly`，且同样受 `dbcanon-sql` AST 白名单与行数/超时上限保护。
 

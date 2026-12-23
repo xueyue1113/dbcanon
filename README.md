@@ -8,7 +8,7 @@
 
 Connect read-only to your databases, trace deterministic SQL lineage, classify L1–L4 security levels and PII with UTC audit trails, enforce CI gates with SARIF 2.1.0, export ODCS v3.0.2 & dbt `schema.yml` contracts, and serve a zero-credential MCP server for Claude Code, Cursor, Codex, Windsurf, and Antigravity.
 
-![Release](https://img.shields.io/badge/release-v0.1.2-10b981?style=flat-square)
+![Release](https://img.shields.io/badge/release-v0.1.3-10b981?style=flat-square)
 ![License](https://img.shields.io/badge/license-Apache--2.0%20%2B%20NOTICE-2563eb?style=flat-square)
 ![TLS](https://img.shields.io/badge/TLS-pure%20Rust%20(zero%20OpenSSL)-0f172a?style=flat-square)
 ![CI](https://img.shields.io/github/actions/workflow/status/xueyue1113/dbcanon/ci.yml?branch=main&style=flat-square&label=CI)
@@ -17,7 +17,7 @@ Connect read-only to your databases, trace deterministic SQL lineage, classify L
 
 ~5.6 MB desktop installer · ~0.7 s cold start · < 50 MB RAM · 16,000-field dictionary in ~58 ms
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [Changelog](docs/CHANGELOG-v0.1.2.md) · [Roadmap](docs/ROADMAP.md) · [Vision & Trust](docs/VISION-AND-TRUST.md) · [Contributing](CONTRIBUTING.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [Changelog](docs/CHANGELOG-v0.1.3.md) · [Roadmap](docs/ROADMAP.md) · [Vision & Trust](docs/VISION-AND-TRUST.md) · [Contributing](CONTRIBUTING.md)
 
 > If dbcanon helps you or your team, please consider giving it a Star ⭐ on GitHub!
 
@@ -43,7 +43,7 @@ Modern data teams face two painful extremes: heavyweight metadata platforms that
 | **L1–L4, Data Owners & PII Audit** | Manage table/column `L1`–`L4` levels, owners, domains, and tags in `governance.yaml`. Three-state PII confirmation (`suspected` → `confirmed` / `dismissed`) records reviewer identity and UTC `reviewed_at` timestamps and automatically masks exports. |
 | **Open Standards & CI Policy Gate** | Export Linux Foundation Bitol **ODCS v3.0.2** YAML and **dbt v2 `schema.yml`**. Run `dbcanon gate` in CI to emit **SARIF 2.1.0**, GitHub Actions annotations, and Markdown PR scorecards. |
 | **Dual-Theme Design System** | **Apple Liquid Glass** (light) and **Smoked Obsidian** (dark), paired with 4 accent palettes (`emerald`, `sapphire`, `graphite`, `amber`) and 2 density modes (`comfortable`, `compact`). |
-| **Zero-Credential MCP Server** | `dbcanon mcp <dir>` serves **13 read-only MCP tools** straight from local Git files—no database credentials required (optional opt-in `query_readonly`). |
+| **Zero-Credential MCP Server** | `dbcanon mcp <dir>` serves **17 read-only/local MCP tools** straight from local Git files—no database credentials required (optional opt-in `query_readonly`). |
 
 ## Core Workspaces
 
@@ -79,7 +79,7 @@ All presets support audience-aware **`BusinessSafe` masking** and `L1`–`L4` se
 | **Git-Native & Drift Audit** | `registry.yaml` + `governance.yaml` + stale-entry audit & prune | DB-backed UI state | DB-backed UI state | Git YAML for dbt models only | HCL/SQL migration state | Stateless HTML regen |
 | **PII & L1–L4 Masking** | Built-in L1–L4, Owner, 3-state PII + UTC audit + `BusinessSafe` exports | Enterprise profiler & tags | Tags & glossary | Manual `meta` tags | None | None |
 | **Open Standards** | **ODCS v3.0.2**, **dbt `schema.yml`**, **SARIF 2.1.0**, `llms.txt` | OpenMetadata JSON schema | GraphQL / GMS models | dbt `manifest.json` | HCL / SQL | HTML / XML |
-| **AI & MCP Guardrails** | Zero-credential MCP (13 tools) + `lint_sql_governance` + lineage tools | Hosted MCP (requires server) | Hosted MCP (requires server) | None built-in | None | None |
+| **AI & MCP Guardrails** | Zero-credential MCP (17 tools) + `lint_sql_governance` + lineage & impact tools | Hosted MCP (requires server) | Hosted MCP (requires server) | None built-in | None | None |
 | **Multi-DB Reach** | 5 native engines + 10+ wire-compatible dialects | 90+ connectors (heavy) | 80+ connectors (heavy) | Warehouse adapters | 10+ SQL engines | JDBC drivers |
 
 ## Supported Databases & Wire-Protocol Ecosystem
@@ -104,11 +104,11 @@ Start the stdio MCP server straight from your local Git-tracked project director
 dbcanon mcp ./demo-project
 ```
 
-`v0.1.1` exposes **16 read-only/local MCP tools** by default (verified against `crates/dbcanon-cli/src/mcp/schema.rs`):
+`v0.1.3` exposes **17 read-only/local MCP tools** by default (verified against `crates/dbcanon-cli/src/mcp/schema.rs`):
 
 - **Catalog & Semantics**: `list_tables`, `describe_table`, `search_semantics`, `get_traps`, `get_metrics`
-- **Lineage & Impact**: `get_table_lineage`, `list_lineage_issues`, `lineage_impact`
-- **AI-to-Human Governance & Field Standards** *(new in v0.1.1)*: `request_human_review`, `list_ai_requests`, `audit_field_standards`
+- **Lineage & Impact**: `get_table_lineage`, `list_lineage_issues`, `lineage_impact`, `get_column_impact` *(new in v0.1.3)*
+- **AI-to-Human Governance & Field Standards**: `request_human_review`, `list_ai_requests`, `audit_field_standards`
 - **AI Governance & KB Guardrails**: `lint_sql_governance`, `find_join_path`, `search_ai_kb`, `explain_metric`, `get_governance_conflicts`
 - **Opt-In Query**: `query_readonly` is exposed **only** when `--allow-readonly-query` is explicitly passed, and remains guarded by the `dbcanon-sql` AST whitelist and row/timeout clamps.
 
