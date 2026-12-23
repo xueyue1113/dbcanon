@@ -22,7 +22,7 @@ members = [
 default-members = ["crates/dbcanon-cli"]
 
 [workspace.package]
-version = "0.0.47"
+version = "0.0.48"
 edition = "2021"
 license = "MIT"
 authors = ["薛岳 <xueyue88888888@gmail.com>"]
