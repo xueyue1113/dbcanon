@@ -4,7 +4,7 @@ import Icon from "./Icon.vue";
 import VimViewer from "./VimViewer.vue";
 import SegmentedTabs, { type SegmentedTabItem } from "./SegmentedTabs.vue";
 import GovSwitch from "./GovSwitch.vue";
-import { useModal } from "./useModal";
+import { hasOpenModal, useModal } from "./useModal";
 import {
   confirmGroup,
   confirmPrefillBatch,
@@ -867,6 +867,28 @@ function optionTables(option: { members: Member[] }): string[] {
 }
 
 const groupTables = computed(() => uniqueTables(members.value));
+const syncExcludedTables = ref<Set<string>>(new Set());
+const selectedSyncCount = computed(
+  () => groupTables.value.filter((table) => !syncExcludedTables.value.has(table)).length,
+);
+
+function isTableSyncChecked(table: string): boolean {
+  return !syncExcludedTables.value.has(table);
+}
+
+function toggleTableSync(table: string): void {
+  const next = new Set(syncExcludedTables.value);
+  if (next.has(table)) next.delete(table);
+  else next.add(table);
+  syncExcludedTables.value = next;
+}
+
+watch(
+  () => selected.value?.name,
+  () => {
+    syncExcludedTables.value = new Set();
+  },
+);
 
 function tablesExpanded(key: string): boolean {
   return Boolean(expandedTables.value[key]);
@@ -1168,19 +1190,37 @@ function isKeyGuardedTarget(target: EventTarget | null): boolean {
   return KEY_GUARD_TAGS.includes(node.tagName);
 }
 
+function skipCurrentIssue(): void {
+  const list = queueEntries.value;
+  if (!list.length) return;
+  const index = selectedEntryIndex.value;
+  const nextIndex = index + 1;
+  if (nextIndex >= list.length) {
+    if (rawLoaded.value < matched.value) void pageForward();
+    return;
+  }
+  const entry = list[nextIndex];
+  void select(entry.row);
+  scrollEntryIntoView(entry.key);
+  toast(t("issueSkippedToast"));
+}
+
 function onKey(event: KeyboardEvent): void {
   if (event.defaultPrevented || event.isComposing) return;
+  if (hasOpenModal()) return;
   if (batchOpen.value || ignoreConfirmOpen.value) return;
   if (isKeyGuardedTarget(event.target)) return;
   if (tab.value !== "open") return;
-  if (event.key === "u") {
+  const lower = event.key.toLowerCase();
+  if (lower === "u" && !event.ctrlKey && !event.metaKey && !event.altKey) {
     if (undoTarget.value) void undo();
     return;
   }
   const list = queueEntries.value;
   if (!list.length) return;
   const index = selectedEntryIndex.value;
-  if (event.key === "j") {
+  if ((lower === "j" && !event.ctrlKey && !event.metaKey && !event.altKey) || event.key === "ArrowDown") {
+    if (event.key === "ArrowDown") event.preventDefault();
     if (index + 1 >= list.length) {
       if (rawLoaded.value < matched.value) void pageForward();
       return;
@@ -1190,26 +1230,34 @@ function onKey(event: KeyboardEvent): void {
     scrollEntryIntoView(entry.key);
     return;
   }
-  if (event.key === "k") {
+  if ((lower === "k" && !event.ctrlKey && !event.metaKey && !event.altKey) || event.key === "ArrowUp") {
+    if (event.key === "ArrowUp") event.preventDefault();
     const entry = list[Math.max(0, index - 1)];
     void select(entry.row);
     scrollEntryIntoView(entry.key);
     return;
   }
-  if (/^[1-9]$/.test(event.key)) {
+  if (lower === "s" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    event.preventDefault();
+    skipCurrentIssue();
+    return;
+  }
+  if (/^[1-9]$/.test(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
     const slot = Number(event.key) - 1;
     if (slot < meaningOptions.value.length) pickPreset(slot);
     else if (slot === meaningOptions.value.length) pickCustom();
     return;
   }
+  const isEnterConfirm =
+    event.key === "Enter" && (confirmKeyUsesMeta ? event.metaKey : event.ctrlKey);
   if (
-    event.key === "Enter" &&
-    (confirmKeyUsesMeta ? event.metaKey : event.ctrlKey) &&
+    isEnterConfirm &&
     selected.value &&
     !isConfirmedGroup.value &&
     !isIgnoredGroup.value &&
     chosenMeaning.value
   ) {
+    event.preventDefault();
     void applyDecision();
   }
 }
@@ -1835,6 +1883,24 @@ onBeforeUnmount(() => {
             <p v-if="explainError" class="section-note ai-explain-error">{{ explainError }}</p>
           </div>
 
+          <div v-if="selected && !isConfirmedGroup && groupTables.length" class="well sync-preview-panel">
+            <div class="sync-preview-head">
+              <strong>{{ t("issueSyncTablesTitle", groupTables.length) }}</strong>
+              <span class="mono section-note">{{ t("issueSyncSelectedCount", selectedSyncCount, groupTables.length) }}</span>
+            </div>
+            <p class="section-note sync-preview-hint">{{ t("issueSyncTablesHint") }}</p>
+            <div class="sync-preview-list">
+              <label v-for="table in groupTables" :key="table" class="sync-preview-item mono">
+                <input
+                  type="checkbox"
+                  :checked="isTableSyncChecked(table)"
+                  @change="toggleTableSync(table)"
+                />
+                <span>{{ table }}</span>
+              </label>
+            </div>
+          </div>
+
           <div v-if="selected && !isConfirmedGroup" class="well meaning-confirm-bar triage-sticky">
             <div class="triage-sticky-left">
               <span v-if="confirmReason" class="triage-sticky-reason">{{ confirmReason }}</span>
@@ -1846,6 +1912,7 @@ onBeforeUnmount(() => {
                 type="text"
                 :placeholder="t('actorLabel')"
               />
+              <span class="section-note triage-kbd-hint">{{ t("issueKeyboardHint") }}</span>
             </div>
             <div class="triage-sticky-actions group-detail-actions">
               <button
@@ -2054,3 +2121,43 @@ onBeforeUnmount(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.sync-preview-panel {
+  margin-top: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sync-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--fs-sm);
+}
+.sync-preview-hint {
+  margin: 0;
+}
+.sync-preview-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  max-height: 120px;
+  overflow: auto;
+}
+.sync-preview-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--fs-xs);
+  color: var(--ink-1);
+  cursor: pointer;
+}
+.triage-kbd-hint {
+  font-size: var(--fs-xs);
+  white-space: normal;
+  line-height: 1.3;
+}
+</style>

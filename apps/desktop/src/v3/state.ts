@@ -90,6 +90,10 @@ export function autoScanIntervalMs(value: AutoScanInterval): number {
   return AUTO_SCAN_INTERVALS.find((item) => item.value === value)?.ms ?? AUTO_SCAN_INTERVALS[3].ms;
 }
 
+export type AccentPreset = "emerald" | "sapphire" | "graphite" | "amber";
+
+export const ACCENT_PRESETS: AccentPreset[] = ["emerald", "sapphire", "graphite", "amber"];
+
 export interface Prefs {
   editorSize: number;
   defaultLimit: number;
@@ -109,6 +113,7 @@ export interface Prefs {
   semanticLeft: number;
   dismissedUpdate: string;
   startSurface: Surface;
+  accent: AccentPreset;
   accentColor: string;
 }
 
@@ -133,9 +138,12 @@ export const prefs = reactive<Prefs>({
   semanticLeft: 440,
   dismissedUpdate: "",
   startSurface: "overview",
+  accent: "emerald",
   accentColor: "",
   ...(saved as { prefs?: Partial<Prefs> }).prefs,
 });
+
+if (!ACCENT_PRESETS.includes(prefs.accent)) prefs.accent = "emerald";
 
 if (!["30m", "1h", "1d"].includes(prefs.autoUpdateInterval)) prefs.autoUpdateInterval = "1d";
 if (typeof prefs.autoUpdateCheck !== "boolean") prefs.autoUpdateCheck = true;
@@ -199,9 +207,11 @@ function normalizeHexColor(value: string): string {
 }
 
 export function applyPrefs(): void {
-  const style = document.documentElement.style;
+  const root = document.documentElement;
+  const style = root.style;
   style.setProperty("--editor-font-size", `${prefs.editorSize}px`);
   style.setProperty("--rail-w", `${prefs.railWidth}px`);
+  root.dataset.accent = ACCENT_PRESETS.includes(prefs.accent) ? prefs.accent : "emerald";
   const hex = normalizeHexColor(prefs.accentColor || "");
   if (hex) {
     const r = parseInt(hex.slice(1, 3), 16);

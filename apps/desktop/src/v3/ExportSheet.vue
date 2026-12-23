@@ -21,7 +21,7 @@ import {
   type ExportStandardContractResult,
 } from "./api";
 import { gateStatus, type GateReportView } from "../api";
-import { projectRoot, state, t, toast } from "./state";
+import { projectRoot, showToast, state, t, toast } from "./state";
 
 const sheetEl = ref<HTMLElement | null>(null);
 const confirmEl = ref<HTMLElement | null>(null);
@@ -191,6 +191,31 @@ async function loadGroups(): Promise<void> {
   }
 }
 
+function parentDirOf(filePath: string): string {
+  const separator = filePath.includes("\\") ? "\\" : "/";
+  const parts = filePath.split(separator);
+  return parts.length > 1 ? parts.slice(0, -1).join(separator) : filePath;
+}
+
+function showExportSuccess(message: string, targetDir: string): void {
+  const dir = targetDir.trim();
+  if (!dir) {
+    showToast(message, { tone: "success" });
+    return;
+  }
+  showToast(message, {
+    tone: "success",
+    action: {
+      label: t("exportOpenFolder"),
+      onClick: () => {
+        void openPath(dir).catch((reason) => {
+          error.value = String(reason);
+        });
+      },
+    },
+  });
+}
+
 async function exportAll(): Promise<void> {
   const root = projectRoot.value;
   if (!root || noneSelected.value || busy.value) return;
@@ -201,7 +226,7 @@ async function exportAll(): Promise<void> {
     result.value = bundle;
     const first = files.value[0];
     if (first) selectedKey.value = first.key;
-    toast(t("exportDone", bundle.files.length));
+    showExportSuccess(t("exportDone", bundle.files.length), bundle.directory || outputDirectory());
   } catch (reason) {
     error.value = String(reason);
   } finally {
@@ -228,7 +253,8 @@ async function exportOne(file: ArtifactInfo): Promise<void> {
       };
     }
     selectedKey.value = info.key;
-    toast(t("exportOneDone", labelOf(info.key)));
+    const targetDir = info.path ? parentDirOf(info.path) : outputDirectory();
+    showExportSuccess(t("exportOneDone", labelOf(info.key)), targetDir);
   } catch (reason) {
     error.value = String(reason);
   } finally {
@@ -347,7 +373,7 @@ async function runStandardExport(format: "odcs" | "dbt" | "sarif"): Promise<void
         : format === "dbt"
           ? t("exportStandardDbt")
           : t("exportStandardSarif");
-    toast(t("exportStandardDone", label, res.count));
+    showExportSuccess(t("exportStandardDone", label, res.count), parentDirOf(res.output_path));
   } catch (reason) {
     error.value = String(reason);
   } finally {
@@ -398,7 +424,7 @@ async function runAiKbExport(): Promise<void> {
       lang: state.lang === "zh" ? "zh" : "en",
     });
     lastAiKb.value = res;
-    toast(t("exportAiKbDone", res.total_chunks, res.eval_pair_count));
+    showExportSuccess(t("exportAiKbDone", res.total_chunks, res.eval_pair_count), res.output_dir);
   } catch (reason) {
     error.value = String(reason);
   } finally {

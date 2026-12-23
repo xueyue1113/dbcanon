@@ -25,7 +25,7 @@ import {
   type SemanticFieldRef,
   type SemanticFieldStats,
 } from "../api";
-import { parseAiError, type CatalogTable } from "./api";
+import { annotationSave, parseAiError, tableDetail, type CatalogTable } from "./api";
 import {
   activeConnection,
   loadOverview,
@@ -297,21 +297,149 @@ const matchedTables = computed(() => {
 });
 
 const groups = computed(() => {
-  const map = new Map<string, CatalogTable[]>();
+  const map = new Map<string, { items: CatalogTable[]; rawPrefixes: Set<string> }>();
   for (const table of matchedTables.value) {
-    const key = (table.prefix || "").toLowerCase();
-    const list = map.get(key) ?? [];
-    list.push(table);
-    map.set(key, list);
+    const raw = table.prefix || "";
+    const key = raw.toLowerCase();
+    const bucket = map.get(key) ?? { items: [], rawPrefixes: new Set<string>() };
+    bucket.items.push(table);
+    if (raw) bucket.rawPrefixes.add(raw);
+    map.set(key, bucket);
   }
   return [...map.entries()]
-    .map(([prefix, items]) => ({
+    .map(([prefix, bucket]) => ({
       key: prefix || "__other__",
       label: prefix || t("semanticPrefixOther"),
-      items,
+      items: bucket.items,
+      caseMix: bucket.rawPrefixes.size > 1,
+      caseMixLabel: [...bucket.rawPrefixes].sort().join(" / "),
     }))
     .sort((left, right) => right.items.length - left.items.length || left.label.localeCompare(right.label));
 });
+
+interface SemanticTablePreset {
+  id: string;
+  name: string;
+  tables: string[];
+  updatedAt: number;
+}
+
+const presetName = ref("");
+const tablePresets = ref<SemanticTablePreset[]>([]);
+const appendingNoteKey = ref("");
+
+function presetStorageKey(): string {
+  const root = projectRoot.value.trim();
+  return root ? `dbcanon.v3.semanticPresets.${root}` : "";
+}
+
+function loadTablePresets(): void {
+  const key = presetStorageKey();
+  if (!key) {
+    tablePresets.value = [];
+    return;
+  }
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    tablePresets.value = Array.isArray(parsed)
+      ? parsed.filter(
+          (item): item is SemanticTablePreset =>
+            Boolean(item) &&
+            typeof item === "object" &&
+            typeof (item as SemanticTablePreset).name === "string" &&
+            Array.isArray((item as SemanticTablePreset).tables),
+        )
+      : [];
+  } catch {
+    tablePresets.value = [];
+  }
+}
+
+function persistTablePresets(): void {
+  const key = presetStorageKey();
+  if (!key) return;
+  try {
+    localStorage.setItem(key, JSON.stringify(tablePresets.value));
+  } catch {
+    undefined;
+  }
+}
+
+function saveTablePreset(): void {
+  const name = presetName.value.trim();
+  const names = selectedNames.value;
+  if (!name || !names.length) return;
+  const existing = tablePresets.value.findIndex((item) => item.name === name);
+  const entry: SemanticTablePreset = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    name,
+    tables: [...names],
+    updatedAt: Date.now(),
+  };
+  if (existing >= 0) tablePresets.value.splice(existing, 1, entry);
+  else tablePresets.value = [entry, ...tablePresets.value];
+  presetName.value = "";
+  persistTablePresets();
+  toast(t("semanticPresetSavedToast", name));
+}
+
+function applyTablePreset(preset: SemanticTablePreset): void {
+  const known = new Set(tables.value.map((table) => table.name));
+  const next: Record<string, boolean> = {};
+  let count = 0;
+  for (const name of preset.tables) {
+    if (known.has(name)) {
+      next[name] = true;
+      count += 1;
+    }
+  }
+  selected.value = next;
+  toast(t("semanticPresetLoadedToast", preset.name, count));
+}
+
+function deleteTablePreset(presetId: string): void {
+  tablePresets.value = tablePresets.value.filter((item) => item.id !== presetId);
+  persistTablePresets();
+}
+
+async function appendFindingToNote(row: SemanticCheckRow): Promise<void> {
+  const root = projectRoot.value;
+  const key = rowKey(row);
+  if (!root || appendingNoteKey.value) return;
+  const parts = [row.note?.trim(), mappingText(row), observedText(row)].filter((part) => part && part !== "—");
+  const finding = parts.join(" · ") || statusLabel(row.status);
+  appendingNoteKey.value = key;
+  try {
+    const detail = await tableDetail(root, row.table);
+    const col = detail.columns.find((item) => item.name === row.column);
+    const current = (col?.confirmed_note ?? "").trim();
+    if (current.includes(finding)) {
+      toast(t("semanticAppendNoteSkipped"));
+      return;
+    }
+    const merged = current ? `${current}\n${finding}` : finding;
+    await annotationSave({
+      project_root: root,
+      table: row.table,
+      column: row.column,
+      note: merged,
+    });
+    toast(t("semanticAppendNoteDone", row.column));
+  } catch (reason) {
+    toast(String(reason));
+  } finally {
+    appendingNoteKey.value = "";
+  }
+}
+
+watch(
+  projectRoot,
+  () => {
+    loadTablePresets();
+  },
+  { immediate: true },
+);
 
 const selectedNames = computed(() => {
   const known = new Set(tables.value.map((table) => table.name));
@@ -1615,6 +1743,48 @@ onMounted(() => {
             {{ allGroupsOpen ? t("semanticCollapseAll") : t("semanticExpandAll") }}
           </button>
         </div>
+        <div class="semantic-preset-bar">
+          <span class="section-note semantic-preset-label">{{ t("semanticPresetTitle") }}</span>
+          <input
+            v-model="presetName"
+            class="input input-sm semantic-preset-input"
+            type="text"
+            :placeholder="t('semanticPresetNamePh')"
+            :aria-label="t('semanticPresetNamePh')"
+            @keydown.enter.prevent="saveTablePreset()"
+          />
+          <button
+            type="button"
+            class="btn btn-sm"
+            :disabled="busy || !presetName.trim() || !selectedCount"
+            @click="saveTablePreset()"
+          >
+            {{ t("semanticPresetSave") }}
+          </button>
+          <span v-if="!tablePresets.length" class="section-note">{{ t("semanticPresetEmpty") }}</span>
+          <div v-else class="semantic-preset-list">
+            <span v-for="preset in tablePresets" :key="preset.id" class="semantic-preset-chip">
+              <button
+                type="button"
+                class="btn btn-sm btn-quiet"
+                :disabled="busy"
+                :title="`${t('semanticPresetLoad')} ${preset.name}`"
+                @click="applyTablePreset(preset)"
+              >
+                {{ preset.name }} ({{ preset.tables.length }})
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm btn-quiet semantic-preset-del"
+                :disabled="busy"
+                :aria-label="`${t('semanticPresetDelete')} ${preset.name}`"
+                @click="deleteTablePreset(preset.id)"
+              >
+                ×
+              </button>
+            </span>
+          </div>
+        </div>
         <div class="semantic-prefix-groups">
           <div v-for="group in groups" :key="group.key" class="semantic-prefix-group">
             <div
@@ -1648,6 +1818,9 @@ onMounted(() => {
                   :class="{ open: isGroupOpen(group.key) }"
                 />
                 <span class="mono">{{ group.label }}</span>
+                <span v-if="group.caseMix" class="badge semantic-case-mix" :title="t('semanticCaseMixTitle', group.caseMixLabel)">
+                  {{ t("semanticCaseMixBadge") }}
+                </span>
                 <span class="section-note">{{ group.items.length }}</span>
               </button>
               <span v-if="selectedInGroup(group.items)" class="section-note semantic-prefix-selected">
@@ -2259,6 +2432,15 @@ onMounted(() => {
                     <button
                       type="button"
                       class="btn btn-sm btn-quiet"
+                      :disabled="busy || appendingNoteKey === rowKey(row)"
+                      :aria-label="`${t('semanticAppendNoteBtn')} ${row.table}.${row.column}`"
+                      @click="appendFindingToNote(row)"
+                    >
+                      <span>{{ t("semanticAppendNoteBtn") }}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-quiet"
                       :disabled="busy"
                       :aria-label="`${t('semanticFixInDictionary')} ${row.table}.${row.column}`"
                       @click="openFieldInDictionary(row)"
@@ -2289,3 +2471,44 @@ onMounted(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.semantic-preset-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.semantic-preset-label {
+  white-space: nowrap;
+}
+.semantic-preset-input {
+  width: 150px;
+  min-width: 120px;
+}
+.semantic-preset-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.semantic-preset-chip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-1);
+}
+.semantic-preset-del {
+  padding-inline: 5px;
+}
+.semantic-case-mix {
+  font-size: 10px;
+  padding: 0 5px;
+  line-height: 16px;
+  border-color: var(--warn-line, var(--line));
+  background: var(--warn-wash, var(--surface-2));
+  color: var(--warn, var(--ink-2));
+}
+</style>

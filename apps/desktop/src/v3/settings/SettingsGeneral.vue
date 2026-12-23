@@ -1,0 +1,258 @@
+<script setup lang="ts">
+import { computed } from "vue";
+import GovSwitch from "../GovSwitch.vue";
+import SegmentedTabs from "../SegmentedTabs.vue";
+import {
+  applyDocumentAttrs,
+  persistPreferences,
+  prefs,
+  resolvedTheme,
+  savePrefs,
+  setLang,
+  setTheme,
+  state,
+  t,
+  toast,
+  type AccentPreset,
+  type ThemeChoice,
+} from "../state";
+
+type TabItem = { value: string; label: string; disabled?: boolean };
+
+const LAYOUT_DEFAULTS = { railWidth: 236, triageLeft: 520, drawerWidth: 540, semanticLeft: 440 };
+
+const ACCENT_THEME_SWATCHES: { id: AccentPreset; hex: string; labelKey: string }[] = [
+  { id: "emerald", hex: "#10b981", labelKey: "settingAccentEmerald" },
+  { id: "sapphire", hex: "#3b82f6", labelKey: "settingAccentSapphire" },
+  { id: "graphite", hex: "#64748b", labelKey: "settingAccentGraphite" },
+  { id: "amber", hex: "#d97706", labelKey: "settingAccentAmber" },
+];
+
+const ACCENT_PRESETS = [
+  { id: "default", hex: "", label: "Default" },
+  { id: "blue", hex: "#007aff", label: "Apple Blue" },
+  { id: "indigo", hex: "#5e6ad2", label: "Linear Indigo" },
+  { id: "teal", hex: "#0d9488", label: "Teal" },
+  { id: "emerald", hex: "#10b981", label: "Emerald" },
+  { id: "amber", hex: "#d97706", label: "Amber" },
+  { id: "rose", hex: "#e11d48", label: "Rose" },
+  { id: "graphite", hex: "#64748b", label: "Graphite" },
+];
+
+const THEME_ITEMS = computed<TabItem[]>(() => [
+  { value: "light", label: t("settingThemeLight") },
+  { value: "dark", label: t("settingThemeDark") },
+  { value: "system", label: t("settingThemeSystem") },
+]);
+
+const DENSITY_ITEMS = computed<TabItem[]>(() => [
+  { value: "comfortable", label: t("settingDensityComfort") },
+  { value: "compact", label: t("settingDensityCompact") },
+]);
+
+const densityValue = computed(() => (state.density === "compact" ? "compact" : "comfortable"));
+
+function applyAccentPreset(preset: AccentPreset): void {
+  savePrefs({ accent: preset, accentColor: "" });
+  applyDocumentAttrs();
+}
+
+function applyAccentColor(hex: string): void {
+  savePrefs({ accentColor: hex });
+}
+
+function applyThemeChoice(value: string): void {
+  setTheme(value as ThemeChoice);
+}
+
+function applyDensity(value: string): void {
+  state.density = value === "compact" ? "compact" : "comfort";
+  persistPreferences();
+  applyDocumentAttrs();
+}
+
+function resetLayout(): void {
+  savePrefs({ ...LAYOUT_DEFAULTS });
+  toast(t("settingLayoutResetDone"));
+}
+</script>
+
+<template>
+  <div class="settings-group">
+    <h3 class="settings-group-title">{{ t("settingsLanguage") }}</h3>
+    <div class="setting-row">
+      <span class="setting-label">{{ t("settingLangUi") }}</span>
+      <select class="select" :value="state.lang" @change="setLang(($event.target as HTMLSelectElement).value as 'zh' | 'en')">
+        <option value="zh">{{ t("settingLangZh") }}</option>
+        <option value="en">{{ t("settingLangEn") }}</option>
+      </select>
+    </div>
+  </div>
+  <div class="settings-group">
+    <h3 class="settings-group-title">{{ t("settingsAppearance") }}</h3>
+    <div class="setting-row">
+      <span class="setting-label">{{ t("settingTheme") }}</span>
+      <SegmentedTabs
+        :model-value="state.theme"
+        :items="THEME_ITEMS"
+        size="sm"
+        :aria-label="t('settingTheme')"
+        @update:model-value="applyThemeChoice"
+      />
+    </div>
+    <div class="setting-row">
+      <div>
+        <div class="setting-label">{{ t("settingAccentPreset") }}</div>
+        <div class="setting-help">{{ t("settingAccentPresetHint") }}</div>
+      </div>
+      <div class="accent-picker accent-preset-row" role="group" :aria-label="t('settingAccentPreset')">
+        <button
+          v-for="swatch in ACCENT_THEME_SWATCHES"
+          :key="swatch.id"
+          type="button"
+          class="accent-dot accent-preset-dot"
+          :class="{ active: prefs.accent === swatch.id && !prefs.accentColor }"
+          :data-accent-choice="swatch.id"
+          :style="{ '--swatch': swatch.hex }"
+          :title="t(swatch.labelKey)"
+          :aria-label="t(swatch.labelKey)"
+          :aria-pressed="prefs.accent === swatch.id && !prefs.accentColor"
+          @click="applyAccentPreset(swatch.id)"
+        ></button>
+      </div>
+    </div>
+    <div class="setting-row">
+      <div>
+        <div class="setting-label">{{ t("settingAccentColor") }}</div>
+        <div class="setting-help">{{ t("settingAccentColorHint") }}</div>
+      </div>
+      <div class="accent-picker">
+        <button
+          v-for="swatch in ACCENT_PRESETS"
+          :key="swatch.id"
+          type="button"
+          class="accent-dot"
+          :class="{ active: (prefs.accentColor || '').toLowerCase() === swatch.hex, default: !swatch.hex }"
+          :style="swatch.hex ? { '--swatch': swatch.hex } : undefined"
+          :title="swatch.hex ? swatch.label : t('settingAccentDefault')"
+          :aria-label="swatch.hex ? swatch.label : t('settingAccentDefault')"
+          @click="applyAccentColor(swatch.hex)"
+        ></button>
+        <label class="accent-custom" :title="t('settingAccentCustom')">
+          <input
+            type="color"
+            :value="prefs.accentColor || (resolvedTheme === 'dark' ? '#5e6ad2' : '#007aff')"
+            :aria-label="t('settingAccentCustom')"
+            @input="applyAccentColor(($event.target as HTMLInputElement).value)"
+          />
+          <span class="mono">{{ prefs.accentColor || t("settingAccentDefault") }}</span>
+        </label>
+      </div>
+    </div>
+    <div class="setting-row">
+      <span class="setting-label">{{ t("settingDensity") }}</span>
+      <SegmentedTabs
+        :model-value="densityValue"
+        :items="DENSITY_ITEMS"
+        size="sm"
+        :aria-label="t('settingDensity')"
+        @update:model-value="applyDensity"
+      />
+    </div>
+    <div class="setting-row">
+      <span class="setting-label">{{ t("settingNullBars") }}</span>
+      <GovSwitch
+        :model-value="prefs.nullBars"
+        label=""
+        :aria-label="t('settingNullBars')"
+        @update:model-value="savePrefs({ nullBars: !prefs.nullBars })"
+      />
+    </div>
+    <div class="setting-row">
+      <span class="setting-label">{{ t("settingConfidence") }}</span>
+      <GovSwitch
+        :model-value="prefs.confidence"
+        label=""
+        :aria-label="t('settingConfidence')"
+        @update:model-value="savePrefs({ confidence: !prefs.confidence })"
+      />
+    </div>
+    <div class="setting-row">
+      <div>
+        <div class="setting-label">{{ t("settingLayoutAdjust") }}</div>
+        <div class="setting-help">{{ t("settingLayoutAdjustHint") }}</div>
+      </div>
+      <button class="btn btn-sm" @click="resetLayout()">{{ t("settingLayoutReset") }}</button>
+    </div>
+  </div>
+  <div class="settings-group">
+    <h3 class="settings-group-title">{{ t("settingsEditor") }}</h3>
+    <div class="setting-row">
+      <span class="setting-label">{{ t("settingEditorSize") }}</span>
+      <input
+        class="input"
+        type="number"
+        step="0.5"
+        :value="prefs.editorSize"
+        @change="savePrefs({ editorSize: Number(($event.target as HTMLInputElement).value) || 12.5 })"
+      />
+    </div>
+    <div class="setting-row">
+      <span class="setting-label">{{ t("settingEditorLimit") }}</span>
+      <input
+        class="input"
+        type="number"
+        :value="prefs.defaultLimit"
+        @change="savePrefs({ defaultLimit: Number(($event.target as HTMLInputElement).value) || 200 })"
+      />
+    </div>
+    <div class="setting-row">
+      <span class="setting-label">{{ t("settingEditorTimeout") }}</span>
+      <input
+        class="input"
+        type="number"
+        :value="prefs.defaultTimeout"
+        @change="savePrefs({ defaultTimeout: Number(($event.target as HTMLInputElement).value) || 30 })"
+      />
+    </div>
+    <div class="setting-row">
+      <span class="setting-label">{{ t("settingEditorValidate") }}</span>
+      <GovSwitch
+        :model-value="prefs.validate"
+        label=""
+        :aria-label="t('settingEditorValidate')"
+        @update:model-value="savePrefs({ validate: !prefs.validate })"
+      />
+    </div>
+  </div>
+  <div class="settings-group">
+    <h3 class="settings-group-title">{{ t("settingsNavigation") }}</h3>
+    <div class="setting-row">
+      <span class="setting-label">{{ t("settingNavGroup") }}</span>
+      <select class="select" :value="prefs.navGroup" @change="savePrefs({ navGroup: ($event.target as HTMLSelectElement).value as 'prefix' | 'kind' | 'schema' })">
+        <option value="prefix">{{ t("treePrefix") }}</option>
+        <option value="kind">{{ t("treeKind") }}</option>
+        <option value="schema">{{ t("treeSchema") }}</option>
+      </select>
+    </div>
+    <div class="setting-row">
+      <span class="setting-label">{{ t("settingNavTemp") }}</span>
+      <GovSwitch
+        :model-value="prefs.showTemp"
+        label=""
+        :aria-label="t('settingNavTemp')"
+        @update:model-value="savePrefs({ showTemp: !prefs.showTemp })"
+      />
+    </div>
+    <div class="setting-row">
+      <span class="setting-label">{{ t("settingNavKeys") }}</span>
+      <span class="mono setting-shortcut-value">{{ t("settingNavKeysValue") }}</span>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.accent-preset-dot {
+  background: var(--swatch);
+}
+</style>
