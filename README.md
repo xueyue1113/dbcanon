@@ -8,7 +8,7 @@
 
 Connect read-only to your databases, trace deterministic SQL lineage, classify L1–L4 security levels and PII with UTC audit trails, enforce CI gates with SARIF 2.1.0, export ODCS v3.0.2 & dbt `schema.yml` contracts, and serve a zero-credential MCP server for Claude Code, Cursor, Codex, Windsurf, and Antigravity.
 
-![Release](https://img.shields.io/badge/release-v0.1.0-10b981?style=flat-square)
+![Release](https://img.shields.io/badge/release-v0.1.1-10b981?style=flat-square)
 ![License](https://img.shields.io/badge/license-Apache--2.0%20%2B%20NOTICE-2563eb?style=flat-square)
 ![TLS](https://img.shields.io/badge/TLS-pure%20Rust%20(zero%20OpenSSL)-0f172a?style=flat-square)
 ![CI](https://img.shields.io/github/actions/workflow/status/xueyue1113/dbcanon/ci.yml?branch=main&style=flat-square&label=CI)
@@ -17,7 +17,7 @@ Connect read-only to your databases, trace deterministic SQL lineage, classify L
 
 ~5.6 MB desktop installer · ~0.7 s cold start · < 50 MB RAM · 16,000-field dictionary in ~58 ms
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [Changelog](docs/CHANGELOG-v0.1.0.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [Changelog](docs/CHANGELOG-v0.1.1.md) · [Roadmap](docs/ROADMAP.md) · [Vision & Trust](docs/VISION-AND-TRUST.md) · [Contributing](CONTRIBUTING.md)
 
 > If dbcanon helps you or your team, please consider giving it a Star ⭐ on GitHub!
 
@@ -104,10 +104,11 @@ Start the stdio MCP server straight from your local Git-tracked project director
 dbcanon mcp ./demo-project
 ```
 
-`v0.1.0` exposes **13 read-only MCP tools** by default (verified against `crates/dbcanon-cli/src/mcp/schema.rs`):
+`v0.1.1` exposes **16 read-only/local MCP tools** by default (verified against `crates/dbcanon-cli/src/mcp/schema.rs`):
 
 - **Catalog & Semantics**: `list_tables`, `describe_table`, `search_semantics`, `get_traps`, `get_metrics`
-- **Lineage & Impact**: `get_table_lineage` *(new in v0.1.0)*, `list_lineage_issues` *(new in v0.1.0)*, `lineage_impact`
+- **Lineage & Impact**: `get_table_lineage`, `list_lineage_issues`, `lineage_impact`
+- **AI-to-Human Governance & Field Standards** *(new in v0.1.1)*: `request_human_review`, `list_ai_requests`, `audit_field_standards`
 - **AI Governance & KB Guardrails**: `lint_sql_governance`, `find_join_path`, `search_ai_kb`, `explain_metric`, `get_governance_conflicts`
 - **Opt-In Query**: `query_readonly` is exposed **only** when `--allow-readonly-query` is explicitly passed, and remains guarded by the `dbcanon-sql` AST whitelist and row/timeout clamps.
 
@@ -197,7 +198,7 @@ bash scripts/package-app.sh --release
 
 `dbcanon` is built in the open for data engineers, DBAs, analytics engineers, and AI platform teams worldwide.
 
-- **Changelog**: See [docs/CHANGELOG-v0.1.0.md](docs/CHANGELOG-v0.1.0.md) for the `v0.0.47 → v0.1.0` upgrade summary.
+- **Changelog**: See [docs/CHANGELOG-v0.1.1.md](docs/CHANGELOG-v0.1.1.md) (and [v0.1.0](docs/CHANGELOG-v0.1.0.md)).
 - **Roadmap**: See [ROADMAP.md](ROADMAP.md) for milestones and open co-creation tracks.
 - **Contributing**: Read [CONTRIBUTING.md](CONTRIBUTING.md) for workspace architecture, the 5-step driver guide, and PR checklist.
 - **Good First Issues**: Check [Good First Issues](.github/ISSUE_TEMPLATE/good_first_issue.md) or browse issues labeled `good first issue` and `help wanted`.

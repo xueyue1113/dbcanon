@@ -1,0 +1,62 @@
+name: Database Driver Request
+description: Request or co-create a read-only database driver adapter (e.g. StarRocks, SQL Server, Oracle, Snowflake)
+title: "[Driver]: "
+labels:
+  - driver
+  - help wanted
+body:
+  - type: dropdown
+    id: priority_engine
+    attributes:
+      label: Target Database Engine
+      options:
+        - StarRocks
+        - SQL Server
+        - Oracle
+        - Snowflake
+        - BigQuery
+        - Trino / Presto
+        - DuckDB
+        - TiDB / OceanBase
+        - Dameng (达梦) / Kingbase (人大金仓)
+        - Other (specify below)
+    validations:
+      required: true
+  - type: input
+    id: engine_version
+    attributes:
+      label: Specific Engine & Version
+      placeholder: "e.g. StarRocks 3.3, SQL Server 2022, Oracle 19c, Snowflake Enterprise"
+    validations:
+      required: true
+  - type: dropdown
+    id: protocol
+    attributes:
+      label: Transport Protocol
+      options:
+        - MySQL Wire Compatible
+        - PostgreSQL Wire Compatible
+        - HTTP / REST JSON API
+        - TDS / Dedicated Binary Protocol
+        - Embedded Local File
+    validations:
+      required: true
+  - type: textarea
+    id: introspection
+    attributes:
+      label: Catalog Introspection & Read-Only Enforcement
+      description: How are schemas, tables, columns, comments, and keys queried, and how does the engine enforce a read-only session?
+    validations:
+      required: true
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Use Case & Expected Priority
+      description: Briefly describe how your team uses this engine with dbcanon (catalog scan, lineage, governance gate, or MCP).
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Co-Creation
+      options:
+        - label: I can help test against a real or Dockerized instance
+        - label: I would like to contribute this driver following CONTRIBUTING.md

@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use dbcanon_types::digest::sha256_hex;
 
 use crate::lineage::model::{
-    IssueSeverity, LineageEdge, LineageGraph, LineageIssue, LineageNode, RelationType,
-    VerificationStatus,
+    EvidenceType, IssueSeverity, LineageEdge, LineageGraph, LineageIssue, LineageNode,
+    RelationType, VerificationStatus,
 };
 
 /// A quote must sit within this many lines of the declared line range.
@@ -199,7 +199,8 @@ pub fn verify_graph(
         ambiguities: 0,
         duplicates: 0,
     };
-    let mut kept_ids: BTreeSet<String> = BTreeSet::new();
+    let mut kept_by_id: BTreeMap<String, usize> = BTreeMap::new();
+    let mut emitted_roundtrips: BTreeSet<(String, String)> = BTreeSet::new();
     let mut self_edge_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut self_incremental_nodes: BTreeSet<String> = BTreeSet::new();
     for edge in &graph.edges {
@@ -216,7 +217,7 @@ pub fn verify_graph(
     let mut emitted_self_incremental: BTreeSet<String> = BTreeSet::new();
 
     for edge in &graph.edges {
-        if kept_ids.contains(&edge.id) {
+        if kept_by_id.contains_key(&edge.id) {
             outcome.duplicates += 1;
             outcome.issues.push(issue(
                 IssueSeverity::Info,
@@ -233,7 +234,33 @@ pub fn verify_graph(
         match check_edge(edge, &nodes, sources) {
             Ok(()) => {
                 let reverse = reverse_id(edge);
-                if kept_ids.contains(&reverse) {
+                if let Some(&reverse_idx) = kept_by_id.get(&reverse) {
+                    if is_staging_roundtrip(edge, &outcome.kept_edges[reverse_idx]) {
+                        let pair = if edge.source_node_id <= edge.target_node_id {
+                            (edge.source_node_id.clone(), edge.target_node_id.clone())
+                        } else {
+                            (edge.target_node_id.clone(), edge.source_node_id.clone())
+                        };
+                        if emitted_roundtrips.insert(pair) {
+                            outcome.issues.push(issue(
+                                IssueSeverity::Info,
+                                "staging_roundtrip",
+                                format!(
+                                    "检测到跨表双向读写回填：{} <-> {}",
+                                    edge.source_node_id, edge.target_node_id
+                                ),
+                                evidence_file(edge),
+                                edge.evidence_refs
+                                    .first()
+                                    .map(|reference| reference.start_line),
+                                Some(edge.id.clone()),
+                            ));
+                        }
+                        let idx = outcome.kept_edges.len();
+                        kept_by_id.insert(edge.id.clone(), idx);
+                        outcome.kept_edges.push(edge.clone());
+                        continue;
+                    }
                     outcome.quarantined.push(QuarantinedEdge {
                         edge: edge.clone(),
                         code: "invalid_direction".to_string(),
@@ -283,7 +310,8 @@ pub fn verify_graph(
                         Some(edge.id.clone()),
                     ));
                 }
-                kept_ids.insert(edge.id.clone());
+                let idx = outcome.kept_edges.len();
+                kept_by_id.insert(edge.id.clone(), idx);
                 outcome.kept_edges.push(edge.clone());
             }
             Err((code, message)) => {
@@ -555,6 +583,22 @@ fn detect_conflicts(
         if sources.len() < 2 || files.len() < 2 {
             continue;
         }
+        let mut common_files: Option<BTreeSet<&str>> = None;
+        for source in &sources {
+            let source_files: BTreeSet<&str> = indexes
+                .iter()
+                .filter(|index| edges[**index].source_node_id.as_str() == *source)
+                .flat_map(|index| edges[*index].evidence_refs.iter())
+                .map(|reference| reference.file_id.as_str())
+                .collect();
+            common_files = Some(match common_files {
+                None => source_files,
+                Some(acc) => acc.intersection(&source_files).copied().collect(),
+            });
+        }
+        if common_files.is_some_and(|set| !set.is_empty()) {
+            continue;
+        }
         *conflicts += 1;
         let edge_id = edges[indexes[0]].id.clone();
         issues.push(issue(
@@ -581,6 +625,25 @@ fn detect_conflicts(
             }
         }
     }
+}
+
+fn is_staging_roundtrip(edge: &LineageEdge, reverse: &LineageEdge) -> bool {
+    if edge.source_node_id == edge.target_node_id
+        || edge.relation_type != RelationType::Read
+        || reverse.relation_type != RelationType::Read
+        || edge.evidence_type != EvidenceType::ParserAst
+        || reverse.evidence_type != EvidenceType::ParserAst
+    {
+        return false;
+    }
+    for a in &edge.evidence_refs {
+        for b in &reverse.evidence_refs {
+            if a.file_id == b.file_id && a.start_line <= b.end_line && b.start_line <= a.end_line {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 pub fn issue(
@@ -1137,5 +1200,130 @@ mod tests {
         assert_eq!(self_issues.len(), 1, "{:?}", outcome.issues);
         assert_eq!(self_issues[0].severity, IssueSeverity::Info);
         assert!(invalid_dir_issues.is_empty(), "{:?}", outcome.issues);
+    }
+
+    #[test]
+    fn co_declared_sources_in_shared_file_are_not_conflicts() {
+        let nodes = vec![
+            node("t:ods.a", &["id"]),
+            node("t:ods.b", &["id"]),
+            node("t:dw.target", &["id"]),
+        ];
+        let sql = "INSERT INTO dw.target (id) SELECT COALESCE(a.id, b.id) FROM ods.a a JOIN ods.b b ON a.id = b.id;";
+        let mut sources_map = BTreeMap::new();
+        for fid in ["f1", "f2"] {
+            sources_map.insert(
+                fid.to_string(),
+                SourceFile::new(fid, &format!("{fid}.sql"), sql),
+            );
+        }
+        let make_ref = |fid: &str| crate::lineage::model::EvidenceRef {
+            file_id: fid.to_string(),
+            file_version: sha256_hex(sql.as_bytes()),
+            start_line: 1,
+            end_line: 1,
+            quote: sql.to_string(),
+        };
+        let mut from_a = edge(
+            "t:ods.a",
+            "t:dw.target",
+            Some("id"),
+            Some("id"),
+            RelationType::Transform,
+            sql,
+            1,
+            1,
+        );
+        from_a.evidence_refs = vec![make_ref("f1"), make_ref("f2")];
+        let mut from_b = edge(
+            "t:ods.b",
+            "t:dw.target",
+            Some("id"),
+            Some("id"),
+            RelationType::Transform,
+            sql,
+            1,
+            1,
+        );
+        from_b.evidence_refs = vec![make_ref("f1"), make_ref("f2")];
+        let outcome = verify_graph(&graph_with(nodes, vec![from_a, from_b]), &sources_map);
+        assert_eq!(outcome.conflicts, 0, "{:?}", outcome.issues);
+        assert!(!outcome.issues.iter().any(|i| i.code == "conflict"));
+        assert_eq!(outcome.kept_edges.len(), 2);
+    }
+
+    #[test]
+    fn cross_table_multi_statement_read_roundtrip_is_info() {
+        let nodes = vec![node("t:dw.main", &[]), node("t:dw.stage", &[])];
+        let sql = "CREATE TABLE dw.stage AS SELECT * FROM dw.main;\nINSERT INTO dw.main SELECT * FROM dw.stage;\n";
+        let mut sources_map = BTreeMap::new();
+        sources_map.insert("f1".to_string(), SourceFile::new("f1", "scd.sql", sql));
+        let mut forward = edge(
+            "t:dw.main",
+            "t:dw.stage",
+            None,
+            None,
+            RelationType::Read,
+            "CREATE TABLE dw.stage AS SELECT * FROM dw.main;",
+            1,
+            1,
+        );
+        forward.evidence_refs[0].file_version = sha256_hex(sql.as_bytes());
+        let mut backward = edge(
+            "t:dw.stage",
+            "t:dw.main",
+            None,
+            None,
+            RelationType::Read,
+            "INSERT INTO dw.main SELECT * FROM dw.stage;",
+            2,
+            2,
+        );
+        backward.evidence_refs[0].file_version = sha256_hex(sql.as_bytes());
+        let outcome = verify_graph(&graph_with(nodes, vec![forward, backward]), &sources_map);
+        assert_eq!(outcome.kept_edges.len(), 2);
+        assert!(outcome.quarantined.is_empty(), "{:?}", outcome.quarantined);
+        assert!(!outcome.issues.iter().any(|i| i.code == "invalid_direction"));
+        let roundtrip: Vec<_> = outcome
+            .issues
+            .iter()
+            .filter(|i| i.code == "staging_roundtrip")
+            .collect();
+        assert_eq!(roundtrip.len(), 1, "{:?}", outcome.issues);
+        assert_eq!(roundtrip[0].severity, IssueSeverity::Info);
+    }
+
+    #[test]
+    fn cross_table_same_statement_reversed_read_is_quarantined() {
+        let nodes = vec![node("t:dw.main", &[]), node("t:dw.stage", &[])];
+        let sql = "INSERT INTO dw.main SELECT * FROM dw.stage;\n";
+        let mut sources_map = BTreeMap::new();
+        sources_map.insert("f1".to_string(), SourceFile::new("f1", "dup.sql", sql));
+        let mut forward = edge(
+            "t:dw.stage",
+            "t:dw.main",
+            None,
+            None,
+            RelationType::Read,
+            "INSERT INTO dw.main SELECT * FROM dw.stage;",
+            1,
+            1,
+        );
+        forward.evidence_refs[0].file_version = sha256_hex(sql.as_bytes());
+        let mut backward = edge(
+            "t:dw.main",
+            "t:dw.stage",
+            None,
+            None,
+            RelationType::Read,
+            "INSERT INTO dw.main SELECT * FROM dw.stage;",
+            1,
+            1,
+        );
+        backward.evidence_refs[0].file_version = sha256_hex(sql.as_bytes());
+        let outcome = verify_graph(&graph_with(nodes, vec![forward, backward]), &sources_map);
+        assert_eq!(outcome.kept_edges.len(), 1);
+        assert_eq!(outcome.quarantined.len(), 1);
+        assert_eq!(outcome.quarantined[0].code, "invalid_direction");
     }
 }

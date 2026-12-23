@@ -1,8 +1,11 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Security Vulnerability Report
-    url: https://github.com/xueyue1113/dbcanon/blob/main/SECURITY.md
-    about: Report security or read-only guardrail issues privately instead of opening a public issue.
+  - name: GitHub Discussions (Q&A & Ideas)
+    url: https://github.com/xueyue1113/dbcanon/discussions
+    about: Ask usage questions, share governance workflows, or discuss ideas before opening an issue.
   - name: Public Roadmap & Co-Creation Tracks
     url: https://github.com/xueyue1113/dbcanon/blob/main/ROADMAP.md
     about: Explore v0.1-v1.0 milestones, driver adapters, and open collaboration tracks.
+  - name: Security Vulnerability Report
+    url: https://github.com/xueyue1113/dbcanon/blob/main/SECURITY.md
+    about: Report security or read-only guardrail issues privately instead of opening a public issue.

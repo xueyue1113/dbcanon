@@ -8,7 +8,7 @@
 
 只读连接存量数据库，确定性解析 SQL 血缘，完成 L1–L4 资产密级与 PII 人工确认（带 UTC 审计时间），在 CI 中输出 SARIF 2.1.0 门禁与 PR 评分卡，一键导出 ODCS v3.0.2 与 dbt `schema.yml` 数据契约，并为 Claude Code、Cursor、Codex、Windsurf 与 Antigravity 提供零凭据 MCP 服务。
 
-![Release](https://img.shields.io/badge/release-v0.1.0-10b981?style=flat-square)
+![Release](https://img.shields.io/badge/release-v0.1.1-10b981?style=flat-square)
 ![License](https://img.shields.io/badge/license-Apache--2.0%20%2B%20NOTICE-2563eb?style=flat-square)
 ![TLS](https://img.shields.io/badge/TLS-pure%20Rust%20(zero%20OpenSSL)-0f172a?style=flat-square)
 ![CI](https://img.shields.io/github/actions/workflow/status/xueyue1113/dbcanon/ci.yml?branch=main&style=flat-square&label=CI)
@@ -17,7 +17,7 @@
 
 安装包约 5.6 MB · 冷启动约 0.7 秒 · 内存 < 50 MB · 1.6 万字段离线字典约 58 毫秒
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [更新日志](docs/CHANGELOG-v0.1.0.md) · [路线图](ROADMAP.md) · [参与贡献](CONTRIBUTING.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [更新日志](docs/CHANGELOG-v0.1.1.md) · [路线图](docs/ROADMAP.md) · [愿景与信任](docs/VISION-AND-TRUST.md) · [参与贡献](CONTRIBUTING.md)
 
 > 如果 dbcanon 对你有帮助，请帮忙点个 Star ⭐，这是项目持续迭代的最大动力！
 
@@ -43,7 +43,7 @@
 | **L1–L4 密级与 PII 审计** | 在 `governance.yaml` 中管理表/字段级 `L1`–`L4` 密级、Data Owner、业务域与有序标签；三态 PII 审核（`suspected` → `confirmed` / `dismissed`）自动记录审核人与 UTC `reviewed_at` 时间戳，并联动导出自动脱敏。 |
 | **开放标准与 CI 门禁** | 一键导出 Linux Foundation Bitol **ODCS v3.0.2** YAML 与 **dbt v2 `schema.yml`**；`dbcanon gate` 输出 **SARIF 2.1.0**、GitHub Actions 注解与 Markdown PR 评分卡。 |
 | **双主题视觉系统** | **Apple Liquid Glass**（浅色）& **Smoked Obsidian**（深色），搭配 4 套强调色（`emerald` 翠绿 / `sapphire` 宝石蓝 / `graphite` 石墨 / `amber` 琥珀）与 2 套密度（`comfortable` / `compact`）。 |
-| **零凭据 MCP 服务** | `dbcanon mcp <dir>` 默认直接读取本地 Git 上下文（无需数据库凭据），暴露 **13 个只读 MCP 工具**（可选显式开启 `query_readonly`）。 |
+| **零凭据 MCP 服务** | `dbcanon mcp <dir>` 默认直接读取本地 Git 上下文（无需数据库凭据），暴露 **16 个 MCP 工具**（含 AI 找人治理工单与字段规范体检；可选显式开启 `query_readonly`）。 |
 
 ## 核心工作区
 
@@ -102,10 +102,11 @@
 dbcanon mcp ./demo-project
 ```
 
-`v0.1.0` 默认暴露 **13 个只读 MCP 工具**（与 `crates/dbcanon-cli/src/mcp/schema.rs` 严格一致）：
+`v0.1.1` 默认暴露 **16 个零凭据 MCP 工具**（与 `crates/dbcanon-cli/src/mcp/schema.rs` 严格一致）：
 
 - **目录与语义**：`list_tables`、`describe_table`、`search_semantics`、`get_traps`、`get_metrics`
-- **血缘与影响**：`get_table_lineage`（*v0.1.0 新增*）、`list_lineage_issues`（*v0.1.0 新增*）、`lineage_impact`
+- **血缘与影响**：`get_table_lineage`、`list_lineage_issues`、`lineage_impact`
+- **AI 找人治理与字段规范**（*v0.1.1 新增*）：`request_human_review`、`list_ai_requests`、`audit_field_standards`
 - **AI 治理与知识库护栏**：`lint_sql_governance`、`find_join_path`、`search_ai_kb`、`explain_metric`、`get_governance_conflicts`
 - **可选只读查询**：仅在显式传入 `--allow-readonly-query` 时才暴露 `query_readonly`，且同样受 `dbcanon-sql` AST 白名单与行数/超时上限保护。
 
@@ -148,7 +149,7 @@ dbcanon mcp ./demo-project
 
 ## 社区共创与参与贡献
 
-- **更新日志**：查看 [docs/CHANGELOG-v0.1.0.md](docs/CHANGELOG-v0.1.0.md) 了解 `v0.0.47 → v0.1.0` 完整升级摘要。
+- **更新日志**：查看 [docs/CHANGELOG-v0.1.1.md](docs/CHANGELOG-v0.1.1.md)（及 [v0.1.0](docs/CHANGELOG-v0.1.0.md)）。
 - **公开路线图**：查看 [ROADMAP.md](ROADMAP.md) 了解里程碑与开放共创赛道。
 - **贡献指南**：阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 了解架构边界、5 步驱动开发与 PR 核对清单。
 - **新手任务**：查看 [Good First Issues](.github/ISSUE_TEMPLATE/good_first_issue.md) 认领首个 PR。

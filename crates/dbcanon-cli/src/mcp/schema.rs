@@ -171,6 +171,51 @@ impl<'a> McpServer<'a> {
                     "additionalProperties": false
                 }
             }),
+            json!({
+                "name": "request_human_review",
+                "description": "Submit an unconfirmed business meaning, conflicting metric, field standard question, ambiguous lineage, or masking decision to .dbcanon/ai-requests/ for human review instead of guessing. Duplicate questions are automatically deduplicated.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "kind": { "type": "string", "description": "Request kind: missing_meaning, conflicting_metric, field_standard, ambiguous_lineage, masking_decision, or custom." },
+                        "priority": { "type": "string", "description": "Optional priority: high, medium, or low (default medium)." },
+                        "table": { "type": "string", "description": "Related table name." },
+                        "column": { "type": "string", "description": "Optional related column name." },
+                        "question": { "type": "string", "description": "Clear, human-readable question requiring governance review." },
+                        "context": { "type": "string", "description": "Optional SQL snippet or task background (automatically truncated)." },
+                        "candidates": { "type": "array", "items": { "type": "string" }, "description": "Optional candidate definitions or standardized names." },
+                        "requested_by": { "type": "string", "description": "Optional caller identifier such as cursor, claude-code, codex, or agent (default agent)." }
+                    },
+                    "required": ["kind", "table", "question"],
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "list_ai_requests",
+                "description": "List AI-to-human governance review requests stored under .dbcanon/ai-requests/ with optional status, kind, or table filters and summary counts.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "status": { "type": "string", "description": "Optional status filter: open, resolved, or dismissed." },
+                        "kind": { "type": "string", "description": "Optional kind filter: missing_meaning, conflicting_metric, field_standard, ambiguous_lineage, masking_decision, or custom." },
+                        "table": { "type": "string", "description": "Optional case-insensitive table name filter." }
+                    },
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "audit_field_standards",
+                "description": "Audit catalog columns for naming consistency, time/boolean type conventions, missing comments, cross-table *_id/*_code/*_key physical type drift, and synonym naming clusters.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "rule_code": { "type": "string", "description": "Optional rule code filter (non_snake_case, time_suffix_mismatch, boolean_prefix_missing, missing_comment, id_code_type_drift, synonym_naming_drift)." },
+                        "table": { "type": "string", "description": "Optional case-insensitive table name filter." },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum findings to return (default 100)." }
+                    },
+                    "additionalProperties": false
+                }
+            }),
         ];
         if self.readonly.is_some() {
             tools.push(json!({

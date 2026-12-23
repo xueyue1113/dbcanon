@@ -48,9 +48,18 @@ read_version() {
   node -e "const c=require('./crates/dbcanon-desktop/tauri.conf.json');process.stdout.write(c.version)"
 }
 
+to_node_path() {
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -m "$1"
+  else
+    printf '%s' "$1"
+  fi
+}
+
 VERSION="$(read_version)"
 if [ -n "$EXTRA_CONFIG" ]; then
-  OVERRIDE_VERSION="$(CFG="$(cygpath -w "$EXTRA_CONFIG")" node -e 'const fs=require("fs");const raw=fs.readFileSync(process.env.CFG,"utf8").replace(/^\uFEFF/,"");const parsed=JSON.parse(raw);if(parsed.version)process.stdout.write(parsed.version.trim())')"
+  EXTRA_CONFIG_NODE="$(to_node_path "$EXTRA_CONFIG")"
+  OVERRIDE_VERSION="$(CFG="$EXTRA_CONFIG_NODE" node -e 'const fs=require("fs");const raw=fs.readFileSync(process.env.CFG,"utf8").replace(/^\uFEFF/,"");const parsed=JSON.parse(raw);if(parsed.version)process.stdout.write(parsed.version.trim())')"
   if [ -n "$OVERRIDE_VERSION" ]; then
     VERSION="$OVERRIDE_VERSION"
   fi
@@ -83,10 +92,16 @@ fi
 UPDATE_ENDPOINT="${DBCANON_UPDATE_ENDPOINT:-${GOV_UPDATE_ENDPOINT:-$RELEASE_BASE/latest.json}}"
 RUNTIME_CONFIG="$TARGET_DIR/package-runtime-config.json"
 mkdir -p "$TARGET_DIR"
+EXTRA_CONFIG_NODE=""
+if [ -n "$EXTRA_CONFIG" ]; then
+  EXTRA_CONFIG_NODE="$(to_node_path "$EXTRA_CONFIG")"
+fi
+RUNTIME_CONFIG_NODE="$(to_node_path "$RUNTIME_CONFIG")"
 ENDPOINT_JSON="{\"plugins\":{\"updater\":{\"endpoints\":[\"$UPDATE_ENDPOINT\"]}}}" \
-EXTRA_CONFIG="$EXTRA_CONFIG" RUNTIME_CONFIG="$RUNTIME_CONFIG" \
+EXTRA_CONFIG="$EXTRA_CONFIG_NODE" RUNTIME_CONFIG="$RUNTIME_CONFIG_NODE" \
   node -e '
 const fs = require("fs");
+const path = require("path");
 const endpointConfig = JSON.parse(process.env.ENDPOINT_JSON);
 function merge(base, extra) {
   for (const [key, value] of Object.entries(extra || {})) {
@@ -103,7 +118,9 @@ if (process.env.EXTRA_CONFIG) {
   const raw = fs.readFileSync(process.env.EXTRA_CONFIG, "utf8").replace(/^\uFEFF/, "");
   merged = merge(endpointConfig, JSON.parse(raw));
 }
-fs.writeFileSync(process.env.RUNTIME_CONFIG, JSON.stringify(merged, null, 2) + "\n");
+const target = process.env.RUNTIME_CONFIG;
+fs.mkdirSync(path.dirname(target), { recursive: true });
+fs.writeFileSync(target, JSON.stringify(merged, null, 2) + "\n");
 '
 
 BUILD_ARGS=(build --bundles nsis --features "$FEATURES")
@@ -145,7 +162,7 @@ if [ ! -f "$APP_EXE" ]; then
   echo "Built app executable not found: $APP_EXE" >&2
   exit 1
 fi
-APP_EXE_WIN="$(cygpath -m "$APP_EXE")"
+APP_EXE_WIN="$(to_node_path "$APP_EXE")"
 SUBSYSTEM="$(EXE="$APP_EXE_WIN" node -e 'const b=require("fs").readFileSync(process.env.EXE);const pe=b.readUInt32LE(0x3c);process.stdout.write(String(b.readUInt16LE(pe+0x5c)))')"
 if [ -z "$SUBSYSTEM" ] || [ "$SUBSYSTEM" -lt 1 ]; then
   echo "Cannot read PE subsystem of $APP_EXE" >&2
@@ -179,7 +196,9 @@ INSTALLER_NAME="$(basename "$INSTALLER")"
 ART_NAME="$(basename "$UPDATER_ART")"
 ART_URL="$RELEASE_BASE/$TAG/$ART_NAME"
 
-VERSION="$VERSION" NOTES="$NOTES" ART_URL="$ART_URL" SIG_FILE="$SIG_FILE" OUT_DIR="$OUT_DIR" \
+SIG_FILE_NODE="$(to_node_path "$SIG_FILE")"
+OUT_DIR_NODE="$(to_node_path "$OUT_DIR")"
+VERSION="$VERSION" NOTES="$NOTES" ART_URL="$ART_URL" SIG_FILE="$SIG_FILE_NODE" OUT_DIR="$OUT_DIR_NODE" \
   node -e '
 const fs = require("fs");
 const path = require("path");
@@ -192,10 +211,9 @@ const manifest = {
     "windows-x86_64": { signature, url: process.env.ART_URL },
   },
 };
-fs.writeFileSync(
-  path.join(process.env.OUT_DIR, "latest.json"),
-  JSON.stringify(manifest, null, 2) + "\n",
-);
+const target = path.join(process.env.OUT_DIR, "latest.json");
+fs.mkdirSync(path.dirname(target), { recursive: true });
+fs.writeFileSync(target, JSON.stringify(manifest, null, 2) + "\n");
 '
 
 size_of() {

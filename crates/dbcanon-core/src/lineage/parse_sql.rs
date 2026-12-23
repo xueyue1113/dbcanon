@@ -323,6 +323,42 @@ impl<'a> Extractor<'a> {
                         report.statements -= 1;
                         continue;
                     }
+                    let recovered = split_missing_semicolons(&chunk);
+                    if recovered.len() >= 2 {
+                        let parsed_list: Vec<_> = recovered
+                            .iter()
+                            .map(|sub| parse_with_fallback(&sub.text))
+                            .collect();
+                        if parsed_list.iter().any(|res| res.is_ok()) {
+                            report.statements -= 1;
+                            for (sub, res) in recovered.into_iter().zip(parsed_list) {
+                                report.statements += 1;
+                                match res {
+                                    Ok(stmts) if stmts.is_empty() => {
+                                        report.statements -= 1;
+                                    }
+                                    Ok(stmts) => {
+                                        report.parsed_statements += 1;
+                                        for statement in &stmts {
+                                            self.use_chunk(&sub);
+                                            self.handle_statement(statement, &sub);
+                                        }
+                                    }
+                                    Err(sub_err) => {
+                                        if is_session_control(&sub.text)
+                                            && dynamic_reason(&sub.text).is_none()
+                                        {
+                                            report.statements -= 1;
+                                            continue;
+                                        }
+                                        report.failed_statements += 1;
+                                        self.report_unparsed(&sub, &sub_err);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                    }
                     report.failed_statements += 1;
                     self.report_unparsed(&chunk, &message);
                     continue;
@@ -927,7 +963,7 @@ impl<'a> Extractor<'a> {
                 FieldMatch::No => {}
             }
         }
-        if definite_count == 1 && maybe.is_empty() {
+        if definite_count == 1 {
             return definite;
         }
         if definite_count == 0 && maybe.len() == 1 {
@@ -1351,6 +1387,240 @@ pub(crate) fn preprocess_placeholders(text: &str) -> String {
         i += 1;
     }
     out
+}
+
+fn split_missing_semicolons(chunk: &StatementChunk) -> Vec<StatementChunk> {
+    let lines: Vec<&str> = chunk.text.lines().collect();
+    if lines.len() < 2 {
+        return vec![chunk.clone()];
+    }
+    let mut result = Vec::new();
+    let mut start_line_idx = 0usize;
+    let mut depth = 0i64;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut in_backtick = false;
+    let mut in_block_comment = false;
+    let mut has_code = false;
+    let mut prev_tail_word = String::new();
+    let mut prev_ends_paren = false;
+
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        let in_state = in_single || in_double || in_backtick || in_block_comment;
+        if has_code
+            && depth == 0
+            && !in_state
+            && is_new_statement_line(trimmed, &prev_tail_word, prev_ends_paren)
+        {
+            if let Some(sub) = build_sub_chunk(
+                &lines[start_line_idx..idx],
+                chunk.start_line + start_line_idx,
+            ) {
+                result.push(sub);
+            }
+            start_line_idx = idx;
+            has_code = false;
+            prev_tail_word.clear();
+            prev_ends_paren = false;
+        }
+        let line_code = scan_line_state(
+            line,
+            &mut depth,
+            &mut in_single,
+            &mut in_double,
+            &mut in_backtick,
+            &mut in_block_comment,
+        );
+        let code_trimmed = line_code.trim();
+        if !code_trimmed.is_empty() {
+            has_code = true;
+            prev_ends_paren = code_trimmed.ends_with(')');
+            if let Some(word) = last_sql_token(code_trimmed) {
+                prev_tail_word = word;
+            }
+        }
+    }
+    if start_line_idx > 0 {
+        if let Some(sub) =
+            build_sub_chunk(&lines[start_line_idx..], chunk.start_line + start_line_idx)
+        {
+            result.push(sub);
+        }
+        result
+    } else {
+        vec![chunk.clone()]
+    }
+}
+
+fn build_sub_chunk(lines: &[&str], base_line: usize) -> Option<StatementChunk> {
+    let first = lines.iter().position(|line| !line.trim().is_empty())?;
+    let last = lines.iter().rposition(|line| !line.trim().is_empty())?;
+    let text = lines[first..=last].join("\n");
+    Some(StatementChunk {
+        text,
+        start_line: base_line + first,
+        end_line: base_line + last,
+    })
+}
+
+fn is_new_statement_line(trimmed: &str, prev_tail_word: &str, prev_ends_paren: bool) -> bool {
+    if trimmed.is_empty() || trimmed.starts_with("--") || trimmed.starts_with("/*") {
+        return false;
+    }
+    let words: Vec<&str> = trimmed.split_whitespace().take(3).collect();
+    let Some(first) = words.first() else {
+        return false;
+    };
+    let upper = first.to_ascii_uppercase();
+    if upper == "SET" {
+        return words.len() >= 2 && trimmed.contains('=');
+    }
+    if upper == "WITH" {
+        return true;
+    }
+    if matches!(upper.as_str(), "INSERT" | "CREATE" | "DROP" | "TRUNCATE") {
+        return true;
+    }
+    if upper == "SELECT" {
+        if prev_ends_paren {
+            return false;
+        }
+        return !matches!(
+            prev_tail_word,
+            "" | "UNION"
+                | "ALL"
+                | "INTERSECT"
+                | "EXCEPT"
+                | "DISTINCT"
+                | "AS"
+                | "INSERT"
+                | "INTO"
+                | "VALUES"
+                | "OVERWRITE"
+                | "TABLE"
+                | "VIEW"
+                | "("
+                | ","
+        );
+    }
+    false
+}
+
+fn scan_line_state(
+    line: &str,
+    depth: &mut i64,
+    in_single: &mut bool,
+    in_double: &mut bool,
+    in_backtick: &mut bool,
+    in_block_comment: &mut bool,
+) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut code = String::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if *in_block_comment {
+            if ch == '*' && chars.get(i + 1) == Some(&'/') {
+                *in_block_comment = false;
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if *in_single {
+            if ch == '\\' {
+                i += 2;
+                continue;
+            }
+            if ch == '\'' {
+                if chars.get(i + 1) == Some(&'\'') {
+                    i += 2;
+                    continue;
+                }
+                *in_single = false;
+                code.push('0');
+            }
+            i += 1;
+            continue;
+        }
+        if *in_double {
+            if ch == '\\' {
+                i += 2;
+                continue;
+            }
+            if ch == '"' {
+                if chars.get(i + 1) == Some(&'"') {
+                    i += 2;
+                    continue;
+                }
+                *in_double = false;
+                code.push('x');
+            }
+            i += 1;
+            continue;
+        }
+        if *in_backtick {
+            if ch == '`' {
+                if chars.get(i + 1) == Some(&'`') {
+                    i += 2;
+                    continue;
+                }
+                *in_backtick = false;
+                code.push('x');
+            }
+            i += 1;
+            continue;
+        }
+        if ch == '-' && chars.get(i + 1) == Some(&'-') {
+            break;
+        }
+        if ch == '/' && chars.get(i + 1) == Some(&'*') {
+            *in_block_comment = true;
+            i += 2;
+            continue;
+        }
+        if ch == '\'' {
+            *in_single = true;
+            i += 1;
+            continue;
+        }
+        if ch == '"' {
+            *in_double = true;
+            i += 1;
+            continue;
+        }
+        if ch == '`' {
+            *in_backtick = true;
+            i += 1;
+            continue;
+        }
+        if ch == '(' {
+            *depth += 1;
+        } else if ch == ')' {
+            *depth = (*depth - 1).max(0);
+        }
+        code.push(ch);
+        i += 1;
+    }
+    code
+}
+
+fn last_sql_token(code_trimmed: &str) -> Option<String> {
+    let last_char = code_trimmed.chars().last()?;
+    if matches!(last_char, '(' | ',' | ')') {
+        return Some(last_char.to_string());
+    }
+    let token = code_trimmed
+        .split_whitespace()
+        .last()?
+        .trim_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_');
+    if token.is_empty() {
+        None
+    } else {
+        Some(token.to_ascii_uppercase())
+    }
 }
 
 fn parse_with_fallback(text: &str) -> Result<Vec<Statement>, String> {
@@ -1887,5 +2157,47 @@ mod tests {
             "{:?}",
             graph.issues
         );
+    }
+
+    #[test]
+    fn unique_known_source_resolves_without_ambiguity_against_unknown_join() {
+        let sql = "INSERT INTO dw.out (pt, val) SELECT pt, val FROM (SELECT pt, val FROM ods.base) b LEFT JOIN ods.extra e ON b.val = e.k;";
+        let graph = run(sql);
+        assert!(
+            !issue_codes(&graph).contains(&"ambiguous_column".to_string()),
+            "{:?}",
+            graph.issues
+        );
+        let ids = edge_ids(&graph);
+        assert!(
+            ids.contains(&"t:ods.base|t:dw.out|pt|pt|field_mapping".to_string()),
+            "{ids:?}"
+        );
+        assert!(
+            !ids.iter()
+                .any(|id| id.starts_with("t:ods.extra|t:dw.out|pt")),
+            "{ids:?}"
+        );
+    }
+
+    #[test]
+    fn missing_semicolons_between_top_level_statements_still_parse() {
+        let sql = "SELECT id FROM ods.a ORDER BY id\nSET enable_decimal256 = true;\nWITH c AS (SELECT id, code FROM ods.b) SELECT id AS `id`, code AS `code` FROM c GROUP BY `id`\n,`code`\nSELECT id FROM ods.c;\n";
+        let graph = run(sql);
+        let codes = issue_codes(&graph);
+        assert!(
+            !codes.contains(&"unparsed_statement".to_string()),
+            "{:?}",
+            graph.issues
+        );
+        let reads: Vec<String> = graph
+            .edges
+            .iter()
+            .filter(|e| e.relation_type == RelationType::Read)
+            .map(|e| e.source_node_id.clone())
+            .collect();
+        assert!(reads.contains(&"t:ods.a".to_string()), "{reads:?}");
+        assert!(reads.contains(&"t:ods.b".to_string()), "{reads:?}");
+        assert!(reads.contains(&"t:ods.c".to_string()), "{reads:?}");
     }
 }

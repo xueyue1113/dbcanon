@@ -1,4 +1,4 @@
-# Contributor Covenant Code of Conduct
+# Contributor Covenant Code of Conduct / 社区行为准则
 
 ## Our Pledge
 
@@ -22,6 +22,7 @@ Examples of unacceptable behavior include:
 - Trolling, insulting or derogatory comments, and personal or political attacks
 - Public or private harassment
 - Publishing others' private information, such as a physical or email address, without their explicit permission
+- Publishing unredacted customer SQL, credentials, tokens, or sensitive database schemas
 - Other conduct which could reasonably be considered inappropriate in a professional setting
 
 ## Enforcement Responsibilities
@@ -32,9 +33,18 @@ Community leaders are responsible for clarifying and enforcing our standards of 
 
 This Code of Conduct applies within all community spaces, and also applies when an individual is officially representing the community in public spaces.
 
-## Enforcement
+## Enforcement / 报告与执行
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the project maintainers via the contact channel listed in `SECURITY.md` or GitHub repository maintainers. All complaints will be reviewed and investigated promptly and fairly.
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported via:
+
+- Security and confidential reports: follow the private reporting channel in [SECURITY.md](SECURITY.md)
+- General community concerns: open a report at [GitHub Issues](https://github.com/xueyue1113/dbcanon/issues)
+
+All complaints will be reviewed and investigated promptly and fairly.
+
+## 中文简版摘要
+
+我们致力于为 `dbcanon` 社区营造开放、尊重、包容、无骚扰的协作环境。请保持友善、尊重不同观点、理性交流与 constructive feedback，并严禁发布任何未经脱敏的客户 SQL、密钥、凭证或他人隐私信息。如遇不当行为或安全隐私问题，请参考 [SECURITY.md](SECURITY.md) 的私密上报渠道，或在 [GitHub Issues](https://github.com/xueyue1113/dbcanon/issues) 联系维护者。
 
 ## Attribution
 

@@ -1,9 +1,23 @@
 name: Feature Request / RFC
-description: Propose a high-value governance capability, contract format, or architecture RFC
-title: "[RFC]: "
+description: Propose a desktop capability, lineage enhancement, MCP tool, export preset, or documentation improvement
+title: "[Feature]: "
 labels:
   - enhancement
 body:
+  - type: dropdown
+    id: category
+    attributes:
+      label: Area / Category
+      options:
+        - Desktop App (Tauri / Vue UI & UX)
+        - Lineage (SQL parsing, column lineage, graph view)
+        - MCP Server (AI tools, resources, prompts)
+        - Export Presets (Excel / PDF / HTML / Markdown templates)
+        - CLI / Governance Gate / CI
+        - Documentation / Examples
+        - Other
+    validations:
+      required: true
   - type: textarea
     id: problem
     attributes:
@@ -15,9 +29,14 @@ body:
     id: proposal
     attributes:
       label: Proposed Solution
-      description: Describe the CLI/UI/MCP interface, file format, or architecture change.
+      description: Describe the expected workflow, UI/CLI/MCP interface, export format, or doc structure.
     validations:
       required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered (optional)
+      description: Any workarounds or alternative designs you considered.
   - type: checkboxes
     id: invariants
     attributes:

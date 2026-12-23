@@ -1,15 +1,47 @@
 name: Bug Report
-description: Report a crash, incorrect metadata scan, governance gate bug, or UI regression
+description: Report a crash, incorrect metadata scan, lineage bug, governance gate issue, or UI regression
 title: "[Bug]: "
 labels:
   - bug
   - triage
 body:
-  - type: textarea
-    id: summary
+  - type: markdown
     attributes:
-      label: What happened?
-      description: Concise description of the bug and expected behavior. Do NOT paste real credentials or private customer data.
+      value: |
+        **Sanitization reminder / 脱敏提醒**: Never paste real customer SQL, production schemas, database credentials, API keys, or internal hostnames. Always use minimal synthetic examples.
+  - type: input
+    id: version
+    attributes:
+      label: dbcanon Version
+      description: Release version or commit hash (e.g. from the desktop About screen or `dbcanon --version`).
+      placeholder: "v0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows 11 / 10 (x86_64)
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux (Ubuntu / Debian)
+        - Linux (Other)
+    validations:
+      required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Database Engine
+      options:
+        - SQLite
+        - MySQL
+        - PostgreSQL
+        - Apache Doris
+        - ClickHouse
+        - SQL File / Offline Scan
+        - Multiple / Not Engine-Specific
+        - Other
     validations:
       required: true
   - type: dropdown
@@ -17,26 +49,41 @@ body:
     attributes:
       label: Component
       options:
-        - CLI (scan / doctor / policy / gate / contract / report)
-        - MCP Server
         - Desktop App (Tauri / Vue)
-        - Database Driver (SQLite / Postgres / MySQL / Doris / ClickHouse)
+        - Lineage (SQL Parser / Graph)
+        - MCP Server
+        - Export Presets (PDF / Excel / Markdown / HTML)
+        - CLI (scan / doctor / policy / gate / contract / report)
+        - Database Driver
         - Governance / PII / Masking
         - Docs / CI Template
     validations:
       required: true
   - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Concise description of the actual bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
     id: repro
     attributes:
-      label: Steps to Reproduce (synthetic schema only)
-      description: Minimal command, synthetic SQL snippet, or fixture steps.
+      label: Minimal Reproduction (synthetic SQL / steps only)
+      description: Minimal command, synthetic SQL snippet, or exact UI steps. Double-check that all customer identifiers and secrets are removed.
       render: bash
     validations:
       required: true
-  - type: input
-    id: env
+  - type: textarea
+    id: logs
     attributes:
-      label: Environment
-      placeholder: "dbcanon v0.0.41, macOS 15 / Windows 11 / Ubuntu 24.04, PostgreSQL 16"
-    validations:
-      required: true
+      label: Relevant Logs / Error Output (optional, redacted)
+      description: Paste only the sanitized error lines or stack trace snippet.
+      render: text
+  - type: checkboxes
+    id: sanitized
+    attributes:
+      label: Data Safety Confirmation
+      options:
+        - label: I confirm this report contains NO real customer SQL, production data, credentials, or API keys.
+          required: true

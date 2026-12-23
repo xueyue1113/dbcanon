@@ -304,7 +304,10 @@ fn mcp_stdio_lifecycle_and_five_readonly_tools_work_without_credentials() {
             "explain_metric",
             "get_governance_conflicts",
             "get_table_lineage",
-            "list_lineage_issues"
+            "list_lineage_issues",
+            "request_human_review",
+            "list_ai_requests",
+            "audit_field_standards"
         ]
     );
 
@@ -773,6 +776,147 @@ fn mcp_list_lineage_issues_filters_and_detects_reverse_layer() {
     assert!(issues
         .iter()
         .any(|item| item["code"] == "reverse_layer_dependency"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_request_human_review_and_list_ai_requests_deduplicate_and_filter() {
+    let dir = temp_dir("ai-requests-mcp");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("snapshot.json"),
+        serde_json::to_string_pretty(&sample_snapshot()).unwrap(),
+    )
+    .unwrap();
+
+    let runtime = test_runtime();
+    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+    let first = server
+        .handle_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"request_human_review","arguments":{"kind":"missing_meaning","priority":"medium","table":"orders","column":"status","question":"status=9 代表什么？","candidates":["refunded","cancelled"],"requested_by":"cursor"}}}"#,
+        )
+        .unwrap();
+    let first_body = parse_tool_json(&first);
+    assert_eq!(first_body["deduplicated"], false);
+    assert_eq!(first_body["request"]["hit_count"], 1);
+    assert_eq!(first_body["store_path"], ".dbcanon/ai-requests/index.json");
+
+    let second = server
+        .handle_line(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"request_human_review","arguments":{"kind":"missing_meaning","priority":"high","table":"ORDERS","column":"status","question":"status=9   代表什么？","requested_by":"claude-code"}}}"#,
+        )
+        .unwrap();
+    let second_body = parse_tool_json(&second);
+    assert_eq!(second_body["deduplicated"], true);
+    assert_eq!(second_body["request"]["id"], first_body["request"]["id"]);
+    assert_eq!(second_body["request"]["hit_count"], 2);
+    assert_eq!(second_body["request"]["priority"], "high");
+
+    let listed = server
+        .handle_line(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_ai_requests","arguments":{"status":"open","table":"orders"}}}"#,
+        )
+        .unwrap();
+    let listed_body = parse_tool_json(&listed);
+    assert_eq!(listed_body["total"], 1);
+    assert_eq!(listed_body["counts"]["open"], 1);
+    assert_eq!(listed_body["counts"]["high_open"], 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_audit_field_standards_reports_findings_and_filters() {
+    let dir = temp_dir("audit-field-standards-mcp");
+    fs::create_dir_all(&dir).unwrap();
+    let snapshot = ScanSnapshot {
+        catalog: Catalog {
+            tables: vec![
+                dbcanon_types::TableMeta {
+                    name: "orders".to_string(),
+                    kind: "table".to_string(),
+                    comment: Some("Orders".to_string()),
+                    columns: vec![
+                        dbcanon_types::ColumnMeta {
+                            name: "user_id".to_string(),
+                            data_type: "bigint".to_string(),
+                            nullable: false,
+                            comment: Some("User ID".to_string()),
+                            primary_key: false,
+                            unique: false,
+                            comment_source: None,
+                        },
+                        dbcanon_types::ColumnMeta {
+                            name: "orderTime".to_string(),
+                            data_type: "varchar(32)".to_string(),
+                            nullable: true,
+                            comment: None,
+                            primary_key: false,
+                            unique: false,
+                            comment_source: None,
+                        },
+                    ],
+                },
+                dbcanon_types::TableMeta {
+                    name: "payments".to_string(),
+                    kind: "table".to_string(),
+                    comment: Some("Payments".to_string()),
+                    columns: vec![
+                        dbcanon_types::ColumnMeta {
+                            name: "user_id".to_string(),
+                            data_type: "varchar(64)".to_string(),
+                            nullable: false,
+                            comment: Some("User ID".to_string()),
+                            primary_key: false,
+                            unique: false,
+                            comment_source: None,
+                        },
+                        dbcanon_types::ColumnMeta {
+                            name: "uid".to_string(),
+                            data_type: "bigint".to_string(),
+                            nullable: true,
+                            comment: Some("Legacy UID".to_string()),
+                            primary_key: false,
+                            unique: false,
+                            comment_source: None,
+                        },
+                    ],
+                },
+            ],
+            foreign_keys: dbcanon_types::ForeignKeys::default(),
+        },
+        routines: Vec::new(),
+        profiles: Vec::new(),
+    };
+    fs::write(
+        dir.join("snapshot.json"),
+        serde_json::to_string_pretty(&snapshot).unwrap(),
+    )
+    .unwrap();
+
+    let runtime = test_runtime();
+    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+    let resp = server
+        .handle_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"audit_field_standards","arguments":{}}}"#,
+        )
+        .unwrap();
+    let body = parse_tool_json(&resp);
+    assert_eq!(body["total_tables"], 2);
+    assert_eq!(body["total_columns"], 4);
+    assert_eq!(body["by_rule"]["id_code_type_drift"], 2);
+    assert_eq!(body["by_rule"]["non_snake_case"], 1);
+    assert_eq!(body["by_rule"]["synonym_naming_drift"], 1);
+
+    let filtered = server
+        .handle_line(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"audit_field_standards","arguments":{"rule_code":"non_snake_case","table":"orders"}}}"#,
+        )
+        .unwrap();
+    let filtered_body = parse_tool_json(&filtered);
+    assert_eq!(filtered_body["total_matched"], 1);
+    assert_eq!(filtered_body["findings"][0]["suggestion"], "order_time");
 
     let _ = fs::remove_dir_all(&dir);
 }

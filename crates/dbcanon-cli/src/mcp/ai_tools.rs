@@ -1,0 +1,285 @@
+use std::collections::BTreeMap;
+
+use dbcanon_core::ai_requests::{
+    ai_requests_index_path, list_requests, request_counts, submit_request, AiRequestFilter,
+    AiRequestInput, AiRequestKind, AiRequestPriority, AiRequestStatus, AI_REQUESTS_DIR,
+    AI_REQUESTS_INDEX_FILE,
+};
+use dbcanon_core::field_standards::audit_field_standards;
+use dbcanon_types::{Catalog, ColumnMeta, ForeignKeys, TableMeta};
+use serde_json::{json, Map, Value};
+
+use super::handlers::{optional_positive_int_arg, optional_string_arg, required_string_arg};
+use super::protocol::{jsonrpc_error, tool_result_ok, ERR_INVALID_PARAMS};
+use super::*;
+
+impl<'a> McpServer<'a> {
+    pub(super) fn call_request_human_review(
+        &self,
+        req_id: Value,
+        args: &Map<String, Value>,
+    ) -> Value {
+        let kind_raw = match required_string_arg(args, "kind") {
+            Ok(value) => value,
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let Some(kind) = AiRequestKind::parse(&kind_raw) else {
+            return jsonrpc_error(
+                req_id,
+                ERR_INVALID_PARAMS,
+                "Invalid params: 'kind' must be missing_meaning, conflicting_metric, field_standard, ambiguous_lineage, masking_decision, or custom"
+                    .to_string(),
+            );
+        };
+        let table = match required_string_arg(args, "table") {
+            Ok(value) => value,
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let column = match optional_string_arg(args, "column") {
+            Ok(value) => value,
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let question = match required_string_arg(args, "question") {
+            Ok(value) => value,
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let priority = match optional_string_arg(args, "priority") {
+            Ok(Some(raw)) => match AiRequestPriority::parse(&raw) {
+                Some(value) => value,
+                None => {
+                    return jsonrpc_error(
+                        req_id,
+                        ERR_INVALID_PARAMS,
+                        "Invalid params: 'priority' must be high, medium, or low".to_string(),
+                    );
+                }
+            },
+            Ok(None) => AiRequestPriority::Medium,
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let context = match optional_string_arg(args, "context") {
+            Ok(value) => value,
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let candidates = match optional_string_list_arg(args, "candidates") {
+            Ok(values) => values,
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let requested_by = match optional_string_arg(args, "requested_by") {
+            Ok(Some(value)) => value,
+            Ok(None) => "agent".to_string(),
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+
+        let outcome = match submit_request(
+            &self.context.root_dir,
+            AiRequestInput {
+                kind,
+                priority,
+                table,
+                column,
+                question,
+                context,
+                candidates,
+                requested_by,
+            },
+        ) {
+            Ok(outcome) => outcome,
+            Err(error) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, error.to_string()),
+        };
+
+        let store_path = format!("{AI_REQUESTS_DIR}/{AI_REQUESTS_INDEX_FILE}");
+        let _ = ai_requests_index_path(&self.context.root_dir);
+        let payload = json!({
+            "request": outcome.request,
+            "deduplicated": outcome.deduplicated,
+            "store_path": store_path,
+        });
+        tool_result_ok(req_id, &payload)
+    }
+
+    pub(super) fn call_list_ai_requests(&self, req_id: Value, args: &Map<String, Value>) -> Value {
+        let status = match optional_string_arg(args, "status") {
+            Ok(Some(raw)) => match AiRequestStatus::parse(&raw) {
+                Some(value) => Some(value),
+                None => {
+                    return jsonrpc_error(
+                        req_id,
+                        ERR_INVALID_PARAMS,
+                        "Invalid params: 'status' must be open, resolved, or dismissed".to_string(),
+                    );
+                }
+            },
+            Ok(None) => None,
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let kind = match optional_string_arg(args, "kind") {
+            Ok(Some(raw)) => match AiRequestKind::parse(&raw) {
+                Some(value) => Some(value),
+                None => {
+                    return jsonrpc_error(
+                        req_id,
+                        ERR_INVALID_PARAMS,
+                        "Invalid params: 'kind' must be missing_meaning, conflicting_metric, field_standard, ambiguous_lineage, masking_decision, or custom"
+                            .to_string(),
+                    );
+                }
+            },
+            Ok(None) => None,
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let table = match optional_string_arg(args, "table") {
+            Ok(value) => value,
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+
+        let filter = AiRequestFilter {
+            status,
+            kind,
+            table,
+        };
+        let requests = match list_requests(&self.context.root_dir, &filter) {
+            Ok(items) => items,
+            Err(error) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, error.to_string()),
+        };
+        let counts = match request_counts(&self.context.root_dir) {
+            Ok(value) => value,
+            Err(error) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, error.to_string()),
+        };
+        let payload = json!({
+            "counts": counts,
+            "total": requests.len(),
+            "requests": requests,
+        });
+        tool_result_ok(req_id, &payload)
+    }
+
+    pub(super) fn call_audit_field_standards(
+        &self,
+        req_id: Value,
+        args: &Map<String, Value>,
+    ) -> Value {
+        let rule_code = match optional_string_arg(args, "rule_code") {
+            Ok(value) => value.map(|s| s.to_ascii_lowercase()),
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let table_filter = match optional_string_arg(args, "table") {
+            Ok(value) => value.map(|s| s.to_ascii_lowercase()),
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let limit = match optional_positive_int_arg(args, "limit", 500) {
+            Ok(Some(value)) => value as usize,
+            Ok(None) => 100,
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+
+        let (catalog, annotations) = self.build_audit_inputs();
+        let report = audit_field_standards(
+            &catalog,
+            if annotations.is_empty() {
+                None
+            } else {
+                Some(&annotations)
+            },
+        );
+        let matched: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|finding| {
+                rule_code
+                    .as_deref()
+                    .map(|code| finding.rule_code.to_ascii_lowercase() == code)
+                    .unwrap_or(true)
+            })
+            .filter(|finding| {
+                table_filter
+                    .as_deref()
+                    .map(|tbl| finding.table.to_ascii_lowercase() == tbl)
+                    .unwrap_or(true)
+            })
+            .collect();
+        let total_matched = matched.len();
+        let findings: Vec<_> = matched.into_iter().take(limit).cloned().collect();
+
+        let payload = json!({
+            "total_tables": report.total_tables,
+            "total_columns": report.total_columns,
+            "score_pct": report.score_pct,
+            "finding_count": report.finding_count,
+            "by_rule": report.by_rule,
+            "total_matched": total_matched,
+            "findings": findings,
+        });
+        tool_result_ok(req_id, &payload)
+    }
+
+    fn build_audit_inputs(&self) -> (Catalog, BTreeMap<(String, String), String>) {
+        let mut annotations = BTreeMap::new();
+        for table in &self.context.tables {
+            for col in &table.columns {
+                if let Some(comment) = col.comment.as_deref() {
+                    let trimmed = comment.trim();
+                    if !trimmed.is_empty() {
+                        annotations
+                            .insert((table.name.clone(), col.name.clone()), trimmed.to_string());
+                    }
+                }
+            }
+        }
+        let catalog = if let Some(snapshot) = &self.context.snapshot {
+            snapshot.catalog.clone()
+        } else {
+            Catalog {
+                tables: self
+                    .context
+                    .tables
+                    .iter()
+                    .map(|table| TableMeta {
+                        name: table.name.clone(),
+                        kind: table.kind.clone(),
+                        comment: table.comment.clone(),
+                        columns: table
+                            .columns
+                            .iter()
+                            .map(|col| ColumnMeta {
+                                name: col.name.clone(),
+                                data_type: col.data_type.clone(),
+                                nullable: col.nullable,
+                                comment: col.comment.clone(),
+                                primary_key: col.primary_key,
+                                unique: col.unique,
+                                comment_source: col.comment_source.clone(),
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+                foreign_keys: ForeignKeys::default(),
+            }
+        };
+        (catalog, annotations)
+    }
+}
+
+fn optional_string_list_arg(args: &Map<String, Value>, key: &str) -> Result<Vec<String>, String> {
+    let Some(value) = args.get(key) else {
+        return Ok(Vec::new());
+    };
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(array) = value.as_array() else {
+        return Err(format!(
+            "Invalid params: field '{key}' must be an array of strings"
+        ));
+    };
+    let mut out = Vec::with_capacity(array.len());
+    for item in array {
+        let Some(text) = item.as_str() else {
+            return Err(format!(
+                "Invalid params: field '{key}' must contain only strings"
+            ));
+        };
+        out.push(text.to_string());
+    }
+    Ok(out)
+}

@@ -1,0 +1,54 @@
+name: Rule Pack / Field Standard Proposal
+description: Propose a community field naming standard, dictionary rule, or governance rule pack
+title: "[RulePack]: "
+labels:
+  - rulepack
+  - enhancement
+body:
+  - type: input
+    id: pack_name
+    attributes:
+      label: Rule Pack Name & Industry Domain
+      placeholder: "e.g. E-Commerce Order Standard, Finance PII Pack, Healthcare HL7 Basics"
+    validations:
+      required: true
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Rule Scope
+      options:
+        - Column Naming Conventions
+        - Data Type & Length Standards
+        - PII / Sensitivity Classification & Masking
+        - Table / Column Comment Completeness
+        - Foreign Key / Primary Key / Constraint Checks
+        - Composite Governance Rule Pack
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Governance Need
+      description: What recurring schema inconsistency or compliance check should this rule pack catch?
+    validations:
+      required: true
+  - type: textarea
+    id: examples
+    attributes:
+      label: Synthetic Pass / Fail Examples
+      description: Provide minimal synthetic column/table examples showing what passes and what triggers a finding. Do NOT paste real customer schemas.
+      render: sql
+    validations:
+      required: true
+  - type: textarea
+    id: references
+    attributes:
+      label: Standards or References (optional)
+      description: Links to public specifications, regulatory guidelines, or existing industry naming conventions.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Contribution Confirmation
+      options:
+        - label: Examples are 100% synthetic and free of customer data
+        - label: I am willing to submit this rule pack under Apache-2.0

@@ -1,3 +1,4 @@
+pub mod ai_requests;
 pub mod annotations;
 pub mod application;
 #[cfg(feature = "ai")]
@@ -7,6 +8,7 @@ pub mod changeset;
 pub mod concept;
 pub mod confirmed;
 pub mod drafts;
+pub mod field_standards;
 pub mod gate;
 pub mod governance;
 pub mod governance_split;
