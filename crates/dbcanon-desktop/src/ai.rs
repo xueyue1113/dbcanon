@@ -14,6 +14,7 @@ use crate::command_result;
 use crate::connections::app_data_dir;
 
 pub const AI_CONFIG_FILE: &str = "ai.json";
+#[cfg(test)]
 pub const AI_CONFIG_BACKUP_FILE: &str = "ai.json.bak";
 pub const AI_KEY_ACCOUNT: &str = "dbcanon-desktop";
 pub const AI_DRAFT_STATE: &str = "suggestion";
@@ -305,12 +306,17 @@ pub mod error_code {
     pub const FORBIDDEN: &str = "forbidden";
     pub const NOT_FOUND: &str = "not_found";
     pub const RATE_LIMITED: &str = "rate_limited";
+    #[cfg(feature = "ai")]
     pub const TIMEOUT: &str = "timeout";
+    #[cfg(feature = "ai")]
     pub const NETWORK: &str = "network";
+    #[cfg(feature = "ai")]
     pub const BAD_RESPONSE: &str = "bad_response";
+    #[cfg(feature = "ai")]
     pub const REJECTED: &str = "rejected";
     pub const NOT_CONFIGURED: &str = "not_configured";
     pub const INVALID_INPUT: &str = "invalid_input";
+    #[cfg(not(feature = "ai"))]
     pub const FEATURE_DISABLED: &str = "feature_disabled";
     pub const REQUEST_FAILED: &str = "request_failed";
     pub const INTERNAL: &str = "internal";
@@ -321,10 +327,13 @@ pub mod hint_key {
     pub const CHECK_PERMISSION: &str = "aiHintCheckPermission";
     pub const CHECK_BASE_URL: &str = "aiHintCheckBaseUrl";
     pub const RATE_LIMITED: &str = "aiHintRateLimited";
+    #[cfg(feature = "ai")]
     pub const CHECK_NETWORK: &str = "aiHintCheckNetwork";
     pub const RETRY_LATER: &str = "aiHintRetryLater";
     pub const CHECK_SETTINGS: &str = "aiHintCheckSettings";
+    #[cfg(feature = "ai")]
     pub const CANCELED: &str = "aiHintCanceled";
+    #[cfg(not(feature = "ai"))]
     pub const FEATURE_DISABLED: &str = "aiHintFeatureDisabled";
 }
 
@@ -772,6 +781,7 @@ async fn model_call<T: Send + 'static>(
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LineageFileInput {
+    #[cfg_attr(not(feature = "ai"), allow(dead_code))]
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -1038,6 +1048,7 @@ async fn list_models() -> Result<AiModelsView, AiErrorPayload> {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(not(feature = "ai"), allow(dead_code))]
 pub struct AiProbeDraftInput {
     #[serde(default)]
     pub kind: String,

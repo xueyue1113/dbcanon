@@ -178,8 +178,14 @@ impl MysqlDriver {
                     truncation = TruncationReason::Timeout;
                     break;
                 }
-                row = stream.try_next() => row
-                    .map_err(|error| self.database_error("mysql query failed", error))?,
+                row = stream.try_next() => match row {
+                    Ok(row) => row,
+                    Err(error) if is_query_timeout_error(&error) => {
+                        truncation = TruncationReason::Timeout;
+                        break;
+                    }
+                    Err(error) => return Err(self.database_error("mysql query failed", error)),
+                },
             };
             let Some(row) = next else {
                 break;
@@ -1019,6 +1025,18 @@ fn table_kind(value: &str) -> String {
     }
 }
 
+fn is_query_timeout_error(error: &sqlx::Error) -> bool {
+    let sqlx::Error::Database(db) = error else {
+        return false;
+    };
+    if db.code().as_deref() == Some("3024") {
+        return true;
+    }
+    let message = db.message().to_ascii_lowercase();
+    message.contains("maximum statement execution time exceeded")
+        || (message.contains("query execution was interrupted") && message.contains("time"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1219,5 +1237,74 @@ mod tests {
             "SELECT CAST(`status` AS CHAR), COUNT(*) FROM `sales`.`orders` WHERE `status` IS NOT NULL GROUP BY `status` ORDER BY COUNT(*) DESC, 1 LIMIT 21"
         );
         assert!(sql::column_enum_sql("sales", "orders", "status`", 20).is_err());
+    }
+
+    #[derive(Debug)]
+    struct MockDatabaseError {
+        code: Option<&'static str>,
+        message: &'static str,
+    }
+
+    impl std::fmt::Display for MockDatabaseError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.message)
+        }
+    }
+
+    impl std::error::Error for MockDatabaseError {}
+
+    impl sqlx::error::DatabaseError for MockDatabaseError {
+        fn message(&self) -> &str {
+            self.message
+        }
+
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            self.code.map(std::borrow::Cow::Borrowed)
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    fn db_error(code: Option<&'static str>, message: &'static str) -> sqlx::Error {
+        sqlx::Error::Database(Box::new(MockDatabaseError { code, message }))
+    }
+
+    #[test]
+    fn query_timeout_detection_matches_mysql_timeout_errors() {
+        assert!(is_query_timeout_error(&db_error(
+            Some("3024"),
+            "Query execution was interrupted",
+        )));
+        assert!(is_query_timeout_error(&db_error(
+            Some("HY000"),
+            "Query execution was interrupted, maximum statement execution time exceeded",
+        )));
+        assert!(is_query_timeout_error(&db_error(
+            None,
+            "Query execution was interrupted (max_statement_time exceeded)",
+        )));
+        assert!(!is_query_timeout_error(&db_error(
+            Some("1317"),
+            "Query execution was interrupted",
+        )));
+        assert!(!is_query_timeout_error(&db_error(
+            Some("1064"),
+            "You have an error in your SQL syntax",
+        )));
+        assert!(!is_query_timeout_error(&sqlx::Error::RowNotFound));
     }
 }

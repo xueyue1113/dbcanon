@@ -30,7 +30,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::command_result;
 
-pub const HUMAN_DIR: &str = "report";
 pub const PREVIEW_CHARS: usize = 6000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

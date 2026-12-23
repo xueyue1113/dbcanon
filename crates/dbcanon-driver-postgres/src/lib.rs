@@ -177,8 +177,14 @@ impl PostgresDriver {
                     truncation = TruncationReason::Timeout;
                     break;
                 }
-                row = stream.try_next() => row
-                    .map_err(|error| self.database_error("postgres query failed", error))?,
+                row = stream.try_next() => match row {
+                    Ok(row) => row,
+                    Err(error) if is_query_timeout_error(&error) => {
+                        truncation = TruncationReason::Timeout;
+                        break;
+                    }
+                    Err(error) => return Err(self.database_error("postgres query failed", error)),
+                },
             };
             let Some(row) = next else {
                 break;
@@ -1038,6 +1044,17 @@ fn truncate(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
 }
 
+fn is_query_timeout_error(error: &sqlx::Error) -> bool {
+    let sqlx::Error::Database(db) = error else {
+        return false;
+    };
+    db.code().as_deref() == Some("57014")
+        && db
+            .message()
+            .to_ascii_lowercase()
+            .contains("statement timeout")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1271,5 +1288,74 @@ mod tests {
             "SELECT \"status\"::text, COUNT(*) FROM \"public\".\"orders\" WHERE \"status\" IS NOT NULL GROUP BY \"status\" ORDER BY COUNT(*) DESC, 1 LIMIT 21"
         );
         assert!(sql::column_enum_sql("public", "orders", "sta\"tus", 20).is_err());
+    }
+
+    #[derive(Debug)]
+    struct MockDatabaseError {
+        code: Option<&'static str>,
+        message: &'static str,
+    }
+
+    impl std::fmt::Display for MockDatabaseError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.message)
+        }
+    }
+
+    impl std::error::Error for MockDatabaseError {}
+
+    impl sqlx::error::DatabaseError for MockDatabaseError {
+        fn message(&self) -> &str {
+            self.message
+        }
+
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            self.code.map(std::borrow::Cow::Borrowed)
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    fn db_error(code: Option<&'static str>, message: &'static str) -> sqlx::Error {
+        sqlx::Error::Database(Box::new(MockDatabaseError { code, message }))
+    }
+
+    #[test]
+    fn query_timeout_detection_matches_only_statement_timeout() {
+        assert!(is_query_timeout_error(&db_error(
+            Some("57014"),
+            "canceling statement due to statement timeout",
+        )));
+        assert!(is_query_timeout_error(&db_error(
+            Some("57014"),
+            "Canceling statement due to STATEMENT TIMEOUT",
+        )));
+        assert!(!is_query_timeout_error(&db_error(
+            Some("57014"),
+            "canceling statement due to user request",
+        )));
+        assert!(!is_query_timeout_error(&db_error(
+            Some("42P01"),
+            "relation \"statement timeout\" does not exist",
+        )));
+        assert!(!is_query_timeout_error(&db_error(
+            None,
+            "canceling statement due to statement timeout",
+        )));
+        assert!(!is_query_timeout_error(&sqlx::Error::RowNotFound));
     }
 }

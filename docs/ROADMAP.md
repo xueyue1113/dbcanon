@@ -28,8 +28,8 @@
 | **v0.1.1** *(已发布)* | 血缘去噪、AI 找人治理与字段规范 | 真实 ETL `conflict` 降噪 93%，新增 `request_human_review` 等 3 个 MCP 工具（共 16 个）+ 字段规范检查 + 打包修复 + 社区模板 |
 | **v0.1.2** *(已发布)* | 变更影响、AI 待裁决与 PR 门禁 | 桌面端 AI 待裁决收件箱 + 字段规范面板 + 列级爆炸半径 + Baseline 到期豁免 + PR Comment + Patrol Delta |
 | **v0.1.3** *(已发布)* | 活资产字典 2.5 & AI 联觉 | HTML 字典 2.5 键盘速查与敏感徽章 + Query 语义联觉条 + 列级影响半径（桌面端 + 第 17 个 MCP 工具 `get_column_impact`）+ KB Sync Diff |
-| **v0.2.0** *(已发布)* | Git-Native 团队协同与多库联邦 | 按表无损拆分/合并 YAML + 跨引擎联邦与多环境 Diff + `contract --check` ODCS 校验 + `diff --markdown` + 侧栏 AI 待裁决角标 |
-| **v0.3.0** | 开放规则生态与数据资产 OS | 支持 Policy-as-Code 自定义规则、轻量质量探查与社区规则包生态 |
+| **v0.1.4** *(已发布)* | Git-Native 团队协同与多库联邦 | 按表无损拆分/合并 YAML + 跨引擎联邦与多环境 Diff + `contract --check` ODCS 校验 + `diff --markdown` + 侧栏 AI 待裁决角标 + PG/MySQL/Doris 超时修复 + `dead_code` 与模板清理 |
+| **v0.1.5** *(规划中)* | 开放规则生态与数据资产 OS | 支持 Policy-as-Code 自定义规则、轻量质量探查与社区规则包生态（持续在 `0.1.x` 迭代） |
 
 ---
 
@@ -91,7 +91,7 @@
 
 ---
 
-## v0.2.0 — Git-Native 团队协同与多库联邦盘点 (Git-Native Team Sync & Multi-DB Federation)
+## v0.1.4 — Git-Native 团队协同与多库联邦盘点 (Git-Native Team Sync & Multi-DB Federation)
 
 > **一句话大跃升**：从「极客个人神器」跃升为「10–200 人团队的零运维协同治理底座」。
 
@@ -109,7 +109,7 @@
 
 ---
 
-## v0.3.0 — 开放规则生态与轻量化数据资产 OS (Open Rule Ecosystem & Lightweight Asset OS)
+## v0.1.5 — 开放规则生态与轻量化数据资产 OS (Open Rule Ecosystem & Lightweight Asset OS)
 
 > **一句话大跃升**：从「内置最佳实践工具」跃升为「可扩展的开源轻量化数据治理事实标准」。
 
@@ -139,6 +139,6 @@
 
 ## 参与共建 · Contributing
 
-dbcanon 采用 **Apache-2.0** 开源协议（含 `NOTICE` 强制署名）。欢迎通过 Issue 投票决定 `v0.2.0` 的下一个数据库驱动与 `v0.3.0` 的首批社区规则包！
+dbcanon 采用 **Apache-2.0** 开源协议（含 `NOTICE` 强制署名）。欢迎通过 Issue 投票决定 `v0.1.x` 的下一个数据库驱动与首批社区规则包！
 
 如果 dbcanon 对你有帮助，请帮忙点个 Star ⭐，这是项目持续迭代的最大动力！

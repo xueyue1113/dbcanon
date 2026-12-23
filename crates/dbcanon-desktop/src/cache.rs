@@ -165,6 +165,7 @@ pub struct TaskCancelRegistry {
 
 impl TaskCancelRegistry {
     /// Registers a new cancellable task and returns its shared atomic flag.
+    #[cfg(test)]
     pub fn register(&self, task_id: impl Into<String>) -> Arc<AtomicBool> {
         let flag = Arc::new(AtomicBool::new(false));
         if let Ok(mut guard) = self.flags.lock() {
@@ -185,6 +186,7 @@ impl TaskCancelRegistry {
     }
 
     /// Removes a finished task entry from the registry.
+    #[cfg(test)]
     pub fn remove(&self, task_id: &str) {
         if let Ok(mut guard) = self.flags.lock() {
             guard.remove(task_id);
@@ -192,6 +194,7 @@ impl TaskCancelRegistry {
     }
 
     /// Reports whether the specified task has been signalled to cancel.
+    #[cfg(test)]
     pub fn is_cancelled(&self, task_id: &str) -> bool {
         if let Ok(guard) = self.flags.lock() {
             if let Some(flag) = guard.get(task_id) {

@@ -140,6 +140,7 @@ pub struct LineageExportFileInput {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(not(feature = "ai"), allow(dead_code))]
 pub struct LineageAiRepairInput {
     pub project_root: String,
     pub graph_id: String,
@@ -682,18 +683,6 @@ pub(crate) fn lineage_ego_graph_cached(
             &options,
         ))
     })
-}
-
-pub fn lineage_catalog_overview(
-    input: LineageProjectInput,
-) -> Result<CatalogLineageOverview, String> {
-    let cache = crate::cache::AppCache::default();
-    lineage_catalog_overview_cached(input, &cache)
-}
-
-pub fn lineage_ego_graph(input: LineageEgoInput) -> Result<EgoLineageResult, String> {
-    let cache = crate::cache::AppCache::default();
-    lineage_ego_graph_cached(input, &cache)
 }
 
 fn merge_lineage_graphs(graphs: &[LineageGraph]) -> LineageGraph {
