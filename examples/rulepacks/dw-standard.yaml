@@ -1,0 +1,35 @@
+version: "1"
+name: "dw-standard"
+description: "数仓通用治理标准规则包，覆盖表与字段注释、负责人归属、安全等级标注及临时表命名拦截。"
+rules:
+  - id: "dw-table-comment-required"
+    name: "表必须填写业务注释"
+    message: "每张数仓表应补充清晰的业务注释，避免下游消费者误用。"
+    severity: warning
+    target: table
+    require_comment: true
+  - id: "dw-column-comment-required"
+    name: "字段必须填写业务注释"
+    message: "每个对外提供或参与建模的字段应补充含义说明。"
+    severity: warning
+    target: column
+    require_comment: true
+  - id: "dw-table-owner-required"
+    name: "表必须指定负责人"
+    message: "数仓正式表必须明确责任人，以便故障响应与变更评审。"
+    severity: error
+    target: table
+    require_owner: true
+  - id: "dw-table-security-level"
+    name: "表必须标注安全等级"
+    message: "数仓表应声明安全分级（如 L1-L4），支撑敏感数据合规治理。"
+    severity: warning
+    target: table
+    require_security_level: true
+  - id: "dw-no-temp-table"
+    name: "禁止正式环境保留临时表"
+    message: "拦截表名包含 _tmp 的临时表进入正式治理目录或发布分支。"
+    severity: error
+    target: table
+    forbid_contains:
+      - "_tmp"

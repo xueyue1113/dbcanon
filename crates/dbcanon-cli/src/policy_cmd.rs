@@ -1,4 +1,9 @@
+use std::path::{Path, PathBuf};
+
 use clap::Subcommand;
+use dbcanon_core::custom_rules::{
+    evaluate_rulepacks, load_rulepack_path, render_rule_eval_markdown, RuleEvalReport,
+};
 use dbcanon_core::governance::{
     audit_governance, load_governance, prune_stale_governance, upsert_column_governance,
     upsert_table_governance,
@@ -90,6 +95,63 @@ pub enum PolicyCommand {
         #[arg(long, help = "Print prune result as JSON.")]
         json: bool,
     },
+    #[command(
+        about = "Evaluate declarative Policy-as-Code YAML rules against the snapshot and governance metadata."
+    )]
+    CheckRules {
+        #[arg(value_name = "PROJECT_DIR")]
+        project: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            help = "Rulepack YAML file or directory; defaults to <project>/.dbcanon/rules or <project>/rules."
+        )]
+        rules: Option<String>,
+        #[arg(
+            long,
+            help = "Exit non-zero if warning violations exist in addition to errors."
+        )]
+        strict: bool,
+        #[arg(long, help = "Print rule evaluation report as JSON.")]
+        json: bool,
+        #[arg(long, help = "Print rule evaluation report as Markdown.")]
+        markdown: bool,
+    },
+}
+
+fn resolve_rules_path(project_root: &Path, explicit: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(raw) = explicit.map(str::trim).filter(|value| !value.is_empty()) {
+        return Ok(PathBuf::from(raw));
+    }
+    let dot_rules = project_root.join(".dbcanon").join("rules");
+    if dot_rules.exists() {
+        return Ok(dot_rules);
+    }
+    let plain_rules = project_root.join("rules");
+    if plain_rules.exists() {
+        return Ok(plain_rules);
+    }
+    Err(format!(
+        "no rulepack path found (checked {} and {}); pass --rules <PATH>",
+        dot_rules.display(),
+        plain_rules.display()
+    ))
+}
+
+fn evaluate_project_rules(
+    project: &str,
+    rules: Option<&str>,
+) -> Result<RuleEvalReport, Box<dyn std::error::Error>> {
+    let paths = ProjectPaths::new(project.trim());
+    let rules_path = resolve_rules_path(&paths.root, rules)?;
+    let rulepacks = load_rulepack_path(&rules_path)?;
+    let snapshot = paths.annotated_snapshot()?;
+    let governance = load_governance(&paths.governance_path())?;
+    Ok(evaluate_rulepacks(&rulepacks, &snapshot, Some(&governance)))
+}
+
+fn should_fail_check_rules(report: &RuleEvalReport, strict: bool) -> bool {
+    report.error_count > 0 || (strict && report.warning_count > 0)
 }
 
 fn parse_security_level(raw: Option<&str>) -> Result<Option<SecurityLevel>, String> {
@@ -319,5 +381,217 @@ pub fn policy_command(command: PolicyCommand) -> CliResult {
             }
             Ok(())
         }
+        PolicyCommand::CheckRules {
+            project,
+            rules,
+            strict,
+            json,
+            markdown,
+        } => {
+            let report = evaluate_project_rules(&project, rules.as_deref())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else if markdown {
+                print!("{}", render_rule_eval_markdown(&report));
+            } else {
+                for v in &report.violations {
+                    let target = match v.column.as_deref() {
+                        Some(col) => format!("{}.{col}", v.table),
+                        None => v.table.clone(),
+                    };
+                    println!(
+                        "{} [{}] {}: {}",
+                        v.severity.as_str(),
+                        v.rule_id,
+                        target,
+                        v.message
+                    );
+                }
+                println!(
+                    "rules: evaluated={} errors={} warnings={} info={} status={}",
+                    report.evaluated_rules,
+                    report.error_count,
+                    report.warning_count,
+                    report.info_count,
+                    if should_fail_check_rules(&report, strict) {
+                        "FAILED"
+                    } else {
+                        "PASSED"
+                    }
+                );
+            }
+            if should_fail_check_rules(&report, strict) {
+                return Err(format!(
+                    "policy rule check failed: errors={}, warnings={}, info={}",
+                    report.error_count, report.warning_count, report.info_count
+                )
+                .into());
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use clap::Parser;
+    use dbcanon_types::{Catalog, ColumnMeta, DriverKind, ScanSnapshot, TableMeta};
+
+    use super::*;
+
+    #[derive(Debug, Parser)]
+    struct TestCli {
+        #[command(subcommand)]
+        command: PolicyCommand,
+    }
+
+    fn setup_project(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dbcanon-policy-check-rules-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let paths = ProjectPaths::new(&dir);
+        let snapshot = ScanSnapshot {
+            catalog: Catalog {
+                tables: vec![TableMeta {
+                    name: "orders".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![ColumnMeta {
+                        name: "id".to_string(),
+                        data_type: "bigint".to_string(),
+                        nullable: false,
+                        comment: Some("pk".to_string()),
+                        primary_key: true,
+                        unique: false,
+                        comment_source: None,
+                    }],
+                }],
+                foreign_keys: Default::default(),
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        paths
+            .save_scan_inputs(
+                &dbcanon_core::project::ProjectMeta::new(DriverKind::Sqlite),
+                &snapshot,
+                &dbcanon_core::project::StoredSqlDocuments::default(),
+            )
+            .unwrap();
+        dir
+    }
+
+    #[test]
+    fn parses_check_rules_subcommand_flags() {
+        let parsed = TestCli::try_parse_from([
+            "policy",
+            "check-rules",
+            "proj",
+            "--rules",
+            "custom.yaml",
+            "--strict",
+            "--markdown",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed.command,
+            PolicyCommand::CheckRules {
+                project,
+                rules,
+                strict: true,
+                json: false,
+                markdown: true,
+            } if project == "proj" && rules.as_deref() == Some("custom.yaml")
+        ));
+    }
+
+    #[test]
+    fn resolve_rules_path_prefers_dot_dbcanon_then_rules_then_explicit() {
+        let dir = setup_project("resolve");
+        assert!(resolve_rules_path(&dir, None).is_err());
+
+        let plain = dir.join("rules");
+        fs::create_dir_all(&plain).unwrap();
+        assert_eq!(resolve_rules_path(&dir, None).unwrap(), plain);
+
+        let dot = dir.join(".dbcanon").join("rules");
+        fs::create_dir_all(&dot).unwrap();
+        assert_eq!(resolve_rules_path(&dir, None).unwrap(), dot);
+
+        let explicit = dir.join("override.yaml");
+        assert_eq!(
+            resolve_rules_path(&dir, Some(explicit.to_str().unwrap())).unwrap(),
+            explicit
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_rules_handles_warnings_strict_and_errors() {
+        let dir = setup_project("eval");
+        let rules_dir = dir.join(".dbcanon").join("rules");
+        fs::create_dir_all(&rules_dir).unwrap();
+        fs::write(
+            rules_dir.join("base.yaml"),
+            r#"
+name: base
+rules:
+  - id: tbl-comment
+    name: Require table comment
+    severity: warning
+    target: table
+    require_comment: true
+"#,
+        )
+        .unwrap();
+
+        assert!(policy_command(PolicyCommand::CheckRules {
+            project: dir.to_string_lossy().to_string(),
+            rules: None,
+            strict: false,
+            json: false,
+            markdown: true,
+        })
+        .is_ok());
+
+        assert!(policy_command(PolicyCommand::CheckRules {
+            project: dir.to_string_lossy().to_string(),
+            rules: None,
+            strict: true,
+            json: true,
+            markdown: false,
+        })
+        .is_err());
+
+        let err_file = dir.join("strict.yaml");
+        fs::write(
+            &err_file,
+            r#"
+name: strict
+rules:
+  - id: tbl-prefix
+    name: Require dwd prefix
+    severity: error
+    target: table
+    name_prefix: dwd_
+"#,
+        )
+        .unwrap();
+        assert!(policy_command(PolicyCommand::CheckRules {
+            project: dir.to_string_lossy().to_string(),
+            rules: Some(err_file.to_string_lossy().to_string()),
+            strict: false,
+            json: false,
+            markdown: false,
+        })
+        .is_err());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -29,7 +29,7 @@
 | **v0.1.2** *(已发布)* | 变更影响、AI 待裁决与 PR 门禁 | 桌面端 AI 待裁决收件箱 + 字段规范面板 + 列级爆炸半径 + Baseline 到期豁免 + PR Comment + Patrol Delta |
 | **v0.1.3** *(已发布)* | 活资产字典 2.5 & AI 联觉 | HTML 字典 2.5 键盘速查与敏感徽章 + Query 语义联觉条 + 列级影响半径（桌面端 + 第 17 个 MCP 工具 `get_column_impact`）+ KB Sync Diff |
 | **v0.1.4** *(已发布)* | Git-Native 团队协同与多库联邦 | 按表无损拆分/合并 YAML + 跨引擎联邦与多环境 Diff + `contract --check` ODCS 校验 + `diff --markdown` + 侧栏 AI 待裁决角标 + PG/MySQL/Doris 超时修复 + `dead_code` 与模板清理 |
-| **v0.1.5** *(规划中)* | 开放规则生态与数据资产 OS | 支持 Policy-as-Code 自定义规则、轻量质量探查与社区规则包生态（持续在 `0.1.x` 迭代） |
+| **v0.1.5** *(已发布)* | Policy-as-Code 与发布加固 | 声明式自定义规则引擎 + `dbcanon policy check-rules` + 社区规则包示例 `dw-standard.yaml` + `docs/RULEPACKS.md` + 非阻塞 macOS Release 发布 |
 
 ---
 

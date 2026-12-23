@@ -8,6 +8,7 @@ pub mod baseline;
 pub mod changeset;
 pub mod concept;
 pub mod confirmed;
+pub mod custom_rules;
 pub mod drafts;
 pub mod federation;
 pub mod field_standards;
