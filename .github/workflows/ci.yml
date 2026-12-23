@@ -75,6 +75,9 @@ jobs:
       - name: Check executable repository invariants
         run: node tests/architecture/invariants-check.mjs
 
+      - name: Check frontend CSS tokens, Tauri commands & i18n invariants
+        run: node tests/architecture/frontend-invariants.test.mjs
+
   desktop-frontend:
     name: Desktop Frontend (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

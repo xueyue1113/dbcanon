@@ -59,6 +59,7 @@ import {
   t,
   toast,
   type ThemeChoice,
+  go,
 } from "./state";
 import { formatDate, formatStamp } from "./time";
 
@@ -1768,6 +1769,18 @@ onMounted(async () => {
                   <p v-if="aiProbeResult" class="ai-status ai-status-ok" role="status">
                     <Icon name="check" :size="13" />
                     <span>{{ t("aiProbeOk", aiProbeResult.latency_ms, aiProbeResult.model) }}</span>
+                    <button
+                      v-if="aiForm.kind !== 'disabled' && aiForm.lineage_enabled"
+                      type="button"
+                      class="btn btn-sm btn-quiet"
+                      @click="state.settingsOpen = false; go('lineage')"
+                    >
+                      {{ t("settingAiOpenLineage") }}
+                    </button>
+                  </p>
+                  <p v-if="aiProbeResult && aiForm.kind !== 'disabled' && !aiForm.lineage_enabled" class="ai-status ai-status-warn" role="status">
+                    <Icon name="alert" :size="13" />
+                    <span>{{ t("settingAiLineageOffHint") }}</span>
                   </p>
                   <p v-if="aiError" class="ai-status ai-status-issue" role="alert">
                     <Icon name="alert" :size="13" />

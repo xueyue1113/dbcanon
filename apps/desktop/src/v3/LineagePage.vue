@@ -35,7 +35,7 @@ import {
   type LineageNodeMeta,
   type LineageViewerHandle,
 } from "./lineageViewer";
-import { aiConfig, describe, lineageEnabled, projectRoot, showToast, state, t } from "./state";
+import { aiConfig, describe, lineageEnabled, openTable, projectRoot, showToast, state, t } from "./state";
 import { formatStamp } from "./time";
 import { useModal } from "./useModal";
 
@@ -100,6 +100,25 @@ const sideTab = ref<"sources" | "saved" | "catalog">("sources");
 const catalogOverview = ref<CatalogLineageOverview | null>(null);
 const catalogBusy = ref(false);
 const egoFocusQuery = ref("");
+const egoHistory = ref<string[]>([]);
+const egoTableOptions = computed(() => {
+  const seen = new Set<string>();
+  const list: string[] = [];
+  for (const hub of catalogOverview.value?.hub_tables ?? []) {
+    if (hub.table && !seen.has(hub.table)) {
+      seen.add(hub.table);
+      list.push(hub.table);
+    }
+  }
+  for (const node of activeEgo.value?.graph?.nodes ?? []) {
+    const label = node.name || node.id;
+    if (label && !seen.has(label)) {
+      seen.add(label);
+      list.push(label);
+    }
+  }
+  return list.slice(0, 80);
+});
 const egoDirection = ref<"both" | "upstream" | "downstream">("both");
 const egoDepth = ref<1 | 2 | 3>(2);
 const egoMaxNodes = ref<40 | 60 | 100>(60);
@@ -117,6 +136,24 @@ async function copyEgoBrief(): Promise<void> {
 }
 const canvasMode = ref<"viewer" | "swimlane">("swimlane");
 const hoveredNodeId = ref<string | null>(null);
+const nodeRiskFilter = ref<"all" | "pii" | "risk">("all");
+
+function matchesRiskFilter(node: { hasPii: boolean; riskTier?: string; isFocus: boolean }): boolean {
+  if (nodeRiskFilter.value === "pii") return node.hasPii || node.isFocus;
+  if (nodeRiskFilter.value === "risk") return node.hasPii || Boolean(node.riskTier) || node.isFocus;
+  return true;
+}
+
+const riskFilterMatchedCount = computed(() => {
+  const nodes = swimlane.value?.nodes ?? [];
+  if (!nodes.length) return 0;
+  return nodes.filter((node) => matchesRiskFilter(node)).length;
+});
+
+function isNodeDimmed(node: { id: string; hasPii: boolean; riskTier?: string; isFocus: boolean }): boolean {
+  if (hoverChain.value && !hoverChain.value.nodes.has(node.id)) return true;
+  return !matchesRiskFilter(node);
+}
 const aiPanelOpen = ref(false);
 const aiQuestion = ref("");
 const mermaidCopied = ref(false);
@@ -798,6 +835,12 @@ async function openEgoGraph(tableName: string): Promise<void> {
     });
     activeEgo.value = res;
     egoFocusQuery.value = res.focus_table;
+    if (res.focus_table) {
+      egoHistory.value = [
+        res.focus_table,
+        ...egoHistory.value.filter((item) => item !== res.focus_table),
+      ].slice(0, 6);
+    }
     currentId.value = "";
     aiUsed.value = false;
     aiError.value = "";
@@ -1139,9 +1182,13 @@ onBeforeUnmount(() => {
                     v-model="egoFocusQuery"
                     class="input"
                     type="search"
+                    list="lineage-table-options"
                     :placeholder="t('lineageCatalogSearchPlaceholder')"
                     @keydown.enter="openEgoGraph(egoFocusQuery)"
                   />
+                  <datalist id="lineage-table-options">
+                    <option v-for="tbl in egoTableOptions" :key="tbl" :value="tbl"></option>
+                  </datalist>
                   <button
                     class="btn btn-sm btn-primary"
                     type="button"
@@ -1185,6 +1232,18 @@ onBeforeUnmount(() => {
                     @click="egoDepth = d; if (activeEgo) void openEgoGraph(activeEgo.focus_table)"
                   >
                     {{ t("lineageCatalogDepth", d) }}
+                  </button>
+                </div>
+                <div v-if="egoHistory.length" class="lineage-history-row">
+                  <span class="section-note">{{ t("lineageHistoryLabel") }}</span>
+                  <button
+                    v-for="item in egoHistory"
+                    :key="item"
+                    type="button"
+                    class="lineage-history-chip mono"
+                    @click="openEgoGraph(item)"
+                  >
+                    {{ item }}
                   </button>
                 </div>
                 <div class="lineage-ego-pills">
@@ -1383,9 +1442,31 @@ onBeforeUnmount(() => {
             <div v-if="aiPanelOpen" class="lineage-ai-panel">
               <div class="lineage-ai-head">
                 <strong>{{ t("lineageAiTitle") }}</strong>
-                <button class="btn btn-sm btn-primary" type="button" @click="copyAiPrompt">
-                  <span>{{ aiPromptCopied ? t("lineageAiCopied") : t("lineageAiCopy") }}</span>
-                </button>
+                <div class="lineage-head-actions">
+                  <button
+                    v-if="activeEgo?.focus_table"
+                    class="btn btn-sm"
+                    type="button"
+                    @click="openTable(activeEgo.focus_table)"
+                  >
+                    {{ t("lineageOpenFocusTable") }}
+                  </button>
+                  <button class="btn btn-sm btn-primary" type="button" @click="copyAiPrompt">
+                    <span>{{ aiPromptCopied ? t("lineageAiCopied") : t("lineageAiCopy") }}</span>
+                  </button>
+                </div>
+              </div>
+              <div v-if="activeEgo" class="lineage-ai-scope mono">
+                {{
+                  t(
+                    "lineageAiScopeSummary",
+                    activeEgo.focus_table,
+                    activeEgo.graph.nodes.length,
+                    activeEgo.graph.edges.length,
+                    egoDepth,
+                    activeEgo.pii_alerts?.length ?? 0,
+                  )
+                }}
               </div>
               <div class="lineage-ai-chips">
                 <button type="button" class="export-aikb-pill" @click="setQuickAiPrompt(t('lineageAiPresetImpact'))">
@@ -1410,6 +1491,35 @@ onBeforeUnmount(() => {
               <pre class="lineage-ai-preview mono">{{ aiPromptText }}</pre>
             </div>
 
+            <div v-if="canvasMode === 'swimlane' && swimlane" class="lineage-risk-filter-bar">
+              <button
+                type="button"
+                class="lineage-history-chip"
+                :class="{ active: nodeRiskFilter === 'all' }"
+                @click="nodeRiskFilter = 'all'"
+              >
+                {{ t("lineageFilterAll") }}
+              </button>
+              <button
+                type="button"
+                class="lineage-history-chip"
+                :class="{ active: nodeRiskFilter === 'pii' }"
+                @click="nodeRiskFilter = 'pii'"
+              >
+                {{ t("lineageFilterMasking") }}
+              </button>
+              <button
+                type="button"
+                class="lineage-history-chip"
+                :class="{ active: nodeRiskFilter === 'risk' }"
+                @click="nodeRiskFilter = 'risk'"
+              >
+                {{ t("lineageFilterRisk") }}
+              </button>
+              <span v-if="nodeRiskFilter !== 'all' && swimlane" class="section-note tabular">
+                {{ t("lineageFilterMatchCount", riskFilterMatchedCount, swimlane.nodes.length) }}
+              </span>
+            </div>
             <div v-if="canvasMode === 'swimlane' && swimlane" class="lineage-swimlane-wrap">
               <svg
                 class="lineage-swimlane-svg"
@@ -1462,7 +1572,7 @@ onBeforeUnmount(() => {
                   :class="{
                     'sl-node-focus': node.isFocus,
                     'sl-node-pii': node.hasPii,
-                    'sl-node-dim': hoverChain && !hoverChain.nodes.has(node.id),
+                    'sl-node-dim': isNodeDimmed(node),
                     'sl-node-hot': hoverChain && hoverChain.nodes.has(node.id),
                   }"
                   @mouseenter="hoveredNodeId = node.id"

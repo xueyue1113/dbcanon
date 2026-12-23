@@ -118,7 +118,8 @@ function saveTabsSnapshot(snapshot: QueryTabsSnapshot): void {
         })),
       }),
     );
-  } catch {
+  } catch (error) {
+    console.warn("query tabs snapshot persist failed", error);
   }
 }
 

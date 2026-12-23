@@ -6,6 +6,7 @@ import { copyText } from "./clipboard";
 import { openPath } from "../api";
 import { useModal } from "./useModal";
 import {
+  catalogOverview,
   exportAiKb,
   exportArtifact,
   exportBundle,
@@ -13,11 +14,13 @@ import {
   exportStandardContract,
   exportStatus,
   type ArtifactInfo,
+  type CatalogCounts,
   type ExportAiKbResult,
   type ExportBundleResult,
   type ExportPrefixGroup,
   type ExportStandardContractResult,
 } from "./api";
+import { gateStatus, type GateReportView } from "../api";
 import { projectRoot, state, t, toast } from "./state";
 
 const sheetEl = ref<HTMLElement | null>(null);
@@ -365,6 +368,23 @@ const AI_KB_LEVELS: ("L1" | "L2" | "L3" | "L4")[] = ["L1", "L2", "L3", "L4"];
 const aiKbMaxLevel = ref<"L1" | "L2" | "L3" | "L4">("L2");
 const aiKbBusy = ref(false);
 const lastAiKb = ref<ExportAiKbResult | null>(null);
+const readinessCounts = ref<CatalogCounts | null>(null);
+const readinessGate = ref<GateReportView | null>(null);
+
+async function loadReadiness(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) return;
+  try {
+    const [ov, gate] = await Promise.all([
+      catalogOverview(root).catch(() => null),
+      gateStatus(root).catch(() => null),
+    ]);
+    readinessCounts.value = ov?.ready ? ov.counts : null;
+    readinessGate.value = gate;
+  } catch (reason) {
+    console.warn("export readiness load failed", reason);
+  }
+}
 
 async function runAiKbExport(): Promise<void> {
   const root = projectRoot.value;
@@ -404,6 +424,7 @@ async function copyCurrent(): Promise<void> {
 onMounted(() => {
   void refresh();
   void loadGroups();
+  void loadReadiness();
 });
 </script>
 
@@ -420,6 +441,23 @@ onMounted(() => {
         </button>
       </div>
       <div class="modal-body">
+        <div v-if="readinessCounts || readinessGate" class="export-readiness-bar tabular">
+          <span v-if="readinessCounts?.raw_comment_coverage_pct !== undefined" class="export-readiness-chip">
+            {{ t("exportReadinessRaw") }} <strong>{{ readinessCounts.raw_comment_coverage_pct.toFixed(1) }}%</strong>
+          </span>
+          <span v-if="readinessCounts" class="export-readiness-chip">
+            {{ t("exportReadinessEffective") }} <strong>{{ readinessCounts.coverage_pct.toFixed(1) }}%</strong>
+          </span>
+          <span v-if="readinessGate" class="export-readiness-chip">
+            {{ t("exportReadinessUnconfirmedMasking") }} <strong>{{ readinessGate.metrics.unconfirmed_pii_columns ?? 0 }}</strong>
+          </span>
+          <span v-if="readinessGate" class="export-readiness-chip">
+            {{ t("exportReadinessConflicts") }} <strong>{{ readinessGate.metrics.conflicts }}</strong>
+          </span>
+        </div>
+        <p class="export-masking-hint" role="note">
+          <strong>{{ t("exportMaskingHintTitle") }}</strong>{{ t("exportMaskingHintBody") }}
+        </p>
         <div class="export-prefix-panel">
           <div class="export-prefix-head">
             <span class="export-prefix-title">{{ t("exportPrefixTitle") }}</span>

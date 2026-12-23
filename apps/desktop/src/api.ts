@@ -104,6 +104,10 @@ export interface GateMetricsView {
   open_semantic_mismatches: number;
   stale_days: number | null;
   scanned_at: string | null;
+  unconfirmed_pii_columns?: number;
+  confirmed_pii_columns?: number;
+  sensitive_tables?: number;
+  unowned_sensitive_tables?: number;
 }
 
 export interface GateReportView {

@@ -156,6 +156,7 @@ async function acceptAllProjectDrafts(): Promise<void> {
 }
 
 const prefixFilter = ref("all");
+const healthFilter = ref<"all" | "missing" | "issues" | "masking" | "unowned">("all");
 const tableQuery = ref("");
 const expanded = ref<Record<string, boolean>>({});
 const dictRows = ref<CatalogColumn[]>([]);
@@ -231,16 +232,40 @@ const prefixes = computed(() => {
   return [...set].sort();
 });
 
+const healthCounts = computed(() => {
+  let missing = 0;
+  let issues = 0;
+  let masking = 0;
+  let unowned = 0;
+  for (const table of tables.value) {
+    if (table.missing_count > 0) missing += 1;
+    if (table.issue_count > 0) issues += 1;
+    if ((table.pii_suspected_count ?? 0) > 0 || (table.pii_confirmed_count ?? 0) > 0) masking += 1;
+    if (!table.owner) unowned += 1;
+  }
+  return { missing, issues, masking, unowned };
+});
+
 const filteredTables = computed(() => {
   const needle = tableQuery.value.trim().toLowerCase();
   return tables.value.filter((table) => {
     if (prefixFilter.value !== "all" && table.prefix !== prefixFilter.value) return false;
+    if (healthFilter.value === "missing" && table.missing_count === 0) return false;
+    if (healthFilter.value === "issues" && table.issue_count === 0) return false;
+    if (
+      healthFilter.value === "masking" &&
+      (table.pii_suspected_count ?? 0) === 0 &&
+      (table.pii_confirmed_count ?? 0) === 0
+    ) {
+      return false;
+    }
+    if (healthFilter.value === "unowned" && Boolean(table.owner)) return false;
     if (!needle) return true;
     return `${table.name} ${table.schema} ${table.comment ?? ""}`.toLowerCase().includes(needle);
   });
 });
 
-watch([tableQuery, prefixFilter], () => {
+watch([tableQuery, prefixFilter, healthFilter], () => {
   objectPage.value = 0;
 });
 
@@ -809,6 +834,23 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
             </div>
           </div>
           <div class="dc-card__body dc-card__body--flush">
+            <div class="filter-row ov-health-row">
+              <button class="filter-pill" :class="{ active: healthFilter === 'all' }" @click="healthFilter = 'all'">
+                {{ t("ovFilterAllStatus") }}
+              </button>
+              <button class="filter-pill" :class="{ active: healthFilter === 'missing' }" @click="healthFilter = 'missing'">
+                {{ t("ovFilterMissing") }} <span class="tabular">{{ healthCounts.missing }}</span>
+              </button>
+              <button class="filter-pill" :class="{ active: healthFilter === 'issues' }" @click="healthFilter = 'issues'">
+                {{ t("ovFilterIssues") }} <span class="tabular">{{ healthCounts.issues }}</span>
+              </button>
+              <button class="filter-pill" :class="{ active: healthFilter === 'masking' }" @click="healthFilter = 'masking'">
+                {{ t("ovFilterMasking") }} <span class="tabular">{{ healthCounts.masking }}</span>
+              </button>
+              <button class="filter-pill" :class="{ active: healthFilter === 'unowned' }" @click="healthFilter = 'unowned'">
+                {{ t("ovFilterUnowned") }} <span class="tabular">{{ healthCounts.unowned }}</span>
+              </button>
+            </div>
             <div class="filter-row ov-prefix-row">
               <button class="filter-pill" :class="{ active: prefixFilter === 'all' }" @click="prefixFilter = 'all'">
                 {{ t("filterAll") }} <span class="tabular">{{ tables.length }}</span>
