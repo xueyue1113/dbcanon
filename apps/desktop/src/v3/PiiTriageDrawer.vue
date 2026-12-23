@@ -1,8 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import {
+  governanceAddPiiIgnore,
+  governanceAudit,
+  governanceAuditLog,
   governanceBatchTriage,
+  governanceConflicts,
+  governanceRemovePiiIgnore,
+  type GovernanceAuditLogView,
   type GovernanceAuditReport,
+  type GovernanceConflict,
 } from "./api";
 import { t } from "./state";
 
@@ -17,7 +24,7 @@ const emit = defineEmits<{
   (event: "openTable", table: string): void;
 }>();
 
-type DrawerTab = "pii" | "owners" | "stale";
+type DrawerTab = "pii" | "owners" | "stale" | "conflicts" | "audit";
 
 const activeTab = ref<DrawerTab>("pii");
 const filterQuery = ref("");
@@ -31,6 +38,110 @@ const ownerLevel = ref("");
 const busy = ref(false);
 const notice = ref("");
 const errorText = ref("");
+const conflicts = ref<GovernanceConflict[]>([]);
+const auditLogView = ref<GovernanceAuditLogView>({ pii_ignore: [], audit_log: [] });
+const ignorePatternInput = ref("");
+
+async function loadGovernanceExtras(): Promise<void> {
+  try {
+    const [cList, logView] = await Promise.all([
+      governanceConflicts(props.projectRoot),
+      governanceAuditLog(props.projectRoot),
+    ]);
+    conflicts.value = cList;
+    auditLogView.value = logView;
+  } catch (err) {
+    errorText.value = String(err);
+  }
+}
+
+async function addIgnorePattern(): Promise<void> {
+  const pat = ignorePatternInput.value.trim();
+  if (!pat) return;
+  busy.value = true;
+  errorText.value = "";
+  try {
+    auditLogView.value = await governanceAddPiiIgnore(props.projectRoot, pat);
+    ignorePatternInput.value = "";
+    const updatedReport = await governanceAudit(props.projectRoot);
+    emit("updated", updatedReport);
+    notice.value = t("piiDrawerIgnoreAdded", pat);
+  } catch (err) {
+    errorText.value = String(err);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function quickIgnoreColumn(table: string, column: string): Promise<void> {
+  const pat = `${table}.${column}`;
+  busy.value = true;
+  errorText.value = "";
+  try {
+    auditLogView.value = await governanceAddPiiIgnore(props.projectRoot, pat);
+    const updatedReport = await governanceAudit(props.projectRoot);
+    emit("updated", updatedReport);
+    notice.value = t("piiDrawerIgnoreAdded", pat);
+  } catch (err) {
+    errorText.value = String(err);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function quickMaskConflict(target: string): Promise<void> {
+  const dot = target.lastIndexOf(".");
+  if (dot <= 0) return;
+  const table = target.slice(0, dot);
+  const column = target.slice(dot + 1);
+  busy.value = true;
+  errorText.value = "";
+  try {
+    const res = await governanceBatchTriage({
+      project_root: props.projectRoot,
+      action: "confirm_pii",
+      columns: [{ table, column }],
+      mask_policy: "partial",
+      security_level: "L3",
+    });
+    emit("updated", res.report);
+    await loadGovernanceExtras();
+    notice.value = t("piiDrawerQuickMasked", target);
+  } catch (err) {
+    errorText.value = String(err);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function removeIgnorePattern(pat: string): Promise<void> {
+  busy.value = true;
+  errorText.value = "";
+  try {
+    auditLogView.value = await governanceRemovePiiIgnore(props.projectRoot, pat);
+    const updatedReport = await governanceAudit(props.projectRoot);
+    emit("updated", updatedReport);
+    notice.value = t("piiDrawerIgnoreRemoved", pat);
+  } catch (err) {
+    errorText.value = String(err);
+  } finally {
+    busy.value = false;
+  }
+}
+
+watch(activeTab, (tab) => {
+  if (tab === "conflicts" || tab === "audit") {
+    void loadGovernanceExtras();
+  }
+});
+
+watch(
+  () => props.audit,
+  () => {
+    void loadGovernanceExtras();
+  },
+  { immediate: true },
+);
 
 const staleTotal = computed(
   () => props.audit.stale_tables.length + props.audit.stale_columns.length,
@@ -219,12 +330,30 @@ async function runPruneStale(): Promise<void> {
           {{ t("piiDrawerTabStale") }}
           <span class="pii-drawer-count tabular">{{ staleTotal }}</span>
         </button>
+        <button
+          type="button"
+          class="pii-drawer-tab"
+          :class="{ active: activeTab === 'conflicts' }"
+          @click="activeTab = 'conflicts'"
+        >
+          <span>{{ t("piiDrawerTabConflicts") }}</span>
+          <span class="pii-drawer-count tabular">{{ conflicts.length }}</span>
+        </button>
+        <button
+          type="button"
+          class="pii-drawer-tab"
+          :class="{ active: activeTab === 'audit' }"
+          @click="activeTab = 'audit'"
+        >
+          <span>{{ t("piiDrawerTabAudit") }}</span>
+          <span class="pii-drawer-count tabular">{{ auditLogView.audit_log.length }}</span>
+        </button>
       </nav>
 
       <div v-if="notice" class="pii-drawer-banner is-ok">{{ notice }}</div>
       <div v-if="errorText" class="pii-drawer-banner is-err">{{ errorText }}</div>
 
-      <div v-if="activeTab !== 'stale'" class="pii-drawer-filter">
+      <div v-if="activeTab === 'pii' || activeTab === 'owners'" class="pii-drawer-filter">
         <input
           v-model="filterQuery"
           type="text"
@@ -300,6 +429,14 @@ async function runPruneStale(): Promise<void> {
                 {{ item.category || "pii" }} · {{ item.mask_policy }}
               </span>
             </div>
+            <button
+              type="button"
+              class="dc-btn dc-btn--xs dc-btn--ghost"
+              :disabled="busy"
+              @click.stop="quickIgnoreColumn(item.table, item.column)"
+            >
+              {{ t("piiDrawerQuickIgnore") }}
+            </button>
             <button
               type="button"
               class="dc-btn dc-btn--xs dc-btn--ghost"
@@ -415,6 +552,109 @@ async function runPruneStale(): Promise<void> {
           >
             <span class="mono">{{ col.table }}.{{ col.column }}</span>
             <span class="pii-drawer-row-meta">{{ t("piiDrawerStaleColumn") }}</span>
+          </li>
+        </ul>
+      </section>
+
+      <section v-if="activeTab === 'conflicts'" class="pii-drawer-body">
+        <div v-if="conflicts.length === 0" class="pii-drawer-empty">
+          {{ t("piiDrawerEmptyConflicts") }}
+        </div>
+        <ul v-else class="pii-drawer-list">
+          <li
+            v-for="(cf, idx) in conflicts"
+            :key="cf.rule + ':' + cf.target + ':' + idx"
+            class="pii-drawer-row pii-drawer-conflict-row"
+          >
+            <div class="pii-drawer-conflict-head">
+              <span
+                class="badge lineage-chip"
+                :class="cf.severity === 'high' ? 'lineage-chip-warn' : ''"
+              >
+                {{ cf.severity }}
+              </span>
+              <span class="mono">{{ cf.rule }}</span>
+              <button
+                type="button"
+                class="dc-btn dc-btn--xs dc-btn--ghost mono"
+                @click="emit('openTable', cf.target.split('.')[0])"
+              >
+                {{ cf.target }}
+              </button>
+            </div>
+            <div class="pii-drawer-conflict-foot">
+              <span class="pii-drawer-row-meta">{{ cf.detail }}</span>
+              <button
+                v-if="cf.rule === 'pii_unmasked' && cf.target.includes('.')"
+                type="button"
+                class="dc-btn dc-btn--xs dc-btn--primary"
+                :disabled="busy"
+                @click="quickMaskConflict(cf.target)"
+              >
+                {{ t("piiDrawerQuickMask") }}
+              </button>
+            </div>
+          </li>
+        </ul>
+      </section>
+
+      <section v-if="activeTab === 'audit'" class="pii-drawer-body">
+        <div class="pii-drawer-toolbar">
+          <input
+            v-model="ignorePatternInput"
+            type="text"
+            class="pii-drawer-input"
+            :placeholder="t('piiDrawerIgnorePlaceholder')"
+            @keydown.enter="addIgnorePattern"
+          />
+          <button
+            type="button"
+            class="dc-btn dc-btn--sm dc-btn--primary"
+            :disabled="busy || !ignorePatternInput.trim()"
+            @click="addIgnorePattern"
+          >
+            {{ t("piiDrawerIgnoreAdd") }}
+          </button>
+        </div>
+
+        <div class="section-note">{{ t("piiDrawerIgnoreTitle") }}</div>
+        <div v-if="auditLogView.pii_ignore.length === 0" class="pii-drawer-empty">
+          {{ t("piiDrawerIgnoreEmpty") }}
+        </div>
+        <div v-else class="pii-drawer-ignore-chips">
+          <span
+            v-for="pat in auditLogView.pii_ignore"
+            :key="pat"
+            class="semantic-table-chip mono"
+          >
+            <span>{{ pat }}</span>
+            <button
+              type="button"
+              class="dc-btn dc-btn--xs dc-btn--ghost"
+              :disabled="busy"
+              @click="removeIgnorePattern(pat)"
+            >
+              ×
+            </button>
+          </span>
+        </div>
+
+        <div class="section-note pii-drawer-audit-heading">{{ t("piiDrawerAuditTitle") }}</div>
+        <div v-if="auditLogView.audit_log.length === 0" class="pii-drawer-empty">
+          {{ t("piiDrawerAuditEmpty") }}
+        </div>
+        <ul v-else class="pii-drawer-list">
+          <li
+            v-for="(entry, idx) in auditLogView.audit_log"
+            :key="entry.action + ':' + idx"
+            class="pii-drawer-row pii-drawer-conflict-row"
+          >
+            <div class="pii-drawer-conflict-head">
+              <span class="badge lineage-chip mono">{{ entry.action }}</span>
+              <span class="pii-drawer-row-meta tabular">{{ entry.timestamp || '-' }}</span>
+              <span class="pii-drawer-row-meta tabular">{{ entry.affected_count }}</span>
+            </div>
+            <div class="pii-drawer-row-meta">{{ entry.summary }}</div>
           </li>
         </ul>
       </section>

@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import GovSwitch from "./GovSwitch.vue";
 import Icon from "./Icon.vue";
+import { copyText } from "./clipboard";
 import {
   lineageAnalyze,
   lineageCatalogOverview,
@@ -23,7 +24,17 @@ import {
   type LineageStaleInfo,
   type LineageVerificationStatus,
 } from "./api";
-import { mountLineageViewer, type LineageViewerHandle } from "./lineageViewer";
+import {
+  buildAiLineagePrompt,
+  buildLineageAdjacency,
+  computeLayeredSwimlanes,
+  exportLineageMermaid,
+  exportLineageSvgString,
+  mountLineageViewer,
+  traceConnectedChainFromAdj,
+  type LineageNodeMeta,
+  type LineageViewerHandle,
+} from "./lineageViewer";
 import { aiConfig, describe, lineageEnabled, projectRoot, showToast, state, t } from "./state";
 import { formatStamp } from "./time";
 import { useModal } from "./useModal";
@@ -92,6 +103,104 @@ const egoFocusQuery = ref("");
 const egoDirection = ref<"both" | "upstream" | "downstream">("both");
 const egoDepth = ref<1 | 2 | 3>(2);
 const egoMaxNodes = ref<40 | 60 | 100>(60);
+function flashCopied(flag: { value: boolean }, ms = 1600): void {
+  flag.value = true;
+  window.setTimeout(() => {
+    flag.value = false;
+  }, ms);
+}
+const briefCopied = ref(false);
+async function copyEgoBrief(): Promise<void> {
+  if (!activeEgo.value?.impact_brief_markdown) return;
+  await copyText(activeEgo.value.impact_brief_markdown);
+  flashCopied(briefCopied, 1800);
+}
+const canvasMode = ref<"viewer" | "swimlane">("swimlane");
+const hoveredNodeId = ref<string | null>(null);
+const aiPanelOpen = ref(false);
+const aiQuestion = ref("");
+const mermaidCopied = ref(false);
+const aiPromptCopied = ref(false);
+
+const nodeMetaMap = computed(() => {
+  const map = new Map<string, LineageNodeMeta>();
+  for (const hub of catalogOverview.value?.hub_tables ?? []) {
+    map.set(hub.table.toLowerCase(), { riskTier: hub.risk_tier, hasPii: hub.has_pii_risk });
+  }
+  for (const pa of catalogOverview.value?.pii_propagation_alerts ?? []) {
+    const prev = map.get(pa.target_table.toLowerCase());
+    map.set(pa.target_table.toLowerCase(), { riskTier: prev?.riskTier, hasPii: true });
+  }
+  for (const pa of activeEgo.value?.pii_alerts ?? []) {
+    const prev = map.get(pa.target_table.toLowerCase());
+    map.set(pa.target_table.toLowerCase(), { riskTier: prev?.riskTier, hasPii: true });
+  }
+  return map;
+});
+
+const swimlane = computed(() => {
+  if (!graph.value) return null;
+  return computeLayeredSwimlanes(
+    graph.value,
+    nodeMetaMap.value,
+    activeEgo.value?.focus_table ?? "",
+  );
+});
+
+const lineageAdjacency = computed(() => {
+  if (!graph.value) return null;
+  return buildLineageAdjacency(graph.value);
+});
+
+const hoverChain = computed(() => {
+  if (!lineageAdjacency.value || !hoveredNodeId.value) return null;
+  return traceConnectedChainFromAdj(lineageAdjacency.value, hoveredNodeId.value);
+});
+
+const aiPromptText = computed(() => {
+  if (!graph.value) return "";
+  return buildAiLineagePrompt(
+    graph.value,
+    activeEgo.value?.focus_table ?? "",
+    aiQuestion.value,
+    activeEgo.value?.pii_alerts ?? [],
+    activeEgo.value?.impact_brief_markdown ?? "",
+  );
+});
+
+async function copyMermaid(): Promise<void> {
+  if (!graph.value) return;
+  await copyText(exportLineageMermaid(graph.value));
+  flashCopied(mermaidCopied);
+}
+
+function downloadSvg(): void {
+  if (!graph.value) return;
+  const svg = exportLineageSvgString(
+    graph.value,
+    nodeMetaMap.value,
+    activeEgo.value?.focus_table ?? "",
+  );
+  const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `${(graph.value.name || "lineage").replace(/[^a-zA-Z0-9_-]/g, "_")}.svg`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+async function copyAiPrompt(): Promise<void> {
+  if (!aiPromptText.value) return;
+  await copyText(aiPromptText.value);
+  flashCopied(aiPromptCopied);
+}
+
+function setQuickAiPrompt(text: string): void {
+  aiQuestion.value = text;
+}
 const activeDomainFilter = ref("");
 const activeEgo = ref<EgoLineageResult | null>(null);
 const sideCollapsed = ref(false);
@@ -1078,9 +1187,61 @@ onBeforeUnmount(() => {
                     {{ t("lineageCatalogDepth", d) }}
                   </button>
                 </div>
+                <div class="lineage-ego-pills">
+                  <button
+                    v-for="cap in ([40, 60, 100] as const)"
+                    :key="cap"
+                    type="button"
+                    class="export-aikb-pill mono"
+                    :class="{ active: egoMaxNodes === cap }"
+                    @click="egoMaxNodes = cap; if (activeEgo) void openEgoGraph(activeEgo.focus_table)"
+                  >
+                    {{ t("lineageCatalogMaxNodes", cap) }}
+                  </button>
+                </div>
               </div>
 
               <template v-if="catalogOverview && (catalogOverview.domains.length || catalogOverview.hub_tables.length)">
+                <div v-if="catalogOverview.health" class="lineage-scale-section">
+                  <div class="section-note">{{ t("lineageHealthTitle") }}</div>
+                  <div class="lineage-health-grid tabular">
+                    <span class="badge lineage-chip">{{ t("lineageHealthOrphans", catalogOverview.health.orphan_count) }}</span>
+                    <span class="badge lineage-chip">{{ t("lineageHealthDeadEnds", catalogOverview.health.dead_end_count) }}</span>
+                    <span
+                      class="badge lineage-chip"
+                      :class="catalogOverview.health.cycle_count > 0 ? 'lineage-chip-warn' : ''"
+                    >
+                      {{ t("lineageHealthCycles", catalogOverview.health.cycle_count) }}
+                    </span>
+                    <span
+                      class="badge lineage-chip"
+                      :class="catalogOverview.health.reverse_layer_count > 0 ? 'lineage-chip-warn' : ''"
+                    >
+                      {{ t("lineageHealthReverse", catalogOverview.health.reverse_layer_count) }}
+                    </span>
+                    <span
+                      class="badge lineage-chip"
+                      :class="catalogOverview.health.pii_unclassified_downstream_count > 0 ? 'lineage-chip-warn' : ''"
+                    >
+                      {{ t("lineageHealthPiiAlerts", catalogOverview.health.pii_unclassified_downstream_count) }}
+                    </span>
+                  </div>
+                </div>
+
+                <div v-if="catalogOverview.layer_distribution?.length" class="lineage-scale-section">
+                  <div class="section-note">{{ t("lineageLayersTitle") }}</div>
+                  <div class="lineage-domain-chips">
+                    <span
+                      v-for="item in catalogOverview.layer_distribution"
+                      :key="item.layer"
+                      class="semantic-table-chip"
+                    >
+                      <span class="mono">{{ item.layer }}</span>
+                      <span class="section-note tabular">{{ item.table_count }}</span>
+                    </span>
+                  </div>
+                </div>
+
                 <div v-if="catalogOverview.domains.length" class="lineage-scale-section">
                   <div class="section-note">{{ t("lineageCatalogDomainsTitle") }}</div>
                   <div class="lineage-domain-chips">
@@ -1123,7 +1284,13 @@ onBeforeUnmount(() => {
                       :class="{ active: activeEgo?.focus_table === hub.table }"
                       @click="openEgoGraph(hub.table)"
                     >
-                      <span class="lineage-hub-name mono">{{ hub.table }}</span>
+                      <span class="lineage-hub-head-row">
+                        <span class="lineage-hub-name mono">{{ hub.table }}</span>
+                        <span class="lineage-hub-badges">
+                          <span v-if="hub.risk_tier" class="badge lineage-chip mono">{{ hub.risk_tier }}</span>
+                          <span v-if="hub.has_pii_risk" class="badge lineage-chip lineage-chip-warn">PII</span>
+                        </span>
+                      </span>
                       <span class="section-note tabular">
                         {{ t("lineageCatalogHubMeta", hub.upstream_count, hub.downstream_count, hub.blast_radius) }}
                       </span>
@@ -1144,10 +1311,39 @@ onBeforeUnmount(() => {
                 {{ graph ? t("lineageGraphMeta", graph.nodes.length, graph.edges.length) : t("lineageGraphIdle") }}
               </p>
             </div>
-            <button class="btn btn-sm" type="button" :disabled="!graph || busy" @click="requestSave">
-              <Icon name="download" :size="12" />
-              <span>{{ t("lineageSave") }}</span>
-            </button>
+            <div class="lineage-head-actions">
+              <div class="lineage-mode-pills">
+                <button
+                  type="button"
+                  class="export-aikb-pill"
+                  :class="{ active: canvasMode === 'swimlane' }"
+                  @click="canvasMode = 'swimlane'"
+                >
+                  {{ t("lineageModeSwimlane") }}
+                </button>
+                <button
+                  type="button"
+                  class="export-aikb-pill"
+                  :class="{ active: canvasMode === 'viewer' }"
+                  @click="canvasMode = 'viewer'"
+                >
+                  {{ t("lineageModeViewer") }}
+                </button>
+              </div>
+              <button class="btn btn-sm" type="button" :disabled="!graph" @click="copyMermaid">
+                <span>{{ mermaidCopied ? t("lineageExportCopied") : t("lineageExportMermaid") }}</span>
+              </button>
+              <button class="btn btn-sm" type="button" :disabled="!graph" @click="downloadSvg">
+                <span>{{ t("lineageExportSvg") }}</span>
+              </button>
+              <button class="btn btn-sm" :class="{ 'btn-primary': aiPanelOpen }" type="button" :disabled="!graph" @click="aiPanelOpen = !aiPanelOpen">
+                <span>{{ t("lineageAiOpen") }}</span>
+              </button>
+              <button class="btn btn-sm" type="button" :disabled="!graph || busy" @click="requestSave">
+                <Icon name="download" :size="12" />
+                <span>{{ t("lineageSave") }}</span>
+              </button>
+            </div>
           </div>
 
           <div v-if="!graph" class="lineage-empty">
@@ -1157,11 +1353,134 @@ onBeforeUnmount(() => {
           </div>
 
           <template v-else>
-            <div v-if="activeEgo && activeEgo.truncated_nodes > 0" class="lineage-ego-banner tabular" role="status">
-              <Icon name="alert" :size="13" />
-              <span>{{ t("lineageEgoBanner", activeEgo.focus_table, activeEgo.rendered_nodes, activeEgo.matched_nodes, activeEgo.max_depth, activeEgo.truncated_nodes) }}</span>
+            <div v-if="activeEgo" class="lineage-ego-banner tabular" role="status">
+              <div class="lineage-ego-banner-text">
+                <Icon :name="activeEgo.truncated_nodes > 0 ? 'alert' : 'link'" :size="13" />
+                <span>
+                  {{ t("lineageEgoBanner", activeEgo.focus_table, activeEgo.rendered_nodes, activeEgo.matched_nodes, activeEgo.max_depth, activeEgo.truncated_nodes) }}
+                </span>
+                <span v-if="activeEgo.focus_layer" class="badge lineage-chip mono">{{ activeEgo.focus_layer }}</span>
+                <span v-if="activeEgo.risk_tier" class="badge lineage-chip mono">{{ activeEgo.risk_tier }}</span>
+                <span v-if="activeEgo.pii_alerts?.length" class="badge lineage-chip lineage-chip-warn">
+                  {{ t("lineageHealthPiiAlerts", activeEgo.pii_alerts.length) }}
+                </span>
+              </div>
+              <button
+                v-if="activeEgo.impact_brief_markdown"
+                type="button"
+                class="btn btn-sm"
+                @click="copyEgoBrief()"
+              >
+                <Icon name="copy" :size="12" />
+                <span>{{ briefCopied ? t("lineageEgoBriefCopied") : t("lineageEgoCopyBrief") }}</span>
+              </button>
             </div>
-            <div ref="viewerHost" class="lineage-viewer-host"></div>
+            <div v-if="activeEgo?.pii_alerts?.length" class="lineage-pii-strip mono">
+              <span v-for="(pa, pi) in activeEgo.pii_alerts.slice(0, 4)" :key="pi" class="badge lineage-chip lineage-chip-warn">
+                {{ pa.source_tables.join(", ") }} → {{ pa.target_table }} ({{ pa.inherited_level }})
+              </span>
+            </div>
+            <div v-if="aiPanelOpen" class="lineage-ai-panel">
+              <div class="lineage-ai-head">
+                <strong>{{ t("lineageAiTitle") }}</strong>
+                <button class="btn btn-sm btn-primary" type="button" @click="copyAiPrompt">
+                  <span>{{ aiPromptCopied ? t("lineageAiCopied") : t("lineageAiCopy") }}</span>
+                </button>
+              </div>
+              <div class="lineage-ai-chips">
+                <button type="button" class="export-aikb-pill" @click="setQuickAiPrompt(t('lineageAiPresetImpact'))">
+                  {{ t("lineageAiPresetImpact") }}
+                </button>
+                <button type="button" class="export-aikb-pill" @click="setQuickAiPrompt(t('lineageAiPresetPii'))">
+                  {{ t("lineageAiPresetPii") }}
+                </button>
+                <button type="button" class="export-aikb-pill" @click="setQuickAiPrompt(t('lineageAiPresetCycle'))">
+                  {{ t("lineageAiPresetCycle") }}
+                </button>
+                <button type="button" class="export-aikb-pill" @click="setQuickAiPrompt(t('lineageAiPresetChecklist'))">
+                  {{ t("lineageAiPresetChecklist") }}
+                </button>
+              </div>
+              <input
+                v-model="aiQuestion"
+                class="input"
+                type="text"
+                :placeholder="t('lineageAiPlaceholder')"
+              />
+              <pre class="lineage-ai-preview mono">{{ aiPromptText }}</pre>
+            </div>
+
+            <div v-if="canvasMode === 'swimlane' && swimlane" class="lineage-swimlane-wrap">
+              <svg
+                class="lineage-swimlane-svg"
+                :viewBox="`0 0 ${swimlane.width} ${swimlane.height}`"
+                :width="swimlane.width"
+                :height="swimlane.height"
+                @mouseleave="hoveredNodeId = null"
+              >
+                <g v-for="col in swimlane.columns" :key="col.layer">
+                  <rect
+                    :x="col.x"
+                    y="12"
+                    :width="col.w"
+                    :height="swimlane.height - 24"
+                    rx="10"
+                    class="sl-col-bg"
+                  />
+                  <rect
+                    :x="col.x"
+                    y="12"
+                    :width="col.w"
+                    height="4"
+                    rx="2"
+                    :class="`sl-col-bar sl-layer-${col.layer.toLowerCase()}`"
+                  />
+                  <text :x="col.x + 12" y="34" class="sl-col-title mono">
+                    {{ col.layer }} ({{ col.count }})
+                  </text>
+                </g>
+
+                <g>
+                  <path
+                    v-for="edge in swimlane.edges"
+                    :key="edge.id"
+                    :d="edge.path"
+                    class="sl-edge"
+                    :class="{
+                      'sl-edge-reverse': edge.isReverse,
+                      'sl-edge-inferred': edge.status === 'inferred',
+                      'sl-edge-dim': hoverChain && !hoverChain.edges.has(edge.id),
+                      'sl-edge-hot': hoverChain && hoverChain.edges.has(edge.id),
+                    }"
+                  />
+                </g>
+
+                <g
+                  v-for="node in swimlane.nodes"
+                  :key="node.id"
+                  class="sl-node"
+                  :class="{
+                    'sl-node-focus': node.isFocus,
+                    'sl-node-pii': node.hasPii,
+                    'sl-node-dim': hoverChain && !hoverChain.nodes.has(node.id),
+                    'sl-node-hot': hoverChain && hoverChain.nodes.has(node.id),
+                  }"
+                  @mouseenter="hoveredNodeId = node.id"
+                  @click="openEgoGraph(node.name)"
+                >
+                  <rect :x="node.x" :y="node.y" :width="node.w" :height="node.h" rx="8" class="sl-node-rect" />
+                  <circle v-if="node.hasPii" :cx="node.x + node.w - 12" :cy="node.y + 13" r="4" class="sl-pii-dot" />
+                  <text :x="node.x + 10" :y="node.y + 25" class="sl-node-title mono">
+                    {{ node.name.length > 23 ? node.name.slice(0, 22) + "…" : node.name }}
+                  </text>
+                  <text :x="node.x + 10" :y="node.y + 45" class="sl-node-meta tabular">
+                    {{ node.fieldCount }} cols · ↑{{ node.upstreamCount }} ↓{{ node.downstreamCount }}{{ node.riskTier ? " · " + node.riskTier : "" }}{{ node.hasPii ? " · PII" : "" }}
+                  </text>
+                </g>
+              </svg>
+            </div>
+
+            <div v-show="canvasMode === 'viewer'" ref="viewerHost" class="lineage-viewer-host"></div>
             <template v-if="viewerFailed">
               <p class="section-note lineage-viewer-fallback" role="status">
                 <Icon name="alert" :size="12" />

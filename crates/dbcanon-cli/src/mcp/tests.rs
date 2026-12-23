@@ -298,7 +298,9 @@ fn mcp_stdio_lifecycle_and_five_readonly_tools_work_without_credentials() {
             "lint_sql_governance",
             "find_join_path",
             "lineage_impact",
-            "search_ai_kb"
+            "search_ai_kb",
+            "explain_metric",
+            "get_governance_conflicts"
         ]
     );
 

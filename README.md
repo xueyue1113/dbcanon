@@ -26,7 +26,7 @@ Modern data teams face two painful extremes: heavyweight metadata platforms that
 - **L1–L4 Security Classification, Data Owners & PII Workflow**: Assign table/column security levels (`L1` Public to `L4` Restricted), Data Owners, business domains, and sorted tags in `governance.yaml`. Three-state PII confirmation (`suspected` → `confirmed` / `dismissed`) records reviewer identity and UTC `reviewed_at` timestamps, detects schema drift (`stale_tables` / `stale_columns`), and automatically masks sensitive sample values across AI exports and remediation docs.
 - **Open Data Standards Out of the Box**: Export governed catalogs to Linux Foundation Bitol **ODCS v3.0.2** YAML contracts and **dbt v2 `schema.yml`** (with `not_null` / `unique` tests and governance `meta`) via `dbcanon contract`.
 - **CI/CD Policy Gate with SARIF 2.1.0 & PR Scorecards**: `dbcanon gate` enforces comment coverage, conflict limits, snapshot freshness, zero unconfirmed PII, and zero unowned L3/L4 tables—emitting native **SARIF 2.1.0** for GitHub Code Scanning / Security tab, GitHub Actions `::error::` annotations, and Markdown PR scorecards (`docs/ci-governance-gate.yml`).
-- **Zero-Credential AI-Native MCP Server**: `dbcanon mcp <dir>` serves `list_tables`, `describe_table` (enriched with L1–L4, Owner, PII, and mask policies), `search_semantics`, `get_traps`, `get_metrics`, `lint_sql_governance` (pre-execution AI SQL safety & PII audit), and `find_join_path` (shortest-path BFS join discovery) straight from local Git files—no database credentials required.
+- **Zero-Credential AI-Native MCP Server**: `dbcanon mcp <dir>` serves `list_tables`, `describe_table` (enriched with L1–L4, Owner, PII, and mask policies), `search_semantics`, `get_traps`, `get_metrics`, `lint_sql_governance` (pre-execution AI SQL safety & PII audit), `find_join_path` (shortest-path BFS join discovery), `lineage_impact` (blast-radius hubs and ego-graphs), `search_ai_kb` / `explain_metric` (security-filtered AI Knowledge Base retrieval), and `get_governance_conflicts` (PII and policy contradiction checks) straight from local Git files—no database credentials required.
 - **One-Command Diagnostics (`dbcanon doctor`)**: Verifies compiled read-only drivers, snapshot integrity, `governance.yaml` syntax & drift, PII/owner backlog, `gate.json` status, and `registry.yaml` readiness with concrete next-step commands.
 - **Pure-Rust TLS & Low Memory Footprint**: Zero `openssl` / `openssl-sys` dependencies; `O(T + I)` inverted-token catalog indexing; single-file offline HTML dictionary renders 16,000+ fields in ~58 ms.
 
@@ -99,7 +99,7 @@ dbcanon contract ./demo-project --format dbt --out ./contracts/schema.yml
 dbcanon mcp ./demo-project
 ```
 
-Exposed MCP tools: `list_tables`, `describe_table`, `search_semantics`, `get_traps`, `get_metrics`, `lint_sql_governance`, `find_join_path` (plus opt-in `query_readonly` only when `--allow-readonly-query` is passed).
+Exposed MCP tools: `list_tables`, `describe_table`, `search_semantics`, `get_traps`, `get_metrics`, `lint_sql_governance`, `find_join_path`, `lineage_impact`, `search_ai_kb`, `explain_metric`, `get_governance_conflicts` (plus opt-in `query_readonly` only when `--allow-readonly-query` is passed).
 
 ## CLI Command Reference
 

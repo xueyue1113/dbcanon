@@ -70,6 +70,21 @@ impl McpContext {
             } else {
                 Vec::new()
             };
+            let downstream_dialect = schema.source.dialect.as_str();
+            let downstream_dialect = if downstream_dialect.trim().is_empty() {
+                "generic"
+            } else {
+                downstream_dialect
+            };
+            let downstream = snapshot.as_ref().and_then(|snap| {
+                dbcanon_export::impact::analyze_downstream(
+                    &snap.catalog,
+                    &snap.routines,
+                    downstream_dialect,
+                    &[],
+                )
+                .ok()
+            });
             return Ok(Self {
                 tables: schema.tables,
                 concepts: schema.concepts,
@@ -82,6 +97,7 @@ impl McpContext {
                 foreign_keys,
                 snapshot,
                 ai_kb_chunks,
+                downstream,
             });
         }
 
@@ -106,6 +122,18 @@ impl McpContext {
             synthesize_ai_kb_chunks(&effective_snapshot, &governance, Some(&reg))
         };
 
+        let downstream_dialect = schema_doc
+            .as_ref()
+            .map(|doc| doc.source.dialect.as_str())
+            .filter(|d| !d.trim().is_empty())
+            .unwrap_or("generic");
+        let downstream = dbcanon_export::impact::analyze_downstream(
+            &effective_snapshot.catalog,
+            &effective_snapshot.routines,
+            downstream_dialect,
+            &[],
+        )
+        .ok();
         Ok(Self {
             tables,
             concepts: reg.concepts,
@@ -118,6 +146,7 @@ impl McpContext {
             foreign_keys,
             snapshot: Some(effective_snapshot),
             ai_kb_chunks,
+            downstream,
         })
     }
 }

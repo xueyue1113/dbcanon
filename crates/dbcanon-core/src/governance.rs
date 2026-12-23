@@ -179,6 +179,13 @@ pub fn upsert_table_governance(
     if entry.is_empty() {
         doc.tables.remove(table);
     }
+    doc.record_audit(
+        "upsert_table",
+        1,
+        format!("updated table governance for {table}"),
+        None,
+        Some(now_iso8601()),
+    );
     save_governance(path, &doc)?;
     Ok(snapshot)
 }
@@ -223,6 +230,13 @@ pub fn upsert_column_governance(
     if table_entry.is_empty() {
         doc.tables.remove(table);
     }
+    doc.record_audit(
+        "upsert_column",
+        1,
+        format!("updated column governance for {table}.{column}"),
+        None,
+        Some(now_iso8601()),
+    );
     save_governance(path, &doc)?;
     Ok(resolve_column_governance(table, column, Some(&doc)))
 }
@@ -394,6 +408,16 @@ pub fn batch_upsert_governance(
     }
 
     if dirty {
+        doc.record_audit(
+            "batch_upsert",
+            result.updated_tables + result.updated_columns,
+            format!(
+                "updated {} tables, {} columns",
+                result.updated_tables, result.updated_columns
+            ),
+            None,
+            Some(now_iso8601()),
+        );
         save_governance(path, &doc)?;
     }
     Ok(result)
@@ -436,6 +460,10 @@ pub fn audit_governance(
                 Some(PiiState::Confirmed) => report.confirmed_pii_columns += 1,
                 Some(PiiState::Dismissed) => report.dismissed_pii_columns += 1,
                 Some(PiiState::Suspected) => {
+                    if doc.is_pii_ignored(&table.name, &column.name) {
+                        report.dismissed_pii_columns += 1;
+                        continue;
+                    }
                     report.suspected_pii_columns += 1;
                     report.unconfirmed_pii.push(UnconfirmedPiiEntry {
                         table: table.name.clone(),
@@ -526,6 +554,17 @@ pub fn prune_stale_governance(
 
     doc.tables = retained;
     if result.changed && !dry_run {
+        doc.record_audit(
+            "prune_stale",
+            result.removed_tables.len() + result.removed_columns.len(),
+            format!(
+                "pruned {} stale tables, {} stale columns",
+                result.removed_tables.len(),
+                result.removed_columns.len()
+            ),
+            None,
+            Some(now_iso8601()),
+        );
         save_governance(path, &doc)?;
     }
     Ok(result)
@@ -724,5 +763,194 @@ mod tests {
         assert_eq!(c.pii_category, Some(PiiCategory::Phone));
         assert_eq!(c.mask_policy, Some(MaskPolicy::Partial));
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GovernanceConflict {
+    pub severity: String,
+    pub rule: String,
+    pub target: String,
+    pub detail: String,
+}
+
+pub fn diagnose_governance_conflicts(
+    snapshot: &ScanSnapshot,
+    doc: &GovernanceDocument,
+) -> Vec<GovernanceConflict> {
+    let mut conflicts = Vec::new();
+    let sensitive_keywords = [
+        "phone",
+        "mobile",
+        "email",
+        "id_card",
+        "ssn",
+        "bank_card",
+        "password",
+        "secret",
+        "手机",
+        "身份证",
+        "银行卡",
+        "密码",
+        "邮箱",
+    ];
+    for table in &snapshot.catalog.tables {
+        let table_gov = lookup_table_governance(doc, &table.name);
+        let table_level = table_gov.and_then(|t| t.security_level);
+        for col in &table.columns {
+            if doc.is_pii_ignored(&table.name, &col.name) {
+                continue;
+            }
+            let eff = resolve_column_governance(&table.name, &col.name, Some(doc));
+            if matches!(
+                eff.pii_state,
+                Some(PiiState::Confirmed | PiiState::Suspected)
+            ) && eff.mask_policy == MaskPolicy::None
+            {
+                conflicts.push(GovernanceConflict {
+                    severity: "high".to_string(),
+                    rule: "pii_unmasked".to_string(),
+                    target: format!("{}.{}", table.name, col.name),
+                    detail: "Column is marked PII but mask_policy is set to none.".to_string(),
+                });
+            }
+            if let (Some(tl), Some(cl)) = (table_level, eff.security_level) {
+                if cl > tl && matches!(cl, SecurityLevel::L3 | SecurityLevel::L4) {
+                    conflicts.push(GovernanceConflict {
+                        severity: "medium".to_string(),
+                        rule: "column_exceeds_table_level".to_string(),
+                        target: format!("{}.{}", table.name, col.name),
+                        detail: format!(
+                            "Column security level {} exceeds table level {}.",
+                            cl.as_str(),
+                            tl.as_str()
+                        ),
+                    });
+                }
+            }
+            if eff.pii_state.is_none() {
+                if let Some(comment) = col.comment.as_deref() {
+                    let low = comment.to_ascii_lowercase();
+                    if sensitive_keywords.iter().any(|kw| low.contains(kw)) {
+                        conflicts.push(GovernanceConflict {
+                            severity: "medium".to_string(),
+                            rule: "comment_suggests_unclassified_pii".to_string(),
+                            target: format!("{}.{}", table.name, col.name),
+                            detail: "Column comment hints at sensitive/PII data but no PII state is assigned.".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    conflicts
+}
+
+pub fn export_governance_audit_markdown(doc: &GovernanceDocument) -> String {
+    let mut out = String::new();
+    out.push_str("# Governance Audit Log\n\n");
+    if !doc.pii_ignore.is_empty() {
+        out.push_str("## PII Ignore Patterns\n\n");
+        for pat in &doc.pii_ignore {
+            out.push_str(&format!("- `{pat}`\n"));
+        }
+        out.push('\n');
+    }
+    out.push_str("## Recent Changes\n\n");
+    if doc.audit_log.is_empty() {
+        out.push_str("No recorded governance changes yet.\n");
+        return out;
+    }
+    out.push_str("| Timestamp | Action | Affected | Summary |\n| --- | --- | --- | --- |\n");
+    for entry in doc.audit_log.iter().rev() {
+        let ts = entry.timestamp.as_deref().unwrap_or("-");
+        out.push_str(&format!(
+            "| {} | `{}` | {} | {} |\n",
+            ts, entry.action, entry.affected_count, entry.summary
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+mod v43_governance_tests {
+    use super::*;
+    use dbcanon_types::{Catalog, ColumnMeta, ForeignKeys};
+
+    fn test_snapshot() -> ScanSnapshot {
+        ScanSnapshot {
+            catalog: Catalog {
+                tables: vec![TableMeta {
+                    name: "users".to_string(),
+                    kind: "table".to_string(),
+                    comment: Some("Users".to_string()),
+                    columns: vec![
+                        ColumnMeta {
+                            name: "phone".to_string(),
+                            data_type: "varchar".to_string(),
+                            nullable: true,
+                            primary_key: false,
+                            unique: false,
+                            comment: Some("user phone".to_string()),
+                            comment_source: None,
+                        },
+                        ColumnMeta {
+                            name: "debug_ip".to_string(),
+                            data_type: "varchar".to_string(),
+                            nullable: true,
+                            primary_key: false,
+                            unique: false,
+                            comment: None,
+                            comment_source: None,
+                        },
+                    ],
+                }],
+                foreign_keys: ForeignKeys::default(),
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn pii_ignore_and_conflict_diagnostics_work() {
+        let snap = test_snapshot();
+        let mut doc = GovernanceDocument::default();
+        doc.pii_ignore.push("*.debug_ip".to_string());
+        assert!(doc.is_pii_ignored("users", "debug_ip"));
+        assert!(!doc.is_pii_ignored("users", "phone"));
+
+        let mut cols = BTreeMap::new();
+        cols.insert(
+            "phone".to_string(),
+            ColumnGovernance {
+                security_level: Some(SecurityLevel::L4),
+                pii_state: Some(PiiState::Confirmed),
+                pii_category: Some(PiiCategory::Phone),
+                mask_policy: Some(MaskPolicy::None),
+                reviewed_by: None,
+                reviewed_at: None,
+            },
+        );
+        doc.tables.insert(
+            "users".to_string(),
+            TableGovernance {
+                security_level: Some(SecurityLevel::L2),
+                owner: None,
+                domain: None,
+                tags: Vec::new(),
+                columns: cols,
+            },
+        );
+        let conflicts = diagnose_governance_conflicts(&snap, &doc);
+        assert!(conflicts.iter().any(|c| c.rule == "pii_unmasked"));
+        assert!(conflicts
+            .iter()
+            .any(|c| c.rule == "column_exceeds_table_level"));
+
+        doc.record_audit("test", 1, "recorded", None, None);
+        let md = export_governance_audit_markdown(&doc);
+        assert!(md.contains("Governance Audit Log"));
+        assert!(md.contains("*.debug_ip"));
     }
 }

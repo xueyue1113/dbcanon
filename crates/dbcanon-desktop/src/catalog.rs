@@ -2493,3 +2493,124 @@ mod tests {
         assert_eq!(generic, "orders.order_id 注释「订单号」；样本出现重复值");
     }
 }
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GovernanceAuditLogView {
+    pub pii_ignore: Vec<String>,
+    pub audit_log: Vec<dbcanon_types::governance::GovernanceAuditEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GovernancePiiIgnoreInput {
+    pub project_root: String,
+    pub pattern: String,
+}
+
+pub fn governance_conflicts(
+    input: GovernanceProjectInput,
+) -> Result<Vec<dbcanon_core::governance::GovernanceConflict>, String> {
+    command_result(|| {
+        let root_text = input.project_root.trim();
+        if root_text.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "project root is required".to_string(),
+            ));
+        }
+        let paths = ProjectPaths::new(root_text);
+        let snapshot = paths.annotated_snapshot()?;
+        let doc = dbcanon_core::governance::load_governance(&paths.governance_path())?;
+        Ok(dbcanon_core::governance::diagnose_governance_conflicts(
+            &snapshot, &doc,
+        ))
+    })
+}
+
+fn audit_log_view(
+    mut doc: dbcanon_types::governance::GovernanceDocument,
+) -> GovernanceAuditLogView {
+    doc.audit_log.reverse();
+    GovernanceAuditLogView {
+        pii_ignore: doc.pii_ignore,
+        audit_log: doc.audit_log,
+    }
+}
+
+pub fn governance_audit_log(
+    input: GovernanceProjectInput,
+) -> Result<GovernanceAuditLogView, String> {
+    command_result(|| {
+        let root_text = input.project_root.trim();
+        if root_text.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "project root is required".to_string(),
+            ));
+        }
+        let paths = ProjectPaths::new(root_text);
+        let doc = dbcanon_core::governance::load_governance(&paths.governance_path())?;
+        Ok(audit_log_view(doc))
+    })
+}
+
+pub fn governance_add_pii_ignore(
+    input: GovernancePiiIgnoreInput,
+) -> Result<GovernanceAuditLogView, String> {
+    command_result(|| {
+        let root_text = input.project_root.trim();
+        let pattern = input.pattern.trim().to_string();
+        if root_text.is_empty() || pattern.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "project root and pattern are required".to_string(),
+            ));
+        }
+        let paths = ProjectPaths::new(root_text);
+        let gov_path = paths.governance_path();
+        let mut doc = dbcanon_core::governance::load_governance(&gov_path)?;
+        if !doc
+            .pii_ignore
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&pattern))
+        {
+            doc.pii_ignore.push(pattern.clone());
+            doc.record_audit(
+                "add_pii_ignore",
+                1,
+                format!("added pii_ignore pattern '{pattern}'"),
+                None,
+                Some(dbcanon_types::time::now_iso8601()),
+            );
+            dbcanon_core::governance::save_governance(&gov_path, &doc)?;
+        }
+        Ok(audit_log_view(doc))
+    })
+}
+
+pub fn governance_remove_pii_ignore(
+    input: GovernancePiiIgnoreInput,
+) -> Result<GovernanceAuditLogView, String> {
+    command_result(|| {
+        let root_text = input.project_root.trim();
+        let pattern = input.pattern.trim();
+        if root_text.is_empty() || pattern.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "project root and pattern are required".to_string(),
+            ));
+        }
+        let paths = ProjectPaths::new(root_text);
+        let gov_path = paths.governance_path();
+        let mut doc = dbcanon_core::governance::load_governance(&gov_path)?;
+        let before = doc.pii_ignore.len();
+        doc.pii_ignore
+            .retain(|existing| !existing.eq_ignore_ascii_case(pattern));
+        if doc.pii_ignore.len() != before {
+            doc.record_audit(
+                "remove_pii_ignore",
+                1,
+                format!("removed pii_ignore pattern '{pattern}'"),
+                None,
+                Some(dbcanon_types::time::now_iso8601()),
+            );
+            dbcanon_core::governance::save_governance(&gov_path, &doc)?;
+        }
+        Ok(audit_log_view(doc))
+    })
+}

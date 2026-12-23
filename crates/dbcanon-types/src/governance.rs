@@ -189,11 +189,26 @@ impl TableGovernance {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GovernanceAuditEntry {
+    pub action: String,
+    pub affected_count: usize,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GovernanceDocument {
     #[serde(default = "default_version")]
     pub version: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tables: BTreeMap<String, TableGovernance>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pii_ignore: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audit_log: Vec<GovernanceAuditEntry>,
 }
 
 fn default_version() -> String {
@@ -205,8 +220,94 @@ impl Default for GovernanceDocument {
         Self {
             version: default_version(),
             tables: BTreeMap::new(),
+            pii_ignore: Vec::new(),
+            audit_log: Vec::new(),
         }
     }
+}
+
+impl GovernanceDocument {
+    pub fn is_pii_ignored(&self, table: &str, column: &str) -> bool {
+        if self.pii_ignore.is_empty() {
+            return false;
+        }
+        let t_low = table.trim().to_ascii_lowercase();
+        let c_low = column.trim().to_ascii_lowercase();
+        let full = format!("{t_low}.{c_low}");
+        let bare = t_low
+            .rsplit_once('.')
+            .map(|(_, right)| right)
+            .unwrap_or(t_low.as_str());
+        let bare_full = format!("{bare}.{c_low}");
+        self.pii_ignore.iter().any(|raw| {
+            let pat = raw.trim().to_ascii_lowercase();
+            if pat.is_empty() {
+                return false;
+            }
+            if pat == full || pat == bare_full {
+                return true;
+            }
+            if let Some(col_pat) = pat.strip_prefix("*.") {
+                return col_pat == c_low
+                    || col_pat
+                        .strip_suffix('*')
+                        .is_some_and(|prefix| c_low.starts_with(prefix));
+            }
+            if let Some(prefix) = pat.strip_suffix('*') {
+                return full.starts_with(prefix) || bare_full.starts_with(prefix);
+            }
+            false
+        })
+    }
+
+    pub fn record_audit(
+        &mut self,
+        action: impl Into<String>,
+        affected_count: usize,
+        summary: impl Into<String>,
+        actor: Option<String>,
+        timestamp: Option<String>,
+    ) {
+        self.audit_log.push(GovernanceAuditEntry {
+            action: action.into(),
+            affected_count,
+            summary: summary.into(),
+            actor,
+            timestamp,
+        });
+        const MAX_AUDIT_ENTRIES: usize = 100;
+        if self.audit_log.len() > MAX_AUDIT_ENTRIES {
+            let drop_count = self.audit_log.len() - MAX_AUDIT_ENTRIES;
+            self.audit_log.drain(0..drop_count);
+        }
+    }
+}
+
+pub fn detect_pii_confidence(column_name: &str) -> Option<&'static str> {
+    let lower = column_name.trim().to_ascii_lowercase();
+    let category = detect_pii_heuristic(&lower)?;
+    let confidence = match category {
+        PiiCategory::Secret | PiiCategory::IdCard | PiiCategory::BankCard | PiiCategory::Email => {
+            "high"
+        }
+        PiiCategory::Phone | PiiCategory::Ip => {
+            if lower == "phone"
+                || lower == "mobile"
+                || lower == "email"
+                || lower.ends_with("_phone")
+                || lower.ends_with("_mobile")
+                || lower == "ip"
+                || lower.ends_with("_ip")
+            {
+                "high"
+            } else {
+                "medium"
+            }
+        }
+        PiiCategory::Name | PiiCategory::Address => "medium",
+        PiiCategory::Custom => "low",
+    };
+    Some(confidence)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

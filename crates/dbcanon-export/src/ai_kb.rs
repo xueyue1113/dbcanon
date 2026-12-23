@@ -1741,3 +1741,172 @@ mod tests {
             .any(|e| e.kind == "verified_metric" && e.question.contains("已支付订单数")));
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiKbScorecard {
+    pub total_tables: usize,
+    pub commented_tables: usize,
+    pub comment_coverage_pct: f64,
+    pub tables_with_pk: usize,
+    pub pk_coverage_pct: f64,
+    pub chunk_count: usize,
+    pub eval_pair_count: usize,
+    pub total_estimated_tokens: usize,
+    pub excluded_by_security: usize,
+}
+
+pub fn build_ai_kb_scorecard(bundle: &AiKbBundle, snapshot: &ScanSnapshot) -> AiKbScorecard {
+    let total_tables = snapshot.catalog.tables.len();
+    let commented_tables = snapshot
+        .catalog
+        .tables
+        .iter()
+        .filter(|t| t.comment.as_deref().is_some_and(|c| !c.trim().is_empty()))
+        .count();
+    let tables_with_pk = snapshot
+        .catalog
+        .tables
+        .iter()
+        .filter(|t| t.columns.iter().any(|c| c.primary_key))
+        .count();
+    let pct = |num: usize, den: usize| -> f64 {
+        if den == 0 {
+            0.0
+        } else {
+            ((num as f64 / den as f64) * 1000.0).round() / 10.0
+        }
+    };
+    AiKbScorecard {
+        total_tables,
+        commented_tables,
+        comment_coverage_pct: pct(commented_tables, total_tables),
+        tables_with_pk,
+        pk_coverage_pct: pct(tables_with_pk, total_tables),
+        chunk_count: bundle.manifest.total_chunks,
+        eval_pair_count: bundle.manifest.eval_pair_count,
+        total_estimated_tokens: bundle.manifest.total_tokens,
+        excluded_by_security: bundle.manifest.excluded_tables_by_security,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiKbEvalReport {
+    pub total_pairs: usize,
+    pub passed: usize,
+    pub failed: usize,
+    pub issues: Vec<String>,
+}
+
+pub fn validate_ai_kb_eval_pairs(bundle: &AiKbBundle, snapshot: &ScanSnapshot) -> AiKbEvalReport {
+    let known_tables: BTreeSet<String> = snapshot
+        .catalog
+        .tables
+        .iter()
+        .map(|t| t.name.to_ascii_lowercase())
+        .collect();
+    let mut total_pairs = 0usize;
+    let mut passed = 0usize;
+    let mut issues = Vec::new();
+    for line in bundle.eval_pairs_jsonl.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        total_pairs += 1;
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            issues.push(format!("line {total_pairs}: invalid JSON"));
+            continue;
+        };
+        let id = val.get("id").and_then(|v| v.as_str()).unwrap_or("unknown");
+        let sql = val
+            .get("reference_sql")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if sql.is_empty() {
+            issues.push(format!("{id}: empty reference_sql"));
+            continue;
+        }
+        if let Err(reason) =
+            dbcanon_sql::check_readonly_sql(sql, dbcanon_sql::dialect::SqlDialect::Generic)
+        {
+            issues.push(format!(
+                "{id}: reference_sql failed read-only check: {reason}"
+            ));
+            continue;
+        }
+        let mut table_ok = true;
+        if let Some(arr) = val.get("required_tables").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(name) = item.as_str() {
+                    if !known_tables.contains(&name.to_ascii_lowercase()) {
+                        issues.push(format!(
+                            "{id}: required table '{name}' missing from catalog"
+                        ));
+                        table_ok = false;
+                    }
+                }
+            }
+        }
+        if table_ok {
+            passed += 1;
+        }
+    }
+    AiKbEvalReport {
+        total_pairs,
+        passed,
+        failed: total_pairs.saturating_sub(passed),
+        issues,
+    }
+}
+
+#[cfg(test)]
+mod v43_eval_tests {
+    use super::*;
+    use dbcanon_types::{Catalog, ColumnMeta, ForeignKeys, TableMeta};
+
+    fn sample_snapshot() -> ScanSnapshot {
+        ScanSnapshot {
+            catalog: Catalog {
+                tables: vec![TableMeta {
+                    name: "orders".to_string(),
+                    kind: "table".to_string(),
+                    comment: Some("Orders table".to_string()),
+                    columns: vec![ColumnMeta {
+                        name: "id".to_string(),
+                        data_type: "bigint".to_string(),
+                        nullable: false,
+                        primary_key: true,
+                        unique: true,
+                        comment: Some("Order ID".to_string()),
+                        comment_source: None,
+                    }],
+                }],
+                foreign_keys: ForeignKeys::default(),
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn scorecard_and_eval_validator_flag_write_sql() {
+        let snap = sample_snapshot();
+        let mut bundle = build_ai_kb_bundle(&snap, None, AiKbOptions::default()).unwrap();
+        let sc = build_ai_kb_scorecard(&bundle, &snap);
+        assert_eq!(sc.total_tables, 1);
+        assert_eq!(sc.comment_coverage_pct, 100.0);
+        assert_eq!(sc.pk_coverage_pct, 100.0);
+
+        bundle.eval_pairs_jsonl = [
+            r#"{"id":"ok1","reference_sql":"SELECT COUNT(*) FROM orders","required_tables":["orders"]}"#,
+            r#"{"id":"bad1","reference_sql":"DELETE FROM orders","required_tables":["orders"]}"#,
+            r#"{"id":"bad2","reference_sql":"SELECT * FROM missing_tbl","required_tables":["missing_tbl"]}"#,
+        ]
+        .join("\n");
+        let rep = validate_ai_kb_eval_pairs(&bundle, &snap);
+        assert_eq!(rep.total_pairs, 3);
+        assert_eq!(rep.passed, 1);
+        assert_eq!(rep.failed, 2);
+    }
+}

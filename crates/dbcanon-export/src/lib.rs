@@ -289,30 +289,54 @@ pub fn write_text_atomic(path: &Path, content: &str) -> Result<(), DbCanonError>
 }
 
 fn replace_file_atomic(temp: &Path, target: &Path) -> std::io::Result<()> {
-    match fs::rename(temp, target) {
-        Ok(()) => Ok(()),
-        #[cfg(windows)]
-        Err(first_error) if target.exists() => {
-            let file_name = target
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-            let backup = target.with_file_name(format!("{file_name}.{}.bak", unique_suffix()));
-            fs::rename(target, &backup).map_err(|_| first_error)?;
-            match fs::rename(temp, target) {
-                Ok(()) => {
-                    let _ = fs::remove_file(&backup);
-                    Ok(())
-                }
-                Err(swap_error) => {
-                    let _ = fs::rename(&backup, target);
-                    Err(swap_error)
+    #[cfg(windows)]
+    const MAX_ATTEMPTS: usize = 5;
+    #[cfg(not(windows))]
+    const MAX_ATTEMPTS: usize = 1;
+
+    let mut last_err: Option<std::io::Error> = None;
+    for attempt in 0..MAX_ATTEMPTS {
+        match fs::rename(temp, target) {
+            Ok(()) => return Ok(()),
+            #[cfg(windows)]
+            Err(first_error) if target.exists() => {
+                let file_name = target
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                let backup = target.with_file_name(format!("{file_name}.{}.bak", unique_suffix()));
+                if fs::rename(target, &backup).is_ok() {
+                    match fs::rename(temp, target) {
+                        Ok(()) => {
+                            let _ = fs::remove_file(&backup);
+                            return Ok(());
+                        }
+                        Err(swap_error) => {
+                            let _ = fs::rename(&backup, target);
+                            last_err = Some(swap_error);
+                        }
+                    }
+                } else {
+                    last_err = Some(first_error);
                 }
             }
+            Err(error) => last_err = Some(error),
         }
-        Err(error) => Err(error),
+        #[cfg(windows)]
+        if attempt + 1 < MAX_ATTEMPTS {
+            let is_transient = last_err
+                .as_ref()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+            if !is_transient {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25 * (attempt as u64 + 1)));
+        }
+        #[cfg(not(windows))]
+        let _ = attempt;
     }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("atomic replace failed")))
 }
 
 fn io_error(error: std::io::Error) -> DbCanonError {

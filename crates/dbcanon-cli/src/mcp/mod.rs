@@ -66,6 +66,7 @@ struct McpContext {
     foreign_keys: Vec<ForeignKey>,
     snapshot: Option<ScanSnapshot>,
     ai_kb_chunks: Vec<AiKbChunk>,
+    downstream: Option<dbcanon_export::impact::DownstreamReport>,
 }
 
 struct ReadonlyQueryEngine {

@@ -124,6 +124,27 @@ impl<'a> McpServer<'a> {
                     "additionalProperties": false
                 }
             }),
+            json!({
+                "name": "explain_metric",
+                "description": "Look up a confirmed business metric definition, SQL formula, domain, and security level from the AI Knowledge Base.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "metric": { "type": "string", "description": "Metric name or keyword to explain." }
+                    },
+                    "required": ["metric"],
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "get_governance_conflicts",
+                "description": "Diagnose contradictions in governance.yaml (unmasked PII, column level above table level, unclassified sensitive comments).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }
+            }),
         ];
         if self.readonly.is_some() {
             tools.push(json!({

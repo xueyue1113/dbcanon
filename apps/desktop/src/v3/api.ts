@@ -1177,6 +1177,52 @@ export function governanceBatchTriage(
   return invoke<GovernanceBatchTriageResult>("governance_batch_triage", { input });
 }
 
+export interface GovernanceConflict {
+  severity: string;
+  rule: string;
+  target: string;
+  detail: string;
+}
+
+export interface GovernanceAuditEntry {
+  action: string;
+  affected_count: number;
+  summary: string;
+  actor?: string | null;
+  timestamp?: string | null;
+}
+
+export interface GovernanceAuditLogView {
+  pii_ignore: string[];
+  audit_log: GovernanceAuditEntry[];
+}
+
+export function governanceConflicts(project_root: string): Promise<GovernanceConflict[]> {
+  return invoke<GovernanceConflict[]>("governance_conflicts", { input: { project_root } });
+}
+
+export function governanceAuditLog(project_root: string): Promise<GovernanceAuditLogView> {
+  return invoke<GovernanceAuditLogView>("governance_audit_log", { input: { project_root } });
+}
+
+export function governanceAddPiiIgnore(
+  project_root: string,
+  pattern: string,
+): Promise<GovernanceAuditLogView> {
+  return invoke<GovernanceAuditLogView>("governance_add_pii_ignore", {
+    input: { project_root, pattern },
+  });
+}
+
+export function governanceRemovePiiIgnore(
+  project_root: string,
+  pattern: string,
+): Promise<GovernanceAuditLogView> {
+  return invoke<GovernanceAuditLogView>("governance_remove_pii_ignore", {
+    input: { project_root, pattern },
+  });
+}
+
 export function exportStandardContract(input: {
   project_root: string;
   format: "odcs" | "dbt" | "sarif";

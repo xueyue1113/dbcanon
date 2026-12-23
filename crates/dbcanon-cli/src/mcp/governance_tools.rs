@@ -114,6 +114,11 @@ impl<'a> McpServer<'a> {
         };
 
         let tokens = extract_sql_identifiers(sql);
+        let sql_lower = sql.to_ascii_lowercase();
+        let where_tokens = sql_lower
+            .split_once("where")
+            .map(|(_, after_where)| extract_sql_identifiers(after_where))
+            .unwrap_or_default();
         let selects_star = contains_select_star(sql);
         let gov = &self.context.governance;
         let mut referenced_tables: Vec<String> = Vec::new();
@@ -221,6 +226,66 @@ impl<'a> McpServer<'a> {
                         recommended_mask_policy: None,
                     });
                 }
+            }
+
+            if selects_star && table.columns.len() >= 20 {
+                findings.push(GovernanceFinding {
+                    severity: "medium",
+                    rule: "select_star_on_wide_table",
+                    target: table.name.clone(),
+                    message: format!(
+                        "Table '{}' has {} columns; avoid SELECT * and project only required columns.",
+                        table.name,
+                        table.columns.len()
+                    ),
+                    recommended_mask_policy: None,
+                });
+            }
+
+            let soft_delete_cols: Vec<&str> = table
+                .columns
+                .iter()
+                .map(|c| c.name.as_str())
+                .filter(|name| {
+                    let low = name.to_ascii_lowercase();
+                    low == "is_deleted" || low == "deleted_at" || low == "is_active"
+                })
+                .collect();
+            for sd_col in soft_delete_cols {
+                if !where_tokens.contains(&sd_col.to_ascii_lowercase()) {
+                    findings.push(GovernanceFinding {
+                        severity: "medium",
+                        rule: "missing_soft_delete_filter",
+                        target: format!("{}.{}", table.name, sd_col),
+                        message: format!(
+                            "Table '{}' has soft-delete/status guard column '{}', which is not referenced in this SQL.",
+                            table.name, sd_col
+                        ),
+                        recommended_mask_policy: None,
+                    });
+                }
+            }
+        }
+
+        if tokens.contains("join") && referenced_tables.len() >= 2 {
+            let no_pk_tables: Vec<String> = self
+                .context
+                .tables
+                .iter()
+                .filter(|t| referenced_tables.contains(&t.name) && t.primary_key.is_empty())
+                .map(|t| t.name.clone())
+                .collect();
+            if !no_pk_tables.is_empty() {
+                findings.push(GovernanceFinding {
+                    severity: "low",
+                    rule: "fanout_join_risk",
+                    target: no_pk_tables.join(", "),
+                    message: format!(
+                        "JOIN involves table(s) without a declared PRIMARY KEY ({}); verify join key cardinality to prevent fan-out duplication.",
+                        no_pk_tables.join(", ")
+                    ),
+                    recommended_mask_policy: None,
+                });
             }
         }
 
@@ -587,8 +652,12 @@ impl<'a> McpServer<'a> {
         };
 
         let Some(focus_raw) = table_raw else {
-            let overview =
-                build_catalog_lineage_overview(snapshot, Some(&self.context.governance), None, &[]);
+            let overview = build_catalog_lineage_overview(
+                snapshot,
+                Some(&self.context.governance),
+                self.context.downstream.as_ref(),
+                &[],
+            );
             return tool_result_ok(
                 req_id,
                 &json!({
@@ -665,7 +734,7 @@ impl<'a> McpServer<'a> {
         let ego = extract_ego_lineage(
             snapshot,
             Some(&self.context.governance),
-            None,
+            self.context.downstream.as_ref(),
             &[],
             &EgoLineageOptions {
                 focus_table: resolved,
@@ -730,6 +799,101 @@ impl<'a> McpServer<'a> {
                 "max_nodes": ego.max_nodes,
                 "nodes": nodes,
                 "edges": edges,
+            }),
+        )
+    }
+
+    pub(super) fn call_get_governance_conflicts(
+        &self,
+        req_id: Value,
+        _args: &Map<String, Value>,
+    ) -> Value {
+        let Some(snapshot) = self.context.snapshot.as_ref() else {
+            return tool_result_ok(
+                req_id,
+                &json!({
+                    "mode": "unavailable",
+                    "conflicts": [],
+                    "conflict_count": 0,
+                }),
+            );
+        };
+        let conflicts = dbcanon_core::governance::diagnose_governance_conflicts(
+            snapshot,
+            &self.context.governance,
+        );
+        tool_result_ok(
+            req_id,
+            &json!({
+                "mode": "ok",
+                "conflict_count": conflicts.len(),
+                "conflicts": conflicts,
+                "pii_ignore_count": self.context.governance.pii_ignore.len(),
+            }),
+        )
+    }
+
+    pub(super) fn call_explain_metric(&self, req_id: Value, args: &Map<String, Value>) -> Value {
+        let query = match args.get("metric").and_then(Value::as_str).map(str::trim) {
+            Some(text) if !text.is_empty() => text,
+            _ => {
+                return jsonrpc_error(
+                    req_id,
+                    ERR_INVALID_PARAMS,
+                    "Invalid params: 'metric' must be a non-empty string".to_string(),
+                );
+            }
+        };
+        let q_low = query.to_ascii_lowercase();
+        let exact = self
+            .context
+            .ai_kb_chunks
+            .iter()
+            .filter(|c| c.tier == "L1_metric")
+            .find(|c| {
+                c.related_metrics
+                    .iter()
+                    .any(|m| m.eq_ignore_ascii_case(query))
+                    || c.id.to_ascii_lowercase().contains(&q_low)
+            });
+        if let Some(chunk) = exact {
+            return tool_result_ok(
+                req_id,
+                &json!({
+                    "found": true,
+                    "metric": query,
+                    "id": chunk.id,
+                    "domain": chunk.domain,
+                    "security_level": chunk.security_level,
+                    "related_metrics": chunk.related_metrics,
+                    "content": chunk.content,
+                }),
+            );
+        }
+        let suggestions: Vec<Value> = self
+            .context
+            .ai_kb_chunks
+            .iter()
+            .filter(|c| c.tier == "L1_metric")
+            .filter(|c| {
+                c.content.to_ascii_lowercase().contains(&q_low)
+                    || c.id.to_ascii_lowercase().contains(&q_low)
+            })
+            .take(5)
+            .map(|c| {
+                json!({
+                    "id": c.id,
+                    "domain": c.domain,
+                    "related_metrics": c.related_metrics,
+                })
+            })
+            .collect();
+        tool_result_ok(
+            req_id,
+            &json!({
+                "found": false,
+                "metric": query,
+                "suggestions": suggestions,
             }),
         )
     }

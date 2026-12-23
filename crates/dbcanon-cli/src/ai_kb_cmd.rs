@@ -43,6 +43,16 @@ pub struct AiKbArgs {
     pub lang: String,
     #[arg(long, help = "Print the generated kb-manifest.json summary to stdout.")]
     pub json: bool,
+    #[arg(
+        long,
+        help = "Validate eval-pairs.jsonl offline and write eval-report.json."
+    )]
+    pub eval: bool,
+    #[arg(
+        long,
+        help = "Exit non-zero if any eval pair fails validation (requires --eval)."
+    )]
+    pub strict: bool,
 }
 
 pub fn ai_kb_command(args: &AiKbArgs) -> CliResult {
@@ -98,10 +108,27 @@ pub fn ai_kb_command(args: &AiKbArgs) -> CliResult {
 
     write_text_atomic(&out_dir.join(CHUNKS_JSONL_FILE), &bundle.chunks_jsonl)?;
     write_text_atomic(&out_dir.join(L0_INDEX_MD_FILE), &bundle.l0_index_md)?;
+    let scorecard = dbcanon_export::ai_kb::build_ai_kb_scorecard(&bundle, &snapshot);
+    let scorecard_json = serde_json::to_string_pretty(&scorecard)
+        .map_err(|e| format!("failed to serialize scorecard.json: {e}"))?;
+    write_text_atomic(&out_dir.join("scorecard.json"), &scorecard_json)?;
     write_text_atomic(
         &out_dir.join(EVAL_PAIRS_JSONL_FILE),
         &bundle.eval_pairs_jsonl,
     )?;
+    if args.eval {
+        let report = dbcanon_export::ai_kb::validate_ai_kb_eval_pairs(&bundle, &snapshot);
+        let report_json = serde_json::to_string_pretty(&report)
+            .map_err(|e| format!("failed to serialize eval-report.json: {e}"))?;
+        write_text_atomic(&out_dir.join("eval-report.json"), &report_json)?;
+        if args.strict && report.failed > 0 {
+            return Err(format!(
+                "AI KB eval validation failed: {}/{} pairs failed",
+                report.failed, report.total_pairs
+            )
+            .into());
+        }
+    }
     write_text_atomic(&out_dir.join(KB_MANIFEST_JSON_FILE), &bundle.manifest_json)?;
 
     if args.json {
@@ -238,6 +265,8 @@ mod tests {
             max_level: "L2".to_string(),
             lang: "en".to_string(),
             json: false,
+            eval: false,
+            strict: false,
         };
         ai_kb_command(&args).unwrap();
 

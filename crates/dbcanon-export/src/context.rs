@@ -649,6 +649,70 @@ fn comment_coverage_percent(doc: &SchemaDocument) -> String {
     format!("{:.1}%", commented as f64 * 100.0 / total as f64)
 }
 
+fn collect_analytical_traps(doc: &SchemaDocument) -> Vec<String> {
+    let mut analytical_traps: Vec<String> = Vec::new();
+    for table in &doc.tables {
+        if table.temporary {
+            continue;
+        }
+        let is_base = table.kind.eq_ignore_ascii_case("table");
+        if is_base && !table.columns.iter().any(|c| c.primary_key) {
+            let line = match doc.lang {
+                ExportLang::En => format!(
+                    "- `{}`: base table has no declared PRIMARY KEY — verify row grain before JOIN/SUM to avoid silent fan-out.",
+                    table.name
+                ),
+                ExportLang::Zh => format!(
+                    "- `{}`：基础表未声明主键，JOIN 或 SUM 聚合前请先核实唯一粒度，防止静默扇出放大。",
+                    table.name
+                ),
+            };
+            analytical_traps.push(clamp_chars(&line, MAX_TRAP_LINE_CHARS));
+        }
+        let soft_cols: Vec<&str> = table
+            .columns
+            .iter()
+            .filter(|c| {
+                let n = c.name.to_ascii_lowercase();
+                n == "is_deleted" || n == "deleted_at" || n == "is_active"
+            })
+            .map(|c| c.name.as_str())
+            .collect();
+        if !soft_cols.is_empty() {
+            let line = match doc.lang {
+                ExportLang::En => format!(
+                    "- `{}`: contains soft-delete/status guard column(s) ({}) — filter explicitly in WHERE.",
+                    table.name,
+                    soft_cols.join(", ")
+                ),
+                ExportLang::Zh => format!(
+                    "- `{}`：包含软删除/有效状态字段（{}），统计分析时须在 WHERE 中显式过滤。",
+                    table.name,
+                    soft_cols.join(", ")
+                ),
+            };
+            analytical_traps.push(clamp_chars(&line, MAX_TRAP_LINE_CHARS));
+        }
+        if table.columns.len() >= 40 {
+            let line = match doc.lang {
+                ExportLang::En => format!(
+                    "- `{}`: wide table ({} columns) — avoid SELECT *; project only required columns.",
+                    table.name,
+                    table.columns.len()
+                ),
+                ExportLang::Zh => format!(
+                    "- `{}`：宽表（{} 列），避免 SELECT *，仅投影分析所需字段。",
+                    table.name,
+                    table.columns.len()
+                ),
+            };
+            analytical_traps.push(clamp_chars(&line, MAX_TRAP_LINE_CHARS));
+        }
+    }
+    analytical_traps.truncate(40);
+    analytical_traps
+}
+
 pub fn render_llms_txt(doc: &SchemaDocument, options: LlmsTxtOptions<'_>) -> String {
     let table_count = doc
         .tables
@@ -1215,6 +1279,7 @@ pub fn render_traps_markdown(doc: &SchemaDocument) -> String {
             trap.resolved && !trap_is_verified_semantic(trap) && !trap_is_ignored_semantic(trap)
         })
         .collect();
+    let analytical_traps = collect_analytical_traps(doc);
 
     let metric_conflicts: Vec<&SchemaTrap> = open
         .iter()
@@ -1333,6 +1398,12 @@ pub fn render_traps_markdown(doc: &SchemaDocument) -> String {
                     doc.lang,
                 );
             }
+            if !analytical_traps.is_empty() {
+                let _ = writeln!(out, "\n## Data Quality & Analytical Traps\n");
+                for line in &analytical_traps {
+                    let _ = writeln!(out, "{line}");
+                }
+            }
             if !resolved.is_empty() {
                 write_trap_section(&mut out, "Resolved Traps", "None.", &resolved, doc.lang);
             }
@@ -1395,6 +1466,12 @@ pub fn render_traps_markdown(doc: &SchemaDocument) -> String {
                     &semantic_verified,
                     doc.lang,
                 );
+            }
+            if !analytical_traps.is_empty() {
+                let _ = writeln!(out, "\n## 数据质量与分析陷阱\n");
+                for line in &analytical_traps {
+                    let _ = writeln!(out, "{line}");
+                }
             }
             if !resolved.is_empty() {
                 write_trap_section(&mut out, "已处置陷阱", "无。", &resolved, doc.lang);

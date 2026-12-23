@@ -53,9 +53,12 @@ use crate::catalog::{
     annotation_save as save_annotation, catalog_fields, catalog_overview,
     export_ai_kb as run_export_ai_kb, export_inventory,
     export_standard_contract as run_export_standard_contract, gate_status,
-    governance_audit as run_governance_audit,
+    governance_add_pii_ignore as run_governance_add_pii_ignore,
+    governance_audit as run_governance_audit, governance_audit_log as run_governance_audit_log,
     governance_batch_triage as run_governance_batch_triage,
+    governance_conflicts as run_governance_conflicts,
     governance_prune_stale as run_governance_prune_stale,
+    governance_remove_pii_ignore as run_governance_remove_pii_ignore,
     governance_save_column as save_governance_column,
     governance_save_table as save_governance_table, project_status, relation_mark, table_detail,
 };
@@ -1491,6 +1494,34 @@ fn governance_batch_triage(
     input: crate::catalog::GovernanceBatchTriageInput,
 ) -> Result<crate::catalog::GovernanceBatchTriageResult, String> {
     run_governance_batch_triage(input)
+}
+
+#[tauri::command]
+fn governance_conflicts(
+    input: crate::catalog::GovernanceProjectInput,
+) -> Result<Vec<dbcanon_core::governance::GovernanceConflict>, String> {
+    run_governance_conflicts(input)
+}
+
+#[tauri::command]
+fn governance_audit_log(
+    input: crate::catalog::GovernanceProjectInput,
+) -> Result<crate::catalog::GovernanceAuditLogView, String> {
+    run_governance_audit_log(input)
+}
+
+#[tauri::command]
+fn governance_add_pii_ignore(
+    input: crate::catalog::GovernancePiiIgnoreInput,
+) -> Result<crate::catalog::GovernanceAuditLogView, String> {
+    run_governance_add_pii_ignore(input)
+}
+
+#[tauri::command]
+fn governance_remove_pii_ignore(
+    input: crate::catalog::GovernancePiiIgnoreInput,
+) -> Result<crate::catalog::GovernanceAuditLogView, String> {
+    run_governance_remove_pii_ignore(input)
 }
 
 #[tauri::command]
@@ -3335,6 +3366,10 @@ pub fn run() {
             governance_audit,
             governance_prune_stale,
             governance_batch_triage,
+            governance_conflicts,
+            governance_audit_log,
+            governance_add_pii_ignore,
+            governance_remove_pii_ignore,
             export_standard_contract,
             export_ai_kb,
             agent_env,

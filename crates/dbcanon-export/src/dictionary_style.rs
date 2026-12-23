@@ -169,4 +169,17 @@ table.cols{width:100%;border-collapse:collapse}
 .alert-info{color:var(--info);background:var(--info-bg)}
 .sql-tabs{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
 .sql-block{margin:0;padding:12px 14px;border-radius:9px;border:1px solid var(--line);background:var(--bg);font-family:var(--mono);font-size:12px;line-height:1.5;overflow:auto;white-space:pre}
+.col-filters{display:flex;flex-wrap:wrap;gap:6px;padding:10px 14px;border-bottom:1px solid var(--line)}
+.sql-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px}
+.sql-head .meta{margin:0}
+tr.col-target td{background:color-mix(in srgb,var(--accent) 14%,transparent)}
+@media print{
+.brandbar,.side,.view-switch,.tactions,.toggle,.search,.col-filters,.toast,.kpis{display:none!important}
+.layout{display:block!important}
+.main{padding:0!important}
+.panel{break-inside:avoid;box-shadow:none!important;border:1px solid #d1d5db!important}
+tr{break-inside:avoid}
+}
+.col-link-btn{border:none;background:transparent;color:var(--muted);cursor:pointer;padding:0 3px;font-size:11px;opacity:.55}.col-link-btn:hover{opacity:1;color:var(--accent)}
+.col-filter{border:1px solid var(--line);background:var(--surface);color:var(--muted);border-radius:999px;padding:3px 9px;font-size:11px;cursor:pointer}.col-filter.on{background:var(--accent);border-color:var(--accent);color:#fff}
 "##;

@@ -54,7 +54,7 @@ The zero-credential MCP server reads only the local project files:
 dbcanon mcp ./my-db-canon
 ```
 
-It exposes `list_tables`, `describe_table`, `search_semantics`, `get_traps` and `get_metrics` and opens no database connection. In the app, **Settings → External Agents & MCP** can detect the local CLI and write `mcpServers` config for Claude Code, Cursor, Codex, Windsurf and Antigravity; leave **Allow read-only query (`--allow-readonly-query`)** off unless you want the agent to run whitelisted read-only SQL. See [mcp.md](mcp.md).
+It exposes `list_tables`, `describe_table`, `search_semantics`, `get_traps`, `get_metrics`, `lint_sql_governance`, `find_join_path`, `lineage_impact`, `search_ai_kb`, `explain_metric` and `get_governance_conflicts`, and opens no database connection. In the app, **Settings → External Agents & MCP** can detect the local CLI and write `mcpServers` config for Claude Code, Cursor, Codex, Windsurf and Antigravity; leave **Allow read-only query (`--allow-readonly-query`)** off unless you want the agent to run whitelisted read-only SQL. See [mcp.md](mcp.md).
 
 ## Same loop from the CLI
 
