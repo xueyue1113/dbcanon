@@ -4,6 +4,9 @@ import Icon from "./Icon.vue";
 import VimViewer from "./VimViewer.vue";
 import SegmentedTabs, { type SegmentedTabItem } from "./SegmentedTabs.vue";
 import GovSwitch from "./GovSwitch.vue";
+import AiRequestsPanel from "./AiRequestsPanel.vue";
+import FieldStandardsPanel from "./FieldStandardsPanel.vue";
+import { aiRequestsList, type AiRequestCounts } from "./api/ai";
 import { hasOpenModal, useModal } from "./useModal";
 import {
   confirmGroup,
@@ -59,7 +62,7 @@ import {
 
 type Queue = "conflict" | "prefill" | "suggest" | "none" | "ignored" | "confirmed";
 type ConfirmedView = "fields" | "remediation" | "resolved";
-type IssueTab = "open" | "semantic";
+type IssueTab = "open" | "semantic" | "ai_requests" | "field_standards";
 
 interface Member {
   table: string;
@@ -97,7 +100,26 @@ const CONFIRMED_VIEWS: { value: ConfirmedView; label: string }[] = [
 ];
 
 const tab = ref<IssueTab>("open");
+const aiRequestsOpenCount = ref(0);
 const semanticView = ref<SemanticAuditView | null>(null);
+
+function onAiCountsUpdated(counts: AiRequestCounts): void {
+  aiRequestsOpenCount.value = counts?.open ?? 0;
+}
+
+async function loadAiRequestCount(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) {
+    aiRequestsOpenCount.value = 0;
+    return;
+  }
+  try {
+    const view = await aiRequestsList({ project_root: root, status: "open" });
+    aiRequestsOpenCount.value = view?.counts?.open ?? 0;
+  } catch {
+    return;
+  }
+}
 const semanticBusy = ref(false);
 const semanticError = ref("");
 
@@ -1290,6 +1312,7 @@ onMounted(() => {
   window.addEventListener("keydown", onKey);
   void loadSummary();
   void loadPage(true);
+  void loadAiRequestCount();
 });
 
 onBeforeUnmount(() => {
@@ -1306,6 +1329,11 @@ onBeforeUnmount(() => {
           <div class="tabs-line issues-inline-tabs" role="tablist">
             <button class="tab-line" :class="{ active: tab === 'open' }" @click="tab = 'open'">{{ t("issueTabOpen") }}</button>
             <button class="tab-line" :class="{ active: tab === 'semantic' }" @click="tab = 'semantic'">{{ t("issueTabSemantic") }}</button>
+            <button class="tab-line" :class="{ active: tab === 'ai_requests' }" @click="tab = 'ai_requests'">
+              <span>{{ t("issueTabAiRequests") }}</span>
+              <span v-if="aiRequestsOpenCount > 0" class="tab-count-badge dc-num">{{ aiRequestsOpenCount }}</span>
+            </button>
+            <button class="tab-line" :class="{ active: tab === 'field_standards' }" @click="tab = 'field_standards'">{{ t("issueTabFieldStandards") }}</button>
           </div>
         </div>
         <p class="page-subtitle">{{ t("issueDesc") }}</p>
@@ -1947,7 +1975,7 @@ onBeforeUnmount(() => {
       </div>
     </template>
 
-    <div v-else class="well semantic-issue-panel panel-pad panel-gap">
+    <div v-else-if="tab === 'semantic'" class="well semantic-issue-panel panel-pad panel-gap">
       <div class="panel-head">
         <div>
           <h2 class="section-title">{{ t("issueTabSemantic") }}</h2>
@@ -2045,6 +2073,10 @@ onBeforeUnmount(() => {
         </table>
       </div>
     </div>
+
+    <AiRequestsPanel v-else-if="tab === 'ai_requests'" @counts-updated="onAiCountsUpdated" />
+
+    <FieldStandardsPanel v-else-if="tab === 'field_standards'" />
 
     <div v-if="ignoreConfirmOpen" class="backdrop" @click.self="ignoreModal.closeFromOverlay()">
       <div

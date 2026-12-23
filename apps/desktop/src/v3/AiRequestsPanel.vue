@@ -1,0 +1,337 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from "vue";
+import ErrorBanner from "./ErrorBanner.vue";
+import Icon from "./Icon.vue";
+import {
+  aiRequestDismiss,
+  aiRequestResolve,
+  aiRequestsList,
+  type AiGovernanceRequest,
+  type AiRequestCounts,
+  type AiRequestPriority,
+  type AiRequestStatus,
+} from "./api/ai";
+import { projectRoot, state, t, toast } from "./state";
+import { formatStamp } from "./time";
+
+type StatusFilter = AiRequestStatus | "all";
+
+const emit = defineEmits<{
+  "counts-updated": [counts: AiRequestCounts];
+}>();
+
+const statusFilter = ref<StatusFilter>("open");
+const items = ref<AiGovernanceRequest[]>([]);
+const counts = ref<AiRequestCounts>({ open: 0, resolved: 0, dismissed: 0, total: 0 });
+const selectedId = ref<string | null>(null);
+const loading = ref(false);
+const busy = ref(false);
+const errorText = ref("");
+const resolutionDraft = ref("");
+const applyNote = ref(true);
+
+const selected = computed<AiGovernanceRequest | null>(() => {
+  if (!items.value.length) return null;
+  if (!selectedId.value) return items.value[0];
+  return items.value.find((item) => item.id === selectedId.value) ?? items.value[0];
+});
+
+const statusPills = computed<{ value: StatusFilter; label: string; count: number }[]>(() => [
+  { value: "open", label: t("aiReqStatusOpen"), count: counts.value.open },
+  { value: "resolved", label: t("aiReqStatusResolved"), count: counts.value.resolved },
+  { value: "dismissed", label: t("aiReqStatusDismissed"), count: counts.value.dismissed },
+  { value: "all", label: t("aiReqStatusAll"), count: counts.value.total },
+]);
+
+function kindLabel(kind: string): string {
+  const key = `aiReqKind_${kind}`;
+  const value = t(key);
+  return value === key ? kind : value;
+}
+
+function statusLabel(status: AiRequestStatus): string {
+  const key = `aiReqStat_${status}`;
+  const value = t(key);
+  return value === key ? status : value;
+}
+
+function priorityLabel(priority: AiRequestPriority): string {
+  const key = `aiReqPrio_${priority}`;
+  const value = t(key);
+  return value === key ? priority : value;
+}
+
+function fieldLabel(item: AiGovernanceRequest): string {
+  return item.column ? `${item.table}.${item.column}` : item.table;
+}
+
+function syncDraftFromSelected(): void {
+  const current = selected.value;
+  if (!current) {
+    resolutionDraft.value = "";
+    applyNote.value = false;
+    return;
+  }
+  resolutionDraft.value = current.resolution ?? "";
+  applyNote.value = Boolean(current.column);
+}
+
+watch(selected, () => {
+  syncDraftFromSelected();
+});
+
+async function loadList(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) {
+    items.value = [];
+    counts.value = { open: 0, resolved: 0, dismissed: 0, total: 0 };
+    selectedId.value = null;
+    emit("counts-updated", counts.value);
+    return;
+  }
+  loading.value = true;
+  errorText.value = "";
+  try {
+    const view = await aiRequestsList({
+      project_root: root,
+      status: statusFilter.value === "all" ? null : statusFilter.value,
+    });
+    items.value = view?.items ?? [];
+    counts.value = view?.counts ?? { open: 0, resolved: 0, dismissed: 0, total: 0 };
+    emit("counts-updated", counts.value);
+    if (selectedId.value && !items.value.some((item) => item.id === selectedId.value)) {
+      selectedId.value = items.value[0]?.id ?? null;
+    } else if (!selectedId.value && items.value.length) {
+      selectedId.value = items.value[0].id;
+    }
+    syncDraftFromSelected();
+  } catch (reason) {
+    errorText.value = String(reason);
+  } finally {
+    loading.value = false;
+  }
+}
+
+function selectItem(item: AiGovernanceRequest): void {
+  selectedId.value = item.id;
+}
+
+function pickCandidate(candidate: string): void {
+  resolutionDraft.value = candidate;
+}
+
+function changeFilter(next: StatusFilter): void {
+  if (statusFilter.value === next) return;
+  statusFilter.value = next;
+  void loadList();
+}
+
+async function resolveCurrent(): Promise<void> {
+  const root = projectRoot.value;
+  const current = selected.value;
+  if (!root || !current || busy.value) return;
+  const resolution = resolutionDraft.value.trim();
+  if (!resolution) {
+    toast(t("aiReqNeedResolution"));
+    return;
+  }
+  busy.value = true;
+  errorText.value = "";
+  try {
+    await aiRequestResolve({
+      project_root: root,
+      id: current.id,
+      resolution,
+      resolved_by: window.localStorage.getItem("dbcanon.v3.actor")?.trim() || null,
+      apply_note: Boolean(current.column && applyNote.value),
+    });
+    toast(t("aiReqResolvedToast"));
+    await loadList();
+  } catch (reason) {
+    errorText.value = String(reason);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function dismissCurrent(): Promise<void> {
+  const root = projectRoot.value;
+  const current = selected.value;
+  if (!root || !current || busy.value) return;
+  busy.value = true;
+  errorText.value = "";
+  try {
+    await aiRequestDismiss({
+      project_root: root,
+      id: current.id,
+      reason: resolutionDraft.value.trim() || null,
+      resolved_by: window.localStorage.getItem("dbcanon.v3.actor")?.trim() || null,
+    });
+    toast(t("aiReqDismissedToast"));
+    await loadList();
+  } catch (reason) {
+    errorText.value = String(reason);
+  } finally {
+    busy.value = false;
+  }
+}
+
+watch(projectRoot, () => {
+  void loadList();
+});
+
+onMounted(() => {
+  void loadList();
+});
+</script>
+
+<template>
+  <div class="ai-req-panel">
+    <div class="ai-req-head">
+      <div class="ai-req-pills" role="tablist" :aria-label="t('aiReqTitle')">
+        <button
+          v-for="pill in statusPills"
+          :key="pill.value"
+          type="button"
+          class="ai-req-pill"
+          :class="{ active: statusFilter === pill.value }"
+          role="tab"
+          :aria-selected="statusFilter === pill.value"
+          @click="changeFilter(pill.value)"
+        >
+          <span>{{ pill.label }}</span>
+          <span class="ai-req-pill-count dc-num">{{ pill.count }}</span>
+        </button>
+      </div>
+      <div class="ai-req-head-actions">
+        <button type="button" class="btn btn-sm" :disabled="loading || busy" @click="loadList()">
+          {{ t("aiReqRefresh") }}
+        </button>
+      </div>
+    </div>
+
+    <ErrorBanner v-if="errorText" :summary="errorText" />
+
+    <div v-if="!projectRoot" class="ai-req-empty">
+      <p class="section-note">{{ t("aiReqNoProject") }}</p>
+    </div>
+
+    <div v-else-if="loading && !items.length" class="ai-req-empty">
+      <p class="section-note">{{ t("aiReqLoading") }}</p>
+    </div>
+
+    <div v-else-if="!items.length" class="ai-req-empty">
+      <Icon name="check" :size="20" class="ai-req-empty-icon" />
+      <p class="ai-req-empty-text">
+        {{ statusFilter === "open" ? t("aiReqEmpty") : t("aiReqEmptyFiltered") }}
+      </p>
+    </div>
+
+    <div v-else class="ai-req-split">
+      <div class="ai-req-list" role="listbox" :aria-label="t('aiReqTitle')">
+        <button
+          v-for="item in items"
+          :key="item.id"
+          type="button"
+          class="ai-req-item"
+          :class="{ active: selected?.id === item.id }"
+          role="option"
+          :aria-selected="selected?.id === item.id"
+          @click="selectItem(item)"
+        >
+          <div class="ai-req-item-top">
+            <span
+              class="ai-req-prio-dot"
+              :class="`prio-${item.priority}`"
+              :title="priorityLabel(item.priority)"
+            />
+            <span class="ai-req-kind-tag">{{ kindLabel(item.kind) }}</span>
+            <span class="ai-req-field dc-mono dc-truncate">{{ fieldLabel(item) }}</span>
+            <span v-if="item.hit_count > 1" class="ai-req-hit-badge dc-num">×{{ item.hit_count }}</span>
+          </div>
+          <p class="ai-req-item-question dc-clamp-2">{{ item.question }}</p>
+          <div class="ai-req-item-meta">
+            <span>{{ item.requested_by }}</span>
+            <span class="ai-req-status-text" :class="`stat-${item.status}`">{{ statusLabel(item.status) }}</span>
+          </div>
+        </button>
+      </div>
+
+      <div v-if="selected" class="ai-req-detail">
+        <div class="ai-req-detail-head">
+          <div class="ai-req-detail-badges">
+            <span class="ai-req-prio-dot" :class="`prio-${selected.priority}`" />
+            <span class="ai-req-kind-tag">{{ kindLabel(selected.kind) }}</span>
+            <span class="ai-req-status-pill" :class="`stat-${selected.status}`">{{ statusLabel(selected.status) }}</span>
+            <span v-if="selected.hit_count > 1" class="ai-req-hit-badge dc-num">×{{ selected.hit_count }}</span>
+          </div>
+          <span class="ai-req-detail-target dc-mono">{{ fieldLabel(selected) }}</span>
+        </div>
+
+        <h2 class="ai-req-question">{{ selected.question }}</h2>
+
+        <div class="ai-req-meta-row">
+          <span>{{ t("aiReqRequestedBy") }}: <strong>{{ selected.requested_by }}</strong></span>
+          <span>{{ formatStamp(selected.last_seen_at || selected.created_at, state.lang) }}</span>
+        </div>
+
+        <div v-if="selected.context" class="ai-req-section">
+          <div class="ai-req-section-label">{{ t("aiReqContext") }}</div>
+          <div class="ai-req-context">{{ selected.context }}</div>
+        </div>
+
+        <template v-if="selected.status === 'open'">
+          <div v-if="selected.candidates.length" class="ai-req-section">
+            <div class="ai-req-section-label">{{ t("aiReqCandidates") }}</div>
+            <div class="ai-req-candidates">
+              <button
+                v-for="cand in selected.candidates"
+                :key="cand"
+                type="button"
+                class="ai-req-candidate"
+                :class="{ active: resolutionDraft.trim() === cand }"
+                @click="pickCandidate(cand)"
+              >
+                {{ cand }}
+              </button>
+            </div>
+          </div>
+
+          <div class="ai-req-section">
+            <label class="ai-req-section-label" for="ai-req-resolution">{{ t("aiReqResolutionLabel") }}</label>
+            <textarea
+              id="ai-req-resolution"
+              v-model="resolutionDraft"
+              class="ai-req-textarea"
+              rows="3"
+              :placeholder="t('aiReqResolutionPlaceholder')"
+            />
+          </div>
+
+          <label v-if="selected.column" class="ai-req-checkbox">
+            <input v-model="applyNote" type="checkbox" />
+            <span>{{ t("aiReqApplyNote") }}</span>
+          </label>
+
+          <div class="ai-req-actions">
+            <button type="button" class="btn btn-primary" :disabled="busy" @click="resolveCurrent()">
+              {{ t("aiReqAcceptReply") }}
+            </button>
+            <button type="button" class="btn" :disabled="busy" @click="dismissCurrent()">
+              {{ t("aiReqDismiss") }}
+            </button>
+          </div>
+        </template>
+
+        <div v-else class="ai-req-section ai-req-resolved-box">
+          <div class="ai-req-section-label">{{ t("aiReqResultLabel") }}</div>
+          <p class="ai-req-resolved-text">{{ selected.resolution || "—" }}</p>
+          <div class="ai-req-meta-row">
+            <span v-if="selected.resolved_by">{{ t("aiReqResolvedBy") }}: <strong>{{ selected.resolved_by }}</strong></span>
+            <span v-if="selected.resolved_at">{{ t("aiReqResolvedAt") }}: {{ formatStamp(selected.resolved_at, state.lang) }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>

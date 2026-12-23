@@ -8,6 +8,38 @@ use dbcanon_types::{Issue, ScanSnapshot};
 
 use crate::archive::ArchiveEntry;
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PatrolDelta {
+    pub new_keys: Vec<String>,
+    pub resolved_keys: Vec<String>,
+    pub unchanged_count: usize,
+    pub summary: String,
+}
+
+pub fn compute_patrol_delta(
+    prev_keys: &BTreeSet<String>,
+    curr_keys: &BTreeSet<String>,
+) -> PatrolDelta {
+    let new_keys: Vec<String> = curr_keys.difference(prev_keys).cloned().collect();
+    let resolved_keys: Vec<String> = prev_keys.difference(curr_keys).cloned().collect();
+    let unchanged_count = curr_keys.intersection(prev_keys).count();
+    let summary = if new_keys.is_empty() && resolved_keys.is_empty() {
+        format!("no change ({unchanged_count} unchanged)")
+    } else {
+        format!(
+            "+{} new, -{} resolved ({unchanged_count} unchanged)",
+            new_keys.len(),
+            resolved_keys.len()
+        )
+    };
+    PatrolDelta {
+        new_keys,
+        resolved_keys,
+        unchanged_count,
+        summary,
+    }
+}
+
 pub fn structural_changes(changes: &ChangeSet) -> usize {
     changes.tables_added.len()
         + changes.tables_removed.len()
@@ -203,6 +235,9 @@ mod tests {
             change_total: 0,
             metrics: None,
             downstream_impact: Vec::new(),
+            delta_new_issues: 0,
+            delta_resolved_issues: 0,
+            delta_summary: None,
         }
     }
 
@@ -367,5 +402,28 @@ INSERT INTO ads_exec_kpi SELECT amt FROM dws_sales_day;";
         }"#;
         let parsed: ArchiveEntry = serde_json::from_str(legacy_json).unwrap();
         assert!(parsed.downstream_impact.is_empty());
+        assert_eq!(parsed.delta_new_issues, 0);
+        assert_eq!(parsed.delta_resolved_issues, 0);
+        assert!(parsed.delta_summary.is_none());
+    }
+
+    #[test]
+    fn patrol_delta_reports_new_and_resolved_counts() {
+        let prev: BTreeSet<String> = ["a", "b", "c"].into_iter().map(str::to_string).collect();
+        let curr: BTreeSet<String> = ["b", "c", "d", "e"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let delta = compute_patrol_delta(&prev, &curr);
+        assert_eq!(delta.new_keys, vec!["d", "e"]);
+        assert_eq!(delta.resolved_keys, vec!["a"]);
+        assert_eq!(delta.unchanged_count, 2);
+        assert_eq!(delta.summary, "+2 new, -1 resolved (2 unchanged)");
+
+        let unchanged = compute_patrol_delta(&curr, &curr);
+        assert!(unchanged.new_keys.is_empty());
+        assert!(unchanged.resolved_keys.is_empty());
+        assert_eq!(unchanged.unchanged_count, 4);
+        assert_eq!(unchanged.summary, "no change (4 unchanged)");
     }
 }

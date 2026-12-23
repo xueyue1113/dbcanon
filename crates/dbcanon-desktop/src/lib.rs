@@ -1,5 +1,6 @@
 mod agent;
 mod ai;
+mod ai_requests_cmd;
 mod cache;
 mod catalog;
 mod confirm;
@@ -30,6 +31,9 @@ use crate::ai::{
     ai_config_get, ai_config_save, ai_draft_accept, ai_draft_accept_batch, ai_draft_comments,
     ai_draft_reject, ai_explain_issue, ai_lineage_analyze, ai_models, ai_models_draft, ai_probe,
     ai_probe_draft,
+};
+use crate::ai_requests_cmd::{
+    ai_request_dismiss, ai_request_resolve, ai_requests_list, field_standards_audit,
 };
 use crate::catalog::{
     catalog_fields, export_inventory, gate_status, project_status, relation_mark,
@@ -238,7 +242,11 @@ pub fn run() {
             export_artifact,
             remediation_preview,
             remediation_resolved_list,
-            export_inventory
+            export_inventory,
+            ai_requests_list,
+            ai_request_resolve,
+            ai_request_dismiss,
+            field_standards_audit
         ])
         .run(tauri::generate_context!())
         .expect("error while running dbcanon desktop");

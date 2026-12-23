@@ -227,3 +227,134 @@ export function aiDraftAcceptBatch(input: {
 export function aiDraftReject(input: { project_root: string; table: string; column: string }): Promise<number> {
   return invoke<number>("ai_draft_reject", { input });
 }
+
+export type AiRequestStatus = "open" | "resolved" | "dismissed";
+
+export type AiRequestKind =
+  | "missing_meaning"
+  | "conflicting_metric"
+  | "field_standard"
+  | "ambiguous_lineage"
+  | "masking_decision"
+  | "custom";
+
+export type AiRequestPriority = "high" | "medium" | "low";
+
+export interface AiGovernanceRequest {
+  id: string;
+  status: AiRequestStatus;
+  kind: AiRequestKind;
+  priority: AiRequestPriority;
+  table: string;
+  column: string | null;
+  question: string;
+  context: string | null;
+  candidates: string[];
+  requested_by: string;
+  resolution: string | null;
+  resolved_by: string | null;
+  resolved_at: string | null;
+  hit_count: number;
+  created_at: string;
+  last_seen_at: string;
+}
+
+export interface AiRequestCounts {
+  open: number;
+  resolved: number;
+  dismissed: number;
+  total: number;
+  high_open?: number;
+}
+
+export interface AiRequestsListView {
+  items: AiGovernanceRequest[];
+  counts: AiRequestCounts;
+}
+
+export function aiRequestsList(input: {
+  project_root: string;
+  status?: AiRequestStatus | null;
+  kind?: AiRequestKind | null;
+  table?: string | null;
+}): Promise<AiRequestsListView> {
+  return invoke<AiRequestsListView>("ai_requests_list", {
+    input: {
+      project_root: input.project_root,
+      status: input.status ?? null,
+      kind: input.kind ?? null,
+      table: input.table ?? null,
+    },
+  });
+}
+
+export function aiRequestResolve(input: {
+  project_root: string;
+  id: string;
+  resolution: string;
+  resolved_by?: string | null;
+  apply_note?: boolean;
+}): Promise<AiGovernanceRequest> {
+  return invoke<AiGovernanceRequest>("ai_request_resolve", {
+    input: {
+      project_root: input.project_root,
+      id: input.id,
+      resolution: input.resolution,
+      resolved_by: input.resolved_by ?? null,
+      apply_note: input.apply_note ?? false,
+    },
+  });
+}
+
+export function aiRequestDismiss(input: {
+  project_root: string;
+  id: string;
+  reason?: string | null;
+  resolved_by?: string | null;
+}): Promise<AiGovernanceRequest> {
+  return invoke<AiGovernanceRequest>("ai_request_dismiss", {
+    input: {
+      project_root: input.project_root,
+      id: input.id,
+      reason: input.reason ?? null,
+      resolved_by: input.resolved_by ?? null,
+    },
+  });
+}
+
+export type FieldStandardSeverity = "error" | "warning" | "info";
+
+export interface FieldStandardFinding {
+  severity: FieldStandardSeverity;
+  rule_code: string;
+  table: string;
+  column: string;
+  data_type: string;
+  message: string;
+  suggestion: string | null;
+}
+
+export interface FieldStandardReport {
+  total_tables?: number;
+  total_columns: number;
+  finding_count?: number;
+  score_pct: number;
+  by_rule: Record<string, number>;
+  findings: FieldStandardFinding[];
+}
+
+export function fieldStandardsAudit(input: {
+  project_root: string;
+  rule_code?: string | null;
+  table?: string | null;
+  limit?: number;
+}): Promise<FieldStandardReport> {
+  return invoke<FieldStandardReport>("field_standards_audit", {
+    input: {
+      project_root: input.project_root,
+      rule_code: input.rule_code ?? null,
+      table: input.table ?? null,
+      limit: input.limit ?? 500,
+    },
+  });
+}

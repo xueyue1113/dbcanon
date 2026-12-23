@@ -8,7 +8,7 @@
 
 只读连接存量数据库，确定性解析 SQL 血缘，完成 L1–L4 资产密级与 PII 人工确认（带 UTC 审计时间），在 CI 中输出 SARIF 2.1.0 门禁与 PR 评分卡，一键导出 ODCS v3.0.2 与 dbt `schema.yml` 数据契约，并为 Claude Code、Cursor、Codex、Windsurf 与 Antigravity 提供零凭据 MCP 服务。
 
-![Release](https://img.shields.io/badge/release-v0.1.1-10b981?style=flat-square)
+![Release](https://img.shields.io/badge/release-v0.1.2-10b981?style=flat-square)
 ![License](https://img.shields.io/badge/license-Apache--2.0%20%2B%20NOTICE-2563eb?style=flat-square)
 ![TLS](https://img.shields.io/badge/TLS-pure%20Rust%20(zero%20OpenSSL)-0f172a?style=flat-square)
 ![CI](https://img.shields.io/github/actions/workflow/status/xueyue1113/dbcanon/ci.yml?branch=main&style=flat-square&label=CI)
@@ -17,7 +17,7 @@
 
 安装包约 5.6 MB · 冷启动约 0.7 秒 · 内存 < 50 MB · 1.6 万字段离线字典约 58 毫秒
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [更新日志](docs/CHANGELOG-v0.1.1.md) · [路线图](docs/ROADMAP.md) · [愿景与信任](docs/VISION-AND-TRUST.md) · [参与贡献](CONTRIBUTING.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [更新日志](docs/CHANGELOG-v0.1.2.md) · [路线图](docs/ROADMAP.md) · [愿景与信任](docs/VISION-AND-TRUST.md) · [参与贡献](CONTRIBUTING.md)
 
 > 如果 dbcanon 对你有帮助，请帮忙点个 Star ⭐，这是项目持续迭代的最大动力！
 
@@ -149,7 +149,7 @@ dbcanon mcp ./demo-project
 
 ## 社区共创与参与贡献
 
-- **更新日志**：查看 [docs/CHANGELOG-v0.1.1.md](docs/CHANGELOG-v0.1.1.md)（及 [v0.1.0](docs/CHANGELOG-v0.1.0.md)）。
+- **更新日志**：查看 [docs/CHANGELOG-v0.1.2.md](docs/CHANGELOG-v0.1.2.md)（及 [v0.1.1](docs/CHANGELOG-v0.1.1.md)、[v0.1.0](docs/CHANGELOG-v0.1.0.md)）。
 - **公开路线图**：查看 [ROADMAP.md](ROADMAP.md) 了解里程碑与开放共创赛道。
 - **贡献指南**：阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 了解架构边界、5 步驱动开发与 PR 核对清单。
 - **新手任务**：查看 [Good First Issues](.github/ISSUE_TEMPLATE/good_first_issue.md) 认领首个 PR。

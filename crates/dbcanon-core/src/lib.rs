@@ -4,6 +4,7 @@ pub mod application;
 #[cfg(feature = "ai")]
 pub mod ask;
 pub mod assets;
+pub mod baseline;
 pub mod changeset;
 pub mod concept;
 pub mod confirmed;

@@ -8,7 +8,7 @@
 
 Connect read-only to your databases, trace deterministic SQL lineage, classify L1–L4 security levels and PII with UTC audit trails, enforce CI gates with SARIF 2.1.0, export ODCS v3.0.2 & dbt `schema.yml` contracts, and serve a zero-credential MCP server for Claude Code, Cursor, Codex, Windsurf, and Antigravity.
 
-![Release](https://img.shields.io/badge/release-v0.1.1-10b981?style=flat-square)
+![Release](https://img.shields.io/badge/release-v0.1.2-10b981?style=flat-square)
 ![License](https://img.shields.io/badge/license-Apache--2.0%20%2B%20NOTICE-2563eb?style=flat-square)
 ![TLS](https://img.shields.io/badge/TLS-pure%20Rust%20(zero%20OpenSSL)-0f172a?style=flat-square)
 ![CI](https://img.shields.io/github/actions/workflow/status/xueyue1113/dbcanon/ci.yml?branch=main&style=flat-square&label=CI)
@@ -17,7 +17,7 @@ Connect read-only to your databases, trace deterministic SQL lineage, classify L
 
 ~5.6 MB desktop installer · ~0.7 s cold start · < 50 MB RAM · 16,000-field dictionary in ~58 ms
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [Changelog](docs/CHANGELOG-v0.1.1.md) · [Roadmap](docs/ROADMAP.md) · [Vision & Trust](docs/VISION-AND-TRUST.md) · [Contributing](CONTRIBUTING.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [Changelog](docs/CHANGELOG-v0.1.2.md) · [Roadmap](docs/ROADMAP.md) · [Vision & Trust](docs/VISION-AND-TRUST.md) · [Contributing](CONTRIBUTING.md)
 
 > If dbcanon helps you or your team, please consider giving it a Star ⭐ on GitHub!
 
@@ -198,7 +198,7 @@ bash scripts/package-app.sh --release
 
 `dbcanon` is built in the open for data engineers, DBAs, analytics engineers, and AI platform teams worldwide.
 
-- **Changelog**: See [docs/CHANGELOG-v0.1.1.md](docs/CHANGELOG-v0.1.1.md) (and [v0.1.0](docs/CHANGELOG-v0.1.0.md)).
+- **Changelog**: See [docs/CHANGELOG-v0.1.2.md](docs/CHANGELOG-v0.1.2.md) (and [v0.1.1](docs/CHANGELOG-v0.1.1.md), [v0.1.0](docs/CHANGELOG-v0.1.0.md)).
 - **Roadmap**: See [ROADMAP.md](ROADMAP.md) for milestones and open co-creation tracks.
 - **Contributing**: Read [CONTRIBUTING.md](CONTRIBUTING.md) for workspace architecture, the 5-step driver guide, and PR checklist.
 - **Good First Issues**: Check [Good First Issues](.github/ISSUE_TEMPLATE/good_first_issue.md) or browse issues labeled `good first issue` and `help wanted`.

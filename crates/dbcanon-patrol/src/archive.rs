@@ -98,6 +98,12 @@ pub struct ArchiveEntry {
     pub metrics: Option<ArchiveMetrics>,
     #[serde(default)]
     pub downstream_impact: Vec<DownstreamImpact>,
+    #[serde(default)]
+    pub delta_new_issues: usize,
+    #[serde(default)]
+    pub delta_resolved_issues: usize,
+    #[serde(default)]
+    pub delta_summary: Option<String>,
 }
 
 impl ArchiveEntry {
@@ -256,6 +262,12 @@ impl ArchiveStore {
             .collect();
         issue_ids.sort();
         issue_ids.dedup();
+        let prev_keys: std::collections::BTreeSet<String> = self
+            .latest()
+            .map(|entry| entry.issue_ids.iter().cloned().collect())
+            .unwrap_or_default();
+        let curr_keys: std::collections::BTreeSet<String> = issue_ids.iter().cloned().collect();
+        let delta = crate::summary::compute_patrol_delta(&prev_keys, &curr_keys);
         let entry = ArchiveEntry {
             id: id.clone(),
             created_at,
@@ -275,6 +287,9 @@ impl ArchiveStore {
                     .unwrap_or_else(|| compute_metrics(request.snapshot, request.issues)),
             ),
             downstream_impact: request.downstream_impact.to_vec(),
+            delta_new_issues: delta.new_keys.len(),
+            delta_resolved_issues: delta.resolved_keys.len(),
+            delta_summary: Some(delta.summary),
         };
         let snapshot_body = serde_json::to_string_pretty(request.snapshot)
             .map_err(|error| PatrolError::write(&self.root, error.to_string()))?;
@@ -441,6 +456,9 @@ impl ArchiveStore {
                 change_total: 0,
                 metrics: Some(compute_metrics(&snapshot, &[])),
                 downstream_impact: Vec::new(),
+                delta_new_issues: 0,
+                delta_resolved_issues: 0,
+                delta_summary: None,
             });
             changed = true;
         }

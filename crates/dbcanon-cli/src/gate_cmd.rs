@@ -1,11 +1,16 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use clap::Args;
+use dbcanon_core::baseline::{
+    baseline_path, build_baseline, filter_findings, load_baseline_from_path, save_baseline_to_path,
+    BaselineFilterResult,
+};
 use dbcanon_core::gate::{
     evaluate_gate, load_thresholds, metrics_for_project, render_gate_markdown, render_gate_sarif,
     GateReport,
 };
 use dbcanon_core::project::ProjectPaths;
+use dbcanon_types::time::now_iso8601;
 
 use crate::CliResult;
 
@@ -84,8 +89,85 @@ pub struct GateArgs {
         help = "Print a Markdown governance scorecard suitable for PR comments."
     )]
     pub markdown: bool,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Baseline JSON file for tracking known debt and expiring waivers."
+    )]
+    pub baseline: Option<String>,
+    #[arg(
+        long,
+        help = "Write current open finding keys to the baseline file (defaults to <project>/.dbcanon/baseline.json or --baseline)."
+    )]
+    pub write_baseline: bool,
     #[arg(long, help = "Print the gate report as JSON.")]
     pub json: bool,
+}
+
+const MAX_MARKDOWN_LIST_ITEMS: usize = 20;
+
+fn collect_finding_keys(paths: &ProjectPaths) -> Vec<String> {
+    let Ok(registry) = paths.load_registry() else {
+        return Vec::new();
+    };
+    registry
+        .issues
+        .into_iter()
+        .filter(|issue| {
+            !issue
+                .evidence
+                .iter()
+                .any(|entry| entry.kind == "issue_resolution")
+        })
+        .map(|issue| issue.id)
+        .collect()
+}
+
+pub fn render_gate_markdown_comment(
+    project: &str,
+    report: &GateReport,
+    baseline: Option<&BaselineFilterResult>,
+) -> String {
+    let mut out = render_gate_markdown(project, report);
+    let Some(filter) = baseline else {
+        return out;
+    };
+    out.push_str("\n#### Baseline Delta\n\n");
+    out.push_str(&format!(
+        "- **New**: {} | **Baselined**: {} | **Waived**: {} | **Expired waivers**: {}\n",
+        filter.new_keys.len(),
+        filter.baselined_keys.len(),
+        filter.waived_keys.len(),
+        filter.expired_waivers.len()
+    ));
+    if !filter.new_keys.is_empty() {
+        out.push_str("\n**New findings:**\n");
+        for key in filter.new_keys.iter().take(MAX_MARKDOWN_LIST_ITEMS) {
+            out.push_str(&format!("- `{key}`\n"));
+        }
+        if filter.new_keys.len() > MAX_MARKDOWN_LIST_ITEMS {
+            out.push_str(&format!(
+                "- ... and {} more\n",
+                filter.new_keys.len() - MAX_MARKDOWN_LIST_ITEMS
+            ));
+        }
+    }
+    if !filter.expired_waivers.is_empty() {
+        out.push_str("\n**Expired waivers:**\n");
+        for waiver in filter.expired_waivers.iter().take(MAX_MARKDOWN_LIST_ITEMS) {
+            out.push_str(&format!(
+                "- `{}` (owner: {}, expired: {}, reason: {})\n",
+                waiver.key, waiver.owner, waiver.expires_at, waiver.reason
+            ));
+        }
+        if filter.expired_waivers.len() > MAX_MARKDOWN_LIST_ITEMS {
+            out.push_str(&format!(
+                "- ... and {} more\n",
+                filter.expired_waivers.len() - MAX_MARKDOWN_LIST_ITEMS
+            ));
+        }
+    }
+    out
 }
 
 pub fn evaluate(args: &GateArgs) -> Result<GateReport, String> {
@@ -131,6 +213,35 @@ pub fn evaluate(args: &GateArgs) -> Result<GateReport, String> {
 
 pub fn gate_command(args: &GateArgs) -> CliResult {
     let report = evaluate(args)?;
+    let paths = ProjectPaths::new(args.project.trim());
+    let resolved_baseline = args
+        .baseline
+        .as_deref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| baseline_path(&paths.root));
+    let mut baseline_filter: Option<BaselineFilterResult> = None;
+    if args.write_baseline || args.baseline.is_some() || resolved_baseline.is_file() {
+        let keys = collect_finding_keys(&paths);
+        let now = now_iso8601();
+        if args.write_baseline {
+            let doc = build_baseline(keys.clone(), &now);
+            let wrote = save_baseline_to_path(&resolved_baseline, &doc)
+                .map_err(|error| error.to_string())?;
+            if !args.json && !args.markdown {
+                println!(
+                    "baseline {}: {}",
+                    if wrote { "written" } else { "unchanged" },
+                    resolved_baseline.display()
+                );
+            }
+        }
+        if let Some(doc) =
+            load_baseline_from_path(&resolved_baseline).map_err(|error| error.to_string())?
+        {
+            let today = now.get(0..10).unwrap_or(&now);
+            baseline_filter = Some(filter_findings(&doc, keys, today));
+        }
+    }
     if let Some(sarif_path) = args.sarif.as_deref() {
         let path = Path::new(sarif_path);
         if let Some(parent) = path.parent() {
@@ -146,7 +257,10 @@ pub fn gate_command(args: &GateArgs) -> CliResult {
             .map_err(|error| format!("gate report serialize failed: {error}"))?;
         println!("{text}");
     } else if args.markdown {
-        println!("{}", render_gate_markdown(&args.project, &report));
+        println!(
+            "{}",
+            render_gate_markdown_comment(&args.project, &report, baseline_filter.as_ref())
+        );
     } else {
         println!("project: {}", args.project);
         for check in &report.checks {
@@ -273,6 +387,8 @@ mod tests {
             github_annotations: false,
             sarif: None,
             markdown: false,
+            baseline: None,
+            write_baseline: false,
             json: false,
         }
     }
@@ -316,6 +432,35 @@ mod tests {
             .all(|check| check.id == "column_comment_coverage"));
         options.min_column_coverage = Some(40.0);
         assert!(evaluate(&options).unwrap().passed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gate_markdown_comment_summarizes_baseline_and_new_issues() {
+        let dir = project("md-baseline", true);
+        let report = evaluate(&args(&dir)).unwrap();
+        let baseline = BaselineFilterResult {
+            new_keys: vec!["issue.new_1".to_string(), "issue.new_2".to_string()],
+            baselined_keys: vec!["issue.old_1".to_string()],
+            waived_keys: vec!["issue.waived_1".to_string()],
+            expired_waivers: vec![dbcanon_core::baseline::WaiverRule {
+                key: "issue.expired_1".to_string(),
+                reason: "temporary exemption".to_string(),
+                owner: "alice".to_string(),
+                expires_at: "2026-01-01".to_string(),
+            }],
+        };
+        let markdown = render_gate_markdown_comment("demo-project", &report, Some(&baseline));
+        assert!(markdown.contains("#### Baseline Delta"), "{markdown}");
+        assert!(markdown.contains("**New**: 2"), "{markdown}");
+        assert!(markdown.contains("**Baselined**: 1"), "{markdown}");
+        assert!(markdown.contains("**Waived**: 1"), "{markdown}");
+        assert!(markdown.contains("**Expired waivers**: 1"), "{markdown}");
+        assert!(markdown.contains("`issue.new_1`"), "{markdown}");
+        assert!(markdown.contains("`issue.new_2`"), "{markdown}");
+        assert!(markdown.contains("`issue.expired_1`"), "{markdown}");
+        assert!(markdown.contains("alice"), "{markdown}");
+        assert!(markdown.contains("2026-01-01"), "{markdown}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
