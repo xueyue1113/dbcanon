@@ -200,6 +200,20 @@ pub fn verify_graph(
         duplicates: 0,
     };
     let mut kept_ids: BTreeSet<String> = BTreeSet::new();
+    let mut self_edge_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut self_incremental_nodes: BTreeSet<String> = BTreeSet::new();
+    for edge in &graph.edges {
+        if edge.source_node_id == edge.target_node_id {
+            let count = self_edge_counts
+                .entry(edge.target_node_id.clone())
+                .or_insert(0);
+            *count += 1;
+            if *count >= 2 || edge.source_field_id != edge.target_field_id {
+                self_incremental_nodes.insert(edge.target_node_id.clone());
+            }
+        }
+    }
+    let mut emitted_self_incremental: BTreeSet<String> = BTreeSet::new();
 
     for edge in &graph.edges {
         if kept_ids.contains(&edge.id) {
@@ -225,32 +239,82 @@ pub fn verify_graph(
                         code: "invalid_direction".to_string(),
                         message: "同一对端点仅方向反转的重复关系".to_string(),
                     });
+                    if edge.source_node_id == edge.target_node_id
+                        && self_incremental_nodes.contains(&edge.target_node_id)
+                    {
+                        if emitted_self_incremental.insert(edge.target_node_id.clone()) {
+                            outcome.issues.push(issue(
+                                IssueSeverity::Info,
+                                "self_incremental",
+                                format!("检测到自关联增量回填：{}", edge.target_node_id),
+                                evidence_file(edge),
+                                edge.evidence_refs
+                                    .first()
+                                    .map(|reference| reference.start_line),
+                                Some(edge.id.clone()),
+                            ));
+                        }
+                    } else {
+                        outcome.issues.push(issue(
+                            IssueSeverity::Warning,
+                            "invalid_direction",
+                            format!("方向反转的重复关系被隔离：{}", describe_edge(edge)),
+                            evidence_file(edge),
+                            edge.evidence_refs
+                                .first()
+                                .map(|reference| reference.start_line),
+                            Some(edge.id.clone()),
+                        ));
+                    }
+                    continue;
+                }
+                if edge.source_node_id == edge.target_node_id
+                    && self_incremental_nodes.contains(&edge.target_node_id)
+                    && emitted_self_incremental.insert(edge.target_node_id.clone())
+                {
                     outcome.issues.push(issue(
-                        IssueSeverity::Warning,
-                        "invalid_direction",
-                        format!("方向反转的重复关系被隔离：{}", describe_edge(edge)),
+                        IssueSeverity::Info,
+                        "self_incremental",
+                        format!("检测到自关联增量回填：{}", edge.target_node_id),
                         evidence_file(edge),
                         edge.evidence_refs
                             .first()
                             .map(|reference| reference.start_line),
                         Some(edge.id.clone()),
                     ));
-                    continue;
                 }
                 kept_ids.insert(edge.id.clone());
                 outcome.kept_edges.push(edge.clone());
             }
             Err((code, message)) => {
-                outcome.issues.push(issue(
-                    IssueSeverity::Warning,
-                    &code,
-                    format!("{message}：{}", describe_edge(edge)),
-                    evidence_file(edge),
-                    edge.evidence_refs
-                        .first()
-                        .map(|reference| reference.start_line),
-                    Some(edge.id.clone()),
-                ));
+                if code == "invalid_direction"
+                    && edge.source_node_id == edge.target_node_id
+                    && self_incremental_nodes.contains(&edge.target_node_id)
+                {
+                    if emitted_self_incremental.insert(edge.target_node_id.clone()) {
+                        outcome.issues.push(issue(
+                            IssueSeverity::Info,
+                            "self_incremental",
+                            format!("检测到自关联增量回填：{}", edge.target_node_id),
+                            evidence_file(edge),
+                            edge.evidence_refs
+                                .first()
+                                .map(|reference| reference.start_line),
+                            Some(edge.id.clone()),
+                        ));
+                    }
+                } else {
+                    outcome.issues.push(issue(
+                        IssueSeverity::Warning,
+                        &code,
+                        format!("{message}：{}", describe_edge(edge)),
+                        evidence_file(edge),
+                        edge.evidence_refs
+                            .first()
+                            .map(|reference| reference.start_line),
+                        Some(edge.id.clone()),
+                    ));
+                }
                 outcome.quarantined.push(QuarantinedEdge {
                     edge: edge.clone(),
                     code,
@@ -271,6 +335,7 @@ pub fn verify_graph(
         &mut outcome.issues,
         &mut outcome.conflicts,
     );
+    crate::lineage::quality::dedup_issues(&mut outcome.issues);
     outcome
 }
 
@@ -386,14 +451,24 @@ fn check_edge(
     if let Some(expression) = &edge.expression {
         let wanted = normalize_expression(expression);
         if !wanted.is_empty() {
-            let found = edge
-                .evidence_refs
-                .iter()
-                .any(|reference| normalize_expression(&reference.quote).contains(&wanted))
-                || located
-                    .as_ref()
-                    .map(|(content, _, _)| normalize_expression(content).contains(&wanted))
-                    .unwrap_or(false);
+            let found = edge.evidence_refs.iter().any(|reference| {
+                normalize_expression(&reference.quote).contains(&wanted)
+                    || (wanted.contains("__dc_var__")
+                        && normalize_expression(
+                            &crate::lineage::parse_sql::preprocess_placeholders(&reference.quote),
+                        )
+                        .contains(&wanted))
+            }) || located
+                .as_ref()
+                .map(|(content, _, _)| {
+                    normalize_expression(content).contains(&wanted)
+                        || (wanted.contains("__dc_var__")
+                            && normalize_expression(
+                                &crate::lineage::parse_sql::preprocess_placeholders(content),
+                            )
+                            .contains(&wanted))
+                })
+                .unwrap_or(false);
             if !found {
                 return Err((
                     "invalid_expression".to_string(),
@@ -1013,5 +1088,54 @@ mod tests {
     fn field_lookup_is_case_insensitive() {
         let node = node("t:a", &["Order_ID"]);
         assert!(find_field(&node, "order_id").is_some());
+    }
+
+    #[test]
+    fn aggregates_self_incremental_to_single_info() {
+        let nodes = vec![node("t:dw.snap", &["id", "amount", "status"])];
+        let e1 = edge(
+            "t:dw.snap",
+            "t:dw.snap",
+            Some("id"),
+            Some("id"),
+            RelationType::FieldMapping,
+            "SELECT o.id, SUM(o.amount)",
+            2,
+            2,
+        );
+        let e2 = edge(
+            "t:dw.snap",
+            "t:dw.snap",
+            Some("amount"),
+            Some("amount"),
+            RelationType::FieldMapping,
+            "SELECT o.id, SUM(o.amount)",
+            2,
+            2,
+        );
+        let e3 = edge(
+            "t:dw.snap",
+            "t:dw.snap",
+            Some("amount"),
+            Some("status"),
+            RelationType::Transform,
+            "SELECT o.id, SUM(o.amount)",
+            2,
+            2,
+        );
+        let outcome = verify_graph(&graph_with(nodes, vec![e1, e2, e3]), &sources());
+        let self_issues: Vec<_> = outcome
+            .issues
+            .iter()
+            .filter(|i| i.code == "self_incremental")
+            .collect();
+        let invalid_dir_issues: Vec<_> = outcome
+            .issues
+            .iter()
+            .filter(|i| i.code == "invalid_direction")
+            .collect();
+        assert_eq!(self_issues.len(), 1, "{:?}", outcome.issues);
+        assert_eq!(self_issues[0].severity, IssueSeverity::Info);
+        assert!(invalid_dir_issues.is_empty(), "{:?}", outcome.issues);
     }
 }

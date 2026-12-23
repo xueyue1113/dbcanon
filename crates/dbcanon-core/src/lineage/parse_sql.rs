@@ -49,7 +49,7 @@ const DYNAMIC_MARKERS: [&str; 7] = [
 
 const QUOTED_STATEMENT_MARKERS: [&str; 4] = ["'SELECT", "'INSERT", "'UPDATE", "'DELETE"];
 
-const SESSION_CONTROL: [&str; 12] = [
+const SESSION_CONTROL: [&str; 15] = [
     "SET",
     "USE",
     "BEGIN",
@@ -61,6 +61,9 @@ const SESSION_CONTROL: [&str; 12] = [
     "DESC",
     "EXPLAIN",
     "ANALYZE",
+    "OPTIMIZE",
+    "MSCK",
+    "REFRESH",
     "DELIMITER",
 ];
 
@@ -316,6 +319,10 @@ impl<'a> Extractor<'a> {
             let statements = match parse_with_fallback(&chunk.text) {
                 Ok(statements) => statements,
                 Err(message) => {
+                    if is_session_control(&chunk.text) && dynamic_reason(&chunk.text).is_none() {
+                        report.statements -= 1;
+                        continue;
+                    }
                     report.failed_statements += 1;
                     self.report_unparsed(&chunk, &message);
                     continue;
@@ -378,6 +385,18 @@ impl<'a> Extractor<'a> {
     fn handle_statement(&mut self, statement: &Statement, chunk: &StatementChunk) {
         match statement {
             Statement::Query(query) => {
+                if let SetExpr::Insert(inner) = query.body.as_ref() {
+                    let mut pushed = false;
+                    if let Some(with) = &query.with {
+                        let _ = self.push_ctes(with);
+                        pushed = true;
+                    }
+                    self.handle_statement(inner, chunk);
+                    if pushed {
+                        self.ctes.pop();
+                    }
+                    return;
+                }
                 let resolved = self.resolve_query(query);
                 if resolved.reads.is_empty() {
                     return;
@@ -655,23 +674,29 @@ impl<'a> Extractor<'a> {
         edge
     }
 
+    fn push_ctes(&mut self, with: &sqlparser::ast::With) -> Vec<ReadRef> {
+        let mut reads: Vec<ReadRef> = Vec::new();
+        self.ctes.push(HashMap::new());
+        for cte in &with.cte_tables {
+            let name = normalize_name(&cte.alias.name.value);
+            if let Some(scope) = self.ctes.last_mut() {
+                scope.insert(name.clone(), Vec::new());
+            }
+            let inner = self.resolve_query(&cte.query);
+            reads.extend(inner.reads);
+            if let Some(scope) = self.ctes.last_mut() {
+                scope.insert(name, inner.outputs);
+            }
+        }
+        reads
+    }
+
     fn resolve_query(&mut self, query: &Query) -> ResolvedSelect {
         let mut reads: Vec<ReadRef> = Vec::new();
         let mut pushed = false;
         if let Some(with) = &query.with {
-            self.ctes.push(HashMap::new());
+            reads.extend(self.push_ctes(with));
             pushed = true;
-            for cte in &with.cte_tables {
-                let name = normalize_name(&cte.alias.name.value);
-                if let Some(scope) = self.ctes.last_mut() {
-                    scope.insert(name.clone(), Vec::new());
-                }
-                let inner = self.resolve_query(&cte.query);
-                reads.extend(inner.reads);
-                if let Some(scope) = self.ctes.last_mut() {
-                    scope.insert(name, inner.outputs);
-                }
-            }
         }
         let mut resolved = self.resolve_set_expr(&query.body);
         if pushed {
@@ -1213,14 +1238,130 @@ fn join_kind(operator: &JoinOperator) -> &'static str {
     }
 }
 
+fn is_simple_var_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric()
+        || matches!(ch, '_' | '.' | '-' | ':' | '+')
+        || ch.is_ascii_whitespace()
+}
+
+fn match_placeholder(chars: &[char], start: usize) -> Option<usize> {
+    let ch = *chars.get(start)?;
+    let next = *chars.get(start + 1)?;
+    if (ch == '$' || ch == '#') && next == '{' {
+        let mut idx = start + 2;
+        while idx < chars.len() && chars[idx] != '}' {
+            if !is_simple_var_char(chars[idx]) {
+                return None;
+            }
+            idx += 1;
+        }
+        if idx > start + 2 && idx < chars.len() && chars[idx] == '}' {
+            return Some(idx + 1);
+        }
+        return None;
+    }
+    if ch == '{' && next == '{' {
+        let mut idx = start + 2;
+        while idx + 1 < chars.len() {
+            if chars[idx] == '}' && chars[idx + 1] == '}' {
+                if idx > start + 2 {
+                    return Some(idx + 2);
+                }
+                return None;
+            }
+            if chars[idx] == '}' {
+                return None;
+            }
+            idx += 1;
+        }
+        return None;
+    }
+    None
+}
+
+pub(crate) fn preprocess_placeholders(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    let mut quote: Option<char> = None;
+    while i < chars.len() {
+        let ch = chars[i];
+        if let Some(q) = quote {
+            if ch == '\\' && q != '`' {
+                out.push(ch);
+                if let Some(escaped) = chars.get(i + 1) {
+                    out.push(*escaped);
+                    i += 2;
+                    continue;
+                }
+            }
+            if q == '\'' {
+                if let Some(end) = match_placeholder(&chars, i) {
+                    out.push_str("__DC_VAR__");
+                    i = end;
+                    continue;
+                }
+            }
+            out.push(ch);
+            if ch == q {
+                if chars.get(i + 1) == Some(&q) {
+                    out.push(q);
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == '-' && chars.get(i + 1) == Some(&'-') {
+            while i < chars.len() && chars[i] != '\n' {
+                out.push(chars[i]);
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '/' && chars.get(i + 1) == Some(&'*') {
+            out.push('/');
+            out.push('*');
+            i += 2;
+            while i < chars.len() {
+                out.push(chars[i]);
+                if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                    out.push('/');
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '\'' || ch == '"' || ch == '`' {
+            quote = Some(ch);
+            out.push(ch);
+            i += 1;
+            continue;
+        }
+        if let Some(end) = match_placeholder(&chars, i) {
+            out.push_str("'__DC_VAR__'");
+            i = end;
+            continue;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
 fn parse_with_fallback(text: &str) -> Result<Vec<Statement>, String> {
+    let cleaned = preprocess_placeholders(text);
     let mut last_error = String::new();
     for dialect in [
         Box::new(GenericDialect {}) as Box<dyn sqlparser::dialect::Dialect>,
         Box::new(MySqlDialect {}),
         Box::new(PostgreSqlDialect {}),
     ] {
-        match Parser::parse_sql(dialect.as_ref(), text) {
+        match Parser::parse_sql(dialect.as_ref(), &cleaned) {
             Ok(statements) => return Ok(statements),
             Err(error) => last_error = error.to_string(),
         }
@@ -1698,5 +1839,53 @@ mod tests {
         assert!(dynamic_reason("SET @s = CONCAT('SELECT a FROM b')").is_some());
         assert!(dynamic_reason("SELECT SUM(a) FROM b").is_none());
         assert!(dynamic_reason("SELECT CONCAT(a, b) FROM t").is_none());
+    }
+
+    #[test]
+    fn parses_scheduler_vars_in_where() {
+        let sql = "INSERT INTO dw.dwd_order (id, amount) \
+                   SELECT o.id, o.amount FROM ods.order o \
+                   WHERE o.dt = ${biz_date} AND o.region = '#{region_code}' AND o.ds = {{ds}};";
+        let graph = run(sql);
+        let ids = edge_ids(&graph);
+        assert!(
+            ids.contains(&"t:ods.order|t:dw.dwd_order|id|id|field_mapping".to_string()),
+            "{ids:?}"
+        );
+        assert!(
+            !issue_codes(&graph).contains(&"unparsed_statement".to_string()),
+            "{:?}",
+            graph.issues
+        );
+        let quote = &graph
+            .edges
+            .iter()
+            .find(|e| e.source_field_id.as_deref() == Some("id"))
+            .unwrap()
+            .evidence_refs[0]
+            .quote;
+        assert!(quote.contains("${biz_date}"), "{quote}");
+        assert!(!quote.contains("__DC_VAR__"), "{quote}");
+    }
+
+    #[test]
+    fn skips_set_before_with_insert() {
+        let sql = "SET hive.exec.dynamic.partition = true;\n\
+                   OPTIMIZE TABLE dw.dwd_order;\n\
+                   MSCK REPAIR TABLE ods.order;\n\
+                   REFRESH TABLE ods.order;\n\
+                   WITH src AS (SELECT id, amount FROM ods.order WHERE dt = '${dt}') \
+                   INSERT INTO dw.dwd_order (id, amount) SELECT id, amount FROM src;";
+        let graph = run(sql);
+        let ids = edge_ids(&graph);
+        assert!(
+            ids.contains(&"t:ods.order|t:dw.dwd_order|id|id|field_mapping".to_string()),
+            "{ids:?}"
+        );
+        assert!(
+            !issue_codes(&graph).contains(&"unparsed_statement".to_string()),
+            "{:?}",
+            graph.issues
+        );
     }
 }

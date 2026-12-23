@@ -141,6 +141,7 @@ const legendOpen = ref(false);
 const swimlaneWrap = ref<HTMLElement | null>(null);
 const hideScriptNodes = ref(true);
 const issueFilter = ref<"all" | "problems" | "review" | "verified">("all");
+const includeInfoIssues = ref(false);
 const graphSearch = ref("");
 const selectedBranchKey = ref("all");
 const focusNodeId = ref("");
@@ -278,12 +279,19 @@ const workingNodeMap = computed(() => {
 });
 
 
+const visibleIssues = computed(() => {
+  const list = graph.value?.issues ?? [];
+  if (includeInfoIssues.value) return list;
+  return list.filter((i) => i.severity === "error" || i.severity === "warning");
+});
+
 const edgeProblemMap = computed(() => {
   const map = new Map<string, string[]>();
   const g = workingGraph.value;
   if (!g) return map;
   const issueByEdge = new Map<string, string[]>();
   for (const iss of g.issues) {
+    if (!includeInfoIssues.value && iss.severity !== "error" && iss.severity !== "warning") continue;
     if (iss.edge_id) {
       const list = issueByEdge.get(iss.edge_id) ?? [];
       list.push(iss.message || iss.code);
@@ -386,7 +394,7 @@ const filterCounts = computed(() => {
   }
   return {
     all: edgesList.length,
-    problems: problems + (graph.value?.issues.filter((i) => !i.edge_id).length ?? 0),
+    problems: problems + visibleIssues.value.filter((i) => !i.edge_id).length,
     problemEdges: problems,
     review,
     verified,
@@ -462,7 +470,7 @@ const pagedTableRows = computed(() => {
   return filteredTableRows.value.slice(start, start + TABLE_PAGE_SIZE);
 });
 
-watch([issueFilter, graphSearch, selectedBranchKey, hideScriptNodes], () => {
+watch([issueFilter, includeInfoIssues, graphSearch, selectedBranchKey, hideScriptNodes], () => {
   tablePage.value = 1;
 });
 
@@ -2331,6 +2339,17 @@ onBeforeUnmount(() => {
                 >
                   {{ t("lineageIssueFilterProblems", filterCounts.problems) }}
                 </button>
+                <label
+                  class="lineage-history-chip lineage-info-toggle"
+                  :class="{ active: includeInfoIssues }"
+                >
+                  <input
+                    v-model="includeInfoIssues"
+                    type="checkbox"
+                    class="lineage-info-checkbox"
+                  />
+                  <span>{{ t("lineageFilterIncludeInfo") }}</span>
+                </label>
                 <button
                   type="button"
                   class="lineage-history-chip"
@@ -2387,16 +2406,16 @@ onBeforeUnmount(() => {
             </div>
 
             <div
-              v-if="graph && issueFilter === 'problems' && graph.issues.length > 0"
+              v-if="graph && issueFilter === 'problems' && visibleIssues.length > 0"
               class="lineage-issues-strip"
             >
               <div class="lineage-issues-strip-head">
                 <Icon name="alert" :size="13" />
-                <span>{{ t("lineageIssuesStripTitle", graph.issues.length) }}</span>
+                <span>{{ t("lineageIssuesStripTitle", visibleIssues.length) }}</span>
               </div>
               <div class="lineage-issues-strip-list">
-                <div v-for="iss in graph.issues.slice(0, 12)" :key="iss.id" class="lineage-issue-pill-row">
-                  <span class="badge" :class="iss.severity === 'error' ? 'is-danger' : 'is-warn'">{{ iss.code }}</span>
+                <div v-for="iss in visibleIssues.slice(0, 12)" :key="iss.id" class="lineage-issue-pill-row">
+                  <span class="badge" :class="iss.severity === 'error' ? 'is-danger' : iss.severity === 'warning' ? 'is-warn' : 'is-muted'">{{ iss.code }}</span>
                   <span class="mono">{{ iss.file_id ? (fileNameById.get(iss.file_id) ?? iss.file_id) : "" }}{{ iss.line ? `:${iss.line}` : "" }}</span>
                   <span>{{ iss.message }}</span>
                 </div>

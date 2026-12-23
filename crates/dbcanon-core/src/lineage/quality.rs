@@ -1,8 +1,23 @@
 //! Quality report of one lineage analysis: what was parsed, what is still open and why.
 
+use std::collections::BTreeSet;
+
 use crate::lineage::model::{
-    EvidenceType, FileKind, LineageGraph, QualityReport, VerificationStatus,
+    EvidenceType, FileKind, LineageGraph, LineageIssue, QualityReport, VerificationStatus,
 };
+
+/// Removes duplicate issues sharing the same `(code, file_id, line, message)` key.
+pub fn dedup_issues(issues: &mut Vec<LineageIssue>) {
+    let mut seen: BTreeSet<(String, Option<String>, Option<usize>, String)> = BTreeSet::new();
+    issues.retain(|issue| {
+        seen.insert((
+            issue.code.clone(),
+            issue.file_id.clone(),
+            issue.line,
+            issue.message.clone(),
+        ))
+    });
+}
 
 /// Describes the AI contribution of a graph, derived from its edges alone.
 pub fn ai_coverage_suffix(graph: &LineageGraph) -> String {
@@ -27,8 +42,9 @@ pub fn ai_coverage_suffix(graph: &LineageGraph) -> String {
 
 /// Rebuilds the quality report from the current state of a graph.
 pub fn build_quality(graph: &LineageGraph, coverage_suffix: &str) -> QualityReport {
-    let unparsed_files: Vec<&str> = graph
-        .issues
+    let mut deduped = graph.issues.clone();
+    dedup_issues(&mut deduped);
+    let unparsed_files: Vec<&str> = deduped
         .iter()
         .filter(|issue| issue.code == "unparsed_file")
         .filter_map(|issue| issue.file_id.as_deref())
@@ -55,13 +71,11 @@ pub fn build_quality(graph: &LineageGraph, coverage_suffix: &str) -> QualityRepo
             VerificationStatus::Superseded => superseded += 1,
         }
     }
-    let conflicts = graph
-        .issues
+    let conflicts = deduped
         .iter()
         .filter(|issue| issue.code == "conflict")
         .count();
-    let ambiguities = graph
-        .issues
+    let ambiguities = deduped
         .iter()
         .filter(|issue| issue.code == "ambiguous_column")
         .count();
@@ -74,7 +88,7 @@ pub fn build_quality(graph: &LineageGraph, coverage_suffix: &str) -> QualityRepo
         edges_inferred: inferred,
         edges_review_required: review_required,
         edges_rejected: rejected,
-        issues_count: graph.issues.len(),
+        issues_count: deduped.len(),
         conflicts,
         ambiguities,
         coverage_note: coverage_note(
@@ -231,5 +245,47 @@ mod tests {
             "{}",
             report.coverage_note
         );
+    }
+
+    #[test]
+    fn deduplicates_ambiguous_column_issues() {
+        let mut graph = LineageGraph {
+            files: vec![file("f1", FileKind::Sql)],
+            issues: vec![
+                LineageIssue {
+                    id: "i:1".to_string(),
+                    severity: IssueSeverity::Warning,
+                    code: "ambiguous_column".to_string(),
+                    message: "字段 id 在多个来源表出现且未带表限定（a.sql 第 3 行）".to_string(),
+                    file_id: Some("f1".to_string()),
+                    line: Some(3),
+                    edge_id: Some("e:1".to_string()),
+                },
+                LineageIssue {
+                    id: "i:2".to_string(),
+                    severity: IssueSeverity::Warning,
+                    code: "ambiguous_column".to_string(),
+                    message: "字段 id 在多个来源表出现且未带表限定（a.sql 第 3 行）".to_string(),
+                    file_id: Some("f1".to_string()),
+                    line: Some(3),
+                    edge_id: Some("e:2".to_string()),
+                },
+                LineageIssue {
+                    id: "i:3".to_string(),
+                    severity: IssueSeverity::Warning,
+                    code: "ambiguous_column".to_string(),
+                    message: "字段 id 在多个来源表出现且未带表限定（a.sql 第 8 行）".to_string(),
+                    file_id: Some("f1".to_string()),
+                    line: Some(8),
+                    edge_id: Some("e:3".to_string()),
+                },
+            ],
+            ..LineageGraph::default()
+        };
+        let report = build_quality(&graph, "");
+        assert_eq!(report.issues_count, 2);
+        assert_eq!(report.ambiguities, 2);
+        dedup_issues(&mut graph.issues);
+        assert_eq!(graph.issues.len(), 2);
     }
 }

@@ -258,6 +258,7 @@ fn finalize(graph: &mut LineageGraph, sources: &BTreeMap<String, SourceFile>, su
             issues.push(issue);
         }
     }
+    quality::dedup_issues(&mut issues);
     graph.issues = issues;
     graph.edges = outcome.kept_edges;
     graph.quality = quality::build_quality(graph, suffix);
