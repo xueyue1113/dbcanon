@@ -249,6 +249,12 @@ const aiBasePlaceholder = computed(
 const aiModelPlaceholder = computed(() => AI_MODEL_PLACEHOLDERS[aiForm.kind] ?? "model");
 const aiView = ref<AiConfigView | null>(null);
 const aiModelOptions = ref<string[]>([]);
+const aiModelFilter = ref("");
+const filteredAiModelOptions = computed(() => {
+  const q = aiModelFilter.value.trim().toLowerCase();
+  if (!q) return aiModelOptions.value;
+  return aiModelOptions.value.filter((model) => model.toLowerCase().includes(q));
+});
 const aiModelsView = ref<AiModelsView | null>(null);
 const aiModelsError = ref("");
 const aiModelsBusy = ref(false);
@@ -569,6 +575,7 @@ async function fetchAiModels(): Promise<void> {
       api_key: aiForm.api_key.trim() || null,
     });
     aiModelsView.value = models;
+    aiModelFilter.value = "";
     aiModelOptions.value = models.models;
     if (!aiForm.model.trim() && aiModelOptions.value.length) {
       aiForm.model = aiModelOptions.value[0];
@@ -597,7 +604,8 @@ async function probeAi(): Promise<void> {
         api_key: aiForm.api_key.trim() || null,
       });
       aiModelsView.value = models;
-      aiModelOptions.value = models.models;
+      aiModelFilter.value = "";
+    aiModelOptions.value = models.models;
       if (!aiForm.model.trim() && aiModelOptions.value.length) {
         aiForm.model = aiModelOptions.value[0];
       }
@@ -1721,6 +1729,13 @@ onMounted(async () => {
                       <datalist id="ai-model-options">
                         <option v-for="model in aiModelOptions" :key="model" :value="model"></option>
                       </datalist>
+                      <input
+                        v-if="aiModelOptions.length > 8"
+                        v-model="aiModelFilter"
+                        class="input input-sm"
+                        type="text"
+                        :placeholder="t('settingAiModelSearchPlaceholder')"
+                      />
                       <select
                         v-if="aiModelOptions.length"
                         v-model="aiForm.model"
@@ -1728,7 +1743,7 @@ onMounted(async () => {
                         :aria-label="t('settingAiModelSelectPlaceholder')"
                       >
                         <option value="" disabled>{{ t("settingAiModelSelectPlaceholder") }}</option>
-                        <option v-for="model in aiModelOptions" :key="model" :value="model">{{ model }}</option>
+                        <option v-for="model in filteredAiModelOptions" :key="model" :value="model">{{ model }}</option>
                       </select>
                       <span v-if="aiModelsView" class="section-note">
                         {{ aiModelOptions.length ? t("settingAiModelsReady", aiModelOptions.length) : t("settingAiModelsManual") }}

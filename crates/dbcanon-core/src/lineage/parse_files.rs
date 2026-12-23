@@ -33,7 +33,7 @@ pub fn classify(name: &str, content: &str) -> FileKind {
     match file_extension(name).as_deref() {
         Some("sql") => FileKind::Sql,
         Some("xlsx") => FileKind::Excel,
-        Some("csv") => FileKind::Csv,
+        Some("csv") | Some("tsv") => FileKind::Csv,
         Some("md") | Some("markdown") => FileKind::Markdown,
         Some("txt") | Some("text") => FileKind::Text,
         Some(_) => FileKind::Unsupported,
@@ -135,6 +135,14 @@ pub fn parse_document_file(
 
 /// Splits one CSV line into trimmed fields, honouring double quotes.
 pub fn split_csv_line(line: &str) -> Vec<String> {
+    let tab_count = line.chars().filter(|c| *c == '\t').count();
+    let comma_count = line.chars().filter(|c| *c == ',').count();
+    let delim = if tab_count > comma_count { '\t' } else { ',' };
+    split_delimited_line(line, delim)
+}
+
+/// Splits one CSV or TSV line into trimmed fields, honouring double quotes.
+pub fn split_delimited_line(line: &str, delim: char) -> Vec<String> {
     let mut fields = Vec::new();
     let mut current = String::new();
     let mut quoted = false;
@@ -155,7 +163,7 @@ pub fn split_csv_line(line: &str) -> Vec<String> {
         }
         match ch {
             '"' => quoted = true,
-            ',' => {
+            ch if ch == delim => {
                 fields.push(current.trim().to_string());
                 current.clear();
             }
@@ -193,6 +201,7 @@ mod tests {
     fn classification_prefers_extension_then_content() {
         assert_eq!(classify("etl.sql", "SELECT 1"), FileKind::Sql);
         assert_eq!(classify("orders.CSV", "id,name"), FileKind::Csv);
+        assert_eq!(classify("orders.tsv", "id\tname"), FileKind::Csv);
         assert_eq!(classify("book.xlsx", ""), FileKind::Excel);
         assert_eq!(classify("notes.md", "# title"), FileKind::Markdown);
         assert_eq!(classify("notes.txt", "plain"), FileKind::Text);
@@ -232,6 +241,16 @@ mod tests {
         let reference = file("f1", "orders.csv", FileKind::Csv, content);
         let report = parse_csv_file(&mut graph, &reference, content, "run", "now");
         assert_eq!(report.columns, vec!["Order ID", "Amount, Net"]);
+    }
+
+    #[test]
+    fn tsv_header_parses_columns_without_row_data() {
+        let content = "user_id\temail\tregion\n1\ta@b.com\teast\n";
+        let mut graph = LineageGraph::default();
+        let reference = file("f2", "users.tsv", FileKind::Csv, content);
+        let report = parse_csv_file(&mut graph, &reference, content, "run", "now");
+        assert_eq!(report.columns, vec!["user_id", "email", "region"]);
+        assert_eq!(graph.node("t:users").unwrap().fields.len(), 3);
     }
 
     #[test]

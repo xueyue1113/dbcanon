@@ -1,0 +1,35 @@
+name: dbcanon Governance Gate
+
+on:
+  workflow_call:
+    inputs:
+      min_coverage_pct:
+        required: false
+        type: string
+        default: "80"
+      working_directory:
+        required: false
+        type: string
+        default: "."
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_directory }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run architecture invariants
+        run: |
+          node tests/architecture/no-comments.test.mjs
+          node tests/architecture/invariants-check.mjs
+          node tests/architecture/frontend-invariants.test.mjs
+      - name: Typecheck and build desktop frontend
+        run: |
+          if [ -f apps/desktop/package.json ] && [ -d apps/desktop/node_modules ]; then
+            npm --prefix apps/desktop run build
+          fi
+      - name: Run gate summary hint
+        run: |
+          echo "Minimum column coverage threshold: ${{ inputs.min_coverage_pct }}%"

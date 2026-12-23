@@ -50,12 +50,12 @@ pub struct ManifestSummary {
     pub total_estimated_tokens: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AiReadiness {
     pub score: u8,
-    pub comment_coverage_pct: u8,
+    pub comment_coverage_pct: f64,
     pub confirmed_semantic_pct: u8,
-    pub profile_coverage_pct: u8,
+    pub profile_coverage_pct: f64,
     pub foreign_key_table_pct: u8,
     #[serde(default)]
     pub gaps: Vec<String>,
@@ -985,6 +985,13 @@ pub fn render_recipes_markdown(
     out
 }
 
+fn round_pct_1dec(numerator: usize, denominator: usize, empty_default: f64) -> f64 {
+    if denominator == 0 {
+        return empty_default;
+    }
+    ((numerator as f64 / denominator as f64) * 1000.0).round() / 10.0
+}
+
 fn pct_u8(numerator: usize, denominator: usize) -> u8 {
     if denominator == 0 {
         return 0;
@@ -1048,14 +1055,14 @@ pub fn build_export_manifest(
         .filter(|table| fk_tables.contains(&table.name.to_ascii_lowercase()))
         .count();
 
-    let comment_coverage_pct = pct_u8(commented_columns, total_columns);
+    let comment_coverage_pct = round_pct_1dec(commented_columns, total_columns, 100.0);
     let confirmed_semantic_pct = pct_u8(confirmed_columns, total_columns);
-    let profile_coverage_pct = pct_u8(profiled_columns, total_columns);
+    let profile_coverage_pct = round_pct_1dec(profiled_columns, total_columns, 0.0);
     let foreign_key_table_pct = pct_u8(fk_covered_tables, doc.tables.len());
 
-    let weighted_score = (f64::from(comment_coverage_pct) * 0.40
+    let weighted_score = (comment_coverage_pct * 0.40
         + f64::from(confirmed_semantic_pct) * 0.25
-        + f64::from(profile_coverage_pct) * 0.20
+        + profile_coverage_pct * 0.20
         + f64::from(foreign_key_table_pct) * 0.15)
         .round() as u8;
 
@@ -1437,7 +1444,7 @@ mod tests {
         assert_eq!(manifest.domains.len(), 1);
         assert_eq!(manifest.domains[0].domain, "ord");
         assert_eq!(manifest.domains[0].table_count, 2);
-        assert_eq!(manifest.ai_readiness.comment_coverage_pct, 100);
+        assert_eq!(manifest.ai_readiness.comment_coverage_pct, 100.0);
         assert_eq!(manifest.ai_readiness.foreign_key_table_pct, 100);
         assert!(manifest.ai_readiness.score >= 80);
         assert!(manifest.summary.total_estimated_tokens > 0);

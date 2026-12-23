@@ -27,7 +27,7 @@ import {
 import {
   buildAiLineagePrompt,
   buildLineageAdjacency,
-  computeLayeredSwimlanes,
+  computeLineageLayout,
   exportLineageMermaid,
   exportLineageSvgString,
   mountLineageViewer,
@@ -134,7 +134,36 @@ async function copyEgoBrief(): Promise<void> {
   await copyText(activeEgo.value.impact_brief_markdown);
   flashCopied(briefCopied, 1800);
 }
-const canvasMode = ref<"viewer" | "swimlane">("swimlane");
+const canvasMode = ref<"viewer" | "flow" | "swimlane">("flow");
+const zoomLevel = ref(1);
+const legendOpen = ref(false);
+const swimlaneWrap = ref<HTMLElement | null>(null);
+
+function zoomIn(): void {
+  zoomLevel.value = Math.min(2, Math.round((zoomLevel.value + 0.15) * 100) / 100);
+}
+
+function zoomOut(): void {
+  zoomLevel.value = Math.max(0.45, Math.round((zoomLevel.value - 0.15) * 100) / 100);
+}
+
+watch([canvasMode, () => graph.value?.nodes.length], () => {
+  if (canvasMode.value === "flow" || canvasMode.value === "swimlane") {
+    void nextTick(() => zoomFit());
+  }
+});
+
+function zoomFit(): void {
+  const host = swimlaneWrap.value;
+  const lay = swimlane.value;
+  if (!host || !lay || lay.width <= 0) {
+    zoomLevel.value = 1;
+    return;
+  }
+  const available = Math.max(320, host.clientWidth - 20);
+  const ratio = Math.min(1, available / lay.width);
+  zoomLevel.value = Math.max(0.45, Math.round(ratio * 100) / 100);
+}
 const hoveredNodeId = ref<string | null>(null);
 const nodeRiskFilter = ref<"all" | "pii" | "risk">("all");
 
@@ -177,8 +206,10 @@ const nodeMetaMap = computed(() => {
 
 const swimlane = computed(() => {
   if (!graph.value) return null;
-  return computeLayeredSwimlanes(
+  const mode = canvasMode.value === "swimlane" ? "swimlane" : "flow";
+  return computeLineageLayout(
     graph.value,
+    mode,
     nodeMetaMap.value,
     activeEgo.value?.focus_table ?? "",
   );
@@ -217,6 +248,7 @@ function downloadSvg(): void {
     graph.value,
     nodeMetaMap.value,
     activeEgo.value?.focus_table ?? "",
+    canvasMode.value === "swimlane" ? "swimlane" : "flow",
   );
   const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
   const url = URL.createObjectURL(blob);
@@ -1031,7 +1063,7 @@ onBeforeUnmount(() => {
                   class="lineage-file-input"
                   type="file"
                   multiple
-                  accept=".sql,.csv,.markdown,.md,.txt,.xlsx"
+                  accept=".sql,.csv,.tsv,.markdown,.md,.txt,.xlsx"
                   @change="onPick"
                 />
                 <button class="btn btn-sm" type="button" :disabled="busy" @click="picker?.click()">
@@ -1375,6 +1407,14 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="export-aikb-pill"
+                  :class="{ active: canvasMode === 'flow' }"
+                  @click="canvasMode = 'flow'"
+                >
+                  {{ t("lineageModeFlow") }}
+                </button>
+                <button
+                  type="button"
+                  class="export-aikb-pill"
                   :class="{ active: canvasMode === 'swimlane' }"
                   @click="canvasMode = 'swimlane'"
                 >
@@ -1491,62 +1531,95 @@ onBeforeUnmount(() => {
               <pre class="lineage-ai-preview mono">{{ aiPromptText }}</pre>
             </div>
 
-            <div v-if="canvasMode === 'swimlane' && swimlane" class="lineage-risk-filter-bar">
-              <button
-                type="button"
-                class="lineage-history-chip"
-                :class="{ active: nodeRiskFilter === 'all' }"
-                @click="nodeRiskFilter = 'all'"
-              >
-                {{ t("lineageFilterAll") }}
-              </button>
-              <button
-                type="button"
-                class="lineage-history-chip"
-                :class="{ active: nodeRiskFilter === 'pii' }"
-                @click="nodeRiskFilter = 'pii'"
-              >
-                {{ t("lineageFilterMasking") }}
-              </button>
-              <button
-                type="button"
-                class="lineage-history-chip"
-                :class="{ active: nodeRiskFilter === 'risk' }"
-                @click="nodeRiskFilter = 'risk'"
-              >
-                {{ t("lineageFilterRisk") }}
-              </button>
-              <span v-if="nodeRiskFilter !== 'all' && swimlane" class="section-note tabular">
-                {{ t("lineageFilterMatchCount", riskFilterMatchedCount, swimlane.nodes.length) }}
-              </span>
+            <div v-if="(canvasMode === 'flow' || canvasMode === 'swimlane') && swimlane" class="lineage-risk-filter-bar lineage-toolbar-row">
+              <div class="lineage-filter-group">
+                <button
+                  type="button"
+                  class="lineage-history-chip"
+                  :class="{ active: nodeRiskFilter === 'all' }"
+                  @click="nodeRiskFilter = 'all'"
+                >
+                  {{ t("lineageFilterAll") }}
+                </button>
+                <button
+                  type="button"
+                  class="lineage-history-chip"
+                  :class="{ active: nodeRiskFilter === 'pii' }"
+                  @click="nodeRiskFilter = 'pii'"
+                >
+                  {{ t("lineageFilterMasking") }}
+                </button>
+                <button
+                  type="button"
+                  class="lineage-history-chip"
+                  :class="{ active: nodeRiskFilter === 'risk' }"
+                  @click="nodeRiskFilter = 'risk'"
+                >
+                  {{ t("lineageFilterRisk") }}
+                </button>
+                <span v-if="nodeRiskFilter !== 'all'" class="section-note tabular">
+                  {{ t("lineageFilterMatchCount", riskFilterMatchedCount, swimlane.nodes.length) }}
+                </span>
+              </div>
+              <div class="lineage-zoom-group">
+                <button type="button" class="lineage-history-chip" :class="{ active: legendOpen }" @click="legendOpen = !legendOpen">
+                  {{ t("lineageLegendToggle") }}
+                </button>
+                <button type="button" class="lineage-history-chip" @click="zoomOut">−</button>
+                <button type="button" class="lineage-history-chip lineage-zoom-val tabular" title="Reset 100%" @click="zoomLevel = 1">{{ Math.round(zoomLevel * 100) }}%</button>
+                <button type="button" class="lineage-history-chip" @click="zoomIn">+</button>
+                <button type="button" class="lineage-history-chip" @click="zoomFit">{{ t("lineageZoomFit") }}</button>
+              </div>
             </div>
-            <div v-if="canvasMode === 'swimlane' && swimlane" class="lineage-swimlane-wrap">
+            <div v-if="legendOpen && (canvasMode === 'flow' || canvasMode === 'swimlane')" class="lineage-legend-bar">
+              <span class="lineage-legend-item"><i class="sl-dot sl-layer-ods"></i>ODS</span>
+              <span class="lineage-legend-item"><i class="sl-dot sl-layer-dwd"></i>DWD</span>
+              <span class="lineage-legend-item"><i class="sl-dot sl-layer-dws"></i>DWS</span>
+              <span class="lineage-legend-item"><i class="sl-dot sl-layer-ads"></i>ADS</span>
+              <span class="lineage-legend-item"><i class="sl-dot sl-layer-dim"></i>DIM</span>
+              <span class="lineage-legend-item"><i class="sl-dot sl-layer-other"></i>OTHER</span>
+              <span class="lineage-legend-item"><i class="sl-dot sl-dot-mask"></i>{{ t("lineageLegendMasking") }}</span>
+              <span class="lineage-legend-item"><i class="sl-line-sample is-inferred"></i>{{ t("lineageLegendInferred") }}</span>
+              <span class="lineage-legend-item"><i class="sl-line-sample is-reverse"></i>{{ t("lineageLegendReverse") }}</span>
+            </div>
+            <div v-if="(canvasMode === 'flow' || canvasMode === 'swimlane') && swimlane" ref="swimlaneWrap" class="lineage-swimlane-wrap">
               <svg
                 class="lineage-swimlane-svg"
                 :viewBox="`0 0 ${swimlane.width} ${swimlane.height}`"
-                :width="swimlane.width"
-                :height="swimlane.height"
+                :width="Math.round(swimlane.width * zoomLevel)"
+                :height="Math.round(swimlane.height * zoomLevel)"
                 @mouseleave="hoveredNodeId = null"
               >
-                <g v-for="col in swimlane.columns" :key="col.layer">
+                <defs>
+                  <marker id="sl-arrow-default" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth">
+                    <path d="M 0 1 L 7 4 L 0 7 z" class="sl-arrow-fill-default" />
+                  </marker>
+                  <marker id="sl-arrow-hot" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth">
+                    <path d="M 0 1 L 7 4 L 0 7 z" class="sl-arrow-fill-hot" />
+                  </marker>
+                  <marker id="sl-arrow-reverse" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth">
+                    <path d="M 0 1 L 7 4 L 0 7 z" class="sl-arrow-fill-reverse" />
+                  </marker>
+                </defs>
+                <g v-for="col in swimlane.columns" :key="col.key">
                   <rect
                     :x="col.x"
-                    y="12"
+                    y="36"
                     :width="col.w"
-                    :height="swimlane.height - 24"
-                    rx="10"
+                    :height="swimlane.height - 56"
+                    rx="12"
                     class="sl-col-bg"
                   />
                   <rect
                     :x="col.x"
-                    y="12"
+                    y="36"
                     :width="col.w"
-                    height="4"
-                    rx="2"
+                    height="3"
+                    rx="1.5"
                     :class="`sl-col-bar sl-layer-${col.layer.toLowerCase()}`"
                   />
-                  <text :x="col.x + 12" y="34" class="sl-col-title mono">
-                    {{ col.layer }} ({{ col.count }})
+                  <text :x="col.x + 14" y="60" class="sl-col-title mono">
+                    {{ col.label }} ({{ col.count }})
                   </text>
                 </g>
 
@@ -1556,6 +1629,7 @@ onBeforeUnmount(() => {
                     :key="edge.id"
                     :d="edge.path"
                     class="sl-edge"
+                    :marker-end="edge.isReverse ? 'url(#sl-arrow-reverse)' : (hoverChain && hoverChain.edges.has(edge.id) ? 'url(#sl-arrow-hot)' : 'url(#sl-arrow-default)')"
                     :class="{
                       'sl-edge-reverse': edge.isReverse,
                       'sl-edge-inferred': edge.status === 'inferred',
@@ -1578,13 +1652,15 @@ onBeforeUnmount(() => {
                   @mouseenter="hoveredNodeId = node.id"
                   @click="openEgoGraph(node.name)"
                 >
-                  <rect :x="node.x" :y="node.y" :width="node.w" :height="node.h" rx="8" class="sl-node-rect" />
-                  <circle v-if="node.hasPii" :cx="node.x + node.w - 12" :cy="node.y + 13" r="4" class="sl-pii-dot" />
-                  <text :x="node.x + 10" :y="node.y + 25" class="sl-node-title mono">
+                  <rect :x="node.x" :y="node.y" :width="node.w" :height="node.h" rx="9" class="sl-node-rect" />
+                  <rect :x="node.x" :y="node.y + 8" width="4" :height="node.h - 16" rx="2" :class="`sl-layer-${node.layer.toLowerCase()}`" />
+                  <circle v-if="node.hasPii" :cx="node.x + node.w - 13" :cy="node.y + 14" r="4.2" class="sl-pii-dot" />
+                  <title>{{ node.name }} ({{ node.layer }} · {{ node.fieldCount }} cols)</title>
+                  <text :x="node.x + 14" :y="node.y + 26" class="sl-node-title mono">
                     {{ node.name.length > 23 ? node.name.slice(0, 22) + "…" : node.name }}
                   </text>
-                  <text :x="node.x + 10" :y="node.y + 45" class="sl-node-meta tabular">
-                    {{ node.fieldCount }} cols · ↑{{ node.upstreamCount }} ↓{{ node.downstreamCount }}{{ node.riskTier ? " · " + node.riskTier : "" }}{{ node.hasPii ? " · " + t("govPiiConfirmed") : "" }}
+                  <text :x="node.x + 14" :y="node.y + 46" class="sl-node-meta tabular">
+                    {{ node.layer }} · {{ node.fieldCount }} cols · ↑{{ node.upstreamCount }} ↓{{ node.downstreamCount }}{{ node.hasPii ? " · " + t("lineageLegendMasking") : "" }}
                   </text>
                 </g>
               </svg>

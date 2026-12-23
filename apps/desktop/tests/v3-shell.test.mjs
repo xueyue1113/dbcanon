@@ -408,7 +408,7 @@ test("overview shows the governance gate verdict with failed checks", async () =
   const ui = await mountApp(makeInvoke());
   try {
     await waitFor(ui, "导出检查未通过");
-    await waitFor(ui, "源库注释覆盖率 50.0%（要求 >= 80.0%）");
+    await waitFor(ui, "源库注释率 50.0%（要求 >= 80.0%）");
     await waitFor(ui, "50%");
     assert.ok(ui.host.querySelector(".gate-strip.failed"));
   } finally {

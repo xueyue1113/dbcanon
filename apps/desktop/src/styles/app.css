@@ -15801,11 +15801,80 @@ html[data-theme="dark"] .lineage-canvas {
 .sl-layer-dim { fill: #f59e0b; }
 .sl-layer-other { fill: #94a3b8; }
 
+.lineage-toolbar-row {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lineage-filter-group,
+.lineage-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.lineage-zoom-val {
+  min-width: 42px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--dc-text-2);
+}
+
+.lineage-legend-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--dc-line-subtle);
+  background: var(--dc-surface);
+  font-size: 11.5px;
+  color: var(--dc-text-2);
+}
+
+.lineage-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.sl-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  display: inline-block;
+}
+
+.sl-dot.sl-layer-ods { background: #0ea5e9; }
+.sl-dot.sl-layer-dwd { background: #6366f1; }
+.sl-dot.sl-layer-dws { background: #8b5cf6; }
+.sl-dot.sl-layer-ads { background: #10b981; }
+.sl-dot.sl-layer-dim { background: #f59e0b; }
+.sl-dot.sl-layer-other { background: #64748b; }
+.sl-dot.sl-dot-mask { background: #dc2626; }
+
+.sl-line-sample {
+  width: 18px;
+  height: 0;
+  border-top: 2px solid #94a3b8;
+  display: inline-block;
+}
+
+.sl-line-sample.is-inferred { border-top-style: dashed; }
+.sl-line-sample.is-reverse { border-top-color: #dc2626; }
+
+.sl-arrow-fill-default { fill: #94a3b8; }
+.sl-arrow-fill-hot { fill: var(--dc-brand); }
+.sl-arrow-fill-reverse { fill: #dc2626; }
+
 .sl-edge {
   fill: none;
-  stroke: color-mix(in srgb, var(--accent) 72%, transparent);
-  stroke-width: 1.6;
-  transition: opacity 0.15s ease, stroke-width 0.15s ease;
+  stroke: #94a3b8;
+  stroke-width: 1.4;
+  transition: opacity 0.15s ease, stroke 0.15s ease, stroke-width 0.15s ease;
 }
 
 .sl-edge-inferred {
@@ -15814,16 +15883,18 @@ html[data-theme="dark"] .lineage-canvas {
 }
 
 .sl-edge-reverse {
-  stroke: var(--danger);
+  stroke: #dc2626;
+  stroke-dasharray: 4 3;
 }
 
 .sl-edge-dim {
-  opacity: 0.14;
+  opacity: 0.15;
 }
 
 .sl-edge-hot {
+  stroke: var(--dc-brand);
   opacity: 1;
-  stroke-width: 2.5;
+  stroke-width: 2.2;
 }
 
 .sl-node {
@@ -15832,31 +15903,33 @@ html[data-theme="dark"] .lineage-canvas {
 }
 
 .sl-node-rect {
-  fill: var(--bg);
-  stroke: var(--line);
-  stroke-width: 1.2;
+  fill: var(--dc-surface);
+  stroke: var(--dc-line);
+  stroke-width: 1.1;
+  transition: stroke 0.15s ease, stroke-width 0.15s ease;
 }
 
 .sl-node-focus .sl-node-rect {
-  stroke: var(--accent);
-  stroke-width: 2.2;
+  stroke: var(--dc-brand);
+  stroke-width: 2;
+  fill: color-mix(in srgb, var(--dc-brand) 6%, var(--dc-surface));
 }
 
 .sl-node-pii .sl-node-rect {
-  stroke: var(--danger);
+  stroke: color-mix(in srgb, #dc2626 55%, var(--dc-line));
 }
 
 .sl-node-hot .sl-node-rect {
-  stroke: var(--accent);
-  stroke-width: 2;
+  stroke: var(--dc-brand);
+  stroke-width: 1.8;
 }
 
 .sl-node-dim {
-  opacity: 0.22;
+  opacity: 0.2;
 }
 
 .sl-pii-dot {
-  fill: var(--danger);
+  fill: #dc2626;
 }
 
 .sl-node-title {

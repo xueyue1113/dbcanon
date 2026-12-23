@@ -560,6 +560,7 @@ onMounted(() => {
                   {{ lv }}
                 </button>
               </div>
+              <span class="section-note">{{ t("exportAiKbExcludeNote", aiKbMaxLevel) }}</span>
               <button
                 type="button"
                 class="btn btn-sm btn-primary"
@@ -660,9 +661,9 @@ onMounted(() => {
                   </div>
                 </div>
                 <div class="manifest-bars">
-                  <div class="manifest-bar-row"><span>Comment</span><div class="mtrack"><i :style="{ width: parsedManifest.ai_readiness.comment_coverage_pct + '%' }"></i></div><span class="mono">{{ parsedManifest.ai_readiness.comment_coverage_pct }}%</span></div>
+                  <div class="manifest-bar-row"><span>Comment</span><div class="mtrack"><i :style="{ width: parsedManifest.ai_readiness.comment_coverage_pct + '%' }"></i></div><span class="mono">{{ Number(parsedManifest.ai_readiness.comment_coverage_pct).toFixed(1) }}%</span></div>
                   <div class="manifest-bar-row"><span>Confirmed</span><div class="mtrack"><i :style="{ width: parsedManifest.ai_readiness.confirmed_semantic_pct + '%' }"></i></div><span class="mono">{{ parsedManifest.ai_readiness.confirmed_semantic_pct }}%</span></div>
-                  <div class="manifest-bar-row"><span>Profiled</span><div class="mtrack"><i :style="{ width: parsedManifest.ai_readiness.profile_coverage_pct + '%' }"></i></div><span class="mono">{{ parsedManifest.ai_readiness.profile_coverage_pct }}%</span></div>
+                  <div class="manifest-bar-row"><span>Profiled</span><div class="mtrack"><i :style="{ width: parsedManifest.ai_readiness.profile_coverage_pct + '%' }"></i></div><span class="mono">{{ Number(parsedManifest.ai_readiness.profile_coverage_pct).toFixed(1) }}%</span></div>
                   <div class="manifest-bar-row"><span>FK Links</span><div class="mtrack"><i :style="{ width: parsedManifest.ai_readiness.foreign_key_table_pct + '%' }"></i></div><span class="mono">{{ parsedManifest.ai_readiness.foreign_key_table_pct }}%</span></div>
                 </div>
                 <div v-if="parsedManifest.domains?.length" class="manifest-domains">

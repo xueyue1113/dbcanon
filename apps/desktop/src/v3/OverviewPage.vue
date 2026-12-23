@@ -226,11 +226,60 @@ function jumpDictionary(statusFilter: string): void {
 
 const pendingGroups = computed(() => workload.value?.decide ?? 0);
 
+const ownerFilter = ref("all");
+const prSummaryCopied = ref(false);
+
 const prefixes = computed(() => {
   const set = new Set<string>();
   for (const table of tables.value) if (table.prefix) set.add(table.prefix);
   return [...set].sort();
 });
+
+const owners = computed(() => {
+  const set = new Set<string>();
+  for (const table of tables.value) {
+    if (table.owner && table.owner.trim()) set.add(table.owner.trim());
+  }
+  return [...set].sort((a, b) => a.localeCompare(b));
+});
+
+async function copyPrSummary(): Promise<void> {
+  const c = counts.value;
+  const stamp = new Date().toISOString().slice(0, 10);
+  const lines = [
+    `## dbcanon Governance Snapshot (${stamp})`,
+    `- Objects: ${objectTotal.value} (${c?.tables ?? 0} tables, ${c?.views ?? 0} views)`,
+    `- Effective meaning coverage: ${coveragePct.value.toFixed(1)}% (${c?.covered_fields ?? 0} / ${c?.fields ?? 0})`,
+  ];
+  if (rawCommentPct.value !== null && rawCommentFields.value !== null) {
+    lines.push(`- Source DB comment coverage: ${rawCommentPct.value.toFixed(1)}% (${rawCommentFields.value})`);
+    if (coverageDeltaPct.value > 0) {
+      lines.push(`- Drafts/manual delta: +${coverageDeltaPct.value.toFixed(1)}%`);
+    }
+  }
+  lines.push(`- Pending issues: ${c?.issues ?? 0}`);
+  lines.push(`- Missing docs tables: ${healthCounts.value.missing}`);
+  lines.push(`- Masking tables: ${healthCounts.value.masking}`);
+  lines.push(`- Unowned tables: ${healthCounts.value.unowned}`);
+  const payload = lines.join("\n");
+  try {
+    await navigator.clipboard.writeText(payload);
+    prSummaryCopied.value = true;
+    window.setTimeout(() => { prSummaryCopied.value = false; }, 1800);
+  } catch {
+    const el = document.createElement("textarea");
+    el.value = payload;
+    el.setAttribute("readonly", "");
+    el.style.position = "fixed";
+    el.style.opacity = "0";
+    document.body.appendChild(el);
+    el.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(el);
+    prSummaryCopied.value = ok;
+    if (ok) window.setTimeout(() => { prSummaryCopied.value = false; }, 1800);
+  }
+}
 
 const healthCounts = computed(() => {
   let missing = 0;
@@ -260,12 +309,14 @@ const filteredTables = computed(() => {
       return false;
     }
     if (healthFilter.value === "unowned" && Boolean(table.owner)) return false;
+    if (ownerFilter.value === "unowned" && Boolean(table.owner)) return false;
+    if (ownerFilter.value !== "all" && ownerFilter.value !== "unowned" && (table.owner ?? "").trim() !== ownerFilter.value) return false;
     if (!needle) return true;
     return `${table.name} ${table.schema} ${table.comment ?? ""}`.toLowerCase().includes(needle);
   });
 });
 
-watch([tableQuery, prefixFilter, healthFilter], () => {
+watch([tableQuery, prefixFilter, healthFilter, ownerFilter], () => {
   objectPage.value = 0;
 });
 
@@ -615,7 +666,7 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
                 <strong class="ov-mp-val tabular">{{ statusDist.confirmed }}</strong>
                 <span class="ov-mp-pct tabular">{{ distShare(statusDist.confirmed).toFixed(1) }}%</span>
               </button>
-              <button type="button" class="ov-maturity-pill" @click="jumpDictionary('all')">
+              <button type="button" class="ov-maturity-pill" :title="t('ovMaturityPrefillTitle')" @click="jumpDictionary('all')">
                 <span class="ov-dot is-commented"></span>
                 <span class="ov-mp-label">{{ t("ovMaturityPrefill") }}</span>
                 <strong class="ov-mp-val tabular">{{ statusDist.commented }}</strong>
@@ -849,6 +900,22 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
               </button>
               <button class="filter-pill" :class="{ active: healthFilter === 'unowned' }" @click="healthFilter = 'unowned'">
                 {{ t("ovFilterUnowned") }} <span class="tabular">{{ healthCounts.unowned }}</span>
+              </button>
+              <select v-model="ownerFilter" class="dc-select dc-select--sm ov-owner-select" :aria-label="t('ovOwnerLabel')">
+                <option value="all">{{ t("ovOwnerFilterAll") }}</option>
+                <option value="unowned">{{ t("ovOwnerFilterUnowned") }}</option>
+                <option v-for="owner in owners" :key="owner" :value="owner">{{ owner }}</option>
+              </select>
+              <button
+                v-if="healthFilter !== 'all' || ownerFilter !== 'all' || prefixFilter !== 'all' || tableQuery.trim()"
+                type="button"
+                class="filter-pill"
+                @click="healthFilter = 'all'; ownerFilter = 'all'; prefixFilter = 'all'; tableQuery = ''"
+              >
+                {{ t("ovResetFilters") }}
+              </button>
+              <button type="button" class="filter-pill" @click="copyPrSummary">
+                {{ prSummaryCopied ? t("ovPrSummaryCopied") : t("ovCopyPrSummary") }}
               </button>
             </div>
             <div class="filter-row ov-prefix-row">

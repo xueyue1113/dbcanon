@@ -255,11 +255,15 @@ export interface SwimlaneEdge {
 }
 
 export interface SwimlaneColumn {
+  key: string;
+  label: string;
   layer: WarehouseLayerName;
   x: number;
   w: number;
   count: number;
 }
+
+export type LineageLayoutMode = "flow" | "swimlane";
 
 export interface SwimlaneLayout {
   width: number;
@@ -292,44 +296,217 @@ function layerRank(layer: WarehouseLayerName): number {
   return LAYER_RANK[layer];
 }
 
-export function computeLayeredSwimlanes(
+function sortColumnsByBarycenter(
+  cols: Array<LineageGraph["nodes"]>,
+  visibleEdges: LineageGraph["edges"],
+): void {
+  if (cols.length < 2) return;
+  const inNeighbors = new Map<string, string[]>();
+  const outNeighbors = new Map<string, string[]>();
+  for (const edge of visibleEdges) {
+    let outL = outNeighbors.get(edge.source_node_id);
+    if (!outL) {
+      outL = [];
+      outNeighbors.set(edge.source_node_id, outL);
+    }
+    outL.push(edge.target_node_id);
+    let inL = inNeighbors.get(edge.target_node_id);
+    if (!inL) {
+      inL = [];
+      inNeighbors.set(edge.target_node_id, inL);
+    }
+    inL.push(edge.source_node_id);
+  }
+  const rebuildIndex = (): Map<string, number> => {
+    const idx = new Map<string, number>();
+    for (const col of cols) {
+      col.forEach((n, i) => idx.set(n.id, i));
+    }
+    return idx;
+  };
+  const avg = (ids: string[] | undefined, idx: Map<string, number>, fallback: number): number => {
+    if (!ids || ids.length === 0) return fallback;
+    let sum = 0;
+    let count = 0;
+    for (const id of ids) {
+      const v = idx.get(id);
+      if (v !== undefined) {
+        sum += v;
+        count += 1;
+      }
+    }
+    return count > 0 ? sum / count : fallback;
+  };
+  for (let pass = 0; pass < 4; pass += 1) {
+    let idx = rebuildIndex();
+    for (let ci = 1; ci < cols.length; ci += 1) {
+      const col = cols[ci];
+      col.sort((a, b) => {
+        const da = avg(inNeighbors.get(a.id), idx, idx.get(a.id) ?? 0);
+        const db = avg(inNeighbors.get(b.id), idx, idx.get(b.id) ?? 0);
+        return da !== db ? da - db : a.name.localeCompare(b.name);
+      });
+    }
+    idx = rebuildIndex();
+    for (let ci = cols.length - 2; ci >= 0; ci -= 1) {
+      const col = cols[ci];
+      col.sort((a, b) => {
+        const da = avg(outNeighbors.get(a.id), idx, idx.get(a.id) ?? 0);
+        const db = avg(outNeighbors.get(b.id), idx, idx.get(b.id) ?? 0);
+        return da !== db ? da - db : a.name.localeCompare(b.name);
+      });
+    }
+  }
+}
+
+function buildRoutedEdges(
+  visibleEdges: LineageGraph["edges"],
+  nodePos: Map<string, SwimlaneNode>,
+  colIndexMap: Map<string, number>,
+  colTopY: number,
+  colBottomY: number,
+  useLayerReverse: boolean,
+): SwimlaneEdge[] {
+  const outByNode = new Map<string, LineageGraph["edges"]>();
+  const inByNode = new Map<string, LineageGraph["edges"]>();
+  for (const edge of visibleEdges) {
+    if (!nodePos.has(edge.source_node_id) || !nodePos.has(edge.target_node_id)) continue;
+    let outL = outByNode.get(edge.source_node_id);
+    if (!outL) {
+      outL = [];
+      outByNode.set(edge.source_node_id, outL);
+    }
+    outL.push(edge);
+    let inL = inByNode.get(edge.target_node_id);
+    if (!inL) {
+      inL = [];
+      inByNode.set(edge.target_node_id, inL);
+    }
+    inL.push(edge);
+  }
+  const outPortY = new Map<string, number>();
+  const inPortY = new Map<string, number>();
+  for (const [id, list] of outByNode.entries()) {
+    const node = nodePos.get(id);
+    if (!node) continue;
+    list.sort((a, b) => (nodePos.get(a.target_node_id)?.y ?? 0) - (nodePos.get(b.target_node_id)?.y ?? 0));
+    const n = list.length;
+    list.forEach((edge, i) => {
+      const ratio = n === 1 ? 0.5 : 0.24 + (0.52 * i) / (n - 1);
+      outPortY.set(edge.id, node.y + node.h * ratio);
+    });
+  }
+  for (const [id, list] of inByNode.entries()) {
+    const node = nodePos.get(id);
+    if (!node) continue;
+    list.sort((a, b) => (nodePos.get(a.source_node_id)?.y ?? 0) - (nodePos.get(b.source_node_id)?.y ?? 0));
+    const n = list.length;
+    list.forEach((edge, i) => {
+      const ratio = n === 1 ? 0.5 : 0.24 + (0.52 * i) / (n - 1);
+      inPortY.set(edge.id, node.y + node.h * ratio);
+    });
+  }
+  const edges: SwimlaneEdge[] = [];
+  let sameColTrack = 0;
+  let skipTrack = 0;
+  for (const edge of visibleEdges) {
+    const s = nodePos.get(edge.source_node_id);
+    const t = nodePos.get(edge.target_node_id);
+    if (!s || !t) continue;
+    const sci = colIndexMap.get(s.id) ?? 0;
+    const tci = colIndexMap.get(t.id) ?? 0;
+    const y1 = outPortY.get(edge.id) ?? s.y + s.h / 2;
+    const y2 = inPortY.get(edge.id) ?? t.y + t.h / 2;
+    let path = "";
+    if (sci === tci) {
+      const laneOffset = 18 + (sameColTrack % 5) * 9;
+      sameColTrack += 1;
+      const x1 = s.x + s.w;
+      const x2 = t.x + t.w;
+      const gx = x1 + laneOffset;
+      const r = 8;
+      const dir = y2 >= y1 ? 1 : -1;
+      path = `M ${x1} ${y1} L ${gx - r} ${y1} Q ${gx} ${y1} ${gx} ${y1 + dir * r} L ${gx} ${y2 - dir * r} Q ${gx} ${y2} ${gx - r} ${y2} L ${x2} ${y2}`;
+    } else if (sci < tci && tci - sci === 1) {
+      const x1 = s.x + s.w;
+      const x2 = t.x;
+      const dx = Math.max(32, (x2 - x1) * 0.48);
+      path = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+    } else if (sci < tci) {
+      const x1 = s.x + s.w;
+      const x2 = t.x;
+      const goTop = skipTrack % 2 === 0;
+      const railOffset = 14 + Math.floor(skipTrack / 2) * 8;
+      skipTrack += 1;
+      const railY = goTop ? colTopY - railOffset : colBottomY + railOffset;
+      const midX1 = x1 + 20;
+      const midX2 = x2 - 20;
+      path = `M ${x1} ${y1} L ${midX1} ${y1} Q ${midX1 + 8} ${y1} ${midX1 + 8} ${goTop ? y1 - 8 : y1 + 8} L ${midX1 + 8} ${railY} L ${midX2 - 8} ${railY} L ${midX2 - 8} ${goTop ? y2 - 8 : y2 + 8} Q ${midX2 - 8} ${y2} ${midX2} ${y2} L ${x2} ${y2}`;
+    } else {
+      const x1 = s.x;
+      const x2 = t.x + t.w;
+      const dx = Math.max(36, (x1 - x2) * 0.42);
+      path = `M ${x1} ${y1} C ${x1 - dx} ${y1}, ${x2 + dx} ${y2}, ${x2} ${y2}`;
+    }
+    const isReverse = useLayerReverse
+      ? layerRank(s.layer) > layerRank(t.layer) && t.layer !== "OTHER" && s.layer !== "OTHER"
+      : sci > tci;
+    edges.push({
+      id: edge.id,
+      sourceId: s.id,
+      targetId: t.id,
+      path,
+      status: edge.verification_status,
+      relation: edge.relation_type,
+      isReverse,
+    });
+  }
+  return edges;
+}
+
+function finalizeLayout(
   graph: LineageGraph,
-  metaMap: Map<string, LineageNodeMeta> = new Map(),
-  focusTable = "",
+  colSpecs: Array<{ key: string; label: string; layer: WarehouseLayerName; items: LineageGraph["nodes"] }>,
+  visibleEdges: LineageGraph["edges"],
+  metaMap: Map<string, LineageNodeMeta>,
+  focusTable: string,
+  useLayerReverse: boolean,
 ): SwimlaneLayout {
-  const visibleEdges = graph.edges.filter((edge) => !HIDDEN_STATUS.includes(edge.verification_status));
   const upCount = new Map<string, number>();
   const downCount = new Map<string, number>();
   for (const edge of visibleEdges) {
     downCount.set(edge.source_node_id, (downCount.get(edge.source_node_id) ?? 0) + 1);
     upCount.set(edge.target_node_id, (upCount.get(edge.target_node_id) ?? 0) + 1);
   }
-  const buckets = new Map<WarehouseLayerName, typeof graph.nodes>();
-  for (const layer of LAYER_ORDER) buckets.set(layer, []);
-  for (const node of graph.nodes) {
-    const layer = inferWarehouseLayer(node.name);
-    buckets.get(layer)?.push(node);
-  }
-  const activeLayers = LAYER_ORDER.filter((layer) => (buckets.get(layer)?.length ?? 0) > 0);
-  const colW = 228;
-  const colGap = 56;
-  const cardW = 204;
+  sortColumnsByBarycenter(
+    colSpecs.map((c) => c.items),
+    visibleEdges,
+  );
+  const colW = 240;
+  const colGap = 76;
+  const cardW = 216;
   const cardH = 66;
   const rowGap = 16;
   const headerH = 44;
-  const padX = 24;
-  const padY = 20;
+  const padX = 28;
+  const padY = 44;
+  let maxRows = 1;
+  for (const spec of colSpecs) {
+    if (spec.items.length > maxRows) maxRows = spec.items.length;
+  }
+  const contentH = maxRows * cardH + Math.max(0, maxRows - 1) * rowGap;
   const columns: SwimlaneColumn[] = [];
   const nodes: SwimlaneNode[] = [];
   const nodePos = new Map<string, SwimlaneNode>();
-  let maxRows = 1;
-  activeLayers.forEach((layer, ci) => {
-    const list = (buckets.get(layer) ?? []).slice().sort((a, b) => a.name.localeCompare(b.name));
-    if (list.length > maxRows) maxRows = list.length;
+  const colIndexMap = new Map<string, number>();
+  colSpecs.forEach((spec, ci) => {
     const cx = padX + ci * (colW + colGap);
-    columns.push({ layer, x: cx, w: colW, count: list.length });
-    list.forEach((node, ri) => {
+    columns.push({ key: spec.key, label: spec.label, layer: spec.layer, x: cx, w: colW, count: spec.items.length });
+    const listH = spec.items.length * cardH + Math.max(0, spec.items.length - 1) * rowGap;
+    const startY = padY + headerH + Math.max(0, (contentH - listH) / 2);
+    spec.items.forEach((node, ri) => {
       const m = metaMap.get(node.name.toLowerCase()) ?? metaMap.get(node.name);
+      const layer = inferWarehouseLayer(node.name);
       const sn: SwimlaneNode = {
         id: node.id,
         name: node.name,
@@ -343,52 +520,175 @@ export function computeLayeredSwimlanes(
         hasPii: Boolean(m?.hasPii),
         isFocus: Boolean(focusTable) && node.name.toLowerCase() === focusTable.toLowerCase(),
         x: cx + (colW - cardW) / 2,
-        y: padY + headerH + ri * (cardH + rowGap),
+        y: startY + ri * (cardH + rowGap),
         w: cardW,
         h: cardH,
       };
       nodes.push(sn);
       nodePos.set(sn.id, sn);
+      colIndexMap.set(sn.id, ci);
     });
   });
-  const edges: SwimlaneEdge[] = [];
-  for (const edge of visibleEdges) {
-    const s = nodePos.get(edge.source_node_id);
-    const t = nodePos.get(edge.target_node_id);
-    if (!s || !t) continue;
-    const sameCol = s.x === t.x;
-    let x1 = s.x + s.w;
-    let y1 = s.y + s.h / 2;
-    let x2 = t.x;
-    let y2 = t.y + t.h / 2;
-    let path = "";
-    if (sameCol) {
-      x1 = s.x + s.w;
-      x2 = t.x + t.w;
-      const curve = 34;
-      path = `M ${x1} ${y1} C ${x1 + curve} ${y1}, ${x2 + curve} ${y2}, ${x2} ${y2}`;
-    } else if (s.x < t.x) {
-      const dx = Math.max(36, (x2 - x1) * 0.45);
-      path = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
-    } else {
-      x1 = s.x;
-      x2 = t.x + t.w;
-      const dx = Math.max(36, (x1 - x2) * 0.45);
-      path = `M ${x1} ${y1} C ${x1 - dx} ${y1}, ${x2 + dx} ${y2}, ${x2} ${y2}`;
-    }
-    edges.push({
-      id: edge.id,
-      sourceId: s.id,
-      targetId: t.id,
-      path,
-      status: edge.verification_status,
-      relation: edge.relation_type,
-      isReverse: layerRank(s.layer) > layerRank(t.layer) && t.layer !== "OTHER" && s.layer !== "OTHER",
-    });
-  }
-  const width = Math.max(480, padX * 2 + activeLayers.length * colW + Math.max(0, activeLayers.length - 1) * colGap);
-  const height = Math.max(260, padY * 2 + headerH + maxRows * cardH + Math.max(0, maxRows - 1) * rowGap);
+  const colTopY = padY + headerH;
+  const colBottomY = padY + headerH + contentH;
+  const edges = buildRoutedEdges(visibleEdges, nodePos, colIndexMap, colTopY, colBottomY, useLayerReverse);
+  const width = Math.max(560, padX * 2 + colSpecs.length * colW + Math.max(0, colSpecs.length - 1) * colGap);
+  const height = Math.max(300, padY * 2 + headerH + contentH);
   return { width, height, columns, nodes, edges };
+}
+
+export function computeLayeredSwimlanes(
+  graph: LineageGraph,
+  metaMap: Map<string, LineageNodeMeta> = new Map(),
+  focusTable = "",
+): SwimlaneLayout {
+  if (!graph.nodes.length) {
+    return { width: 560, height: 300, columns: [], nodes: [], edges: [] };
+  }
+  const visibleEdges = graph.edges.filter((edge) => !HIDDEN_STATUS.includes(edge.verification_status));
+  const buckets = new Map<WarehouseLayerName, LineageGraph["nodes"]>();
+  for (const layer of LAYER_ORDER) buckets.set(layer, []);
+  for (const node of graph.nodes) {
+    buckets.get(inferWarehouseLayer(node.name))?.push(node);
+  }
+  const colSpecs = LAYER_ORDER
+    .map((layer) => ({
+      key: layer,
+      label: layer,
+      layer,
+      items: (buckets.get(layer) ?? []).slice().sort((a, b) => a.name.localeCompare(b.name)),
+    }))
+    .filter((c) => c.items.length > 0);
+  return finalizeLayout(graph, colSpecs, visibleEdges, metaMap, focusTable, true);
+}
+
+export function computeFlowLayout(
+  graph: LineageGraph,
+  metaMap: Map<string, LineageNodeMeta> = new Map(),
+  focusTable = "",
+): SwimlaneLayout {
+  if (!graph.nodes.length) {
+    return { width: 560, height: 300, columns: [], nodes: [], edges: [] };
+  }
+  const visibleEdges = graph.edges.filter((edge) => !HIDDEN_STATUS.includes(edge.verification_status));
+  const outMap = new Map<string, string[]>();
+  const inMap = new Map<string, string[]>();
+  const inDegree = new Map<string, number>();
+  for (const node of graph.nodes) {
+    outMap.set(node.id, []);
+    inMap.set(node.id, []);
+    inDegree.set(node.id, 0);
+  }
+  for (const edge of visibleEdges) {
+    if (!outMap.has(edge.source_node_id) || !inMap.has(edge.target_node_id)) continue;
+    outMap.get(edge.source_node_id)?.push(edge.target_node_id);
+    inMap.get(edge.target_node_id)?.push(edge.source_node_id);
+    inDegree.set(edge.target_node_id, (inDegree.get(edge.target_node_id) ?? 0) + 1);
+  }
+  const rank = new Map<string, number>();
+  const focusNode = focusTable
+    ? graph.nodes.find((n) => n.name.toLowerCase() === focusTable.toLowerCase())
+    : undefined;
+  if (focusNode) {
+    rank.set(focusNode.id, 0);
+    const upQueue: Array<{ id: string; d: number }> = [{ id: focusNode.id, d: 0 }];
+    while (upQueue.length > 0) {
+      const cur = upQueue.shift();
+      if (!cur) continue;
+      for (const prev of inMap.get(cur.id) ?? []) {
+        const nextD = cur.d - 1;
+        if (!rank.has(prev) || (rank.get(prev) ?? 0) > nextD) {
+          if (Math.abs(nextD) <= 6) {
+            rank.set(prev, nextD);
+            upQueue.push({ id: prev, d: nextD });
+          }
+        }
+      }
+    }
+    const downQueue: Array<{ id: string; d: number }> = [{ id: focusNode.id, d: 0 }];
+    while (downQueue.length > 0) {
+      const cur = downQueue.shift();
+      if (!cur) continue;
+      for (const nxt of outMap.get(cur.id) ?? []) {
+        const nextD = cur.d + 1;
+        if (!rank.has(nxt) || (rank.get(nxt) ?? 0) < nextD) {
+          if (Math.abs(nextD) <= 6) {
+            rank.set(nxt, nextD);
+            downQueue.push({ id: nxt, d: nextD });
+          }
+        }
+      }
+    }
+    for (const node of graph.nodes) {
+      if (!rank.has(node.id)) rank.set(node.id, 0);
+    }
+  } else {
+    const queue: string[] = [];
+    for (const [id, deg] of inDegree.entries()) {
+      if (deg === 0) {
+        rank.set(id, 0);
+        queue.push(id);
+      }
+    }
+    const seen = new Set<string>(queue);
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      if (!cur) continue;
+      const curR = rank.get(cur) ?? 0;
+      for (const nxt of outMap.get(cur) ?? []) {
+        const nextR = curR + 1;
+        if (nextR > (rank.get(nxt) ?? 0) && nextR <= 10) {
+          rank.set(nxt, nextR);
+        }
+        const rem = (inDegree.get(nxt) ?? 1) - 1;
+        inDegree.set(nxt, rem);
+        if (rem <= 0 && !seen.has(nxt)) {
+          seen.add(nxt);
+          queue.push(nxt);
+        }
+      }
+    }
+    for (const node of graph.nodes) {
+      if (!rank.has(node.id)) rank.set(node.id, 0);
+    }
+  }
+  const vals = Array.from(new Set(rank.values())).sort((a, b) => a - b);
+  const colSpecs = vals.map((val, idx) => {
+    const items = graph.nodes
+      .filter((n) => rank.get(n.id) === val)
+      .sort((a, b) => a.name.localeCompare(b.name));
+    let label = `L${idx + 1}`;
+    if (focusNode) {
+      if (val === 0) label = "FOCUS";
+      else if (val < 0) label = `UP ${Math.abs(val)}`;
+      else label = `DOWN ${val}`;
+    } else if (idx === 0) {
+      label = "SOURCE";
+    } else if (idx === vals.length - 1) {
+      label = "TARGET";
+    } else {
+      label = `STAGE ${idx}`;
+    }
+    return {
+      key: `rank_${val}`,
+      label,
+      layer: "OTHER" as WarehouseLayerName,
+      items,
+    };
+  });
+  return finalizeLayout(graph, colSpecs, visibleEdges, metaMap, focusTable, false);
+}
+
+export function computeLineageLayout(
+  graph: LineageGraph,
+  mode: LineageLayoutMode,
+  metaMap: Map<string, LineageNodeMeta> = new Map(),
+  focusTable = "",
+): SwimlaneLayout {
+  if (mode === "flow") {
+    return computeFlowLayout(graph, metaMap, focusTable);
+  }
+  return computeLayeredSwimlanes(graph, metaMap, focusTable);
 }
 
 export interface LineageAdjacency {
@@ -496,18 +796,19 @@ export function exportLineageSvgString(
   graph: LineageGraph,
   metaMap: Map<string, LineageNodeMeta> = new Map(),
   focusTable = "",
+  mode: LineageLayoutMode = "flow",
 ): string {
-  const layout = computeLayeredSwimlanes(graph, metaMap, focusTable);
+  const layout = computeLineageLayout(graph, mode, metaMap, focusTable);
   const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${layout.width} ${layout.height}" width="${layout.width}" height="${layout.height}" font-family="Segoe UI, system-ui, sans-serif">`,
     `<rect width="${layout.width}" height="${layout.height}" fill="#f8fafc"/>`,
   ];
   for (const col of layout.columns) {
-    parts.push(`<rect x="${col.x}" y="12" width="${col.w}" height="${layout.height - 24}" rx="10" fill="#ffffff" stroke="#e2e8f0"/>`);
-    parts.push(`<text x="${col.x + 12}" y="34" font-size="12" font-weight="700" fill="#0f172a">${escapeXml(col.layer)} (${col.count})</text>`);
+    parts.push(`<rect x="${col.x}" y="36" width="${col.w}" height="${layout.height - 56}" rx="10" fill="#ffffff" stroke="#e2e8f0"/>`);
+    parts.push(`<text x="${col.x + 12}" y="58" font-size="12" font-weight="700" fill="#0f172a">${escapeXml(col.label)} (${col.count})</text>`);
   }
   for (const edge of layout.edges) {
-    const stroke = edge.isReverse ? "#ef4444" : edge.status === "inferred" ? "#94a3b8" : "#2563eb";
+    const stroke = edge.isReverse ? "#dc2626" : edge.status === "inferred" ? "#94a3b8" : "#64748b";
     const dash = edge.status === "inferred" ? ' stroke-dasharray="5 4"' : "";
     parts.push(`<path d="${edge.path}" fill="none" stroke="${stroke}" stroke-width="1.6"${dash} opacity="0.8"/>`);
   }

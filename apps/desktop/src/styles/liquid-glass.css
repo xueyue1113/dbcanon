@@ -21,6 +21,7 @@
   --ink: var(--dc-text);
   --muted: var(--dc-text-3);
   --accent: var(--dc-accent);
+  --danger: var(--dc-bad, #dc2626);
 }
 
 :root,
@@ -1681,8 +1682,31 @@
   gap: 12px;
   padding: 16px 18px;
   border-radius: 12px;
-  background: var(--dc-inset);
-  border: 1px solid var(--dc-line-subtle);
+  background: var(--dc-surface);
+  border: 1px solid var(--dc-line);
+  min-width: 0;
+}
+
+.ov-maturity-explain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--dc-text-2);
+}
+
+.ov-maturity-delta {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dc-brand);
+  background: var(--dc-brand-soft);
+  border: 1px solid var(--dc-brand-line);
 }
 
 .ov-maturity-head {
@@ -1719,20 +1743,33 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
+  min-width: 0;
+}
+
+@media (max-width: 1120px) {
+  .ov-maturity-pills {
+    grid-template-columns: 1fr;
+  }
 }
 
 .ov-maturity-pill {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 10px;
+  min-width: 0;
+  padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid var(--dc-line-subtle);
-  background: var(--dc-surface);
+  background: var(--dc-inset);
   color: var(--dc-text);
   font-size: 12px;
   cursor: pointer;
+  overflow: hidden;
   transition: border-color 140ms ease, background 140ms ease;
+}
+
+.ov-maturity-pill .ov-dot {
+  flex: 0 0 auto;
 }
 
 .ov-maturity-pill:hover {
@@ -1742,10 +1779,11 @@
 
 .ov-mp-label {
   color: var(--dc-text-2);
-  font-size: 11.5px;
+  font-size: 12px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  flex: 0 1 auto;
 }
 
 .ov-mp-val {
@@ -1753,11 +1791,13 @@
   font-size: 12.5px;
   font-weight: 700;
   color: var(--dc-text);
+  flex: 0 0 auto;
 }
 
 .ov-mp-pct {
   font-size: 11px;
   color: var(--dc-text-3);
+  flex: 0 0 auto;
 }
 
 .ov-kpi-stack {
@@ -1779,8 +1819,8 @@
   gap: 6px;
   padding: 14px 15px;
   border-radius: 12px;
-  background: var(--dc-inset);
-  border: 1px solid var(--dc-line-subtle);
+  background: var(--dc-surface);
+  border: 1px solid var(--dc-line);
   text-align: left;
 }
 
@@ -2276,4 +2316,108 @@
 
 .ov-health-row {
   border-bottom: 1px solid var(--dc-line-subtle);
+}
+
+.page-header,
+.page-head {
+  gap: 6px 14px;
+}
+
+.page-subtitle {
+  margin-top: 0;
+  font-size: 12px;
+  line-height: 1.38;
+  color: var(--dc-text-3);
+  max-width: none;
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 12px 0 6px;
+  padding-bottom: 4px;
+}
+
+.section-note,
+.lineage-report-note,
+.patrol-note,
+.semantic-config-note,
+.facet-guide-note,
+.export-sidebar-hint,
+.export-bucket-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.38;
+  color: var(--dc-text-3);
+}
+
+.export-masking-hint {
+  margin: 0;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  line-height: 1.38;
+}
+
+.dc-card__head {
+  padding: 10px 14px;
+  min-height: 38px;
+  gap: 8px 12px;
+}
+
+.triage-toolbar {
+  padding: 8px 12px;
+  gap: 6px;
+}
+
+.triage-toolbar-row {
+  gap: 6px 10px;
+}
+
+.ov-health-row,
+.ov-prefix-row {
+  padding: 6px 12px;
+  gap: 6px;
+}
+
+.ov-posture-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.ov-posture-head .section-note {
+  display: inline;
+  margin-left: 8px;
+}
+
+.settings-sheet .setting-row {
+  padding-top: 8px;
+  padding-bottom: 8px;
+  gap: 4px 14px;
+}
+
+.lineage-side-pane .section-note {
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.ov-owner-select {
+  height: 26px;
+  padding: 0 24px 0 10px;
+  font-size: 12px;
+  border-radius: 999px;
+  border: 1px solid var(--dc-line);
+  background: var(--dc-surface);
+  color: var(--dc-text);
+  max-width: 168px;
+}
+
+.ov-owner-select:focus {
+  outline: none;
+  border-color: var(--dc-brand-line);
 }

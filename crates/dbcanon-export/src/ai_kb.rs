@@ -970,6 +970,7 @@ pub fn build_ai_kb_bundle_with_context(
             allowed_metrics.len()
         ));
         l0.push_str("- 使用建议: 仅将本文件常驻系统提示词；具体字段、高频枚举值、业务指标与 SQL 血缘请按需检索 `chunks.jsonl` 或调用 MCP `describe_table` / `find_join_path`。\n\n");
+        l0.push_str("- 脱敏策略图例: `redact` 完全屏蔽样本值 · `partial` 局部掩码 · `auto` 自动检测脱敏 · `none` 仅导出非敏感元数据。\n\n");
         l0.push_str("## 业务域总览\n");
     } else {
         l0.push_str("# AI Knowledge Base L0 Index Map\n\n");
@@ -982,6 +983,7 @@ pub fn build_ai_kb_bundle_with_context(
             allowed_metrics.len()
         ));
         l0.push_str("- Usage: Keep only this L0 map in the system prompt; retrieve columns, profiled enum values, confirmed metrics, and SQL lineage on demand from `chunks.jsonl` or MCP `describe_table` / `find_join_path`.\n\n");
+        l0.push_str("- Masking Legend: `redact` hides sampled values · `partial` masks middle characters · `auto` applies detector-driven masking · `none` exports non-sensitive metadata.\n\n");
         l0.push_str("## Domains\n");
     }
 
