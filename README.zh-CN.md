@@ -8,7 +8,7 @@
 
 只读连接存量数据库，确定性解析 SQL 血缘，完成 L1–L4 资产密级与 PII 人工确认（带 UTC 审计时间），在 CI 中输出 SARIF 2.1.0 门禁与 PR 评分卡，一键导出 ODCS v3.0.2 与 dbt `schema.yml` 数据契约，并为 Claude Code、Cursor、Codex、Windsurf 与 Antigravity 提供零凭据 MCP 服务。
 
-![Release](https://img.shields.io/badge/release-v0.1.3-10b981?style=flat-square)
+![Release](https://img.shields.io/badge/release-v0.2.0-10b981?style=flat-square)
 ![License](https://img.shields.io/badge/license-Apache--2.0%20%2B%20NOTICE-2563eb?style=flat-square)
 ![TLS](https://img.shields.io/badge/TLS-pure%20Rust%20(zero%20OpenSSL)-0f172a?style=flat-square)
 ![CI](https://img.shields.io/github/actions/workflow/status/xueyue1113/dbcanon/ci.yml?branch=main&style=flat-square&label=CI)
@@ -17,7 +17,7 @@
 
 安装包约 5.6 MB · 冷启动约 0.7 秒 · 内存 < 50 MB · 1.6 万字段离线字典约 58 毫秒
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [更新日志](docs/CHANGELOG-v0.1.3.md) · [路线图](docs/ROADMAP.md) · [愿景与信任](docs/VISION-AND-TRUST.md) · [参与贡献](CONTRIBUTING.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [更新日志](docs/CHANGELOG-v0.2.0.md) · [路线图](docs/ROADMAP.md) · [愿景与信任](docs/VISION-AND-TRUST.md) · [参与贡献](CONTRIBUTING.md)
 
 > 如果 dbcanon 对你有帮助，请帮忙点个 Star ⭐，这是项目持续迭代的最大动力！
 
@@ -35,13 +35,13 @@
 
 `dbcanon` 从第一性原理出发：**单个原生 Rust 二进制文件**，只读元数据与聚合画像（不碰业务行），将所有人工治理决策沉淀为确定性的 Git 友好 YAML，直接融入 CI/CD、开放数据契约与 AI 编码工作流。
 
-| 核心支柱 | `v0.1.0` 能力 |
+| 核心支柱 | `v0.2.0` 能力 |
 | --- | --- |
 | **构造级只读安全** | 任意即席查询与 MCP 查询均先过 `dbcanon-sql` AST 白名单（仅允许单条顶层 `SELECT` 或非递归 `WITH`），叠加驱动级只读会话与超时保护；写 SQL、DDL、`EXPLAIN`、`SHOW`、`INTO OUTFILE` 与行锁在到达数据库前一律拦截。凭据仅存系统钥匙串。 |
 | **5 大纯 Rust 原生驱动** | PostgreSQL、MySQL、Apache Doris、ClickHouse、SQLite，全部采用纯 Rust `rustls` TLS，零 OpenSSL 依赖，覆盖 10+ 线协议兼容引擎。 |
 | **确定性 SQL 血缘** | 内置调度占位符预处理与确定性 SQL 解析器，支持幽灵表对账、字段公式链追踪、问题去重、批量审核与单脚本 AI 修复。 |
 | **L1–L4 密级与 PII 审计** | 在 `governance.yaml` 中管理表/字段级 `L1`–`L4` 密级、Data Owner、业务域与有序标签；三态 PII 审核（`suspected` → `confirmed` / `dismissed`）自动记录审核人与 UTC `reviewed_at` 时间戳，并联动导出自动脱敏。 |
-| **开放标准与 CI 门禁** | 一键导出 Linux Foundation Bitol **ODCS v3.0.2** YAML 与 **dbt v2 `schema.yml`**；`dbcanon gate` 输出 **SARIF 2.1.0**、GitHub Actions 注解与 Markdown PR 评分卡。 |
+| **开放标准与 CI 门禁** | 一键导出并校验 Linux Foundation Bitol **ODCS v3.0.2** YAML（`dbcanon contract --check`）与 **dbt v2 `schema.yml`**；`dbcanon gate` 与 `dbcanon diff --env-from/--env-to --markdown` 输出 **SARIF 2.1.0**、GitHub Actions 注解与 Markdown PR 评分卡。 |
 | **双主题视觉系统** | **Apple Liquid Glass**（浅色）& **Smoked Obsidian**（深色），搭配 4 套强调色（`emerald` 翠绿 / `sapphire` 宝石蓝 / `graphite` 石墨 / `amber` 琥珀）与 2 套密度（`comfortable` / `compact`）。 |
 | **零凭据 MCP 服务** | `dbcanon mcp <dir>` 默认直接读取本地 Git 上下文（无需数据库凭据），暴露 **17 个 MCP 工具**（含列级影响评估、AI 找人治理工单与字段规范体检；可选显式开启 `query_readonly`）。 |
 

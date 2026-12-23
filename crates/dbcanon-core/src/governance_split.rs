@@ -1,7 +1,10 @@
 //! Governance split utilities, conflict marker checks, SQL metadata hints, and dbt manifest reading.
 
+use dbcanon_types::governance::GovernanceDocument;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
 
 /// Extracted header metadata tags from SQL comment blocks.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -263,6 +266,260 @@ pub fn format_pr_gate_markdown(summary: &GatePrSummary) -> String {
     )
 }
 
+fn fnv1a_32(bytes: &[u8]) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in bytes {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
+}
+
+/// Converts a table name into a case-stable, collision-resistant, traversal-safe file stem.
+pub fn safe_table_filename(table: &str) -> String {
+    let normalized = table.trim().to_ascii_lowercase();
+    let hash = fnv1a_32(normalized.as_bytes());
+    let mut stem = String::new();
+    let mut prev_sep = false;
+    for ch in normalized.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' {
+            stem.push(ch);
+            prev_sep = false;
+        } else if ch == '_' {
+            if !prev_sep && !stem.is_empty() {
+                stem.push('_');
+            }
+        } else if !prev_sep {
+            if !stem.is_empty() {
+                stem.push_str("__");
+            }
+            prev_sep = true;
+        }
+    }
+    let trimmed = stem.trim_matches('_');
+    let mut base = if trimmed.is_empty() {
+        "table".to_string()
+    } else {
+        trimmed.chars().take(80).collect::<String>()
+    };
+    while base.ends_with('_') {
+        base.pop();
+    }
+    if base.is_empty() {
+        base = "table".to_string();
+    }
+    format!("{base}__{hash:08x}")
+}
+
+/// Splits a `GovernanceDocument` into deterministic single-table governance documents keyed by table name.
+pub fn split_governance_by_table(doc: &GovernanceDocument) -> BTreeMap<String, GovernanceDocument> {
+    let mut out = BTreeMap::new();
+    for (table_name, table_gov) in &doc.tables {
+        let mut single_tables = BTreeMap::new();
+        single_tables.insert(table_name.clone(), table_gov.clone());
+        out.insert(
+            table_name.clone(),
+            GovernanceDocument {
+                version: doc.version.clone(),
+                tables: single_tables,
+                pii_ignore: Vec::new(),
+                audit_log: Vec::new(),
+            },
+        );
+    }
+    out
+}
+
+fn check_file_conflict_markers(path: &Path, content: &str) -> Result<(), String> {
+    let lines = detect_conflict_markers(content);
+    if !lines.is_empty() {
+        let joined = lines
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!(
+            "conflict markers detected in {} at line(s): {joined}",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn collect_yaml_files(dir: &Path) -> Result<Vec<std::path::PathBuf>, String> {
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let entries = fs::read_dir(dir)
+        .map_err(|err| format!("failed to read directory {}: {err}", dir.display()))?;
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry =
+            entry.map_err(|err| format!("failed to read entry in {}: {err}", dir.display()))?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let is_yaml = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"));
+        if is_yaml {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn ensure_no_existing_conflicts(dir: &Path) -> Result<(), String> {
+    let index_path = dir.join("index.yaml");
+    if index_path.is_file() {
+        let text = fs::read_to_string(&index_path)
+            .map_err(|err| format!("failed to read {}: {err}", index_path.display()))?;
+        check_file_conflict_markers(&index_path, &text)?;
+    }
+    let tables_dir = dir.join("tables");
+    for path in collect_yaml_files(&tables_dir)? {
+        let text = fs::read_to_string(&path)
+            .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+        check_file_conflict_markers(&path, &text)?;
+    }
+    Ok(())
+}
+
+fn unique_table_stem(raw_table: &str, used: &mut BTreeSet<String>) -> String {
+    let base = safe_table_filename(raw_table);
+    if used.insert(base.clone()) {
+        return base;
+    }
+    let exact_hash = fnv1a_32(raw_table.as_bytes());
+    let candidate = format!("{base}__{exact_hash:08x}");
+    if used.insert(candidate.clone()) {
+        return candidate;
+    }
+    let mut idx = 2usize;
+    loop {
+        let numbered = format!("{candidate}__{idx}");
+        if used.insert(numbered.clone()) {
+            return numbered;
+        }
+        idx += 1;
+    }
+}
+
+/// Writes `index.yaml` and per-table `tables/<safe>.yaml` files deterministically.
+pub fn write_split_governance_dir(
+    dir: &Path,
+    doc: &GovernanceDocument,
+) -> Result<Vec<String>, String> {
+    ensure_no_existing_conflicts(dir)?;
+    let tables_dir = dir.join("tables");
+    fs::create_dir_all(&tables_dir)
+        .map_err(|err| format!("failed to create {}: {err}", tables_dir.display()))?;
+
+    let index_doc = GovernanceDocument {
+        version: doc.version.clone(),
+        tables: BTreeMap::new(),
+        pii_ignore: doc.pii_ignore.clone(),
+        audit_log: doc.audit_log.clone(),
+    };
+    let index_yaml = serde_yaml::to_string(&index_doc)
+        .map_err(|err| format!("failed to serialize index.yaml: {err}"))?;
+    let index_path = dir.join("index.yaml");
+    check_file_conflict_markers(&index_path, &index_yaml)?;
+
+    let per_table = split_governance_by_table(doc);
+    let mut used_stems = BTreeSet::new();
+    let mut staged_tables: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for (table_name, table_doc) in per_table {
+        let stem = unique_table_stem(&table_name, &mut used_stems);
+        let rel_path = format!("tables/{stem}.yaml");
+        let full_path = dir.join("tables").join(format!("{stem}.yaml"));
+        let yaml = serde_yaml::to_string(&table_doc)
+            .map_err(|err| format!("failed to serialize {rel_path}: {err}"))?;
+        check_file_conflict_markers(&full_path, &yaml)?;
+        staged_tables.insert(rel_path, (format!("{stem}.yaml"), yaml));
+    }
+
+    fs::write(&index_path, index_yaml)
+        .map_err(|err| format!("failed to write {}: {err}", index_path.display()))?;
+
+    let mut written = vec!["index.yaml".to_string()];
+    let mut kept_files = BTreeSet::new();
+    for (rel_path, (file_name, yaml)) in staged_tables {
+        let target = tables_dir.join(&file_name);
+        fs::write(&target, yaml)
+            .map_err(|err| format!("failed to write {}: {err}", target.display()))?;
+        kept_files.insert(file_name);
+        written.push(rel_path);
+    }
+
+    for existing in collect_yaml_files(&tables_dir)? {
+        if let Some(name) = existing.file_name().and_then(|v| v.to_str()) {
+            if !kept_files.contains(name) {
+                fs::remove_file(&existing).map_err(|err| {
+                    format!("failed to remove stale file {}: {err}", existing.display())
+                })?;
+            }
+        }
+    }
+
+    written.sort();
+    Ok(written)
+}
+
+/// Loads and merges `index.yaml` and `tables/*.yaml` after checking all files for Git conflict markers.
+pub fn load_split_governance_dir(dir: &Path) -> Result<GovernanceDocument, String> {
+    if !dir.is_dir() {
+        return Err(format!(
+            "split governance directory does not exist: {}",
+            dir.display()
+        ));
+    }
+    let index_path = dir.join("index.yaml");
+    if !index_path.is_file() {
+        return Err(format!(
+            "missing split governance index file: {}",
+            index_path.display()
+        ));
+    }
+    let index_text = fs::read_to_string(&index_path)
+        .map_err(|err| format!("failed to read {}: {err}", index_path.display()))?;
+    check_file_conflict_markers(&index_path, &index_text)?;
+
+    let table_files = collect_yaml_files(&dir.join("tables"))?;
+    let mut table_contents = Vec::with_capacity(table_files.len());
+    for path in table_files {
+        let text = fs::read_to_string(&path)
+            .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+        check_file_conflict_markers(&path, &text)?;
+        table_contents.push((path, text));
+    }
+
+    let mut merged: GovernanceDocument = serde_yaml::from_str(&index_text)
+        .map_err(|err| format!("failed to parse {}: {err}", index_path.display()))?;
+
+    for (path, text) in table_contents {
+        if text.trim().is_empty() {
+            continue;
+        }
+        let table_doc: GovernanceDocument = serde_yaml::from_str(&text)
+            .map_err(|err| format!("failed to parse {}: {err}", path.display()))?;
+        for (table_name, table_gov) in table_doc.tables {
+            if merged.tables.contains_key(&table_name) {
+                return Err(format!(
+                    "duplicate table governance entry `{table_name}` in {}",
+                    path.display()
+                ));
+            }
+            merged.tables.insert(table_name, table_gov);
+        }
+    }
+
+    Ok(merged)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,5 +673,130 @@ mod tests {
             },
         ];
         assert!(detect_semantic_conflicts(&claims).is_empty());
+    }
+
+    fn temp_split_dir(label: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "dbcanon_gov_split_{label}_{}_{nanos}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn safe_table_filename_is_case_stable_collision_free_and_blocks_traversal() {
+        assert_eq!(
+            safe_table_filename("Public.Orders"),
+            safe_table_filename("public.orders")
+        );
+        assert_ne!(safe_table_filename("a.b"), safe_table_filename("a__b"));
+        assert_ne!(safe_table_filename("a/b"), safe_table_filename("a.b"));
+        let traversal = safe_table_filename("../../etc/passwd");
+        assert!(!traversal.contains(".."));
+        assert!(!traversal.contains('/'));
+        assert!(!traversal.contains('\\'));
+        let dotdot = safe_table_filename("..");
+        assert!(dotdot.starts_with("table__"));
+    }
+
+    #[test]
+    fn split_write_load_roundtrip_is_lossless() {
+        use dbcanon_types::governance::{
+            ColumnGovernance, GovernanceAuditEntry, MaskPolicy, PiiCategory, PiiState,
+            SecurityLevel, TableGovernance,
+        };
+
+        let mut doc = GovernanceDocument {
+            version: "1.0".to_string(),
+            tables: BTreeMap::new(),
+            pii_ignore: vec!["*.debug_token".to_string()],
+            audit_log: vec![GovernanceAuditEntry {
+                action: "confirm".to_string(),
+                affected_count: 1,
+                summary: "confirmed phone".to_string(),
+                actor: Some("alice".to_string()),
+                timestamp: Some("2026-12-23T00:00:00Z".to_string()),
+            }],
+        };
+
+        let mut orders_cols = BTreeMap::new();
+        orders_cols.insert(
+            "phone".to_string(),
+            ColumnGovernance {
+                security_level: Some(SecurityLevel::L3),
+                pii_state: Some(PiiState::Confirmed),
+                pii_category: Some(PiiCategory::Phone),
+                mask_policy: Some(MaskPolicy::Partial),
+                reviewed_by: Some("alice".to_string()),
+                reviewed_at: Some("2026-12-23T00:00:00Z".to_string()),
+            },
+        );
+        doc.tables.insert(
+            "public.orders".to_string(),
+            TableGovernance {
+                security_level: Some(SecurityLevel::L3),
+                owner: Some("trade-team".to_string()),
+                domain: Some("trade".to_string()),
+                tags: vec!["core".to_string()],
+                columns: orders_cols,
+            },
+        );
+        doc.tables.insert(
+            "Users".to_string(),
+            TableGovernance {
+                security_level: Some(SecurityLevel::L2),
+                owner: Some("iam".to_string()),
+                domain: Some("identity".to_string()),
+                tags: Vec::new(),
+                columns: BTreeMap::new(),
+            },
+        );
+        doc.tables.insert(
+            "users".to_string(),
+            TableGovernance {
+                security_level: Some(SecurityLevel::L1),
+                owner: Some("analytics".to_string()),
+                domain: Some("bi".to_string()),
+                tags: Vec::new(),
+                columns: BTreeMap::new(),
+            },
+        );
+
+        let dir = temp_split_dir("roundtrip");
+        let written = write_split_governance_dir(&dir, &doc).expect("write split dir");
+        assert_eq!(written.len(), 4);
+        assert_eq!(written[0], "index.yaml");
+        let loaded = load_split_governance_dir(&dir).expect("load split dir");
+        assert_eq!(loaded, doc);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn split_load_and_write_reject_conflict_markers_with_line_numbers() {
+        let dir = temp_split_dir("conflicts");
+        let tables_dir = dir.join("tables");
+        fs::create_dir_all(&tables_dir).unwrap();
+        fs::write(dir.join("index.yaml"), "version: '1.0'\n").unwrap();
+        fs::write(
+            tables_dir.join("orders.yaml"),
+            "version: '1.0'\ntables:\n<<<<<<< HEAD\n  orders: {}\n=======\n  orders: {}\n>>>>>>> feat\n",
+        )
+        .unwrap();
+
+        let load_err = load_split_governance_dir(&dir).unwrap_err();
+        assert!(load_err.contains("3"));
+        assert!(load_err.contains("5"));
+        assert!(load_err.contains("7"));
+
+        let write_err =
+            write_split_governance_dir(&dir, &GovernanceDocument::default()).unwrap_err();
+        assert!(write_err.contains("3"));
+        assert!(write_err.contains("5"));
+        assert!(write_err.contains("7"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -189,6 +189,8 @@ export const ZH_COMMON = {
   querySemanticSensitiveBadge: "个人敏感信息",
   querySemanticNoComment: "暂无业务说明",
   querySemanticBarLabel: "资产语义上下文",
+  navAiPending: (n: unknown) => `${n} 条 AI 待裁决`,
+  navAiBadge: (n: unknown) => `AI ${n}`,
 };
 
 export const EN_COMMON = {
@@ -374,4 +376,6 @@ export const EN_COMMON = {
   querySemanticSensitiveBadge: "Sensitive",
   querySemanticNoComment: "No description",
   querySemanticBarLabel: "Asset semantic context",
+  navAiPending: (n: unknown) => `${n} AI decisions pending`,
+  navAiBadge: (n: unknown) => `AI ${n}`,
 };

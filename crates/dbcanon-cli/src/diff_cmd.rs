@@ -39,6 +39,23 @@ pub struct DiffArgs {
     pub format: OutputFormat,
     #[arg(long, help = "Output language: en (default) or zh.")]
     pub lang: Option<String>,
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "Source environment label (e.g. dev or staging) for multi-environment diff summaries."
+    )]
+    pub env_from: Option<String>,
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "Target environment label (e.g. prod) for multi-environment diff summaries."
+    )]
+    pub env_to: Option<String>,
+    #[arg(
+        long,
+        help = "Print a PR-ready Markdown summary with environment heading, change statistics, and breaking change callouts."
+    )]
+    pub markdown: bool,
 }
 
 pub fn run_diff(args: DiffArgs) -> CliResult {
@@ -47,13 +64,17 @@ pub fn run_diff(args: DiffArgs) -> CliResult {
         None => ExportLang::En,
     };
     if let Some(to) = args.to.as_deref() {
-        let (set, suppressed) = compare_two_paths(&args.target, to)?;
-        return emit_diff(
+        let (mut set, suppressed) = compare_two_paths(&args.target, to)?;
+        apply_env_labels(&mut set, args.env_from.as_deref(), args.env_to.as_deref());
+        return emit_diff_with_options(
             &set,
             suppressed,
             args.format,
             export_lang,
             args.out.as_deref(),
+            args.env_from.as_deref(),
+            args.env_to.as_deref(),
+            args.markdown,
         );
     }
 
@@ -66,13 +87,19 @@ pub fn run_diff(args: DiffArgs) -> CliResult {
             print_missing_baseline(&paths.root, args.format, export_lang)?;
             Ok(())
         }
-        Some((set, suppressed)) => emit_diff(
-            &set,
-            suppressed,
-            args.format,
-            export_lang,
-            args.out.as_deref(),
-        ),
+        Some((mut set, suppressed)) => {
+            apply_env_labels(&mut set, args.env_from.as_deref(), args.env_to.as_deref());
+            emit_diff_with_options(
+                &set,
+                suppressed,
+                args.format,
+                export_lang,
+                args.out.as_deref(),
+                args.env_from.as_deref(),
+                args.env_to.as_deref(),
+                args.markdown,
+            )
+        }
     }
 }
 
@@ -87,7 +114,9 @@ pub fn on_scan_complete(
     }
     match compute_project_diff(paths)? {
         None => print_missing_baseline(&paths.root, format, lang),
-        Some((set, suppressed)) => emit_diff(&set, suppressed, format, lang, None),
+        Some((set, suppressed)) => {
+            emit_diff_with_options(&set, suppressed, format, lang, None, None, None, false)
+        }
     }
 }
 
@@ -151,26 +180,188 @@ fn compare_two_paths(
     )
 }
 
-fn emit_diff(
+fn apply_env_labels(set: &mut ChangeSet, env_from: Option<&str>, env_to: Option<&str>) {
+    if let Some(from) = env_from.map(str::trim).filter(|s| !s.is_empty()) {
+        set.from_label = from.to_string();
+    }
+    if let Some(to) = env_to.map(str::trim).filter(|s| !s.is_empty()) {
+        set.to_label = to.to_string();
+    }
+}
+
+pub fn render_pr_markdown_summary(
+    set: &ChangeSet,
+    suppressed: usize,
+    lang: ExportLang,
+    env_from: Option<&str>,
+    env_to: Option<&str>,
+) -> String {
+    let from_label = env_from
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&set.from_label);
+    let to_label = env_to
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&set.to_label);
+    let breaking_count = set.tables_removed.len()
+        + set.columns_removed.len()
+        + set.type_changes.len()
+        + set.primary_key_changes.len()
+        + set.unique_key_changes.len();
+
+    let mut out = String::new();
+    match lang {
+        ExportLang::En => {
+            out.push_str(&format!(
+                "## Schema Diff: `{from_label}` -> `{to_label}`\n\n"
+            ));
+            if breaking_count > 0 {
+                out.push_str(&format!(
+                    "> **WARNING: {breaking_count} breaking change(s) detected** — Review carefully before merging or promoting.\n\n"
+                ));
+            } else if set.summary.total == 0 {
+                out.push_str("> **No schema changes detected.**\n\n");
+            } else {
+                out.push_str(&format!(
+                    "> **Non-breaking changes only ({} total).**\n\n",
+                    set.summary.total
+                ));
+            }
+            out.push_str("| Metric | Count |\n| --- | ---: |\n");
+            out.push_str(&format!("| Tables added | {} |\n", set.tables_added.len()));
+            out.push_str(&format!(
+                "| Tables removed (breaking) | {} |\n",
+                set.tables_removed.len()
+            ));
+            out.push_str(&format!(
+                "| Columns added | {} |\n",
+                set.columns_added.len()
+            ));
+            out.push_str(&format!(
+                "| Columns removed (breaking) | {} |\n",
+                set.columns_removed.len()
+            ));
+            out.push_str(&format!(
+                "| Type changes (breaking) | {} |\n",
+                set.type_changes.len()
+            ));
+            out.push_str(&format!(
+                "| Primary key changes (breaking) | {} |\n",
+                set.primary_key_changes.len()
+            ));
+            out.push_str(&format!(
+                "| Unique key changes (breaking) | {} |\n",
+                set.unique_key_changes.len()
+            ));
+            out.push_str(&format!(
+                "| Comment changes | {} |\n",
+                set.comment_changes.len()
+            ));
+            out.push_str(&format!("| **Breaking total** | **{breaking_count}** |\n"));
+            out.push_str(&format!(
+                "| **Total changes** | **{}** |\n\n",
+                set.summary.total
+            ));
+        }
+        ExportLang::Zh => {
+            out.push_str(&format!(
+                "## 结构变更对比：`{from_label}` -> `{to_label}`\n\n"
+            ));
+            if breaking_count > 0 {
+                out.push_str(&format!(
+                    "> **警告：检测到 {breaking_count} 项破坏性变更** — 合并或发布至目标环境前请重点复核。\n\n"
+                ));
+            } else if set.summary.total == 0 {
+                out.push_str("> **未检测到结构变更。**\n\n");
+            } else {
+                out.push_str(&format!(
+                    "> **仅包含非破坏性变更（共 {} 项）。**\n\n",
+                    set.summary.total
+                ));
+            }
+            out.push_str("| 变更项 | 数量 |\n| --- | ---: |\n");
+            out.push_str(&format!("| 新增表 | {} |\n", set.tables_added.len()));
+            out.push_str(&format!(
+                "| 删除表（破坏性） | {} |\n",
+                set.tables_removed.len()
+            ));
+            out.push_str(&format!("| 新增列 | {} |\n", set.columns_added.len()));
+            out.push_str(&format!(
+                "| 删除列（破坏性） | {} |\n",
+                set.columns_removed.len()
+            ));
+            out.push_str(&format!(
+                "| 类型变更（破坏性） | {} |\n",
+                set.type_changes.len()
+            ));
+            out.push_str(&format!(
+                "| 主键变更（破坏性） | {} |\n",
+                set.primary_key_changes.len()
+            ));
+            out.push_str(&format!(
+                "| 唯一键变更（破坏性） | {} |\n",
+                set.unique_key_changes.len()
+            ));
+            out.push_str(&format!("| 注释变更 | {} |\n", set.comment_changes.len()));
+            out.push_str(&format!("| **破坏性合计** | **{breaking_count}** |\n"));
+            out.push_str(&format!("| **变更合计** | **{}** |\n\n", set.summary.total));
+        }
+    }
+
+    out.push_str("---\n\n");
+    out.push_str(&render_changeset_markdown_with_lang(set, lang));
+    if suppressed > 0 {
+        match lang {
+            ExportLang::En => {
+                out.push_str(&format!(
+                    "\nSuppressed confirmed-field comment review entries: {suppressed}\n"
+                ));
+            }
+            ExportLang::Zh => {
+                out.push_str(&format!("\n已抑制已确认字段注释复核条目: {suppressed}\n"));
+            }
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_diff_with_options(
     set: &ChangeSet,
     suppressed: usize,
     format: OutputFormat,
     lang: ExportLang,
     out_dir: Option<&str>,
+    env_from: Option<&str>,
+    env_to: Option<&str>,
+    markdown_pr: bool,
 ) -> CliResult {
-    let markdown = render_changeset_markdown_with_lang(set, lang);
+    let markdown = if markdown_pr {
+        render_pr_markdown_summary(set, suppressed, lang, env_from, env_to)
+    } else {
+        render_changeset_markdown_with_lang(set, lang)
+    };
     let json = serde_json::to_string_pretty(set)?;
     if let Some(directory) = out_dir {
         let files = [
             ("changeset.json".to_string(), json),
-            ("changeset.md".to_string(), markdown),
+            ("changeset.md".to_string(), markdown.clone()),
         ];
         let borrowed: Vec<(&str, &str)> = files
             .iter()
             .map(|(name, body)| (name.as_str(), body.as_str()))
             .collect();
         dbcanon_export::write_directory_atomically(Path::new(directory), &borrowed)?;
-        println!("changeset written to {directory}");
+        if markdown_pr {
+            print!("{markdown}");
+        } else {
+            println!("changeset written to {directory}");
+        }
+        return Ok(());
+    }
+    if markdown_pr {
+        print!("{markdown}");
         return Ok(());
     }
     match format {
@@ -304,6 +495,9 @@ mod tests {
             out: None,
             format: OutputFormat::Text,
             lang: None,
+            env_from: None,
+            env_to: None,
+            markdown: false,
         })
         .unwrap();
         on_scan_complete(&paths, OutputFormat::Text, ExportLang::En, true).unwrap();
@@ -315,6 +509,9 @@ mod tests {
             out: Some(root.join("out").to_string_lossy().into_owned()),
             format: OutputFormat::Text,
             lang: Some("en".to_string()),
+            env_from: None,
+            env_to: None,
+            markdown: false,
         })
         .unwrap_err()
         .to_string();
@@ -386,6 +583,9 @@ mod tests {
             out: Some(out_dir.to_string_lossy().into_owned()),
             format: OutputFormat::Text,
             lang: Some("zh".to_string()),
+            env_from: None,
+            env_to: None,
+            markdown: false,
         })
         .unwrap();
         let md = fs::read_to_string(out_dir.join("changeset.md")).unwrap();
@@ -458,5 +658,101 @@ mod tests {
         assert!(compare_two_paths(&snap1.to_string_lossy(), &reg2.to_string_lossy()).is_err());
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn pr_markdown_summary_includes_env_labels_stats_and_breaking_callout() {
+        let dev = ScanSnapshot {
+            catalog: Catalog {
+                foreign_keys: Default::default(),
+                tables: vec![
+                    TableMeta {
+                        name: "orders".to_string(),
+                        kind: "table".to_string(),
+                        comment: None,
+                        columns: vec![
+                            col("id", "INT", Some("ID")),
+                            col("legacy_flag", "INT", None),
+                        ],
+                    },
+                    TableMeta {
+                        name: "tmp_debug".to_string(),
+                        kind: "table".to_string(),
+                        comment: None,
+                        columns: vec![col("id", "INT", None)],
+                    },
+                ],
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        let prod = ScanSnapshot {
+            catalog: Catalog {
+                foreign_keys: Default::default(),
+                tables: vec![
+                    TableMeta {
+                        name: "orders".to_string(),
+                        kind: "table".to_string(),
+                        comment: None,
+                        columns: vec![
+                            col("id", "BIGINT", Some("ID")),
+                            col("currency", "VARCHAR(8)", Some("Currency")),
+                        ],
+                    },
+                    TableMeta {
+                        name: "audit_log".to_string(),
+                        kind: "table".to_string(),
+                        comment: None,
+                        columns: vec![col("id", "BIGINT", None)],
+                    },
+                ],
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+
+        let mut set = compare_snapshots(&dev, &prod, "dev.json", "prod.json");
+        apply_env_labels(&mut set, Some("staging"), Some("prod"));
+        let md_en =
+            render_pr_markdown_summary(&set, 0, ExportLang::En, Some("staging"), Some("prod"));
+        assert!(
+            md_en.contains("## Schema Diff: `staging` -> `prod`"),
+            "{md_en}"
+        );
+        assert!(
+            md_en.contains("WARNING: 3 breaking change(s) detected"),
+            "{md_en}"
+        );
+        assert!(md_en.contains("| Tables added | 1 |"), "{md_en}");
+        assert!(
+            md_en.contains("| Tables removed (breaking) | 1 |"),
+            "{md_en}"
+        );
+        assert!(md_en.contains("| Columns added | 1 |"), "{md_en}");
+        assert!(
+            md_en.contains("| Columns removed (breaking) | 1 |"),
+            "{md_en}"
+        );
+        assert!(md_en.contains("| Type changes (breaking) | 1 |"), "{md_en}");
+        assert!(md_en.contains("# ChangeSet"), "{md_en}");
+        assert!(md_en.contains("orders.currency"), "{md_en}");
+
+        let md_zh = render_pr_markdown_summary(&set, 2, ExportLang::Zh, Some("dev"), Some("prod"));
+        assert!(
+            md_zh.contains("## 结构变更对比：`dev` -> `prod`"),
+            "{md_zh}"
+        );
+        assert!(md_zh.contains("检测到 3 项破坏性变更"), "{md_zh}");
+        assert!(md_zh.contains("| 新增表 | 1 |"), "{md_zh}");
+        assert!(md_zh.contains("# 变更集"), "{md_zh}");
+        assert!(md_zh.contains("已抑制已确认字段注释复核条目: 2"), "{md_zh}");
+
+        let same_set = compare_snapshots(&prod, &prod, "a", "b");
+        let md_clean =
+            render_pr_markdown_summary(&same_set, 0, ExportLang::En, Some("staging"), Some("prod"));
+        assert!(
+            md_clean.contains("No schema changes detected."),
+            "{md_clean}"
+        );
     }
 }

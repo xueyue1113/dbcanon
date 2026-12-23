@@ -643,6 +643,10 @@ defineExpose({
         <span class="setting-label">{{ t("settingAgentCommand") }}</span>
         <span class="mono section-note">{{ agentConfigView?.command ?? "—" }}</span>
       </div>
+      <div class="setting-row">
+        <span class="setting-label">{{ t("settingAgentTools") }}</span>
+        <span class="section-note">{{ t("settingAgentToolsHint") }}</span>
+      </div>
       <p v-if="agentConfigView" class="section-note">{{ agentConfigView.note }}</p>
       <VimViewer
         v-if="agentConfigView"

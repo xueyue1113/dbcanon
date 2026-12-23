@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import GovSwitch from "./GovSwitch.vue";
 import Icon from "./Icon.vue";
 import { connectionDelete } from "../api";
+import { aiRequestsList } from "./api/ai";
 import { CONNECTION_COLOR_SWATCH } from "./connUrl";
 import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
 import { useModal } from "./useModal";
@@ -18,6 +19,7 @@ import {
   loadOverview,
   openTable,
   overview,
+  projectRoot,
   recentRows,
   refreshConnections,
   prefs,
@@ -40,6 +42,32 @@ const recentOpen = ref(true);
 const MAX_ITEMS = 200;
 
 const issueCount = computed(() => overview.value?.counts.issues ?? 0);
+const pendingAiCount = ref(0);
+let aiReqSeq = 0;
+
+async function loadPendingAiCount(): Promise<void> {
+  const root = projectRoot.value;
+  const seq = ++aiReqSeq;
+  if (!root) {
+    pendingAiCount.value = 0;
+    return;
+  }
+  try {
+    const view = await aiRequestsList({ project_root: root, status: "open" });
+    if (seq !== aiReqSeq) return;
+    pendingAiCount.value = view?.counts?.open ?? 0;
+  } catch {
+    if (seq === aiReqSeq) pendingAiCount.value = 0;
+  }
+}
+
+watch(
+  [projectRoot, () => overview.value?.counts.issues ?? -1],
+  () => {
+    void loadPendingAiCount();
+  },
+  { immediate: true },
+);
 const searching = computed(() => treeQuery.value.trim().length > 0);
 const funnelActive = computed(() => treeFilter.value !== "all" || prefixCaseSensitive.value);
 
@@ -319,7 +347,15 @@ function iconFor(kind: string): string {
         </button>
         <button class="nav-item" :class="{ active: state.surface === 'issues' }" @click="go('issues')">
           <span class="nav-item-left"><Icon name="issues" :size="15" /><span>{{ t("navIssues") }}</span></span>
-          <span v-if="issueCount > 0" class="nav-pill issue">{{ issueCount }}</span>
+          <span v-if="issueCount > 0 || pendingAiCount > 0" class="nav-badges">
+            <span
+              v-if="pendingAiCount > 0"
+              class="nav-pill ai"
+              :title="t('navAiPending', pendingAiCount)"
+              :aria-label="t('navAiPending', pendingAiCount)"
+            >{{ t("navAiBadge", pendingAiCount) }}</span>
+            <span v-if="issueCount > 0" class="nav-pill issue">{{ issueCount }}</span>
+          </span>
         </button>
         <button class="nav-item" :class="{ active: state.surface === 'semantic' }" @click="go('semantic')">
           <span class="nav-item-left"><Icon name="semantic" :size="15" /><span>{{ t("navSemantic") }}</span></span>
@@ -516,3 +552,18 @@ function iconFor(kind: string): string {
     </div>
   </div>
 </template>
+
+<style scoped>
+.nav-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dc-s1);
+  flex-shrink: 0;
+}
+
+.nav-pill.ai {
+  background: var(--dc-accent-soft);
+  color: var(--dc-accent);
+  border: 1px solid var(--dc-accent-line);
+}
+</style>
