@@ -308,7 +308,8 @@ fn mcp_stdio_lifecycle_and_five_readonly_tools_work_without_credentials() {
             "get_column_impact",
             "request_human_review",
             "list_ai_requests",
-            "audit_field_standards"
+            "audit_field_standards",
+            "get_lineage_feedback"
         ]
     );
 
@@ -985,6 +986,112 @@ fn mcp_get_column_impact_traces_downstream_and_sensitivity() {
     let summary = payload["summary"].as_str().unwrap();
     assert!(summary.contains("1 in DWS/ADS"));
     assert!(summary.contains("2 with sensitive propagation"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_get_lineage_feedback_suggests_comments_and_sensitivity() {
+    let dir = temp_dir("get-lineage-feedback");
+    fs::create_dir_all(&dir).unwrap();
+    let mut snapshot = sample_snapshot();
+    snapshot.catalog.tables.push(TableMeta {
+        name: "ods_orders".to_string(),
+        kind: "table".to_string(),
+        comment: Some("Raw orders".to_string()),
+        columns: vec![ColumnMeta {
+            name: "phone".to_string(),
+            data_type: "TEXT".to_string(),
+            nullable: true,
+            comment: Some("Buyer phone number".to_string()),
+            primary_key: false,
+            unique: false,
+            comment_source: Some("source_db".to_string()),
+        }],
+    });
+    snapshot.catalog.tables.push(TableMeta {
+        name: "dwd_orders".to_string(),
+        kind: "table".to_string(),
+        comment: Some("Cleaned orders".to_string()),
+        columns: vec![ColumnMeta {
+            name: "buyer_phone".to_string(),
+            data_type: "TEXT".to_string(),
+            nullable: true,
+            comment: None,
+            primary_key: false,
+            unique: false,
+            comment_source: None,
+        }],
+    });
+    fs::write(
+        dir.join("snapshot.json"),
+        serde_json::to_string_pretty(&snapshot).unwrap(),
+    )
+    .unwrap();
+    dbcanon_core::governance::upsert_column_governance(
+        &dir.join(dbcanon_core::governance::GOVERNANCE_FILE),
+        "ods_orders",
+        "phone",
+        Some(dbcanon_types::governance::SecurityLevel::L3),
+        Some(dbcanon_types::governance::PiiState::Confirmed),
+        None,
+        None,
+        Some("steward"),
+    )
+    .unwrap();
+    let sql = "INSERT INTO dwd_orders (buyer_phone) SELECT o.phone FROM ods_orders o;\n";
+    let mut graph =
+        dbcanon_core::lineage::analyze_files(&[dbcanon_core::lineage::LineageInputFile::new(
+            "ods_to_dwd.sql",
+            sql,
+        )]);
+    let paths = crate::lineage_cmd::lineage_store_paths(&dir);
+    paths.ensure_dir().unwrap();
+    dbcanon_core::lineage::save_graph(paths.root(), "feedback", &mut graph).unwrap();
+
+    let runtime = test_runtime();
+    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+    let resp = server
+        .handle_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_lineage_feedback","arguments":{}}}"#,
+        )
+        .unwrap();
+    let payload = parse_tool_json(&resp);
+    let comments = payload["comment_suggestions"].as_array().unwrap();
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0]["target_table"], "dwd_orders");
+    assert_eq!(comments[0]["target_column"], "buyer_phone");
+    assert_eq!(comments[0]["suggested_meaning"], "Buyer phone number");
+
+    let sensitivity = payload["sensitivity_suggestions"].as_array().unwrap();
+    assert_eq!(sensitivity.len(), 1);
+    assert_eq!(sensitivity[0]["target_table"], "dwd_orders");
+    assert_eq!(sensitivity[0]["target_column"], "buyer_phone");
+    assert_eq!(sensitivity[0]["suggested_level"], "L3");
+    assert_eq!(sensitivity[0]["propagate_pii"], true);
+
+    assert!(!payload["table_profiles"].as_array().unwrap().is_empty());
+    assert!(payload["summary"]
+        .as_str()
+        .unwrap()
+        .contains("comment_suggestions=1"));
+
+    let filtered_resp = server
+        .handle_line(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_lineage_feedback","arguments":{"table":"dwd_orders"}}}"#,
+        )
+        .unwrap();
+    let filtered = parse_tool_json(&filtered_resp);
+    assert_eq!(filtered["comment_suggestions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        filtered["sensitivity_suggestions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(filtered["table_profiles"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["table_profiles"][0]["table"], "dwd_orders");
 
     let _ = fs::remove_dir_all(&dir);
 }

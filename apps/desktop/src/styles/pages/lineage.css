@@ -2187,6 +2187,12 @@ html[data-theme="dark"] .lineage-canvas {
   overflow: auto;
   min-height: 360px;
   padding: 8px;
+  cursor: grab;
+}
+
+.lineage-swimlane-wrap.is-panning {
+  cursor: grabbing;
+  user-select: none;
 }
 
 .lineage-swimlane-svg {
@@ -2319,6 +2325,19 @@ html[data-theme="dark"] .lineage-canvas {
   stroke: var(--dc-brand);
   opacity: 1;
   stroke-width: 2.2;
+}
+
+.sl-edge-selected {
+  stroke: var(--dc-accent);
+  opacity: 1;
+  stroke-width: 2.6;
+}
+
+.sl-edge-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 12;
+  cursor: pointer;
 }
 
 .sl-node {

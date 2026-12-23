@@ -1,6 +1,10 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use dbcanon_core::lineage::feedback::{
+    apply_comment_feedback, apply_sensitivity_feedback, compute_lineage_feedback,
+    FeedbackApplyResult, LineageFeedbackPlan, TableLineageRole,
+};
 use dbcanon_core::lineage::impact::{trace_column_impact, ColumnImpactReport};
 use dbcanon_core::lineage::scale::{
     build_catalog_lineage_overview, extract_ego_lineage, CatalogLineageOverview, EgoDirection,
@@ -13,6 +17,9 @@ use dbcanon_core::lineage::{
     LineageReviewAction, LineageStaleInfo,
 };
 use dbcanon_core::project::ProjectPaths;
+use dbcanon_core::quality_probe::{
+    generate_table_probe_sql, ProbeDialect, ProbeOptions, TableProbeSqlPlan,
+};
 use dbcanon_types::governance::{GovernanceDocument, PiiState, SecurityLevel};
 use serde::{Deserialize, Serialize};
 
@@ -64,6 +71,38 @@ pub struct LineageColumnImpactInput {
     pub column: String,
     #[serde(default)]
     pub max_depth: Option<usize>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LineageFeedbackPreviewInput {
+    pub project_root: String,
+    #[serde(default)]
+    pub table: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LineageFeedbackApplyInput {
+    pub project_root: String,
+    #[serde(default)]
+    pub apply_comments: bool,
+    #[serde(default)]
+    pub apply_sensitivity: bool,
+    #[serde(default)]
+    pub overwrite_comments: bool,
+    #[serde(default)]
+    pub actor: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TableQualityProbeInput {
+    pub project_root: String,
+    pub table: String,
+    #[serde(default)]
+    pub dialect: Option<String>,
+    #[serde(default)]
+    pub sample_limit: Option<u64>,
+    #[serde(default)]
+    pub max_columns: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -845,6 +884,242 @@ pub async fn lineage_column_impact(
     .map_err(|error| format!("lineage_column_impact task failed: {error}"))?
 }
 
+fn matches_table_name(candidate: &str, filter: &str) -> bool {
+    let cand = candidate.trim();
+    let flt = filter.trim();
+    if cand.eq_ignore_ascii_case(flt) {
+        return true;
+    }
+    if cand.contains('.') && flt.contains('.') {
+        return false;
+    }
+    let cand_bare = cand.rsplit('.').next().unwrap_or(cand);
+    let flt_bare = flt.rsplit('.').next().unwrap_or(flt);
+    cand_bare.eq_ignore_ascii_case(flt_bare)
+}
+
+fn filter_feedback_plan_by_table(plan: &mut LineageFeedbackPlan, table_filter: &str) {
+    plan.comment_suggestions.retain(|item| {
+        matches_table_name(&item.target_table, table_filter)
+            || matches_table_name(&item.source_table, table_filter)
+    });
+    plan.sensitivity_suggestions.retain(|item| {
+        matches_table_name(&item.target_table, table_filter)
+            || matches_table_name(&item.source_table, table_filter)
+    });
+    plan.table_profiles
+        .retain(|item| matches_table_name(&item.table, table_filter));
+    let hub_count = plan
+        .table_profiles
+        .iter()
+        .filter(|profile| profile.role == TableLineageRole::Hub)
+        .count();
+    let orphan_count = plan
+        .table_profiles
+        .iter()
+        .filter(|profile| profile.role == TableLineageRole::Orphan)
+        .count();
+    plan.summary = format!(
+        "comment_suggestions={}, sensitivity_suggestions={}, tables={} (hubs={}, orphans={})",
+        plan.comment_suggestions.len(),
+        plan.sensitivity_suggestions.len(),
+        plan.table_profiles.len(),
+        hub_count,
+        orphan_count,
+    );
+}
+
+pub(crate) fn lineage_feedback_preview_cached(
+    input: LineageFeedbackPreviewInput,
+    cache: &crate::cache::AppCache,
+) -> Result<LineageFeedbackPlan, String> {
+    command_result(|| {
+        let paths = ProjectPaths::new(input.project_root.trim());
+        let saved_graphs = cache.get_or_load_lineage_graphs(&paths.root);
+        let snapshot = paths.load_snapshot()?;
+        let governance = paths.load_governance().ok();
+        let annotations = paths.load_project_annotations().ok();
+        let mut plan = compute_lineage_feedback(
+            &saved_graphs,
+            &snapshot,
+            governance.as_ref(),
+            annotations.as_deref(),
+        );
+        if let Some(table_filter) = input
+            .table
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            filter_feedback_plan_by_table(&mut plan, table_filter);
+        }
+        Ok(plan)
+    })
+}
+
+#[tauri::command]
+pub async fn lineage_feedback_preview(
+    input: LineageFeedbackPreviewInput,
+    app: tauri::AppHandle,
+) -> Result<LineageFeedbackPlan, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cache_state = tauri::Manager::state::<crate::cache::AppCache>(&app);
+        lineage_feedback_preview_cached(input, cache_state.inner())
+    })
+    .await
+    .map_err(|error| format!("lineage_feedback_preview task failed: {error}"))?
+}
+
+pub(crate) fn lineage_feedback_apply_cached(
+    input: LineageFeedbackApplyInput,
+    cache: &crate::cache::AppCache,
+) -> Result<FeedbackApplyResult, String> {
+    command_result(|| {
+        let paths = ProjectPaths::new(input.project_root.trim());
+        let saved_graphs = cache.get_or_load_lineage_graphs(&paths.root);
+        let snapshot = paths.load_snapshot()?;
+        let governance = paths.load_governance().ok();
+        let annotations = paths.load_project_annotations().ok();
+        let plan = compute_lineage_feedback(
+            &saved_graphs,
+            &snapshot,
+            governance.as_ref(),
+            annotations.as_deref(),
+        );
+        let actor = input
+            .actor
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("desktop");
+        let mut result = FeedbackApplyResult::default();
+
+        if input.apply_comments {
+            let mut entries = annotations.unwrap_or_default();
+            let before = entries.clone();
+            let (applied, skipped) = apply_comment_feedback(
+                &mut entries,
+                &plan.comment_suggestions,
+                actor,
+                input.overwrite_comments,
+            );
+            if applied > 0 {
+                let ann_path = paths.annotations_path();
+                for (idx, entry) in entries.iter().enumerate() {
+                    let Some(column) = entry.column.as_deref() else {
+                        continue;
+                    };
+                    let changed = match before.get(idx) {
+                        Some(prev) => prev != entry,
+                        None => true,
+                    };
+                    if !changed {
+                        continue;
+                    }
+                    dbcanon_core::annotations::set_human_annotation_with_meta(
+                        &ann_path,
+                        &entry.table,
+                        column,
+                        entry.comment.as_deref(),
+                        entry.updated_at.as_deref(),
+                        entry.updated_by.as_deref(),
+                    )?;
+                }
+            }
+            result.applied_comments = applied;
+            result.skipped_comments = skipped;
+        }
+
+        if input.apply_sensitivity {
+            let mut doc = governance.unwrap_or_default();
+            let (applied, skipped) =
+                apply_sensitivity_feedback(&mut doc, &plan.sensitivity_suggestions, actor);
+            if applied > 0 {
+                dbcanon_core::governance::save_governance(&paths.governance_path(), &doc)?;
+            }
+            result.applied_sensitivity = applied;
+            result.skipped_sensitivity = skipped;
+        }
+
+        if result.applied_comments > 0 || result.applied_sensitivity > 0 {
+            cache.invalidate_project(&paths.root);
+        }
+
+        Ok(result)
+    })
+}
+
+#[tauri::command]
+pub async fn lineage_feedback_apply(
+    input: LineageFeedbackApplyInput,
+    app: tauri::AppHandle,
+) -> Result<FeedbackApplyResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cache_state = tauri::Manager::state::<crate::cache::AppCache>(&app);
+        lineage_feedback_apply_cached(input, cache_state.inner())
+    })
+    .await
+    .map_err(|error| format!("lineage_feedback_apply task failed: {error}"))?
+}
+
+pub(crate) fn table_quality_probe_plan_sync(
+    input: TableQualityProbeInput,
+) -> Result<TableProbeSqlPlan, String> {
+    let target = input.table.trim().to_string();
+    if target.is_empty() {
+        return Err("表名不能为空".to_string());
+    }
+    command_result(|| {
+        let paths = ProjectPaths::new(input.project_root.trim());
+        let snapshot = paths.load_snapshot()?;
+        let table_meta = snapshot
+            .catalog
+            .tables
+            .iter()
+            .find(|table| table.name.trim().eq_ignore_ascii_case(&target))
+            .or_else(|| {
+                snapshot
+                    .catalog
+                    .tables
+                    .iter()
+                    .find(|table| matches_table_name(&table.name, &target))
+            })
+            .ok_or_else(|| {
+                dbcanon_types::DbCanonError::InvalidInput(format!("未在快照中找到表：{target}"))
+            })?;
+        let dialect = match input
+            .dialect
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(raw) => ProbeDialect::parse(raw).ok_or_else(|| {
+                dbcanon_types::DbCanonError::InvalidInput(format!("不支持的数据库方言：{raw}"))
+            })?,
+            None => paths
+                .load_meta()
+                .ok()
+                .and_then(|meta| ProbeDialect::parse(meta.dialect_name()))
+                .unwrap_or(ProbeDialect::Sqlite),
+        };
+        let defaults = ProbeOptions::default();
+        let opts = ProbeOptions {
+            sample_limit: input.sample_limit.unwrap_or(defaults.sample_limit),
+            max_columns: input.max_columns.unwrap_or(defaults.max_columns),
+        };
+        Ok(generate_table_probe_sql(dialect, table_meta, opts))
+    })
+}
+
+#[tauri::command]
+pub async fn table_quality_probe_plan(
+    input: TableQualityProbeInput,
+) -> Result<TableProbeSqlPlan, String> {
+    tauri::async_runtime::spawn_blocking(move || table_quality_probe_plan_sync(input))
+        .await
+        .map_err(|error| format!("table_quality_probe_plan task failed: {error}"))?
+}
+
 #[tauri::command]
 pub fn lineage_export_file(input: LineageExportFileInput) -> Result<String, String> {
     command_result(|| {
@@ -1406,5 +1681,246 @@ mod tests {
         assert_eq!(report.impacted[1].hops, 2);
         assert_eq!(report.impacted[1].layer, "ADS");
         assert!(report.impacted[1].sensitive_propagation);
+    }
+
+    #[test]
+    fn lineage_feedback_preview_and_apply_roundtrip() {
+        let root = temp_root("feedback-roundtrip");
+        let project_root = root.to_string_lossy().to_string();
+        let paths = ProjectPaths::new(&root);
+        paths.ensure_layout().unwrap();
+
+        let snapshot = dbcanon_types::ScanSnapshot {
+            catalog: dbcanon_types::Catalog {
+                tables: vec![
+                    dbcanon_types::TableMeta {
+                        name: "ods_orders".to_string(),
+                        kind: "table".to_string(),
+                        comment: None,
+                        columns: vec![dbcanon_types::ColumnMeta {
+                            name: "phone".to_string(),
+                            data_type: "VARCHAR".to_string(),
+                            nullable: true,
+                            comment: Some("买家手机号".to_string()),
+                            primary_key: false,
+                            unique: false,
+                            comment_source: None,
+                        }],
+                    },
+                    dbcanon_types::TableMeta {
+                        name: "dwd_orders".to_string(),
+                        kind: "table".to_string(),
+                        comment: None,
+                        columns: vec![dbcanon_types::ColumnMeta {
+                            name: "buyer_phone".to_string(),
+                            data_type: "VARCHAR".to_string(),
+                            nullable: true,
+                            comment: None,
+                            primary_key: false,
+                            unique: false,
+                            comment_source: None,
+                        }],
+                    },
+                ],
+                foreign_keys: Default::default(),
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        std::fs::write(
+            paths.snapshot_path(),
+            serde_json::to_string_pretty(&snapshot).unwrap(),
+        )
+        .unwrap();
+
+        let graph = dbcanon_core::lineage::analyze_files(&[LineageInputFile::new(
+            "ods_to_dwd.sql",
+            "INSERT INTO dwd_orders (buyer_phone) SELECT o.phone FROM ods_orders o;",
+        )]);
+        lineage_save(LineageSaveInput {
+            project_root: project_root.clone(),
+            name: "feedback".to_string(),
+            graph,
+        })
+        .unwrap();
+        dbcanon_core::governance::upsert_column_governance(
+            &paths.governance_path(),
+            "ods_orders",
+            "phone",
+            Some(SecurityLevel::L3),
+            Some(PiiState::Confirmed),
+            None,
+            None,
+            Some("steward"),
+        )
+        .unwrap();
+
+        let cache = crate::cache::AppCache::default();
+        let full_plan = lineage_feedback_preview_cached(
+            LineageFeedbackPreviewInput {
+                project_root: project_root.clone(),
+                table: None,
+            },
+            &cache,
+        )
+        .unwrap();
+        assert_eq!(full_plan.comment_suggestions.len(), 1);
+        assert_eq!(full_plan.sensitivity_suggestions.len(), 1);
+        assert_eq!(full_plan.table_profiles.len(), 2);
+
+        let filtered_plan = lineage_feedback_preview_cached(
+            LineageFeedbackPreviewInput {
+                project_root: project_root.clone(),
+                table: Some("DWD_ORDERS".to_string()),
+            },
+            &cache,
+        )
+        .unwrap();
+        assert_eq!(filtered_plan.comment_suggestions.len(), 1);
+        assert_eq!(filtered_plan.sensitivity_suggestions.len(), 1);
+        assert_eq!(filtered_plan.table_profiles.len(), 1);
+        assert_eq!(filtered_plan.table_profiles[0].table, "dwd_orders");
+
+        let applied = lineage_feedback_apply_cached(
+            LineageFeedbackApplyInput {
+                project_root: project_root.clone(),
+                apply_comments: true,
+                apply_sensitivity: true,
+                overwrite_comments: false,
+                actor: Some("steward".to_string()),
+            },
+            &cache,
+        )
+        .unwrap();
+        assert_eq!(applied.applied_comments, 1);
+        assert_eq!(applied.applied_sensitivity, 1);
+
+        let saved_annotations = paths.load_project_annotations().unwrap();
+        assert!(saved_annotations.iter().any(|entry| {
+            entry.table == "dwd_orders"
+                && entry.column.as_deref() == Some("buyer_phone")
+                && entry.comment.as_deref() == Some("买家手机号")
+                && entry.updated_by.as_deref() == Some("steward")
+        }));
+        let saved_gov = paths.load_governance().unwrap();
+        let resolved = dbcanon_types::governance::resolve_column_governance(
+            "dwd_orders",
+            "buyer_phone",
+            Some(&saved_gov),
+        );
+        assert_eq!(resolved.security_level, Some(SecurityLevel::L3));
+        assert_eq!(resolved.pii_state, Some(PiiState::Confirmed));
+
+        let after_plan = lineage_feedback_preview_cached(
+            LineageFeedbackPreviewInput {
+                project_root,
+                table: None,
+            },
+            &cache,
+        )
+        .unwrap();
+        assert!(after_plan.comment_suggestions.is_empty());
+        assert!(after_plan.sensitivity_suggestions.is_empty());
+    }
+
+    #[test]
+    fn table_quality_probe_plan_matches_case_insensitive_and_dialects() {
+        let root = temp_root("quality-probe");
+        let project_root = root.to_string_lossy().to_string();
+        let paths = ProjectPaths::new(&root);
+        paths.ensure_layout().unwrap();
+
+        let snapshot = dbcanon_types::ScanSnapshot {
+            catalog: dbcanon_types::Catalog {
+                tables: vec![dbcanon_types::TableMeta {
+                    name: "public.orders".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![
+                        dbcanon_types::ColumnMeta {
+                            name: "id".to_string(),
+                            data_type: "BIGINT".to_string(),
+                            nullable: false,
+                            comment: None,
+                            primary_key: true,
+                            unique: true,
+                            comment_source: None,
+                        },
+                        dbcanon_types::ColumnMeta {
+                            name: "updated_at".to_string(),
+                            data_type: "TIMESTAMP".to_string(),
+                            nullable: false,
+                            comment: None,
+                            primary_key: false,
+                            unique: false,
+                            comment_source: None,
+                        },
+                        dbcanon_types::ColumnMeta {
+                            name: "amount".to_string(),
+                            data_type: "DECIMAL".to_string(),
+                            nullable: true,
+                            comment: None,
+                            primary_key: false,
+                            unique: false,
+                            comment_source: None,
+                        },
+                    ],
+                }],
+                foreign_keys: Default::default(),
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        std::fs::write(
+            paths.snapshot_path(),
+            serde_json::to_string_pretty(&snapshot).unwrap(),
+        )
+        .unwrap();
+
+        let pg_plan = table_quality_probe_plan_sync(TableQualityProbeInput {
+            project_root: project_root.clone(),
+            table: "ORDERS".to_string(),
+            dialect: Some("postgres".to_string()),
+            sample_limit: Some(500),
+            max_columns: Some(5),
+        })
+        .unwrap();
+        assert_eq!(pg_plan.dialect, ProbeDialect::Postgres);
+        assert_eq!(pg_plan.table, "public.orders");
+        assert_eq!(pg_plan.sample_limit, 500);
+        assert_eq!(pg_plan.freshness_column.as_deref(), Some("updated_at"));
+        assert_eq!(pg_plan.pk_columns, vec!["id".to_string()]);
+        assert!(pg_plan.sql.contains("\"public\".\"orders\""));
+
+        let default_plan = table_quality_probe_plan_sync(TableQualityProbeInput {
+            project_root: project_root.clone(),
+            table: "PUBLIC.ORDERS".to_string(),
+            dialect: None,
+            sample_limit: None,
+            max_columns: None,
+        })
+        .unwrap();
+        assert_eq!(default_plan.dialect, ProbeDialect::Sqlite);
+        assert!(default_plan.sql.contains("\"public\".\"orders\""));
+
+        let mysql_plan = table_quality_probe_plan_sync(TableQualityProbeInput {
+            project_root: project_root.clone(),
+            table: "orders".to_string(),
+            dialect: Some("mysql".to_string()),
+            sample_limit: None,
+            max_columns: None,
+        })
+        .unwrap();
+        assert_eq!(mysql_plan.dialect, ProbeDialect::Mysql);
+        assert!(mysql_plan.sql.contains("`public`.`orders`"));
+
+        let missing = table_quality_probe_plan_sync(TableQualityProbeInput {
+            project_root,
+            table: "missing_table".to_string(),
+            dialect: None,
+            sample_limit: None,
+            max_columns: None,
+        });
+        assert!(missing.is_err());
     }
 }

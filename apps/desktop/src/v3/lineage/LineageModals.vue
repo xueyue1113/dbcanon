@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { ref, toRef } from "vue";
+import { computed, ref, toRef } from "vue";
 import Icon from "../Icon.vue";
-import type { LineageIndexEntry, LineageReviewAction } from "../api";
+import type { LineageFeedbackPlan, LineageIndexEntry, LineageReviewAction } from "../api";
 import { t } from "../state";
 import { useModal } from "../useModal";
 import { REVIEW_BODY_KEYS, REVIEW_CONFIRM_KEYS, REVIEW_TITLE_KEYS } from "./lineageHelpers";
+
+const FEEDBACK_PREVIEW_CAP = 10;
 
 const props = defineProps<{
   clearOpen: boolean;
@@ -21,6 +23,13 @@ const props = defineProps<{
   reviewEdgeLabel: string;
   reviewNote: string;
   reviewBusy: boolean;
+  feedbackOpen: boolean;
+  feedbackPlan: LineageFeedbackPlan | null;
+  feedbackLoading: boolean;
+  feedbackBusy: boolean;
+  feedbackError: string;
+  applyComments: boolean;
+  applySensitivity: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -30,17 +39,22 @@ const emit = defineEmits<{
   "update:deleteOpen": [value: boolean];
   "update:reviewOpen": [value: boolean];
   "update:reviewNote": [value: string];
+  "update:feedbackOpen": [value: boolean];
+  "update:applyComments": [value: boolean];
+  "update:applySensitivity": [value: boolean];
   cancelReview: [];
   confirmClear: [];
   confirmSave: [];
   confirmDelete: [];
   confirmReview: [];
+  confirmFeedback: [];
 }>();
 
 const clearEl = ref<HTMLElement | null>(null);
 const saveEl = ref<HTMLElement | null>(null);
 const deleteEl = ref<HTMLElement | null>(null);
 const reviewEl = ref<HTMLElement | null>(null);
+const feedbackEl = ref<HTMLElement | null>(null);
 
 const clearModal = useModal({
   open: toRef(props, "clearOpen"),
@@ -68,6 +82,40 @@ const reviewModal = useModal({
     if (!props.reviewBusy) emit("cancelReview");
   },
 });
+
+const feedbackModal = useModal({
+  open: toRef(props, "feedbackOpen"),
+  container: feedbackEl,
+  busy: toRef(props, "feedbackBusy"),
+  onClose: () => {
+    if (!props.feedbackBusy) emit("update:feedbackOpen", false);
+  },
+});
+
+const previewComments = computed(() =>
+  (props.feedbackPlan?.comment_suggestions ?? []).slice(0, FEEDBACK_PREVIEW_CAP),
+);
+const previewSensitivities = computed(() =>
+  (props.feedbackPlan?.sensitivity_suggestions ?? []).slice(0, FEEDBACK_PREVIEW_CAP),
+);
+const previewProfiles = computed(() =>
+  (props.feedbackPlan?.table_profiles ?? []).slice(0, FEEDBACK_PREVIEW_CAP),
+);
+const extraComments = computed(() =>
+  Math.max(0, (props.feedbackPlan?.comment_suggestions.length ?? 0) - FEEDBACK_PREVIEW_CAP),
+);
+const extraSensitivities = computed(() =>
+  Math.max(0, (props.feedbackPlan?.sensitivity_suggestions.length ?? 0) - FEEDBACK_PREVIEW_CAP),
+);
+const extraProfiles = computed(() =>
+  Math.max(0, (props.feedbackPlan?.table_profiles.length ?? 0) - FEEDBACK_PREVIEW_CAP),
+);
+const canConfirmFeedback = computed(() =>
+  !props.feedbackBusy &&
+  !props.feedbackLoading &&
+  Boolean(props.feedbackPlan) &&
+  (props.applyComments || props.applySensitivity),
+);
 </script>
 
 <template>
@@ -200,4 +248,281 @@ const reviewModal = useModal({
       </div>
     </div>
   </div>
+
+  <div v-if="feedbackOpen" class="backdrop" @click.self="feedbackModal.closeFromOverlay()">
+    <div
+      ref="feedbackEl"
+      class="modal-sheet feedback-sheet"
+      role="dialog"
+      aria-modal="true"
+      aria-describedby="lineage-feedback-desc"
+      :aria-label="t('lineageFeedbackTitle')"
+    >
+      <div class="modal-head">
+        <div class="modal-title">{{ t("lineageFeedbackTitle") }}</div>
+        <button class="btn btn-sm modal-close" :disabled="feedbackBusy" :aria-label="t('cancel')" @click="feedbackModal.close()">
+          <Icon name="close" :size="15" />
+        </button>
+      </div>
+      <div class="modal-body feedback-body">
+        <p id="lineage-feedback-desc" class="section-note">{{ t("lineageFeedbackDesc") }}</p>
+        <div v-if="feedbackLoading" class="section-note feedback-status">{{ t("lineageFeedbackLoading") }}</div>
+        <div v-if="feedbackError" class="feedback-error" role="alert">{{ feedbackError }}</div>
+        <template v-if="!feedbackLoading && feedbackPlan">
+          <div class="feedback-stats tabular">
+            <span class="badge feedback-stat">{{ t("lineageFeedbackCommentsCount", feedbackPlan.comment_suggestions.length) }}</span>
+            <span class="badge feedback-stat feedback-stat-warn">{{ t("lineageFeedbackSensitivityCount", feedbackPlan.sensitivity_suggestions.length) }}</span>
+            <span class="badge feedback-stat">{{ t("lineageFeedbackProfilesCount", feedbackPlan.table_profiles.length) }}</span>
+          </div>
+          <p v-if="feedbackPlan.summary" class="feedback-summary">{{ feedbackPlan.summary }}</p>
+          <div class="feedback-toggles">
+            <label class="feedback-toggle">
+              <input
+                type="checkbox"
+                :checked="applyComments"
+                :disabled="feedbackBusy || !feedbackPlan.comment_suggestions.length"
+                @change="emit('update:applyComments', ($event.target as HTMLInputElement).checked)"
+              />
+              <span>{{ t("lineageFeedbackToggleComments") }}</span>
+            </label>
+            <label class="feedback-toggle">
+              <input
+                type="checkbox"
+                :checked="applySensitivity"
+                :disabled="feedbackBusy || !feedbackPlan.sensitivity_suggestions.length"
+                @change="emit('update:applySensitivity', ($event.target as HTMLInputElement).checked)"
+              />
+              <span>{{ t("lineageFeedbackToggleSensitivity") }}</span>
+            </label>
+          </div>
+
+          <section class="feedback-section">
+            <div class="feedback-section-title">{{ t("lineageFeedbackCommentsTitle") }}</div>
+            <p v-if="!previewComments.length" class="section-note">{{ t("lineageFeedbackEmptyComments") }}</p>
+            <ul v-else class="feedback-list">
+              <li v-for="(item, idx) in previewComments" :key="`c:${idx}:${item.target_table}:${item.target_column}`" class="feedback-item">
+                <div class="feedback-item-top">
+                  <span class="mono feedback-target">{{ item.target_table }}.{{ item.target_column }}</span>
+                  <span class="badge feedback-chip">{{ item.confidence }}</span>
+                </div>
+                <div class="feedback-meaning">{{ item.suggested_meaning }}</div>
+                <div class="mono feedback-path">
+                  {{ item.path.length ? item.path.join(" → ") : `${item.source_table}.${item.source_column} → ${item.target_table}.${item.target_column}` }}
+                </div>
+              </li>
+            </ul>
+            <p v-if="extraComments > 0" class="section-note">{{ t("lineageFeedbackMoreItems", extraComments) }}</p>
+          </section>
+
+          <section class="feedback-section">
+            <div class="feedback-section-title">{{ t("lineageFeedbackSensitivityTitle") }}</div>
+            <p v-if="!previewSensitivities.length" class="section-note">{{ t("lineageFeedbackEmptySensitivity") }}</p>
+            <ul v-else class="feedback-list">
+              <li v-for="(item, idx) in previewSensitivities" :key="`s:${idx}:${item.target_table}:${item.target_column ?? ''}`" class="feedback-item">
+                <div class="feedback-item-top">
+                  <span class="mono feedback-target">
+                    {{ item.target_column ? `${item.target_table}.${item.target_column}` : item.target_table }}
+                  </span>
+                  <div class="feedback-badges">
+                    <span class="badge feedback-stat-warn mono">{{ item.current_level }} → {{ item.suggested_level }}</span>
+                    <span v-if="item.propagate_pii" class="badge feedback-stat-danger">{{ t("lineageFeedbackPiiTag") }}</span>
+                  </div>
+                </div>
+                <div class="mono feedback-path">
+                  {{
+                    item.path.length
+                      ? item.path.join(" → ")
+                      : `${item.source_column ? `${item.source_table}.${item.source_column}` : item.source_table} → ${item.target_column ? `${item.target_table}.${item.target_column}` : item.target_table}`
+                  }}
+                </div>
+              </li>
+            </ul>
+            <p v-if="extraSensitivities > 0" class="section-note">{{ t("lineageFeedbackMoreItems", extraSensitivities) }}</p>
+          </section>
+
+          <section class="feedback-section">
+            <div class="feedback-section-title">{{ t("lineageFeedbackProfilesTitle") }}</div>
+            <p v-if="!previewProfiles.length" class="section-note">{{ t("lineageFeedbackEmptyProfiles") }}</p>
+            <ul v-else class="feedback-list">
+              <li v-for="(item, idx) in previewProfiles" :key="`p:${idx}:${item.table}`" class="feedback-item feedback-item-inline">
+                <span class="mono feedback-target">{{ item.table }}</span>
+                <div class="feedback-badges">
+                  <span class="badge feedback-chip">{{ item.role }}</span>
+                  <span class="section-note tabular">
+                    {{ t("lineageFeedbackProfileMeta", item.layer, item.upstream_count, item.downstream_count, item.dws_ads_downstream_count) }}
+                  </span>
+                </div>
+              </li>
+            </ul>
+            <p v-if="extraProfiles > 0" class="section-note">{{ t("lineageFeedbackMoreItems", extraProfiles) }}</p>
+          </section>
+        </template>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" :disabled="feedbackBusy" @click="feedbackModal.close()">{{ t("cancel") }}</button>
+        <button
+          class="btn btn-primary"
+          :disabled="!canConfirmFeedback"
+          @click="emit('confirmFeedback')"
+        >
+          {{ feedbackBusy ? t("lineageFeedbackApplying") : t("lineageFeedbackConfirm") }}
+        </button>
+      </div>
+    </div>
+  </div>
 </template>
+
+<style scoped>
+.feedback-sheet {
+  width: min(720px, calc(100vw - 32px));
+  max-height: min(86vh, 760px);
+  display: flex;
+  flex-direction: column;
+}
+
+.feedback-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+}
+
+.feedback-status {
+  padding: 12px 0;
+}
+
+.feedback-error {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--dc-danger-line);
+  background: var(--dc-danger-soft);
+  color: var(--dc-danger-ink);
+  font-size: 12.5px;
+}
+
+.feedback-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.feedback-stat {
+  border: 1px solid var(--dc-line);
+  background: var(--dc-inset);
+  color: var(--dc-text);
+}
+
+.feedback-stat-warn {
+  border: 1px solid var(--dc-warn-line);
+  background: var(--dc-warn-soft);
+  color: var(--dc-warn-ink);
+}
+
+.feedback-stat-danger {
+  border: 1px solid var(--dc-danger-line);
+  background: var(--dc-danger-soft);
+  color: var(--dc-danger-ink);
+}
+
+.feedback-summary {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--dc-text-2);
+}
+
+.feedback-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--dc-line);
+  background: var(--dc-inset);
+}
+
+.feedback-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--dc-text);
+  cursor: pointer;
+}
+
+.feedback-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.feedback-section-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--dc-text);
+}
+
+.feedback-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.feedback-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--dc-line);
+  background: var(--dc-surface);
+}
+
+.feedback-item-inline {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.feedback-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.feedback-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.feedback-target {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dc-text);
+}
+
+.feedback-meaning {
+  font-size: 12.5px;
+  color: var(--dc-text-2);
+}
+
+.feedback-path {
+  font-size: 11.5px;
+  color: var(--dc-text-3);
+  word-break: break-all;
+}
+
+.feedback-chip {
+  border: 1px solid var(--dc-accent-line);
+  background: var(--dc-accent-soft);
+  color: var(--dc-accent-ink);
+}
+</style>

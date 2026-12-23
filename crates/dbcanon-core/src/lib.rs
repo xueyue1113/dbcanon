@@ -20,6 +20,7 @@ pub mod kb_ingest;
 pub mod lineage;
 pub mod project;
 pub mod publish;
+pub mod quality_probe;
 pub mod reports;
 pub mod scan;
 pub mod semantic_check;

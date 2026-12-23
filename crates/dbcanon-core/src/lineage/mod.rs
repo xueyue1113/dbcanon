@@ -6,6 +6,7 @@
 //! verification, and both end with the same twelve verification rules.
 
 pub mod builder;
+pub mod feedback;
 pub mod impact;
 pub mod model;
 pub mod parse_files;

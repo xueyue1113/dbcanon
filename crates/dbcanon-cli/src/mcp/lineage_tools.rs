@@ -1,12 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use dbcanon_core::annotations::load_annotations_if_present;
+use dbcanon_core::lineage::feedback::{compute_lineage_feedback, TableLineageRole};
 use dbcanon_core::lineage::impact::trace_column_impact;
 use dbcanon_core::lineage::model::{IssueSeverity, LineageGraph, LineageNode};
+use dbcanon_core::project::ANNOTATIONS_FILE;
 use dbcanon_types::governance::{GovernanceDocument, PiiState, SecurityLevel};
 use serde_json::{json, Map, Value};
 
 use crate::lineage_cmd::{
-    collect_lineage_issues, load_project_lineage_graphs, query_table_lineage,
+    collect_lineage_issues, load_project_lineage_graphs, matches_table, query_table_lineage,
+    resolve_project_file,
 };
 
 use super::handlers::{optional_positive_int_arg, optional_string_arg, required_string_arg};
@@ -245,5 +249,77 @@ impl<'a> McpServer<'a> {
             obj.insert("summary".to_string(), Value::String(summary));
         }
         tool_result_ok(req_id, &payload)
+    }
+
+    pub(super) fn call_get_lineage_feedback(
+        &self,
+        req_id: Value,
+        args: &Map<String, Value>,
+    ) -> Value {
+        let table_filter = match optional_string_arg(args, "table") {
+            Ok(value) => value.map(|s| s.to_ascii_lowercase()),
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let Some(snapshot) = self.context.snapshot.as_ref() else {
+            return tool_result_ok(
+                req_id,
+                &json!({
+                    "mode": "unavailable",
+                    "reason": "snapshot.json is not present in this MCP context directory",
+                }),
+            );
+        };
+        let graphs = match load_project_lineage_graphs(&self.context.root_dir) {
+            Ok(list) => list,
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let annotations_path = resolve_project_file(&self.context.root_dir, ANNOTATIONS_FILE);
+        let annotations = match load_annotations_if_present(&annotations_path) {
+            Ok(entries) => entries,
+            Err(err) => {
+                return jsonrpc_error(
+                    req_id,
+                    ERR_INVALID_PARAMS,
+                    format!("failed to load annotations: {err}"),
+                );
+            }
+        };
+        let mut plan = compute_lineage_feedback(
+            &graphs,
+            snapshot,
+            Some(&self.context.governance),
+            if annotations.is_empty() {
+                None
+            } else {
+                Some(&annotations)
+            },
+        );
+        if let Some(ref wanted) = table_filter {
+            plan.comment_suggestions
+                .retain(|item| matches_table(&item.target_table, &item.target_table, wanted));
+            plan.sensitivity_suggestions
+                .retain(|item| matches_table(&item.target_table, &item.target_table, wanted));
+            plan.table_profiles
+                .retain(|item| matches_table(&item.table, &item.table, wanted));
+            let hub_count = plan
+                .table_profiles
+                .iter()
+                .filter(|profile| profile.role == TableLineageRole::Hub)
+                .count();
+            let orphan_count = plan
+                .table_profiles
+                .iter()
+                .filter(|profile| profile.role == TableLineageRole::Orphan)
+                .count();
+            plan.summary = format!(
+                "comment_suggestions={}, sensitivity_suggestions={}, tables={} (hubs={}, orphans={})",
+                plan.comment_suggestions.len(),
+                plan.sensitivity_suggestions.len(),
+                plan.table_profiles.len(),
+                hub_count,
+                orphan_count,
+            );
+        }
+        tool_result_ok(req_id, &plan)
     }
 }

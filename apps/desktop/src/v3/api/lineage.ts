@@ -442,3 +442,95 @@ export function lineageColumnImpact(input: {
 }): Promise<ColumnImpactReport> {
   return invoke<ColumnImpactReport>("lineage_column_impact", { input });
 }
+
+export interface LineageCommentSuggestion {
+  target_table: string;
+  target_column: string;
+  suggested_meaning: string;
+  source_table: string;
+  source_column: string;
+  confidence: string;
+  path: string[];
+}
+
+export interface LineageSensitivitySuggestion {
+  target_table: string;
+  target_column: string | null;
+  current_level: string;
+  suggested_level: string;
+  propagate_pii: boolean;
+  source_table: string;
+  source_column: string | null;
+  path: string[];
+}
+
+export interface LineageTableProfile {
+  table: string;
+  layer: string;
+  upstream_count: number;
+  downstream_count: number;
+  dws_ads_downstream_count: number;
+  role: string;
+}
+
+export interface LineageFeedbackPlan {
+  comment_suggestions: LineageCommentSuggestion[];
+  sensitivity_suggestions: LineageSensitivitySuggestion[];
+  table_profiles: LineageTableProfile[];
+  summary: string;
+}
+
+export interface LineageFeedbackPreviewInput {
+  project_root: string;
+  table?: string;
+}
+
+export interface LineageFeedbackApplyInput {
+  project_root: string;
+  apply_comments: boolean;
+  apply_sensitivity: boolean;
+  overwrite_comments?: boolean;
+  actor?: string;
+}
+
+export interface FeedbackApplyResult {
+  applied_comments: number;
+  skipped_comments: number;
+  applied_sensitivity: number;
+  skipped_sensitivity: number;
+}
+
+export interface TableQualityProbePlanInput {
+  project_root: string;
+  table: string;
+  dialect?: string;
+  sample_limit?: number;
+  max_columns?: number;
+}
+
+export interface TableProbeSqlPlan {
+  dialect: string;
+  table: string;
+  sample_limit: number;
+  freshness_column: string | null;
+  pk_columns: string[];
+  sql: string;
+}
+
+export function lineageFeedbackPreview(
+  input: LineageFeedbackPreviewInput,
+): Promise<LineageFeedbackPlan> {
+  return invoke<LineageFeedbackPlan>("lineage_feedback_preview", { input });
+}
+
+export function lineageFeedbackApply(
+  input: LineageFeedbackApplyInput,
+): Promise<FeedbackApplyResult> {
+  return invoke<FeedbackApplyResult>("lineage_feedback_apply", { input });
+}
+
+export function tableQualityProbePlan(
+  input: TableQualityProbePlanInput,
+): Promise<TableProbeSqlPlan> {
+  return invoke<TableProbeSqlPlan>("table_quality_probe_plan", { input });
+}

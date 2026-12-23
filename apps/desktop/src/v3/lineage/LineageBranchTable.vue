@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed, ref } from "vue";
 import Icon from "../Icon.vue";
 import type { LineageVerificationStatus } from "../api";
 import { t } from "../state";
@@ -31,6 +32,19 @@ const emit = defineEmits<{
   openTable: [tableName: string];
 }>();
 
+const prioritizeProblems = ref(false);
+
+function rowPriority(row: LineageTableRow): number {
+  if (row.problems.length > 0) return 2;
+  if (row.edge.verification_status === "review_required") return 1;
+  return 0;
+}
+
+const displayRows = computed(() => {
+  if (!prioritizeProblems.value) return props.rows;
+  return [...props.rows].sort((a, b) => rowPriority(b) - rowPriority(a));
+});
+
 function matchOf(nodeId: string): CatalogMatchStatus | null {
   if (!props.hasCatalog) return null;
   return props.matchByNodeId.get(nodeId) ?? null;
@@ -44,6 +58,16 @@ function matchOf(nodeId: string): CatalogMatchStatus | null {
         {{ t("lineageTableSummary", totalRows, branchCount, problemEdgeCount) }}
       </span>
       <div class="lineage-head-actions">
+        <button
+          type="button"
+          class="btn btn-sm"
+          :class="{ active: prioritizeProblems }"
+          :aria-pressed="prioritizeProblems"
+          @click="prioritizeProblems = !prioritizeProblems"
+        >
+          <Icon name="alert" :size="12" />
+          <span>{{ prioritizeProblems ? t("lineageDefaultOrder") : t("lineagePrioritizeProblems") }}</span>
+        </button>
         <button
           type="button"
           class="btn btn-sm"
@@ -81,7 +105,7 @@ function matchOf(nodeId: string): CatalogMatchStatus | null {
         </thead>
         <tbody>
           <tr
-            v-for="row in rows"
+            v-for="row in displayRows"
             :key="row.edge.id"
             :class="{ active: row.edge.id === selectedEdgeId, 'is-problem-row': row.problems.length > 0 }"
             @click="emit('selectEdge', row.edge.id)"
@@ -156,7 +180,12 @@ function matchOf(nodeId: string): CatalogMatchStatus | null {
             <td>
               <div class="lineage-cell-status">
                 <span class="badge">{{ statusLabel(row.edge.verification_status) }}</span>
-                <span v-for="reason in row.problems" :key="reason" class="lineage-problem-badge">
+                <span
+                  v-for="reason in row.problems"
+                  :key="reason"
+                  class="lineage-problem-badge"
+                  :title="`${t('lineageProblemBadgeHint')}: ${reason}`"
+                >
                   {{ reason }}
                 </span>
               </div>

@@ -67,6 +67,7 @@ impl<'a> McpServer<'a> {
             "get_table_lineage" => self.call_get_table_lineage(req_id, args),
             "list_lineage_issues" => self.call_list_lineage_issues(req_id, args),
             "get_column_impact" => self.call_get_column_impact(req_id, args),
+            "get_lineage_feedback" => self.call_get_lineage_feedback(req_id, args),
             "request_human_review" => self.call_request_human_review(req_id, args),
             "list_ai_requests" => self.call_list_ai_requests(req_id, args),
             "audit_field_standards" => self.call_audit_field_standards(req_id, args),

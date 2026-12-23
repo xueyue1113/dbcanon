@@ -3,11 +3,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::{Subcommand, ValueEnum};
+use dbcanon_core::annotations::{load_annotations_if_present, set_human_annotation_with_meta};
+use dbcanon_core::governance::{load_governance, save_governance, GOVERNANCE_FILE};
+use dbcanon_core::lineage::feedback::{
+    apply_comment_feedback, apply_sensitivity_feedback, compute_lineage_feedback,
+    FeedbackApplyResult, LineageFeedbackPlan,
+};
 use dbcanon_core::lineage::model::{IssueSeverity, LineageGraph, LineageIssue, NodeKind};
 use dbcanon_core::lineage::scale::infer_warehouse_layer;
 use dbcanon_core::lineage::store::{list_graphs, load_graph, save_graph, LineagePaths};
 use dbcanon_core::lineage::{analyze_files, LineageInputFile};
+use dbcanon_core::project::ANNOTATIONS_FILE;
 use dbcanon_types::governance::GovernanceDocument;
+use dbcanon_types::ScanSnapshot;
 use serde::Serialize;
 
 use crate::CliResult;
@@ -65,6 +73,40 @@ pub enum LineageCommand {
         format: LineageExportFormat,
         #[arg(long, value_name = "PATH", help = "Output file path.")]
         out: PathBuf,
+    },
+    #[command(
+        about = "Compute or apply evidence-backed comment and sensitivity feedback from stored lineage graphs."
+    )]
+    Feedback {
+        #[arg(
+            value_name = "PROJECT",
+            help = "Project directory containing .dbcanon/lineage/."
+        )]
+        project: String,
+        #[arg(
+            long,
+            help = "Apply comment propagation suggestions to annotations.yaml."
+        )]
+        apply_comments: bool,
+        #[arg(
+            long,
+            help = "Apply sensitivity upgrade suggestions to governance.yaml."
+        )]
+        apply_sensitivity: bool,
+        #[arg(
+            long,
+            help = "Overwrite existing non-empty comments when applying comment feedback."
+        )]
+        overwrite_comments: bool,
+        #[arg(
+            long,
+            default_value = "cli",
+            value_name = "NAME",
+            help = "Actor name recorded for applied feedback changes."
+        )]
+        actor: String,
+        #[arg(long, help = "Emit output as JSON.")]
+        json: bool,
     },
 }
 
@@ -177,12 +219,169 @@ fn bare_table_name(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or(name)
 }
 
-fn matches_table(node_id: &str, node_name: &str, query_lower: &str) -> bool {
+pub(crate) fn matches_table(node_id: &str, node_name: &str, query_lower: &str) -> bool {
     let id_lower = node_id.to_ascii_lowercase();
     let name_lower = node_name.to_ascii_lowercase();
     let bare_lower = bare_table_name(&name_lower);
     let query_bare = bare_table_name(query_lower);
     id_lower == query_lower || name_lower == query_lower || bare_lower == query_bare
+}
+
+pub(crate) fn resolve_project_file(project: &Path, filename: &str) -> PathBuf {
+    let primary = project.join(filename);
+    if primary.is_file() {
+        return primary;
+    }
+    let fallback = project.join(".dbcanon").join(filename);
+    if fallback.is_file() {
+        return fallback;
+    }
+    primary
+}
+
+fn load_project_snapshot(project: &Path) -> Result<ScanSnapshot, String> {
+    let path = resolve_project_file(project, "snapshot.json");
+    if !path.is_file() {
+        return Err(format!("snapshot.json not found in {}", project.display()));
+    }
+    let raw = fs::read_to_string(&path)
+        .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+    serde_json::from_str(&raw).map_err(|err| format!("failed to parse {}: {err}", path.display()))
+}
+
+fn format_feedback_preview(plan: &LineageFeedbackPlan) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("{}\n", plan.summary));
+    if !plan.comment_suggestions.is_empty() {
+        out.push_str("\nComment suggestions:\n");
+        for item in &plan.comment_suggestions {
+            out.push_str(&format!(
+                "  - {}.{} <- {}.{} [{}]: {}\n",
+                item.target_table,
+                item.target_column,
+                item.source_table,
+                item.source_column,
+                item.confidence,
+                item.suggested_meaning
+            ));
+        }
+    }
+    if !plan.sensitivity_suggestions.is_empty() {
+        out.push_str("\nSensitivity suggestions:\n");
+        for item in &plan.sensitivity_suggestions {
+            let target_col = item.target_column.as_deref().unwrap_or("*");
+            let source_col = item.source_column.as_deref().unwrap_or("*");
+            let pii_tag = if item.propagate_pii { " +PII" } else { "" };
+            out.push_str(&format!(
+                "  - {}.{} ({} -> {}{}) <- {}.{}\n",
+                item.target_table,
+                target_col,
+                item.current_level,
+                item.suggested_level,
+                pii_tag,
+                item.source_table,
+                source_col
+            ));
+        }
+    }
+    out
+}
+
+fn execute_lineage_feedback(
+    project: &str,
+    apply_comments: bool,
+    apply_sensitivity: bool,
+    overwrite_comments: bool,
+    actor: &str,
+    json_output: bool,
+) -> CliResult {
+    let project_dir = PathBuf::from(project);
+    let graphs = load_project_lineage_graphs(&project_dir)?;
+    let snapshot = load_project_snapshot(&project_dir)?;
+    let governance_path = resolve_project_file(&project_dir, GOVERNANCE_FILE);
+    let governance = if governance_path.is_file() {
+        Some(load_governance(&governance_path)?)
+    } else {
+        None
+    };
+    let annotations_path = resolve_project_file(&project_dir, ANNOTATIONS_FILE);
+    let mut annotations = load_annotations_if_present(&annotations_path)?;
+    let plan = compute_lineage_feedback(
+        &graphs,
+        &snapshot,
+        governance.as_ref(),
+        if annotations.is_empty() {
+            None
+        } else {
+            Some(&annotations)
+        },
+    );
+
+    if !apply_comments && !apply_sensitivity {
+        if json_output {
+            println!("{}", serde_json::to_string_pretty(&plan)?);
+        } else {
+            print!("{}", format_feedback_preview(&plan));
+        }
+        return Ok(());
+    }
+
+    let mut applied = FeedbackApplyResult::default();
+    if apply_comments {
+        let before = annotations.clone();
+        let (applied_count, skipped_count) = apply_comment_feedback(
+            &mut annotations,
+            &plan.comment_suggestions,
+            actor,
+            overwrite_comments,
+        );
+        for (idx, entry) in annotations.iter().enumerate() {
+            let changed = idx >= before.len() || before[idx] != *entry;
+            if changed {
+                if let Some(col) = entry.column.as_deref() {
+                    set_human_annotation_with_meta(
+                        &annotations_path,
+                        &entry.table,
+                        col,
+                        entry.comment.as_deref(),
+                        entry.updated_at.as_deref(),
+                        entry.updated_by.as_deref(),
+                    )?;
+                }
+            }
+        }
+        applied.applied_comments = applied_count;
+        applied.skipped_comments = skipped_count;
+    }
+
+    if apply_sensitivity {
+        let mut doc = governance.unwrap_or_default();
+        let (applied_count, skipped_count) =
+            apply_sensitivity_feedback(&mut doc, &plan.sensitivity_suggestions, actor);
+        if applied_count > 0 {
+            save_governance(&governance_path, &doc)?;
+        }
+        applied.applied_sensitivity = applied_count;
+        applied.skipped_sensitivity = skipped_count;
+    }
+
+    if json_output {
+        let payload = serde_json::json!({
+            "plan": plan,
+            "applied": applied,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+    } else {
+        println!(
+            "{}\napplied_comments={}, skipped_comments={}, applied_sensitivity={}, skipped_sensitivity={}",
+            plan.summary,
+            applied.applied_comments,
+            applied.skipped_comments,
+            applied.applied_sensitivity,
+            applied.skipped_sensitivity
+        );
+    }
+    Ok(())
 }
 
 pub fn query_table_lineage(
@@ -706,6 +905,21 @@ pub fn run_lineage(command: LineageCommand) -> CliResult {
             println!("exported lineage to {}", out.display());
             Ok(())
         }
+        LineageCommand::Feedback {
+            project,
+            apply_comments,
+            apply_sensitivity,
+            overwrite_comments,
+            actor,
+            json,
+        } => execute_lineage_feedback(
+            &project,
+            apply_comments,
+            apply_sensitivity,
+            overwrite_comments,
+            &actor,
+            json,
+        ),
     }
 }
 
@@ -744,6 +958,125 @@ mod tests {
             err.contains("lineage check failed"),
             "unexpected error: {err}"
         );
+        let _ = fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn lineage_feedback_previews_and_applies_comments_and_sensitivity() {
+        let project = temp_project("feedback-apply");
+        let snapshot = ScanSnapshot {
+            catalog: dbcanon_types::Catalog {
+                foreign_keys: Default::default(),
+                tables: vec![
+                    dbcanon_types::TableMeta {
+                        name: "ods_orders".to_string(),
+                        kind: "table".to_string(),
+                        comment: None,
+                        columns: vec![dbcanon_types::ColumnMeta {
+                            name: "phone".to_string(),
+                            data_type: "TEXT".to_string(),
+                            nullable: true,
+                            comment: Some("Buyer phone number".to_string()),
+                            primary_key: false,
+                            unique: false,
+                            comment_source: Some("source_db".to_string()),
+                        }],
+                    },
+                    dbcanon_types::TableMeta {
+                        name: "dwd_orders".to_string(),
+                        kind: "table".to_string(),
+                        comment: None,
+                        columns: vec![dbcanon_types::ColumnMeta {
+                            name: "buyer_phone".to_string(),
+                            data_type: "TEXT".to_string(),
+                            nullable: true,
+                            comment: None,
+                            primary_key: false,
+                            unique: false,
+                            comment_source: None,
+                        }],
+                    },
+                ],
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        fs::write(
+            project.join("snapshot.json"),
+            serde_json::to_string_pretty(&snapshot).unwrap(),
+        )
+        .unwrap();
+        dbcanon_core::governance::upsert_column_governance(
+            &project.join(GOVERNANCE_FILE),
+            "ods_orders",
+            "phone",
+            Some(dbcanon_types::governance::SecurityLevel::L3),
+            Some(dbcanon_types::governance::PiiState::Confirmed),
+            None,
+            None,
+            Some("steward"),
+        )
+        .unwrap();
+        let sql_path = project.join("etl.sql");
+        fs::write(
+            &sql_path,
+            "INSERT INTO dwd_orders (buyer_phone) SELECT o.phone FROM ods_orders o;\n",
+        )
+        .unwrap();
+        let inputs = collect_input_files(&[sql_path]).unwrap();
+        let mut graph = analyze_files(&inputs);
+        let paths = lineage_store_paths(&project);
+        paths.ensure_dir().unwrap();
+        save_graph(paths.root(), "etl", &mut graph).unwrap();
+
+        run_lineage(LineageCommand::Feedback {
+            project: project.to_string_lossy().to_string(),
+            apply_comments: false,
+            apply_sensitivity: false,
+            overwrite_comments: false,
+            actor: "cli-test".to_string(),
+            json: true,
+        })
+        .unwrap();
+        assert!(!project.join(ANNOTATIONS_FILE).exists());
+
+        run_lineage(LineageCommand::Feedback {
+            project: project.to_string_lossy().to_string(),
+            apply_comments: true,
+            apply_sensitivity: true,
+            overwrite_comments: false,
+            actor: "cli-test".to_string(),
+            json: false,
+        })
+        .unwrap();
+
+        let annotations = load_annotations_if_present(&project.join(ANNOTATIONS_FILE)).unwrap();
+        assert_eq!(annotations.len(), 1);
+        assert_eq!(annotations[0].table, "dwd_orders");
+        assert_eq!(annotations[0].column.as_deref(), Some("buyer_phone"));
+        assert_eq!(
+            annotations[0].comment.as_deref(),
+            Some("Buyer phone number")
+        );
+        assert_eq!(annotations[0].updated_by.as_deref(), Some("cli-test"));
+
+        let gov = load_governance(&project.join(GOVERNANCE_FILE)).unwrap();
+        let col = &gov.tables["dwd_orders"].columns["buyer_phone"];
+        assert_eq!(
+            col.pii_state,
+            Some(dbcanon_types::governance::PiiState::Confirmed)
+        );
+        assert_eq!(col.reviewed_by.as_deref(), Some("cli-test"));
+        let eff = dbcanon_types::governance::resolve_column_governance(
+            "dwd_orders",
+            "buyer_phone",
+            Some(&gov),
+        );
+        assert_eq!(
+            eff.security_level,
+            Some(dbcanon_types::governance::SecurityLevel::L3)
+        );
+
         let _ = fs::remove_dir_all(&project);
     }
 }

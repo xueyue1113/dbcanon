@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
 import Icon from "../Icon.vue";
 import type { LineageEdge, LineageVerificationStatus } from "../api";
-import type { SwimlaneLayout } from "../lineageViewer";
+import type { SwimlaneEdge, SwimlaneLayout } from "../lineageViewer";
 import { t } from "../state";
 import type { CatalogMatchStatus } from "./useLineageGraph";
 
@@ -39,8 +39,90 @@ const emit = defineEmits<{
 
 const swimlaneWrap = ref<HTMLElement | null>(null);
 const viewerHost = ref<HTMLElement | null>(null);
+const isPanning = ref(false);
+let panMoved = false;
+let panStartX = 0;
+let panStartY = 0;
+let panScrollLeft = 0;
+let panScrollTop = 0;
 
 defineExpose({ swimlaneWrap, viewerHost });
+
+const nodeNameById = computed(() => {
+  const map = new Map<string, string>();
+  for (const node of props.swimlane?.nodes ?? []) {
+    map.set(node.id, node.name);
+  }
+  return map;
+});
+
+function onPanMove(event: PointerEvent) {
+  const wrap = swimlaneWrap.value;
+  if (!wrap || !isPanning.value) return;
+  const dx = event.clientX - panStartX;
+  const dy = event.clientY - panStartY;
+  if (!panMoved && Math.hypot(dx, dy) > 4) {
+    panMoved = true;
+  }
+  if (panMoved) {
+    wrap.scrollLeft = panScrollLeft - dx;
+    wrap.scrollTop = panScrollTop - dy;
+  }
+}
+
+function detachPanListeners() {
+  window.removeEventListener("pointermove", onPanMove);
+  window.removeEventListener("pointerup", onPanEnd);
+  window.removeEventListener("pointercancel", onPanEnd);
+}
+
+function onPanEnd() {
+  isPanning.value = false;
+  detachPanListeners();
+}
+
+function onPanStart(event: PointerEvent) {
+  if (event.button !== 0 || !swimlaneWrap.value) return;
+  panMoved = false;
+  panStartX = event.clientX;
+  panStartY = event.clientY;
+  panScrollLeft = swimlaneWrap.value.scrollLeft;
+  panScrollTop = swimlaneWrap.value.scrollTop;
+  isPanning.value = true;
+  window.addEventListener("pointermove", onPanMove);
+  window.addEventListener("pointerup", onPanEnd);
+  window.addEventListener("pointercancel", onPanEnd);
+}
+
+function onSwimlaneWheel(event: WheelEvent) {
+  if (!(event.ctrlKey || event.metaKey)) return;
+  event.preventDefault();
+  const step = event.deltaY < 0 ? 0.1 : -0.1;
+  const next = Math.min(2, Math.max(0.5, Math.round((props.zoomLevel + step) * 10) / 10));
+  if (next !== props.zoomLevel) {
+    emit("update:zoomLevel", next);
+  }
+}
+
+function onNodeClick(nodeId: string) {
+  if (panMoved) {
+    panMoved = false;
+    return;
+  }
+  emit("focusNode", nodeId);
+}
+
+function onEdgeClick(edgeId: string) {
+  if (panMoved) {
+    panMoved = false;
+    return;
+  }
+  emit("selectEdge", edgeId);
+}
+
+onBeforeUnmount(() => {
+  detachPanListeners();
+});
 
 function matchesRiskFilter(node: { hasPii: boolean; riskTier?: string; isFocus: boolean }): boolean {
   if (props.nodeRiskFilter === "pii") return node.hasPii || node.isFocus;
@@ -63,9 +145,24 @@ function isGhostNode(nodeId: string): boolean {
   return st !== null && !st.matched;
 }
 
-function nodeTitle(node: { id: string; name: string; layer: string; fieldCount: number }): string {
+function nodeRole(node: { upstreamCount: number; downstreamCount: number }): string | null {
+  if (node.downstreamCount >= 3) return t("lineageNodeRoleHub");
+  if (node.downstreamCount === 0 && node.upstreamCount > 0) return t("lineageNodeRoleSink");
+  return null;
+}
+
+function edgeTitle(edge: SwimlaneEdge): string {
+  const source = nodeNameById.value.get(edge.sourceId) ?? edge.sourceId;
+  const target = nodeNameById.value.get(edge.targetId) ?? edge.targetId;
+  const parts = [`${source} → ${target}`, props.statusLabel(edge.status)];
+  if (edge.isReverse) parts.push(t("lineageEdgeReverseTag"));
+  return parts.join(" · ");
+}
+
+function nodeTitle(node: { id: string; name: string; layer: string; fieldCount: number; upstreamCount: number; downstreamCount: number }): string {
   const st = matchOf(node.id);
-  const base = `${node.name} (${node.layer} · ${node.fieldCount} cols)`;
+  const role = nodeRole(node);
+  const base = `${node.name} (${node.layer} · ${node.fieldCount} cols)${role ? ` · ${role}` : ""}`;
   if (!st) return base;
   return `${base} · ${st.matched ? t("lineageCatalogMatched") : t("lineageCatalogGhost")}`;
 }
@@ -125,7 +222,14 @@ function nodeTitle(node: { id: string; name: string; layer: string; fieldCount: 
     <span class="lineage-legend-item"><i class="sl-line-sample is-inferred"></i>{{ t("lineageLegendInferred") }}</span>
     <span class="lineage-legend-item"><i class="sl-line-sample is-reverse"></i>{{ t("lineageLegendReverse") }}</span>
   </div>
-  <div v-if="(canvasMode === 'flow' || canvasMode === 'swimlane') && swimlane" ref="swimlaneWrap" class="lineage-swimlane-wrap">
+  <div
+    v-if="(canvasMode === 'flow' || canvasMode === 'swimlane') && swimlane"
+    ref="swimlaneWrap"
+    class="lineage-swimlane-wrap"
+    :class="{ 'is-panning': isPanning }"
+    @pointerdown="onPanStart"
+    @wheel="onSwimlaneWheel"
+  >
     <svg
       class="lineage-swimlane-svg"
       :viewBox="`0 0 ${swimlane.width} ${swimlane.height}`"
@@ -167,19 +271,27 @@ function nodeTitle(node: { id: string; name: string; layer: string; fieldCount: 
       </g>
 
       <g>
-        <path
-          v-for="edge in swimlane.edges"
-          :key="edge.id"
-          :d="edge.path"
-          class="sl-edge"
-          :marker-end="edge.isReverse ? 'url(#sl-arrow-reverse)' : (hoverChain && hoverChain.edges.has(edge.id) ? 'url(#sl-arrow-hot)' : 'url(#sl-arrow-default)')"
-          :class="{
-            'sl-edge-reverse': edge.isReverse,
-            'sl-edge-inferred': edge.status === 'inferred',
-            'sl-edge-dim': hoverChain && !hoverChain.edges.has(edge.id),
-            'sl-edge-hot': hoverChain && hoverChain.edges.has(edge.id),
-          }"
-        />
+        <g v-for="edge in swimlane.edges" :key="edge.id">
+          <path
+            :d="edge.path"
+            class="sl-edge"
+            :marker-end="edge.isReverse ? 'url(#sl-arrow-reverse)' : (edge.id === selectedEdgeId || (hoverChain && hoverChain.edges.has(edge.id)) ? 'url(#sl-arrow-hot)' : 'url(#sl-arrow-default)')"
+            :class="{
+              'sl-edge-reverse': edge.isReverse,
+              'sl-edge-inferred': edge.status === 'inferred',
+              'sl-edge-dim': hoverChain && !hoverChain.edges.has(edge.id) && edge.id !== selectedEdgeId,
+              'sl-edge-hot': hoverChain && hoverChain.edges.has(edge.id),
+              'sl-edge-selected': edge.id === selectedEdgeId,
+            }"
+          />
+          <path
+            class="sl-edge-hit"
+            :d="edge.path"
+            @click.stop="onEdgeClick(edge.id)"
+          >
+            <title>{{ edgeTitle(edge) }}</title>
+          </path>
+        </g>
       </g>
 
       <g
@@ -194,7 +306,7 @@ function nodeTitle(node: { id: string; name: string; layer: string; fieldCount: 
           'sl-node-hot': hoverChain && hoverChain.nodes.has(node.id),
         }"
         @mouseenter="emit('update:hoveredNodeId', node.id)"
-        @click="emit('focusNode', node.id)"
+        @click="onNodeClick(node.id)"
       >
         <rect :x="node.x" :y="node.y" :width="node.w" :height="node.h" rx="9" class="sl-node-rect" />
         <rect :x="node.x" :y="node.y + 8" width="4" :height="node.h - 16" rx="2" :class="`sl-layer-${node.layer.toLowerCase()}`" />
@@ -218,7 +330,7 @@ function nodeTitle(node: { id: string; name: string; layer: string; fieldCount: 
           {{ node.name.length > 23 ? node.name.slice(0, 22) + "…" : node.name }}
         </text>
         <text :x="node.x + 14" :y="node.y + 46" class="sl-node-meta tabular">
-          {{ node.layer }} · {{ node.fieldCount }} cols · ↑{{ node.upstreamCount }} ↓{{ node.downstreamCount }}{{ node.hasPii ? " · " + t("lineageLegendMasking") : "" }}
+          {{ node.layer }} · {{ node.fieldCount }} cols · ↑{{ node.upstreamCount }} ↓{{ node.downstreamCount }}{{ nodeRole(node) ? " · " + nodeRole(node) : "" }}{{ node.hasPii ? " · " + t("lineageLegendMasking") : "" }}
         </text>
       </g>
     </svg>

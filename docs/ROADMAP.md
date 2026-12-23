@@ -30,6 +30,7 @@
 | **v0.1.3** *(已发布)* | 活资产字典 2.5 & AI 联觉 | HTML 字典 2.5 键盘速查与敏感徽章 + Query 语义联觉条 + 列级影响半径（桌面端 + 第 17 个 MCP 工具 `get_column_impact`）+ KB Sync Diff |
 | **v0.1.4** *(已发布)* | Git-Native 团队协同与多库联邦 | 按表无损拆分/合并 YAML + 跨引擎联邦与多环境 Diff + `contract --check` ODCS 校验 + `diff --markdown` + 侧栏 AI 待裁决角标 + PG/MySQL/Doris 超时修复 + `dead_code` 与模板清理 |
 | **v0.1.5** *(已发布)* | Policy-as-Code 与发布加固 | 声明式自定义规则引擎 + `dbcanon policy check-rules` + 社区规则包示例 `dw-standard.yaml` + `docs/RULEPACKS.md` + 非阻塞 macOS Release 发布 |
+| **v0.1.6** *(已发布)* | 轻量质量探查与血缘反哺闭环 | 5 引擎只读受限采样质量探查 + 泳道图拖拽平移/滚轮缩放/连线点击高亮 + 血缘语义/敏感等级反哺（桌面端 + CLI + 第 18 个 MCP 工具 `get_lineage_feedback`） |
 
 ---
 

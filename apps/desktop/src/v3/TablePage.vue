@@ -22,7 +22,7 @@ import {
 } from "./state";
 import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
 import { issueKindKey, objectKindKey } from "./i18n";
-import { annotationSave, governanceSaveColumn, governanceSaveTable, lineageEgoGraph, type CatalogColumn, type CatalogTable, type EgoLineageResult } from "./api";
+import { annotationSave, governanceSaveColumn, governanceSaveTable, lineageEgoGraph, tableQualityProbePlan, type CatalogColumn, type CatalogTable, type EgoLineageResult, type TableProbeSqlPlan } from "./api";
 import { useQueryPreset } from "./queryBus";
 import { useModal } from "./useModal";
 
@@ -89,6 +89,13 @@ const egoLineage = ref<EgoLineageResult | null>(null);
 const egoLineageLoading = ref(false);
 let egoLineageSeq = 0;
 
+const probeOpen = ref(false);
+const probeLoading = ref(false);
+const probePlan = ref<TableProbeSqlPlan | null>(null);
+const probeError = ref("");
+const probeCopied = ref(false);
+let probeSeq = 0;
+
 const fullTableName = computed(() => {
   if (!table.value) return "";
   return table.value.schema ? `${table.value.schema}.${table.value.name}` : table.value.name;
@@ -153,6 +160,12 @@ const directDownstreamTables = computed(() => {
 watch(
   [() => projectRoot.value, () => fullTableName.value],
   async ([root, name]) => {
+    probeSeq += 1;
+    probeOpen.value = false;
+    probeLoading.value = false;
+    probePlan.value = null;
+    probeError.value = "";
+    probeCopied.value = false;
     const seq = ++egoLineageSeq;
     egoLineage.value = null;
     if (!root || !name) {
@@ -454,6 +467,57 @@ function openIssues(): void {
   go("issues", table.value?.name ?? "");
 }
 
+async function toggleProbePlan(): Promise<void> {
+  if (probeOpen.value) {
+    probeOpen.value = false;
+    return;
+  }
+  if (!projectRoot.value) {
+    showToast(t("tableProbeNoRoot"), { tone: "warn" });
+    return;
+  }
+  if (!fullTableName.value) return;
+  const seq = ++probeSeq;
+  probeOpen.value = true;
+  probeLoading.value = true;
+  probeError.value = "";
+  probeCopied.value = false;
+  try {
+    const res = await tableQualityProbePlan({
+      project_root: projectRoot.value,
+      table: fullTableName.value,
+      dialect: activeConnection.value?.type_key || undefined,
+    });
+    if (seq === probeSeq) {
+      probePlan.value = res;
+    }
+  } catch (err) {
+    if (seq === probeSeq) {
+      const msg = err instanceof Error ? err.message : String(err);
+      probeError.value = t("tableProbeFailed", msg);
+      showToast(probeError.value, { tone: "error" });
+    }
+  } finally {
+    if (seq === probeSeq) {
+      probeLoading.value = false;
+    }
+  }
+}
+
+async function copyProbeSql(): Promise<void> {
+  if (!probePlan.value?.sql) return;
+  try {
+    await copyText(probePlan.value.sql);
+    probeCopied.value = true;
+    toast(t("tableProbeCopied"));
+    window.setTimeout(() => {
+      probeCopied.value = false;
+    }, 1800);
+  } catch {
+    showToast(t("tableProbeCopyFailed"), { tone: "warn" });
+  }
+}
+
 const SECURITY_LEVELS = ["L1", "L2", "L3", "L4"] as const;
 const PII_CATEGORIES = ["phone", "email", "id_card", "bank_card", "secret", "name", "address", "ip", "custom"] as const;
 const MASK_POLICIES = ["auto", "partial", "redact", "none"] as const;
@@ -622,6 +686,10 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
             <p class="page-subtitle">{{ table.comment || t("tableMissing") }}</p>
           </div>
           <div class="title-actions">
+            <button type="button" class="dc-btn" :disabled="probeLoading" @click="toggleProbePlan()">
+              <Icon name="terminal" :size="13" />
+              <span>{{ t("tableProbeBtn") }}</span>
+            </button>
             <button class="dc-btn" @click="copyForAi()">
               <Icon name="copy" :size="13" />
               <span>{{ t("copyForAi") }}</span>
@@ -724,6 +792,44 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
           </div>
         </div>
       </header>
+
+      <section v-if="probeOpen" class="well probe-card" aria-live="polite">
+        <div class="probe-head">
+          <div class="probe-title-row">
+            <strong>{{ t("tableProbeTitle") }}</strong>
+            <span class="section-note">{{ t("tableProbeReadOnly") }}</span>
+          </div>
+          <div class="probe-actions">
+            <button
+              v-if="probePlan?.sql"
+              type="button"
+              class="dc-btn dc-btn--sm dc-btn--primary"
+              @click="copyProbeSql()"
+            >
+              <Icon :name="probeCopied ? 'check' : 'copy'" :size="12" />
+              <span>{{ probeCopied ? t("tableProbeCopied") : t("tableProbeCopySql") }}</span>
+            </button>
+            <button type="button" class="dc-btn dc-btn--sm dc-btn--ghost" @click="probeOpen = false">
+              {{ t("tableProbeClose") }}
+            </button>
+          </div>
+        </div>
+        <div v-if="probeLoading" class="section-note">{{ t("tableProbeLoading") }}</div>
+        <div v-else-if="probeError" class="probe-error" role="alert">{{ probeError }}</div>
+        <template v-else-if="probePlan">
+          <div class="probe-chips">
+            <span class="dc-badge mono">{{ t("tableProbeDialect", probePlan.dialect) }}</span>
+            <span class="dc-badge tabular">{{ t("tableProbeSampleLimit", probePlan.sample_limit) }}</span>
+            <span class="dc-badge mono">
+              {{ probePlan.freshness_column ? t("tableProbeFreshness", probePlan.freshness_column) : t("tableProbeFreshnessNone") }}
+            </span>
+            <span class="dc-badge mono">
+              {{ probePlan.pk_columns.length ? t("tableProbePk", probePlan.pk_columns.join(", ")) : t("tableProbePkNone") }}
+            </span>
+          </div>
+          <pre class="probe-sql mono">{{ probePlan.sql }}</pre>
+        </template>
+      </section>
 
       <div v-if="issues.length" class="issue-callout">
         <div class="issue-callout-top">
@@ -1089,3 +1195,60 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
     </aside>
   </div>
 </template>
+
+<style scoped>
+.probe-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.probe-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.probe-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.probe-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.probe-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.probe-error {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--dc-danger-line);
+  background: var(--dc-danger-soft);
+  color: var(--dc-danger-ink);
+  font-size: 12.5px;
+}
+
+.probe-sql {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--dc-code-border);
+  background: var(--dc-code-bg);
+  color: var(--dc-text);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-x: auto;
+  white-space: pre;
+}
+</style>

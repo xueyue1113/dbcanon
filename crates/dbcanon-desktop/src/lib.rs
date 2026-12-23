@@ -47,7 +47,8 @@ use crate::export_cmd::{
 };
 use crate::lineage::{
     lineage_ai_repair_script, lineage_analyze, lineage_column_impact, lineage_export_file,
-    lineage_get, lineage_list, lineage_search, lineage_staleness,
+    lineage_feedback_apply, lineage_feedback_preview, lineage_get, lineage_list, lineage_search,
+    lineage_staleness, table_quality_probe_plan,
 };
 use crate::notify::{
     notify_config_get, notify_config_save, notify_preview_digest, notify_send_test,
@@ -218,7 +219,10 @@ pub fn run() {
             lineage_catalog_overview,
             lineage_ego_graph,
             lineage_column_impact,
+            lineage_feedback_preview,
+            lineage_feedback_apply,
             lineage_export_file,
+            table_quality_probe_plan,
             ai_explain_issue,
             ai_draft_comments,
             ai_draft_accept,

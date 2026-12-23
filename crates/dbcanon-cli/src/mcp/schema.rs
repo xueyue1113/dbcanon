@@ -230,6 +230,17 @@ impl<'a> McpServer<'a> {
                     "additionalProperties": false
                 }
             }),
+            json!({
+                "name": "get_lineage_feedback",
+                "description": "Compute evidence-backed comment propagation suggestions, sensitivity upgrade suggestions, and table-level lineage role profiles from stored lineage graphs under .dbcanon/lineage/.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "table": { "type": "string", "description": "Optional case-insensitive table name filter." }
+                    },
+                    "additionalProperties": false
+                }
+            }),
         ];
         if self.readonly.is_some() {
             tools.push(json!({

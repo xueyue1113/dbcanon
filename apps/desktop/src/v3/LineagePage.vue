@@ -3,16 +3,19 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import Icon from "./Icon.vue";
 import {
   lineageAiRepairScript,
+  lineageFeedbackApply,
+  lineageFeedbackPreview,
   type EvidenceRef,
   type LineageAiRepairCandidate,
   type LineageEdge,
+  type LineageFeedbackPlan,
   type LineageGraph,
 } from "./api";
 import {
   buildLineageAdjacency, computeLineageLayout, mountLineageViewer,
   traceConnectedChainFromAdj, type LineageNodeMeta, type LineageViewerHandle,
 } from "./lineageViewer";
-import { lineageEnabled, lineageFocusTable, openTable, overview, state, t, toast } from "./state";
+import { lineageEnabled, lineageFocusTable, loadOverview, openTable, overview, showToast, state, t, toast } from "./state";
 import LineageSourcePanel from "./lineage/LineageSourcePanel.vue";
 import LineageBranchTable from "./lineage/LineageBranchTable.vue";
 import LineageGraphCanvas from "./lineage/LineageGraphCanvas.vue";
@@ -52,6 +55,68 @@ const repairError = ref("");
 const repairCandidates = ref<LineageAiRepairCandidate[]>([]);
 const repairQuarantined = ref(0);
 const repairCompleted = ref(false);
+const feedbackOpen = ref(false);
+const feedbackPlan = ref<LineageFeedbackPlan | null>(null);
+const feedbackLoading = ref(false);
+const feedbackBusy = ref(false);
+const feedbackError = ref("");
+const applyComments = ref(true);
+const applySensitivity = ref(true);
+
+async function openFeedbackPreview(): Promise<void> {
+  if (!root.value) {
+    showToast(t("lineageFeedbackNoRoot"), { tone: "warn" });
+    return;
+  }
+  feedbackOpen.value = true;
+  feedbackLoading.value = true;
+  feedbackError.value = "";
+  feedbackPlan.value = null;
+  try {
+    const plan = await lineageFeedbackPreview({ project_root: root.value });
+    feedbackPlan.value = plan;
+    applyComments.value = plan.comment_suggestions.length > 0;
+    applySensitivity.value = plan.sensitivity_suggestions.length > 0;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    feedbackError.value = t("lineageFeedbackFailed", msg);
+    showToast(feedbackError.value, { tone: "error" });
+  } finally {
+    feedbackLoading.value = false;
+  }
+}
+
+async function confirmFeedback(): Promise<void> {
+  if (!root.value || feedbackBusy.value || (!applyComments.value && !applySensitivity.value)) return;
+  feedbackBusy.value = true;
+  feedbackError.value = "";
+  try {
+    const actorName = localStorage.getItem("dbcanon.v3.actor")?.trim() || undefined;
+    const res = await lineageFeedbackApply({
+      project_root: root.value,
+      apply_comments: applyComments.value,
+      apply_sensitivity: applySensitivity.value,
+      actor: actorName,
+    });
+    feedbackOpen.value = false;
+    toast(
+      t(
+        "lineageFeedbackDone",
+        res.applied_comments,
+        res.skipped_comments,
+        res.applied_sensitivity,
+        res.skipped_sensitivity,
+      ),
+    );
+    await Promise.allSettled([loadOverview(), refreshCatalogOverview()]);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    feedbackError.value = t("lineageFeedbackApplyFailed", msg);
+    showToast(feedbackError.value, { tone: "error" });
+  } finally {
+    feedbackBusy.value = false;
+  }
+}
 
 async function requestRepair(edge: LineageEdge): Promise<void> {
   repairError.value = "";
@@ -273,6 +338,9 @@ onBeforeUnmount(() => { viewerClosed = true; destroyViewer(); });
         <p class="page-subtitle">{{ t("lineageDescEvidence") }}</p>
       </div>
       <div v-if="lineageEnabled" class="lineage-head-actions">
+        <button class="btn btn-sm" type="button" :disabled="feedbackLoading" @click="openFeedbackPreview">
+          <Icon name="sparkles" :size="12" /><span>{{ t("lineageFeedbackBtn") }}</span>
+        </button>
         <button class="btn btn-sm btn-quiet" type="button" :aria-pressed="!sideCollapsed" @click="sideCollapsed = !sideCollapsed">
           <Icon name="file" :size="12" /><span>{{ sideCollapsed ? t("lineageToggleSideShow") : t("lineageToggleSideHide") }}</span>
         </button>
@@ -495,12 +563,16 @@ onBeforeUnmount(() => { viewerClosed = true; destroyViewer(); });
     <LineageModals
       v-model:clear-open="clearOpen" v-model:save-open="saveOpen" v-model:save-name="saveName"
       v-model:delete-open="deleteOpen" v-model:review-open="reviewOpen" v-model:review-note="reviewNote"
+      v-model:feedback-open="feedbackOpen" v-model:apply-comments="applyComments" v-model:apply-sensitivity="applySensitivity"
       :files-count="files.length" :node-count="graph?.nodes.length ?? 0" :edge-count="graph?.edges.length ?? 0"
       :root="root" :delete-target="deleteTarget" :review-action="reviewAction"
       :review-edge-label="reviewEdgeLabel" :review-busy="reviewBusy"
+      :feedback-plan="feedbackPlan" :feedback-loading="feedbackLoading"
+      :feedback-busy="feedbackBusy" :feedback-error="feedbackError"
       @cancel-review="reviewOpen = false; reviewAction = ''"
       @confirm-clear="clearOpen = false; files = []" @confirm-save="confirmSave"
       @confirm-delete="confirmDelete" @confirm-review="confirmReview"
+      @confirm-feedback="confirmFeedback"
     />
   </div>
 </template>
