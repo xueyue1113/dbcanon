@@ -2,65 +2,64 @@
 :root[data-theme="light"] {
   color-scheme: light;
 
-
-  --dc-backdrop-mesh:
-    radial-gradient(760px 620px at 6% 10%, rgba(147, 197, 253, 0.48), transparent 60%),
-    radial-gradient(640px 540px at 18% 90%, rgba(167, 243, 208, 0.46), transparent 62%),
-    radial-gradient(680px 520px at 92% 8%, rgba(199, 210, 254, 0.44), transparent 58%),
-    radial-gradient(540px 440px at 78% 88%, rgba(186, 230, 253, 0.36), transparent 60%),
-    linear-gradient(145deg, #E7EEF7 0%, #F1F5FA 48%, #E8F2F0 100%);
-
-
-  --dc-glass-sidebar: rgba(250, 252, 255, 0.54);
-  --dc-glass-bar: rgba(255, 255, 255, 0.62);
-  --dc-glass-pill: rgba(255, 255, 255, 0.72);
-  --dc-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.96), inset -1px 0 0 rgba(255, 255, 255, 0.72);
-
-
   --dc-canvas: #ECF1F7;
-  --dc-canvas-sheet: rgba(248, 251, 255, 0.54);
-  --dc-surface: rgba(255, 255, 255, 0.74);
-  --dc-raised: rgba(255, 255, 255, 0.88);
-  --dc-inset: rgba(15, 23, 42, 0.048);
-  --dc-inset-2: rgba(15, 23, 42, 0.075);
-  --dc-hover: rgba(15, 23, 42, 0.048);
-  --dc-selected: rgba(255, 255, 255, 0.88);
-  --dc-overlay: rgba(15, 23, 42, 0.24);
+  --dc-backdrop-mesh:
+    radial-gradient(720px 560px at 8% 10%, rgba(147, 197, 253, 0.30), transparent 60%),
+    radial-gradient(620px 520px at 18% 90%, rgba(167, 243, 208, 0.28), transparent 62%),
+    radial-gradient(640px 480px at 90% 8%, rgba(199, 210, 254, 0.26), transparent 58%),
+    linear-gradient(150deg, #E8EFF7 0%, #F1F5FA 52%, #EBF2F1 100%);
 
+  --dc-canvas-sheet: rgba(244, 248, 253, 0.56);
+  --dc-glass-sidebar: rgba(248, 251, 255, 0.68);
+  --dc-glass-bar: rgba(252, 254, 255, 0.74);
+  --dc-glass-pill: rgba(255, 255, 255, 0.82);
+  --dc-glass-blur: blur(24px) saturate(180%);
+  --dc-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.90), inset -1px 0 0 rgba(255, 255, 255, 0.64);
+
+  --dc-surface: #FFFFFF;
+  --dc-raised: rgba(255, 255, 255, 0.94);
+  --dc-inset: rgba(15, 23, 42, 0.04);
+  --dc-inset-2: rgba(15, 23, 42, 0.07);
+  --dc-hover: rgba(15, 23, 42, 0.045);
+  --dc-selected: rgba(15, 23, 42, 0.065);
+  --dc-overlay: rgba(15, 23, 42, 0.26);
 
   --dc-line-subtle: rgba(15, 23, 42, 0.065);
   --dc-line: rgba(15, 23, 42, 0.095);
   --dc-line-strong: rgba(15, 23, 42, 0.16);
-  --dc-sidebar-border: rgba(15, 23, 42, 0.075);
-  --dc-line-focus: #0B8F63;
-  --dc-focus-ring: 0 0 0 3px rgba(11, 143, 99, 0.24);
-
+  --dc-sidebar-border: rgba(15, 23, 42, 0.08);
+  --dc-line-focus: var(--dc-accent);
+  --dc-focus-ring: 0 0 0 3px var(--dc-accent-line);
 
   --dc-text: #0F1115;
   --dc-text-2: #4E5563;
-  --dc-text-3: #858D9B;
+  --dc-text-3: #5E6778;
   --dc-text-inverse: #FFFFFF;
   --dc-text-on-accent: #FFFFFF;
+  --dc-muted: #5E6778;
+  --dc-muted-soft: rgba(15, 23, 42, 0.045);
+  --dc-muted-line: rgba(15, 23, 42, 0.10);
 
+  --dc-accent: #0B825A;
+  --dc-accent-hover: #086F4D;
+  --dc-accent-ink: #086F4D;
+  --dc-accent-soft: rgba(11, 130, 90, 0.10);
+  --dc-accent-soft-2: rgba(11, 130, 90, 0.16);
+  --dc-accent-line: rgba(11, 130, 90, 0.26);
+  --dc-accent-fg: var(--dc-text-on-accent);
+  --dc-accent-wash: var(--dc-accent-soft);
 
-  --dc-accent: #0F1115;
-  --dc-accent-hover: #252A34;
-  --dc-accent-soft: rgba(15, 23, 42, 0.05);
-  --dc-accent-soft-2: rgba(15, 23, 42, 0.09);
-  --dc-accent-line: rgba(15, 23, 42, 0.14);
-  --dc-accent-ink: #0F1115;
+  --dc-brand: var(--dc-accent);
+  --dc-brand-hover: var(--dc-accent-hover);
+  --dc-brand-soft: var(--dc-accent-soft);
+  --dc-brand-line: var(--dc-accent-line);
+  --dc-brand-ink: var(--dc-accent-ink);
 
-  --dc-brand: #0B8F63;
-  --dc-brand-hover: #087752;
-  --dc-brand-soft: rgba(11, 143, 99, 0.10);
-  --dc-brand-line: rgba(11, 143, 99, 0.24);
-  --dc-brand-ink: #087752;
-
-  --dc-ok: #0B8F63;
-  --dc-ok-hover: #087752;
-  --dc-ok-soft: rgba(11, 143, 99, 0.10);
-  --dc-ok-line: rgba(11, 143, 99, 0.24);
-  --dc-ok-ink: #087752;
+  --dc-ok: #0B825A;
+  --dc-ok-hover: #086F4D;
+  --dc-ok-soft: rgba(11, 130, 90, 0.10);
+  --dc-ok-line: rgba(11, 130, 90, 0.26);
+  --dc-ok-ink: #086F4D;
 
   --dc-ai: #5353CF;
   --dc-ai-hover: #4343B8;
@@ -68,160 +67,252 @@
   --dc-ai-line: rgba(83, 83, 207, 0.24);
   --dc-ai-ink: #4343B8;
 
-  --dc-warn: #BE7407;
-  --dc-warn-hover: #9E6005;
-  --dc-warn-soft: rgba(190, 116, 7, 0.10);
-  --dc-warn-line: rgba(190, 116, 7, 0.24);
-  --dc-warn-ink: #9E6005;
+  --dc-warn: #B45309;
+  --dc-warn-hover: #92400E;
+  --dc-warn-soft: rgba(180, 83, 9, 0.10);
+  --dc-warn-line: rgba(180, 83, 9, 0.26);
+  --dc-warn-ink: #9A4507;
 
   --dc-danger: #CE2A48;
   --dc-danger-hover: #AD203A;
   --dc-danger-soft: rgba(206, 42, 72, 0.085);
   --dc-danger-line: rgba(206, 42, 72, 0.24);
   --dc-danger-ink: #AD203A;
+  --dc-bad: var(--dc-danger);
 
-  --dc-info: #2563EB;
-  --dc-info-soft: rgba(37, 99, 235, 0.09);
-  --dc-info-line: rgba(37, 99, 235, 0.22);
-  --dc-info-ink: #1D4ED8;
+  --dc-info: #1D5BD6;
+  --dc-info-soft: rgba(29, 91, 214, 0.10);
+  --dc-info-line: rgba(29, 91, 214, 0.26);
+  --dc-info-ink: #1A4FB8;
 
-  --dc-muted: #858D9B;
-  --dc-muted-soft: rgba(15, 23, 42, 0.045);
-  --dc-muted-line: rgba(15, 23, 42, 0.10);
+  --dc-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 18px -8px rgba(15, 23, 42, 0.08);
+  --dc-shadow-pop: 0 10px 28px -6px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+  --dc-shadow-modal: 0 24px 64px -14px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(15, 23, 42, 0.08);
 
-
-  --dc-shadow-focus: 0 1px 2px rgba(15, 23, 42, 0.04),
-                     0 10px 28px -6px rgba(15, 23, 42, 0.085),
-                     0 24px 52px -14px rgba(15, 23, 42, 0.075),
-                     inset 0 1px 0 rgba(255, 255, 255, 0.95);
-  --dc-shadow-pill: 0 1px 3px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.95);
-  --dc-shadow-modal: 0 28px 70px -14px rgba(15, 23, 42, 0.22),
-                     0 0 0 1px rgba(255, 255, 255, 0.72) inset,
-                     0 0 0 1px rgba(15, 23, 42, 0.08);
+  --dc-shadow-focus: var(--dc-shadow-card);
+  --dc-shadow-pill: 0 1px 3px rgba(15, 23, 42, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.90);
   --dc-shadow-keycap: 0 1px 0 rgba(15, 23, 42, 0.10), inset 0 1px 0 #FFFFFF;
-  --dc-btn-rim: 0 1px 2px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --dc-btn-rim: 0 1px 2px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.86);
   --dc-shadow-xs: 0 1px 1px rgba(15, 23, 42, 0.04);
   --dc-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
-  --dc-shadow-md: 0 2px 8px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
-  --dc-shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.12), 0 2px 8px rgba(15, 23, 42, 0.05);
-  --dc-shadow-xl: 0 24px 56px rgba(15, 23, 42, 0.16), 0 4px 12px rgba(15, 23, 42, 0.06);
+  --dc-shadow-md: var(--dc-shadow-card);
+  --dc-shadow-lg: var(--dc-shadow-pop);
+  --dc-shadow-xl: var(--dc-shadow-modal);
   --dc-focus-ring-danger: 0 0 0 3px rgba(206, 42, 72, 0.16);
   --dc-code-bg: rgba(15, 23, 42, 0.036);
-  --dc-code-border: rgba(15, 23, 42, 0.06);
+  --dc-code-border: rgba(15, 23, 42, 0.07);
   --dc-code-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.03);
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-
+  --dc-canvas: #0B0E14;
   --dc-backdrop-mesh:
-    radial-gradient(760px 600px at 8% 12%, rgba(56, 189, 248, 0.16), transparent 58%),
-    radial-gradient(680px 560px at 18% 92%, rgba(16, 185, 129, 0.16), transparent 60%),
-    radial-gradient(720px 520px at 88% 8%, rgba(99, 102, 241, 0.18), transparent 58%),
-    radial-gradient(560px 440px at 72% 84%, rgba(14, 165, 233, 0.10), transparent 60%),
-    linear-gradient(155deg, #0D1017 0%, #111622 52%, #0C1018 100%);
+    radial-gradient(720px 540px at 8% 12%, rgba(56, 189, 248, 0.10), transparent 58%),
+    radial-gradient(640px 520px at 18% 92%, rgba(16, 185, 129, 0.10), transparent 60%),
+    linear-gradient(155deg, #0B0E14 0%, #0F141E 54%, #0B0F16 100%);
 
+  --dc-canvas-sheet: rgba(11, 14, 20, 0.56);
+  --dc-glass-sidebar: rgba(17, 22, 31, 0.72);
+  --dc-glass-bar: rgba(17, 22, 31, 0.78);
+  --dc-glass-pill: rgba(255, 255, 255, 0.07);
+  --dc-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.10), inset -1px 0 0 rgba(255, 255, 255, 0.06);
 
-  --dc-glass-sidebar: rgba(22, 26, 36, 0.64);
-  --dc-glass-bar: rgba(22, 27, 38, 0.72);
-  --dc-glass-pill: rgba(255, 255, 255, 0.09);
-  --dc-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset -1px 0 0 rgba(255, 255, 255, 0.08);
+  --dc-surface: #161C26;
+  --dc-raised: #1E2533;
+  --dc-inset: rgba(9, 12, 18, 0.56);
+  --dc-inset-2: rgba(17, 22, 31, 0.78);
+  --dc-hover: rgba(255, 255, 255, 0.055);
+  --dc-selected: rgba(255, 255, 255, 0.09);
+  --dc-overlay: rgba(6, 9, 14, 0.68);
 
-
-  --dc-canvas: #0E121A;
-  --dc-canvas-sheet: rgba(15, 19, 28, 0.58);
-  --dc-surface: rgba(28, 33, 45, 0.74);
-  --dc-raised: rgba(38, 45, 61, 0.88);
-  --dc-inset: rgba(11, 14, 21, 0.56);
-  --dc-inset-2: rgba(17, 21, 31, 0.74);
-  --dc-hover: rgba(255, 255, 255, 0.07);
-  --dc-selected: rgba(255, 255, 255, 0.13);
-  --dc-overlay: rgba(4, 7, 13, 0.68);
-
-
-  --dc-line-subtle: rgba(255, 255, 255, 0.085);
-  --dc-line: rgba(255, 255, 255, 0.13);
-  --dc-line-strong: rgba(255, 255, 255, 0.22);
-  --dc-sidebar-border: rgba(255, 255, 255, 0.10);
-  --dc-line-focus: #34D399;
-  --dc-focus-ring: 0 0 0 3px rgba(52, 211, 153, 0.28);
-
+  --dc-line-subtle: rgba(255, 255, 255, 0.07);
+  --dc-line: rgba(255, 255, 255, 0.11);
+  --dc-line-strong: rgba(255, 255, 255, 0.18);
+  --dc-sidebar-border: rgba(255, 255, 255, 0.09);
+  --dc-line-focus: var(--dc-accent);
+  --dc-focus-ring: 0 0 0 3px var(--dc-accent-line);
 
   --dc-text: #F2F5FA;
   --dc-text-2: #B9C3D4;
-  --dc-text-3: #8996AC;
-  --dc-text-inverse: #0D1017;
-  --dc-text-on-accent: #0D1017;
+  --dc-text-3: #95A2B8;
+  --dc-text-inverse: #0B0E14;
+  --dc-text-on-accent: #0B0E14;
+  --dc-muted: #95A2B8;
+  --dc-muted-soft: rgba(255, 255, 255, 0.05);
+  --dc-muted-line: rgba(255, 255, 255, 0.10);
 
+  --dc-accent: #22C58B;
+  --dc-accent-hover: #34D399;
+  --dc-accent-ink: #34D399;
+  --dc-accent-soft: rgba(34, 197, 139, 0.14);
+  --dc-accent-soft-2: rgba(34, 197, 139, 0.22);
+  --dc-accent-line: rgba(34, 197, 139, 0.28);
+  --dc-accent-fg: var(--dc-text-on-accent);
+  --dc-accent-wash: var(--dc-accent-soft);
 
-  --dc-accent: #E8EEF7;
-  --dc-accent-hover: #FFFFFF;
-  --dc-accent-soft: rgba(255, 255, 255, 0.08);
-  --dc-accent-soft-2: rgba(255, 255, 255, 0.14);
-  --dc-accent-line: rgba(255, 255, 255, 0.20);
-  --dc-accent-ink: #F2F5FA;
+  --dc-brand: var(--dc-accent);
+  --dc-brand-hover: var(--dc-accent-hover);
+  --dc-brand-soft: var(--dc-accent-soft);
+  --dc-brand-line: var(--dc-accent-line);
+  --dc-brand-ink: var(--dc-accent-ink);
 
-  --dc-brand: #10B981;
-  --dc-brand-hover: #0EA572;
-  --dc-brand-soft: rgba(16, 185, 129, 0.13);
-  --dc-brand-line: rgba(16, 185, 129, 0.26);
-  --dc-brand-ink: #34D399;
-
-  --dc-ok: #10B981;
-  --dc-ok-hover: #0EA572;
-  --dc-ok-soft: rgba(16, 185, 129, 0.13);
-  --dc-ok-line: rgba(16, 185, 129, 0.26);
+  --dc-ok: #22C58B;
+  --dc-ok-hover: #34D399;
+  --dc-ok-soft: rgba(34, 197, 139, 0.14);
+  --dc-ok-line: rgba(34, 197, 139, 0.28);
   --dc-ok-ink: #34D399;
 
   --dc-ai: #818CF8;
   --dc-ai-hover: #A5B4FC;
-  --dc-ai-soft: rgba(129, 140, 248, 0.13);
-  --dc-ai-line: rgba(129, 140, 248, 0.24);
+  --dc-ai-soft: rgba(129, 140, 248, 0.14);
+  --dc-ai-line: rgba(129, 140, 248, 0.26);
   --dc-ai-ink: #A5B4FC;
 
-  --dc-warn: #EAB308;
-  --dc-warn-hover: #FACC15;
-  --dc-warn-soft: rgba(234, 179, 8, 0.12);
-  --dc-warn-line: rgba(234, 179, 8, 0.24);
+  --dc-warn: #F59E0B;
+  --dc-warn-hover: #FBBF24;
+  --dc-warn-soft: rgba(245, 158, 11, 0.14);
+  --dc-warn-line: rgba(245, 158, 11, 0.28);
   --dc-warn-ink: #FBBF24;
 
   --dc-danger: #F43F5E;
   --dc-danger-hover: #FB7185;
-  --dc-danger-soft: rgba(244, 63, 94, 0.12);
-  --dc-danger-line: rgba(244, 63, 94, 0.24);
+  --dc-danger-soft: rgba(244, 63, 94, 0.14);
+  --dc-danger-line: rgba(244, 63, 94, 0.26);
   --dc-danger-ink: #FB7185;
+  --dc-bad: var(--dc-danger);
 
   --dc-info: #60A5FA;
-  --dc-info-soft: rgba(96, 165, 250, 0.12);
-  --dc-info-line: rgba(96, 165, 250, 0.24);
+  --dc-info-soft: rgba(96, 165, 250, 0.14);
+  --dc-info-line: rgba(96, 165, 250, 0.28);
   --dc-info-ink: #93C5FD;
 
-  --dc-muted: #686E7A;
-  --dc-muted-soft: rgba(255, 255, 255, 0.05);
-  --dc-muted-line: rgba(255, 255, 255, 0.10);
+  --dc-shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 8px 24px -10px rgba(4, 7, 13, 0.56);
+  --dc-shadow-pop: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 14px 36px -10px rgba(4, 7, 13, 0.68);
+  --dc-shadow-modal: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 0 0 1px rgba(255, 255, 255, 0.10), 0 28px 72px -16px rgba(4, 7, 13, 0.78);
 
-
-  --dc-shadow-focus: inset 0 1px 0 rgba(255, 255, 255, 0.15),
-                     0 0 0 1px rgba(255, 255, 255, 0.08),
-                     0 20px 48px -12px rgba(0, 0, 0, 0.62);
-  --dc-shadow-pill: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 2px 8px rgba(0, 0, 0, 0.36);
-  --dc-shadow-modal: inset 0 1px 0 rgba(255, 255, 255, 0.16),
-                     0 0 0 1px rgba(255, 255, 255, 0.11),
-                     0 32px 80px -14px rgba(0, 0, 0, 0.78);
-  --dc-shadow-keycap: 0 1px 0 rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.15);
-  --dc-btn-rim: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 1px 3px rgba(0, 0, 0, 0.34);
-  --dc-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.24);
-  --dc-shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.28);
-  --dc-shadow-md: 0 6px 18px rgba(0, 0, 0, 0.34);
-  --dc-shadow-lg: 0 16px 38px rgba(0, 0, 0, 0.44);
-  --dc-shadow-xl: 0 28px 64px rgba(0, 0, 0, 0.54);
+  --dc-shadow-focus: var(--dc-shadow-card);
+  --dc-shadow-pill: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 2px 6px rgba(4, 7, 13, 0.36);
+  --dc-shadow-keycap: 0 1px 0 rgba(4, 7, 13, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --dc-btn-rim: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 1px 2px rgba(4, 7, 13, 0.32);
+  --dc-shadow-xs: 0 1px 2px rgba(4, 7, 13, 0.24);
+  --dc-shadow-sm: 0 2px 6px rgba(4, 7, 13, 0.28);
+  --dc-shadow-md: var(--dc-shadow-card);
+  --dc-shadow-lg: var(--dc-shadow-pop);
+  --dc-shadow-xl: var(--dc-shadow-modal);
   --dc-focus-ring-danger: 0 0 0 3px rgba(244, 63, 94, 0.26);
-  --dc-code-bg: rgba(10, 13, 20, 0.72);
+  --dc-code-bg: rgba(9, 12, 18, 0.72);
   --dc-code-border: rgba(255, 255, 255, 0.10);
-  --dc-code-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.45);
+  --dc-code-shadow: inset 0 1px 3px rgba(4, 7, 13, 0.45);
 }
 
+:root[data-accent="emerald"],
+:root[data-theme="light"][data-accent="emerald"] {
+  --dc-accent: #0B825A;
+  --dc-accent-hover: #086F4D;
+  --dc-accent-ink: #086F4D;
+  --dc-text-on-accent: #FFFFFF;
+  --dc-accent-soft: rgba(11, 130, 90, 0.10);
+  --dc-accent-soft-2: rgba(11, 130, 90, 0.16);
+  --dc-accent-line: rgba(11, 130, 90, 0.26);
+}
+
+:root[data-theme="dark"][data-accent="emerald"] {
+  --dc-accent: #22C58B;
+  --dc-accent-hover: #34D399;
+  --dc-accent-ink: #34D399;
+  --dc-text-on-accent: #0B0E14;
+  --dc-accent-soft: rgba(34, 197, 139, 0.14);
+  --dc-accent-soft-2: rgba(34, 197, 139, 0.22);
+  --dc-accent-line: rgba(34, 197, 139, 0.28);
+}
+
+:root[data-accent="sapphire"],
+:root[data-theme="light"][data-accent="sapphire"] {
+  --dc-accent: #1D5BD6;
+  --dc-accent-hover: #1749B2;
+  --dc-accent-ink: #1A4FB8;
+  --dc-text-on-accent: #FFFFFF;
+  --dc-accent-soft: rgba(29, 91, 214, 0.10);
+  --dc-accent-soft-2: rgba(29, 91, 214, 0.16);
+  --dc-accent-line: rgba(29, 91, 214, 0.26);
+}
+
+:root[data-theme="dark"][data-accent="sapphire"] {
+  --dc-accent: #60A5FA;
+  --dc-accent-hover: #93C5FD;
+  --dc-accent-ink: #60A5FA;
+  --dc-text-on-accent: #0B0E14;
+  --dc-accent-soft: rgba(96, 165, 250, 0.14);
+  --dc-accent-soft-2: rgba(96, 165, 250, 0.22);
+  --dc-accent-line: rgba(96, 165, 250, 0.28);
+}
+
+:root[data-accent="graphite"],
+:root[data-theme="light"][data-accent="graphite"] {
+  --dc-accent: #27303F;
+  --dc-accent-hover: #19202B;
+  --dc-accent-ink: #27303F;
+  --dc-text-on-accent: #FFFFFF;
+  --dc-accent-soft: rgba(39, 48, 63, 0.08);
+  --dc-accent-soft-2: rgba(39, 48, 63, 0.14);
+  --dc-accent-line: rgba(39, 48, 63, 0.22);
+}
+
+:root[data-theme="dark"][data-accent="graphite"] {
+  --dc-accent: #DCE4F2;
+  --dc-accent-hover: #FFFFFF;
+  --dc-accent-ink: #CBD5E1;
+  --dc-text-on-accent: #0B0E14;
+  --dc-accent-soft: rgba(220, 228, 242, 0.10);
+  --dc-accent-soft-2: rgba(220, 228, 242, 0.16);
+  --dc-accent-line: rgba(220, 228, 242, 0.24);
+}
+
+:root[data-accent="amber"],
+:root[data-theme="light"][data-accent="amber"] {
+  --dc-accent: #B45309;
+  --dc-accent-hover: #92400E;
+  --dc-accent-ink: #9A4507;
+  --dc-text-on-accent: #FFFFFF;
+  --dc-accent-soft: rgba(180, 83, 9, 0.10);
+  --dc-accent-soft-2: rgba(180, 83, 9, 0.16);
+  --dc-accent-line: rgba(180, 83, 9, 0.26);
+}
+
+:root[data-theme="dark"][data-accent="amber"] {
+  --dc-accent: #F59E0B;
+  --dc-accent-hover: #FBBF24;
+  --dc-accent-ink: #FBBF24;
+  --dc-text-on-accent: #0B0E14;
+  --dc-accent-soft: rgba(245, 158, 11, 0.14);
+  --dc-accent-soft-2: rgba(245, 158, 11, 0.22);
+  --dc-accent-line: rgba(245, 158, 11, 0.28);
+}
+
+:root,
+:root[data-density="comfortable"] {
+  --dc-row-h: 40px;
+  --dc-card-pad: 16px;
+  --dc-cell-py: 10px;
+  --dc-cell-px: 12px;
+  --dc-ctrl-h: 32px;
+  --dc-ctrl-h-sm: 28px;
+  --dc-gap: 12px;
+  --row-py: 9px;
+}
+
+:root[data-density="compact"] {
+  --dc-row-h: 32px;
+  --dc-card-pad: 12px;
+  --dc-cell-py: 6px;
+  --dc-cell-px: 10px;
+  --dc-ctrl-h: 28px;
+  --dc-ctrl-h-sm: 24px;
+  --dc-gap: 8px;
+  --row-py: 6px;
+}
 
 :root {
   --dc-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI",
@@ -231,39 +322,25 @@
   --dc-font-mono: "Cascadia Code", "Cascadia Mono", "SF Mono", "JetBrains Mono", "Consolas",
     ui-monospace, monospace;
 
-  --dc-fs-11: 11px;
-  --dc-fs-12: 12px;
-  --dc-fs-13: 13px;
+  --dc-fs-xs: 11px;
+  --dc-fs-sm: 12px;
+  --dc-fs-base: 13px;
+  --dc-fs-lg: 16px;
+  --dc-fs-xl: 22px;
+
+  --dc-fs-11: var(--dc-fs-xs);
+  --dc-fs-12: var(--dc-fs-sm);
+  --dc-fs-13: var(--dc-fs-base);
   --dc-fs-14: 14px;
-  --dc-fs-16: 16px;
+  --dc-fs-16: var(--dc-fs-lg);
   --dc-fs-20: 20px;
   --dc-fs-26: 26px;
+  --dc-fs-28: 28px;
 
   --dc-fw-regular: 400;
   --dc-fw-medium: 500;
   --dc-fw-semibold: 600;
   --dc-fw-bold: 700;
-
-  --dc-s1: 4px;
-  --dc-s2: 6px;
-  --dc-s3: 8px;
-  --dc-s4: 12px;
-  --dc-s5: 16px;
-  --dc-s6: 20px;
-  --dc-s7: 24px;
-  --dc-s8: 32px;
-
-  --dc-r-sm: 6px;
-  --dc-r-md: 9px;
-  --dc-r-lg: 14px;
-  --dc-r-pill: 999px;
-
-  --dc-ctrl-h: 30px;
-  --dc-rail-w: 232px;
-  --dc-topbar-h: 48px;
-  --dc-statusbar-h: 36px;
-
-  --dc-fs-28: 28px;
 
   --dc-lh-tight: 1.25;
   --dc-lh-snug: 1.4;
@@ -275,23 +352,133 @@
   --dc-ls-normal: 0;
   --dc-ls-wide: 0.04em;
 
+  --dc-s1: 4px;
+  --dc-s2: 6px;
+  --dc-s3: 8px;
+  --dc-s4: 12px;
+  --dc-s5: 16px;
+  --dc-s6: 20px;
+  --dc-s7: 24px;
+  --dc-s8: 32px;
   --dc-s9: 40px;
   --dc-s10: 56px;
 
-  --dc-r-xs: 3px;
-  --dc-r-xl: 16px;
+  --dc-r-xs: 4px;
+  --dc-r-sm: 6px;
+  --dc-r-md: 8px;
+  --dc-r-lg: 12px;
+  --dc-r-xl: 14px;
+  --dc-r-pill: 999px;
 
-  --dc-ctrl-h-sm: 26px;
-  --dc-row-h: 36px;
+  --dc-rail-w: 232px;
+  --dc-topbar-h: 48px;
+  --dc-statusbar-h: 32px;
 
-  --dc-dur: 170ms;
+  --dc-dur-fast: 120ms;
+  --dc-dur-med: 180ms;
+  --dc-dur: var(--dc-dur-med);
+  --dc-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
   --dc-z-sticky: 20;
   --dc-z-pop: 40;
   --dc-z-drawer: 60;
   --dc-z-modal: 80;
   --dc-z-toast: 100;
 
-  --dc-dur-fast: 130ms;
-  --dc-dur-med: 200ms;
-  --dc-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --dc-border: var(--dc-line);
+  --dc-border-sub: var(--dc-line-subtle);
+  --dc-surface-1: var(--dc-surface);
+  --dc-surface-2: var(--dc-inset);
+  --dc-surface-hover: var(--dc-hover);
+  --dc-ink-1: var(--dc-text);
+  --dc-text-1: var(--dc-text);
+  --dc-ink-2: var(--dc-text-2);
+  --dc-ink-3: var(--dc-text-3);
+  --dc-bg-canvas: var(--dc-canvas);
+  --dc-glass-bg: var(--dc-canvas-sheet);
+  --dc-glass-border: var(--dc-line);
+
+  --bg-shell: var(--dc-canvas);
+  --bg-sheet: var(--dc-surface);
+  --bg-well: var(--dc-inset);
+  --bg-hover: var(--dc-hover);
+  --bg-active: var(--dc-selected);
+  --bg-subtle: var(--dc-inset);
+  --bg-panel: var(--dc-surface);
+  --bg-overlay: var(--dc-overlay);
+  --bg: var(--dc-canvas);
+  --surface: var(--dc-surface);
+  --line: var(--dc-line);
+  --line-sheet: var(--dc-line);
+  --line-well: var(--dc-line-subtle);
+  --line-hair: var(--dc-line-subtle);
+  --line-ctrl: var(--dc-line-strong);
+  --line-strong: var(--dc-line-strong);
+  --ink: var(--dc-text);
+  --ink-1: var(--dc-text);
+  --ink-2: var(--dc-text-2);
+  --ink-3: var(--dc-text-3);
+  --ink-inv: var(--dc-text-inverse);
+  --muted: var(--dc-muted);
+  --accent: var(--dc-accent);
+  --primary: var(--dc-accent);
+  --ghost: transparent;
+  --interactive: var(--dc-accent);
+  --danger: var(--dc-danger);
+  --cta-bg: var(--dc-accent);
+  --cta-hover: var(--dc-accent-hover);
+  --cta-ink: var(--dc-text-on-accent);
+  --teal: var(--dc-brand);
+  --teal-hover: var(--dc-brand-hover);
+  --teal-wash: var(--dc-brand-soft);
+  --teal-line: var(--dc-brand-line);
+  --focus-ring: var(--dc-focus-ring);
+  --issue: var(--dc-danger);
+  --issue-hover: var(--dc-danger-hover);
+  --issue-ink: var(--dc-text-on-accent);
+  --issue-wash: var(--dc-danger-soft);
+  --issue-line: var(--dc-danger-line);
+  --warn: var(--dc-warn);
+  --warn-wash: var(--dc-warn-soft);
+  --warn-line: var(--dc-warn-line);
+  --info: var(--dc-info);
+  --info-wash: var(--dc-info-soft);
+  --info-line: var(--dc-info-line);
+  --font-sans: var(--dc-font-sans);
+  --font-mono: var(--dc-font-mono);
+  --fs-xs: var(--dc-fs-xs);
+  --fs-sm: var(--dc-fs-sm);
+  --fs-base: var(--dc-fs-base);
+  --fs-md: var(--dc-fs-14);
+  --fs-xl: var(--dc-fs-xl);
+  --editor-font-size: 12.5px;
+  --fw-regular: var(--dc-fw-regular);
+  --fw-medium: var(--dc-fw-medium);
+  --fw-strong: var(--dc-fw-semibold);
+  --sp-1: var(--dc-s1);
+  --sp-2: var(--dc-s3);
+  --sp-3: var(--dc-s4);
+  --sp-4: var(--dc-s5);
+  --sp-5: var(--dc-s7);
+  --sp-6: var(--dc-s8);
+  --r-sm: var(--dc-r-sm);
+  --r-md: var(--dc-r-md);
+  --r-lg: var(--dc-r-lg);
+  --r-sheet: var(--dc-r-lg);
+  --r-pill: var(--dc-r-pill);
+  --shadow-sheet: var(--dc-shadow-card);
+  --shadow-pop: var(--dc-shadow-pop);
+  --shadow-modal: var(--dc-shadow-modal);
+  --z-base: 1;
+  --z-sticky: var(--dc-z-sticky);
+  --z-pop: var(--dc-z-pop);
+  --z-drawer: var(--dc-z-drawer);
+  --z-modal: var(--dc-z-modal);
+  --z-toast: var(--dc-z-toast);
+  --dur-fast: var(--dc-dur-fast);
+  --dur-panel: var(--dc-dur-med);
+  --ease-out: var(--dc-ease);
+  --rail-w: var(--dc-rail-w);
+  --topbar-h: var(--dc-topbar-h);
+  --statusbar-h: var(--dc-statusbar-h);
 }

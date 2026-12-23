@@ -9,7 +9,7 @@ const rustDesktopSrc = path.join(root, "crates", "dbcanon-desktop", "src");
 const i18nFile = path.join(desktopSrc, "v3", "i18n.ts");
 const i18nDir = path.join(desktopSrc, "v3", "i18n");
 
-const MAX_CSS_IMPORTANT_COUNT = 113;
+const MAX_CSS_IMPORTANT_COUNT = 6;
 
 function walkExt(dir, ext, out = []) {
   if (!fs.existsSync(dir)) return out;

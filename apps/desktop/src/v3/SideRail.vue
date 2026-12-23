@@ -21,10 +21,8 @@ import {
   recentRows,
   refreshConnections,
   prefs,
-  resolvedTheme,
   savePrefs,
   selectConnection,
-  setTheme,
   state,
   t,
   tableState,
@@ -198,10 +196,6 @@ async function confirmDelete(): Promise<void> {
   } finally {
     deleting.value = false;
   }
-}
-
-function toggleTheme(): void {
-  setTheme(resolvedTheme.value === "dark" ? "light" : "dark");
 }
 
 const RAIL_MIN = 180;
@@ -480,14 +474,6 @@ function iconFor(kind: string): string {
       <button class="footer-action" :title="t('settings')" :aria-label="t('settings')" @click="state.settingsOpen = true">
         <Icon name="settings" :size="13" />
         <span>{{ t("settings") }}</span>
-      </button>
-      <button
-        class="footer-action"
-        :title="resolvedTheme === 'dark' ? t('themeLight') : t('themeDark')"
-        :aria-label="resolvedTheme === 'dark' ? t('themeLight') : t('themeDark')"
-        @click="toggleTheme()"
-      >
-        <Icon :name="resolvedTheme === 'dark' ? 'sun' : 'moon'" :size="13" />
       </button>
     </div>
     <div

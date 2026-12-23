@@ -8,7 +8,11 @@ import { englishLeaks, hasKey, translate } from "../src/v3/i18n.ts";
 import { formatStamp } from "../src/v3/time.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const css = readFileSync(path.join(root, "src", "styles", "app.css"), "utf8");
+const stylesDir = path.join(root, "src", "styles");
+const entryCss = readFileSync(path.join(stylesDir, "app.css"), "utf8");
+const css = entryCss.replace(/@import\s+"([^"]+)";/g, (_, rel) =>
+  readFileSync(path.join(stylesDir, rel), "utf8"),
+);
 
 function block(selector) {
   const start = css.indexOf(selector + " {");
@@ -96,20 +100,26 @@ test("timestamps render as short local dates instead of raw ISO strings", () => 
   assert.equal(formatStamp("", "zh"), "");
 });
 
-test("design tokens define a compact type scale and desktop radii", () => {
-  for (const size of ["--fs-xs: 11px;", "--fs-sm: 12px;", "--fs-base: 13px;", "--fs-md: 14px;", "--fs-xl: 22px;"]) {
+test("design tokens define the Neon dual-theme type scale, radii, accents and density", () => {
+  for (const size of ["--dc-fs-xs: 11px;", "--dc-fs-sm: 12px;", "--dc-fs-base: 13px;", "--dc-fs-lg: 16px;", "--dc-fs-xl: 22px;"]) {
     assert.ok(css.includes(size), "missing type scale step: " + size);
   }
-  for (const radius of ["--r-sm: 4px;", "--r-md: 6px;", "--r-lg: 8px;", "--r-sheet: 12px;", "--r-pill: 999px;"]) {
+  for (const radius of ["--dc-r-sm: 6px;", "--dc-r-md: 8px;", "--dc-r-lg: 12px;", "--dc-r-pill: 999px;"]) {
     assert.ok(css.includes(radius), "missing radius step: " + radius);
   }
-  for (const layer of ["--z-base: 1;", "--z-sticky: 20;", "--z-pop: 40;", "--z-drawer: 60;", "--z-modal: 80;", "--z-toast: 100;"]) {
+  for (const layer of ["--z-base: 1;", "--z-sticky: var(--dc-z-sticky);", "--dc-z-sticky: 20;", "--dc-z-pop: 40;", "--dc-z-drawer: 60;", "--dc-z-modal: 80;", "--dc-z-toast: 100;"]) {
     assert.ok(css.includes(layer), "missing z-index step: " + layer);
   }
-  assert.ok(css.includes("--dur-fast: 120ms;"));
-  assert.ok(css.includes("--dur-panel: 160ms;"));
-  assert.ok(css.includes("--ink-3: #66635B;"));
-  assert.ok(css.includes("--ink-3: #949188;"));
-  assert.ok(css.includes("--focus-ring:"));
+  assert.ok(css.includes("--dc-dur-fast: 120ms;"));
+  assert.ok(css.includes("--dc-dur-med: 180ms;"));
+  assert.ok(css.includes("--dc-text-3: #5E6778;"));
+  assert.ok(css.includes("--dc-text-3: #95A2B8;"));
+  assert.ok(css.includes("--dc-focus-ring:"));
+  assert.ok(css.includes('[data-accent="emerald"]'));
+  assert.ok(css.includes('[data-accent="sapphire"]'));
+  assert.ok(css.includes('[data-accent="graphite"]'));
+  assert.ok(css.includes('[data-accent="amber"]'));
+  assert.ok(css.includes('[data-density="compact"]'));
   assert.equal(css.includes("backdrop-filter: blur(3px)"), false);
+  assert.ok((css.match(/backdrop-filter\s*:/g) ?? []).length <= 5);
 });
