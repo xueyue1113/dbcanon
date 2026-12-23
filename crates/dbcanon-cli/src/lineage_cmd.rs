@@ -200,7 +200,7 @@ pub fn query_table_lineage(
     let mut node_kinds: BTreeMap<String, NodeKind> = BTreeMap::new();
     let mut upstream_adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut downstream_adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut all_edges: Vec<(
+    type TraceEdge = (
         String,
         String,
         String,
@@ -208,7 +208,8 @@ pub fn query_table_lineage(
         String,
         Option<String>,
         Option<String>,
-    )> = Vec::new();
+    );
+    let mut all_edges: Vec<TraceEdge> = Vec::new();
     let mut seed_ids: BTreeSet<String> = BTreeSet::new();
 
     for graph in graphs {

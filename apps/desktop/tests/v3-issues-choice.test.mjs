@@ -1496,7 +1496,7 @@ test("issue confirm chord ignores guarded keys and stops after the page unmounts
     assert.ok(prefillTab, "the prefill queue tab must exist");
     prefillTab.click();
     await waitFor(() => ui.host.querySelectorAll(".triage-item").length === 1);
-    const mac = /Mac|iPhone|iPad|iPod/i.test(ui.window.navigator.platform);
+    const mac = /Mac|iPhone|iPad|iPod/i.test(globalThis.navigator?.platform ?? ui.window.navigator.platform);
     const chord = mac ? { metaKey: true } : { ctrlKey: true };
     const pressEnter = (init, target = ui.window) =>
       target.dispatchEvent(

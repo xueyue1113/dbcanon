@@ -912,8 +912,9 @@ fn build_lineage_summary_md(
     excluded_lower: &BTreeSet<String>,
     zh: bool,
 ) -> (String, usize) {
-    let mut grouped: BTreeMap<(String, String, String), (&str, u16, BTreeSet<&str>)> =
-        BTreeMap::new();
+    type LineageEdgeKey = (String, String, String);
+    type LineageEdgeSummary<'a> = (&'a str, u16, BTreeSet<&'a str>);
+    let mut grouped: BTreeMap<LineageEdgeKey, LineageEdgeSummary<'_>> = BTreeMap::new();
     for edge in edges {
         let status = edge.verification_status.as_str();
         let accepted = status == "accepted";
