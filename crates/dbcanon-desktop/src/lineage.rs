@@ -6,9 +6,11 @@ use dbcanon_core::lineage::scale::{
     build_catalog_lineage_overview, extract_ego_lineage, CatalogLineageOverview, EgoDirection,
     EgoLineageOptions, EgoLineageResult,
 };
+#[cfg(any(feature = "ai", test))]
+use dbcanon_core::lineage::AiCandidateEdge as VerifyCandidateEdge;
 use dbcanon_core::lineage::{
-    AiCandidateEdge as VerifyCandidateEdge, LineageEdge, LineageGraph, LineageIndexEntry,
-    LineageInputFile, LineageReview, LineageReviewAction, LineageStaleInfo,
+    LineageEdge, LineageGraph, LineageIndexEntry, LineageInputFile, LineageReview,
+    LineageReviewAction, LineageStaleInfo,
 };
 use dbcanon_core::project::ProjectPaths;
 use dbcanon_types::governance::{GovernanceDocument, PiiState, SecurityLevel};
