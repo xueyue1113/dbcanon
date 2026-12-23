@@ -87,7 +87,17 @@ pub fn normalize_whitespace(text: &str) -> String {
 
 /// Comparison form for expressions: lower case, no whitespace, no identifier quotes.
 pub fn normalize_expression(text: &str) -> String {
-    text.chars()
+    let mut cleaned = String::with_capacity(text.len());
+    for line in text.lines() {
+        let trimmed = match line.find("--") {
+            Some(idx) => &line[..idx],
+            None => line,
+        };
+        cleaned.push_str(trimmed);
+    }
+    cleaned
+        .replace("!=", "<>")
+        .chars()
         .filter(|ch| !ch.is_whitespace() && !matches!(ch, '`' | '"' | '\'' | '[' | ']'))
         .collect::<String>()
         .to_ascii_lowercase()

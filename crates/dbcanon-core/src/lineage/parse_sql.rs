@@ -1245,7 +1245,10 @@ pub fn dynamic_reason(text: &str) -> Option<String> {
 }
 
 fn is_session_control(text: &str) -> bool {
-    SESSION_CONTROL.contains(&first_keyword(text).as_str())
+    let kw = first_keyword(text);
+    kw.is_empty()
+        || SESSION_CONTROL.contains(&kw.as_str())
+        || matches!(kw.as_str(), "DELETE" | "DROP" | "TRUNCATE")
 }
 
 fn first_line(text: &str) -> String {
@@ -1257,9 +1260,26 @@ fn first_line(text: &str) -> String {
 }
 
 fn first_keyword(text: &str) -> String {
-    text.split_whitespace()
+    let mut rest = text.trim_start();
+    loop {
+        if rest.starts_with("--") {
+            match rest.find('\n') {
+                Some(idx) => rest = rest[idx + 1..].trim_start(),
+                None => return String::new(),
+            }
+        } else if rest.starts_with("/*") {
+            match rest.find("*/") {
+                Some(idx) => rest = rest[idx + 2..].trim_start(),
+                None => return String::new(),
+            }
+        } else {
+            break;
+        }
+    }
+    rest.split_whitespace()
         .next()
         .unwrap_or_default()
+        .trim_end_matches(';')
         .to_ascii_uppercase()
 }
 

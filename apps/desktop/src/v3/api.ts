@@ -1368,3 +1368,11 @@ export function lineageEgoGraph(input: {
 }): Promise<EgoLineageResult> {
   return invoke<EgoLineageResult>("lineage_ego_graph", { input });
 }
+
+export function lineageExportFile(input: {
+  project_root: string;
+  file_name: string;
+  content: string;
+}): Promise<string> {
+  return invoke<string>("lineage_export_file", { input });
+}

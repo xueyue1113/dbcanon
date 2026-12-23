@@ -69,8 +69,9 @@ use crate::connections::{
 };
 use crate::connections::{connection_meta_list, connection_meta_save};
 use crate::lineage::{
-    lineage_analyze, lineage_catalog_overview, lineage_delete, lineage_ego_graph, lineage_get,
-    lineage_list, lineage_review, lineage_save, lineage_search, lineage_staleness,
+    lineage_analyze, lineage_catalog_overview, lineage_delete, lineage_ego_graph,
+    lineage_export_file, lineage_get, lineage_list, lineage_review, lineage_save, lineage_search,
+    lineage_staleness,
 };
 use crate::notify::{
     notify_config_get, notify_config_save, notify_preview_digest, notify_send_test,
@@ -3394,6 +3395,7 @@ pub fn run() {
             lineage_staleness,
             lineage_catalog_overview,
             lineage_ego_graph,
+            lineage_export_file,
             ai_explain_issue,
             ai_draft_comments,
             ai_draft_accept,

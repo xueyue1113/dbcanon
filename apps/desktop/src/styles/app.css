@@ -15986,3 +15986,272 @@ html[data-theme="dark"] .lineage-canvas {
   font-size: 11.5px;
   color: var(--dc-text-2);
 }
+
+.lineage-unified-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--dc-line-subtle);
+}
+
+.lineage-search-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lineage-branch-select {
+  max-width: 220px;
+  min-height: 28px;
+  font-size: 12px;
+}
+
+.lineage-graph-search {
+  width: 210px;
+  min-height: 28px;
+  font-size: 12px;
+}
+
+.lineage-history-chip.is-problem-chip {
+  color: var(--dc-danger-ink);
+  border-color: var(--dc-danger-line);
+  background: var(--dc-danger-soft);
+}
+
+.lineage-issues-strip {
+  margin: 10px 14px 0;
+  padding: 10px 12px;
+  border-radius: var(--dc-r-md);
+  border: 1px solid var(--dc-warn-line);
+  background: var(--dc-warn-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lineage-issues-strip-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dc-warn-ink);
+}
+
+.lineage-issues-strip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.lineage-issue-pill-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--dc-text);
+}
+
+.lineage-cap-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 10px 14px 0;
+  padding: 9px 12px;
+  border-radius: var(--dc-r-md);
+  border: 1px solid var(--dc-info-line);
+  background: var(--dc-info-soft);
+  font-size: 12px;
+  color: var(--dc-text);
+}
+
+.lineage-cap-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lineage-table-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 360px;
+  padding: 10px 14px 14px;
+  gap: 10px;
+}
+
+.lineage-table-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.lineage-table-scroll {
+  overflow: auto;
+  max-height: clamp(360px, 56vh, 680px);
+  border: 1px solid var(--dc-line-subtle);
+  border-radius: var(--dc-r-md);
+}
+
+.lineage-branch-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.lineage-branch-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  text-align: left;
+  padding: 9px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--dc-text-2);
+  background: var(--dc-raised);
+  border-bottom: 1px solid var(--dc-line);
+  white-space: nowrap;
+}
+
+.lineage-branch-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--dc-line-subtle);
+  vertical-align: middle;
+}
+
+.lineage-branch-table tbody tr {
+  cursor: pointer;
+  transition: background var(--dc-dur-fast) var(--dc-ease);
+}
+
+.lineage-branch-table tbody tr:hover {
+  background: var(--dc-hover);
+}
+
+.lineage-branch-table tbody tr.active {
+  background: var(--dc-selected);
+}
+
+.lineage-branch-table tbody tr.is-problem-row td:first-child {
+  box-shadow: inset 3px 0 0 var(--dc-danger);
+}
+
+.lineage-branch-tag {
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--dc-line);
+  background: var(--dc-inset);
+  color: var(--dc-text-2);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.lineage-cell-table {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lineage-cell-script {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 210px;
+  overflow: hidden;
+}
+
+.lineage-cell-script .section-note {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lineage-cell-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.lineage-problem-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--dc-danger-soft);
+  color: var(--dc-danger-ink);
+  border: 1px solid var(--dc-danger-line);
+}
+
+.lineage-cell-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.lineage-pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.lineage-focus-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--dc-line);
+  background: var(--dc-brand-soft);
+}
+
+.lineage-focus-bar-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lineage-focus-name {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--dc-text);
+}
+
+.lineage-table-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--dc-text);
+  cursor: pointer;
+  text-align: left;
+}
+
+.lineage-table-link:hover {
+  color: var(--dc-brand-ink);
+  text-decoration: underline;
+}

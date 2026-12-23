@@ -8,6 +8,7 @@ import {
   lineageCatalogOverview,
   lineageDelete,
   lineageEgoGraph,
+  lineageExportFile,
   lineageGet,
   lineageList,
   lineageReview,
@@ -134,10 +135,490 @@ async function copyEgoBrief(): Promise<void> {
   await copyText(activeEgo.value.impact_brief_markdown);
   flashCopied(briefCopied, 1800);
 }
-const canvasMode = ref<"viewer" | "flow" | "swimlane">("flow");
+const canvasMode = ref<"table" | "viewer" | "flow" | "swimlane">("flow");
 const zoomLevel = ref(1);
 const legendOpen = ref(false);
 const swimlaneWrap = ref<HTMLElement | null>(null);
+const hideScriptNodes = ref(true);
+const issueFilter = ref<"all" | "problems" | "review" | "verified">("all");
+const graphSearch = ref("");
+const selectedBranchKey = ref("all");
+const focusNodeId = ref("");
+const focusHistory = ref<string[]>([]);
+const showAllLargeGraph = ref(false);
+const tablePage = ref(1);
+const TABLE_PAGE_SIZE = 50;
+const GRAPH_NODE_CAP = 48;
+
+const LAYER_ORDER: Record<string, number> = {
+  ODS: 0,
+  DWD: 1,
+  DIM: 2,
+  DWS: 3,
+  ADS: 4,
+  OTHER: 5,
+};
+
+function inferTableLayer(name: string): string {
+  const low = name.toLowerCase();
+  if (low.startsWith("ods_") || low.includes(".ods_")) return "ODS";
+  if (low.startsWith("dwd_") || low.includes(".dwd_")) return "DWD";
+  if (low.startsWith("dim_") || low.includes(".dim_")) return "DIM";
+  if (low.startsWith("dws_") || low.includes(".dws_")) return "DWS";
+  if (low.startsWith("ads_") || low.includes(".ads_") || low.startsWith("dm_") || low.startsWith("rpt_")) return "ADS";
+  return "OTHER";
+}
+
+function isReverseFlow(srcLayer: string, dstLayer: string): boolean {
+  const a = LAYER_ORDER[srcLayer] ?? 5;
+  const b = LAYER_ORDER[dstLayer] ?? 5;
+  return a < 5 && b < 5 && a > b;
+}
+
+const hasScriptNodes = computed(() =>
+  (graph.value?.nodes ?? []).some((node) => node.kind === "file" || node.kind === "job"),
+);
+
+const collapsedModel = computed(() => {
+  const raw = graph.value;
+  const scriptByEdge = new Map<string, string>();
+  if (!raw) return { graph: null as LineageGraph | null, scriptByEdge };
+  if (!hideScriptNodes.value || !hasScriptNodes.value) {
+    return { graph: raw, scriptByEdge };
+  }
+  const wrapperIds = new Set(
+    raw.nodes.filter((node) => node.kind === "file" || node.kind === "job").map((node) => node.id),
+  );
+  const nodeById = new Map(raw.nodes.map((node) => [node.id, node]));
+  const incoming = new Map<string, LineageEdge[]>();
+  const outgoing = new Map<string, LineageEdge[]>();
+  for (const edge of raw.edges) {
+    const inList = incoming.get(edge.target_node_id) ?? [];
+    inList.push(edge);
+    incoming.set(edge.target_node_id, inList);
+    const outList = outgoing.get(edge.source_node_id) ?? [];
+    outList.push(edge);
+    outgoing.set(edge.source_node_id, outList);
+  }
+  const nextEdges: LineageEdge[] = [];
+  const seenPairs = new Set<string>();
+  const keptWrapperIds = new Set<string>();
+  for (const edge of raw.edges) {
+    if (!wrapperIds.has(edge.source_node_id) && !wrapperIds.has(edge.target_node_id)) {
+      const pairKey = `${edge.source_node_id}=>${edge.target_node_id}`;
+      if (!seenPairs.has(pairKey)) {
+        seenPairs.add(pairKey);
+        nextEdges.push(edge);
+      }
+    }
+  }
+  for (const wid of wrapperIds) {
+    const ins = incoming.get(wid) ?? [];
+    const outs = outgoing.get(wid) ?? [];
+    const wNode = nodeById.get(wid);
+    const scriptName = wNode?.name ?? wid;
+    if (ins.length > 0 && outs.length > 0) {
+      for (const inEdge of ins) {
+        if (wrapperIds.has(inEdge.source_node_id)) continue;
+        for (const outEdge of outs) {
+          if (wrapperIds.has(outEdge.target_node_id)) continue;
+          if (inEdge.source_node_id === outEdge.target_node_id) continue;
+          const pairKey = `${inEdge.source_node_id}=>${outEdge.target_node_id}`;
+          if (seenPairs.has(pairKey)) continue;
+          seenPairs.add(pairKey);
+          const mergedId = `${inEdge.id}__${outEdge.id}`;
+          scriptByEdge.set(mergedId, scriptName);
+          nextEdges.push({
+            ...outEdge,
+            id: mergedId,
+            source_node_id: inEdge.source_node_id,
+            target_node_id: outEdge.target_node_id,
+            evidence_refs: outEdge.evidence_refs.length ? outEdge.evidence_refs : inEdge.evidence_refs,
+          });
+        }
+      }
+    } else if (ins.length > 0 || outs.length > 0) {
+      keptWrapperIds.add(wid);
+      for (const e of [...ins, ...outs]) {
+        const pairKey = `${e.source_node_id}=>${e.target_node_id}`;
+        if (!seenPairs.has(pairKey)) {
+          seenPairs.add(pairKey);
+          scriptByEdge.set(e.id, scriptName);
+          nextEdges.push(e);
+        }
+      }
+    }
+  }
+  const usedNodeIds = new Set<string>();
+  for (const e of nextEdges) {
+    usedNodeIds.add(e.source_node_id);
+    usedNodeIds.add(e.target_node_id);
+  }
+  const nextNodes = raw.nodes.filter(
+    (node) => (!wrapperIds.has(node.id) || keptWrapperIds.has(node.id)) && (usedNodeIds.has(node.id) || raw.edges.length === 0),
+  );
+  return {
+    graph: {
+      ...raw,
+      nodes: nextNodes.length ? nextNodes : raw.nodes,
+      edges: nextEdges,
+    },
+    scriptByEdge,
+  };
+});
+
+const workingGraph = computed(() => collapsedModel.value.graph);
+
+const workingNodeMap = computed(() => {
+  const map = new Map<string, LineageGraph["nodes"][number]>();
+  for (const node of workingGraph.value?.nodes ?? []) {
+    map.set(node.id, node);
+  }
+  return map;
+});
+
+const fileNameById = computed(() => {
+  const map = new Map<string, string>();
+  for (const file of graph.value?.source_files ?? []) {
+    map.set(file.file_id, file.name);
+  }
+  return map;
+});
+
+const edgeProblemMap = computed(() => {
+  const map = new Map<string, string[]>();
+  const g = workingGraph.value;
+  if (!g) return map;
+  const issueByEdge = new Map<string, string[]>();
+  for (const iss of g.issues) {
+    if (iss.edge_id) {
+      const list = issueByEdge.get(iss.edge_id) ?? [];
+      list.push(iss.message || iss.code);
+      issueByEdge.set(iss.edge_id, list);
+    }
+  }
+  for (const edge of g.edges) {
+    const reasons: string[] = [];
+    const directIssues = issueByEdge.get(edge.id) ?? [];
+    for (const msg of directIssues) reasons.push(msg);
+    if (edge.verification_status === "review_required") reasons.push(t("lineageProblemReview"));
+    if (edge.verification_status === "rejected") reasons.push(t("lineageProblemRejected"));
+    if (edge.confidence_level === "low") reasons.push(t("lineageProblemLowConf"));
+    const srcName = workingNodeMap.value.get(edge.source_node_id)?.name ?? "";
+    const dstName = workingNodeMap.value.get(edge.target_node_id)?.name ?? "";
+    if (srcName && dstName && isReverseFlow(inferTableLayer(srcName), inferTableLayer(dstName))) {
+      reasons.push(t("lineageProblemReverse"));
+    }
+    if (reasons.length) map.set(edge.id, reasons);
+  }
+  return map;
+});
+
+const branchCatalog = computed(() => {
+  const g = workingGraph.value;
+  const edgeToBranch = new Map<string, string>();
+  const branches: { key: string; label: string; edgeCount: number; nodeCount: number; problemCount: number }[] = [];
+  if (!g) return { edgeToBranch, branches };
+  const adj = new Map<string, Set<string>>();
+  const outDeg = new Map<string, number>();
+  for (const node of g.nodes) {
+    adj.set(node.id, new Set());
+    outDeg.set(node.id, 0);
+  }
+  for (const edge of g.edges) {
+    adj.get(edge.source_node_id)?.add(edge.target_node_id);
+    adj.get(edge.target_node_id)?.add(edge.source_node_id);
+    outDeg.set(edge.source_node_id, (outDeg.get(edge.source_node_id) ?? 0) + 1);
+  }
+  const visited = new Set<string>();
+  const nodeToBranch = new Map<string, string>();
+  const rawComponents: { key: string; nodes: Set<string>; sinkName: string }[] = [];
+  let idx = 1;
+  for (const node of g.nodes) {
+    if (visited.has(node.id)) continue;
+    const comp = new Set<string>();
+    const queue = [node.id];
+    visited.add(node.id);
+    while (queue.length) {
+      const cur = queue.shift()!;
+      comp.add(cur);
+      for (const next of adj.get(cur) ?? []) {
+        if (!visited.has(next)) {
+          visited.add(next);
+          queue.push(next);
+        }
+      }
+    }
+    const compNodes = [...comp].map((id) => workingNodeMap.value.get(id)).filter(Boolean);
+    const sinks = compNodes.filter((n) => (outDeg.get(n!.id) ?? 0) === 0);
+    const rep = (sinks[0] ?? compNodes[0])?.name ?? node.name;
+    const key = `b${idx++}`;
+    for (const id of comp) nodeToBranch.set(id, key);
+    rawComponents.push({ key, nodes: comp, sinkName: rep });
+  }
+  const edgeCounts = new Map<string, number>();
+  const problemCounts = new Map<string, number>();
+  for (const edge of g.edges) {
+    const bKey = nodeToBranch.get(edge.target_node_id) ?? nodeToBranch.get(edge.source_node_id) ?? "b1";
+    edgeToBranch.set(edge.id, bKey);
+    edgeCounts.set(bKey, (edgeCounts.get(bKey) ?? 0) + 1);
+    if (edgeProblemMap.value.has(edge.id)) {
+      problemCounts.set(bKey, (problemCounts.get(bKey) ?? 0) + 1);
+    }
+  }
+  for (const comp of rawComponents) {
+    const eCount = edgeCounts.get(comp.key) ?? 0;
+    if (eCount === 0 && rawComponents.length > 1) continue;
+    branches.push({
+      key: comp.key,
+      label: comp.sinkName,
+      edgeCount: eCount,
+      nodeCount: comp.nodes.size,
+      problemCount: problemCounts.get(comp.key) ?? 0,
+    });
+  }
+  branches.sort((a, b) => b.edgeCount - a.edgeCount || a.label.localeCompare(b.label));
+  return { edgeToBranch, branches };
+});
+
+const filterCounts = computed(() => {
+  const edgesList = workingGraph.value?.edges ?? [];
+  let problems = 0;
+  let review = 0;
+  let verified = 0;
+  for (const edge of edgesList) {
+    if (edgeProblemMap.value.has(edge.id)) problems += 1;
+    if (edge.verification_status === "review_required" || edge.verification_status === "inferred") review += 1;
+    if (edge.verification_status === "parsed" || edge.verification_status === "accepted") verified += 1;
+  }
+  return {
+    all: edgesList.length,
+    problems: problems + (graph.value?.issues.filter((i) => !i.edge_id).length ?? 0),
+    problemEdges: problems,
+    review,
+    verified,
+  };
+});
+
+interface LineageTableRow {
+  edge: LineageEdge;
+  branchKey: string;
+  branchLabel: string;
+  sourceName: string;
+  sourceLayer: string;
+  targetName: string;
+  targetLayer: string;
+  scriptLabel: string;
+  problems: string[];
+}
+
+const filteredTableRows = computed<LineageTableRow[]>(() => {
+  const g = workingGraph.value;
+  if (!g) return [];
+  const q = graphSearch.value.trim().toLowerCase();
+  const branchLabelMap = new Map(branchCatalog.value.branches.map((b) => [b.key, b.label]));
+  const rows: LineageTableRow[] = [];
+  for (const edge of g.edges) {
+    const bKey = branchCatalog.value.edgeToBranch.get(edge.id) ?? "b1";
+    if (selectedBranchKey.value !== "all" && bKey !== selectedBranchKey.value) continue;
+    const problems = edgeProblemMap.value.get(edge.id) ?? [];
+    if (issueFilter.value === "problems" && problems.length === 0) continue;
+    if (
+      issueFilter.value === "review" &&
+      edge.verification_status !== "review_required" &&
+      edge.verification_status !== "inferred"
+    ) {
+      continue;
+    }
+    if (
+      issueFilter.value === "verified" &&
+      edge.verification_status !== "parsed" &&
+      edge.verification_status !== "accepted"
+    ) {
+      continue;
+    }
+    const srcName = workingNodeMap.value.get(edge.source_node_id)?.name ?? edge.source_node_id;
+    const dstName = workingNodeMap.value.get(edge.target_node_id)?.name ?? edge.target_node_id;
+    const refFile = edge.evidence_refs[0]?.file_id ? fileNameById.value.get(edge.evidence_refs[0].file_id) ?? "" : "";
+    const scriptLabel = collapsedModel.value.scriptByEdge.get(edge.id) || refFile || edge.parser_name || "—";
+    const branchLabel = branchLabelMap.get(bKey) ?? dstName;
+    if (q) {
+      const hay = `${srcName} ${dstName} ${scriptLabel} ${branchLabel} ${problems.join(" ")}`.toLowerCase();
+      if (!hay.includes(q)) continue;
+    }
+    rows.push({
+      edge,
+      branchKey: bKey,
+      branchLabel,
+      sourceName: srcName,
+      sourceLayer: inferTableLayer(srcName),
+      targetName: dstName,
+      targetLayer: inferTableLayer(dstName),
+      scriptLabel,
+      problems,
+    });
+  }
+  return rows;
+});
+
+const totalTablePages = computed(() => Math.max(1, Math.ceil(filteredTableRows.value.length / TABLE_PAGE_SIZE)));
+
+const pagedTableRows = computed(() => {
+  const safePage = Math.min(Math.max(1, tablePage.value), totalTablePages.value);
+  const start = (safePage - 1) * TABLE_PAGE_SIZE;
+  return filteredTableRows.value.slice(start, start + TABLE_PAGE_SIZE);
+});
+
+watch([issueFilter, graphSearch, selectedBranchKey, hideScriptNodes], () => {
+  tablePage.value = 1;
+});
+
+function extractFullTableLineage(g: LineageGraph, centerId: string): {
+  graph: LineageGraph;
+  upstreamCount: number;
+  downstreamCount: number;
+} {
+  const up = new Map<string, LineageEdge[]>();
+  const down = new Map<string, LineageEdge[]>();
+  for (const e of g.edges) {
+    const d = down.get(e.source_node_id) ?? [];
+    d.push(e);
+    down.set(e.source_node_id, d);
+    const u = up.get(e.target_node_id) ?? [];
+    u.push(e);
+    up.set(e.target_node_id, u);
+  }
+  const upNodes = new Set<string>();
+  const downNodes = new Set<string>();
+  const keepEdges = new Set<string>();
+  const walk = (
+    adj: Map<string, LineageEdge[]>,
+    pickNext: (e: LineageEdge) => string,
+    bucket: Set<string>,
+  ) => {
+    const seen = new Set<string>([centerId]);
+    const queue = [centerId];
+    while (queue.length) {
+      const cur = queue.shift()!;
+      for (const e of adj.get(cur) ?? []) {
+        keepEdges.add(e.id);
+        const nxt = pickNext(e);
+        if (!seen.has(nxt)) {
+          seen.add(nxt);
+          bucket.add(nxt);
+          queue.push(nxt);
+        }
+      }
+    }
+  };
+  walk(up, (e) => e.source_node_id, upNodes);
+  walk(down, (e) => e.target_node_id, downNodes);
+  const keepNodes = new Set<string>([centerId, ...upNodes, ...downNodes]);
+  return {
+    graph: {
+      ...g,
+      nodes: g.nodes.filter((n) => keepNodes.has(n.id)),
+      edges: g.edges.filter((e) => keepEdges.has(e.id)),
+    },
+    upstreamCount: upNodes.size,
+    downstreamCount: downNodes.size,
+  };
+}
+
+const focusedStats = computed(() => {
+  const g = workingGraph.value;
+  if (!g || !focusNodeId.value || !g.nodes.some((n) => n.id === focusNodeId.value)) return null;
+  const res = extractFullTableLineage(g, focusNodeId.value);
+  return {
+    ...res,
+    name: workingNodeMap.value.get(focusNodeId.value)?.name ?? focusNodeId.value,
+  };
+});
+
+const graphViewportInfo = computed(() => {
+  const g = workingGraph.value;
+  if (!g) return { graph: null as LineageGraph | null, truncated: false, totalNodes: 0 };
+  if (focusedStats.value) {
+    return { graph: focusedStats.value.graph, truncated: false, totalNodes: g.nodes.length };
+  }
+  const allowedEdgeIds = new Set(filteredTableRows.value.map((r) => r.edge.id));
+  const filteredEdgesList = g.edges.filter((e) => allowedEdgeIds.has(e.id));
+  const usedIds = new Set<string>();
+  for (const e of filteredEdgesList) {
+    usedIds.add(e.source_node_id);
+    usedIds.add(e.target_node_id);
+  }
+  const q = graphSearch.value.trim().toLowerCase();
+  const baseNodes = g.nodes.filter((n) => {
+    if (filteredEdgesList.length > 0) return usedIds.has(n.id);
+    if (q) return n.name.toLowerCase().includes(q);
+    return true;
+  });
+  if (!showAllLargeGraph.value && baseNodes.length > GRAPH_NODE_CAP) {
+    const degree = new Map<string, number>();
+    for (const e of filteredEdgesList) {
+      const weight = edgeProblemMap.value.has(e.id) ? 3 : 1;
+      degree.set(e.source_node_id, (degree.get(e.source_node_id) ?? 0) + weight);
+      degree.set(e.target_node_id, (degree.get(e.target_node_id) ?? 0) + weight);
+    }
+    const topIds = new Set(
+      [...baseNodes]
+        .sort((a, b) => (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0) || a.name.localeCompare(b.name))
+        .slice(0, GRAPH_NODE_CAP)
+        .map((n) => n.id),
+    );
+    return {
+      graph: {
+        ...g,
+        nodes: baseNodes.filter((n) => topIds.has(n.id)),
+        edges: filteredEdgesList.filter((e) => topIds.has(e.source_node_id) && topIds.has(e.target_node_id)),
+      },
+      truncated: true,
+      totalNodes: baseNodes.length,
+    };
+  }
+  return {
+    graph: {
+      ...g,
+      nodes: baseNodes,
+      edges: filteredEdgesList,
+    },
+    truncated: false,
+    totalNodes: baseNodes.length,
+  };
+});
+
+const displayGraph = computed(() => graphViewportInfo.value.graph);
+
+function focusNodeInGraph(nodeId: string, switchToFlow = true): void {
+  if (focusNodeId.value && focusNodeId.value !== nodeId) {
+    focusHistory.value = [...focusHistory.value, focusNodeId.value];
+  }
+  focusNodeId.value = nodeId;
+  selectedNodeId.value = nodeId;
+  selectedEdgeId.value = "";
+  if (switchToFlow && canvasMode.value === "table") {
+    canvasMode.value = "flow";
+  }
+}
+
+function stepBackFocus(): void {
+  if (focusHistory.value.length > 0) {
+    const prev = focusHistory.value[focusHistory.value.length - 1];
+    focusHistory.value = focusHistory.value.slice(0, -1);
+    focusNodeId.value = prev;
+    selectedNodeId.value = prev;
+    selectedEdgeId.value = "";
+  } else {
+    focusNodeId.value = "";
+    selectedNodeId.value = "";
+  }
+}
+
+function clearLocalFocus(): void {
+  focusHistory.value = [];
+  focusNodeId.value = "";
+}
 
 function zoomIn(): void {
   zoomLevel.value = Math.min(2, Math.round((zoomLevel.value + 0.15) * 100) / 100);
@@ -147,9 +628,11 @@ function zoomOut(): void {
   zoomLevel.value = Math.max(0.45, Math.round((zoomLevel.value - 0.15) * 100) / 100);
 }
 
-watch([canvasMode, () => graph.value?.nodes.length], () => {
+watch([canvasMode, () => displayGraph.value?.nodes.length], () => {
   if (canvasMode.value === "flow" || canvasMode.value === "swimlane") {
     void nextTick(() => zoomFit());
+  } else if (canvasMode.value === "viewer") {
+    void syncViewer(true);
   }
 });
 
@@ -205,19 +688,24 @@ const nodeMetaMap = computed(() => {
 });
 
 const swimlane = computed(() => {
-  if (!graph.value) return null;
+  const target = displayGraph.value;
+  if (!target) return null;
   const mode = canvasMode.value === "swimlane" ? "swimlane" : "flow";
+  const focusName = focusNodeId.value
+    ? (workingNodeMap.value.get(focusNodeId.value)?.name ?? "")
+    : (activeEgo.value?.focus_table ?? "");
   return computeLineageLayout(
-    graph.value,
+    target,
     mode,
     nodeMetaMap.value,
-    activeEgo.value?.focus_table ?? "",
+    focusName,
   );
 });
 
 const lineageAdjacency = computed(() => {
-  if (!graph.value) return null;
-  return buildLineageAdjacency(graph.value);
+  const target = displayGraph.value;
+  if (!target) return null;
+  return buildLineageAdjacency(target);
 });
 
 const hoverChain = computed(() => {
@@ -237,28 +725,87 @@ const aiPromptText = computed(() => {
 });
 
 async function copyMermaid(): Promise<void> {
-  if (!graph.value) return;
-  await copyText(exportLineageMermaid(graph.value));
+  const target = displayGraph.value ?? graph.value;
+  if (!target) return;
+  await copyText(exportLineageMermaid(target));
   flashCopied(mermaidCopied);
 }
 
-function downloadSvg(): void {
-  if (!graph.value) return;
-  const svg = exportLineageSvgString(
-    graph.value,
-    nodeMetaMap.value,
-    activeEgo.value?.focus_table ?? "",
-    canvasMode.value === "swimlane" ? "swimlane" : "flow",
-  );
-  const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+function triggerBrowserDownload(fileName: string, content: string, mime: string): void {
+  const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `${(graph.value.name || "lineage").replace(/[^a-zA-Z0-9_-]/g, "_")}.svg`;
+  link.download = fileName;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
   window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+async function downloadSvg(): Promise<void> {
+  const target = displayGraph.value ?? graph.value;
+  if (!target) return;
+  const focusName = focusNodeId.value
+    ? (workingNodeMap.value.get(focusNodeId.value)?.name ?? "")
+    : (activeEgo.value?.focus_table ?? "");
+  const svg = exportLineageSvgString(
+    target,
+    nodeMetaMap.value,
+    focusName,
+    canvasMode.value === "swimlane" ? "swimlane" : "flow",
+  );
+  const fileName = `${(target.name || "lineage").replace(/[^a-zA-Z0-9_-]/g, "_")}.svg`;
+  try {
+    const savedPath = await lineageExportFile({
+      project_root: root.value || "",
+      file_name: fileName,
+      content: svg,
+    });
+    showToast(t("lineageExportSaved", savedPath), { tone: "success" });
+  } catch {
+    triggerBrowserDownload(fileName, svg, "image/svg+xml;charset=utf-8");
+    showToast(t("lineageExportDownloaded", fileName), { tone: "success" });
+  }
+}
+
+async function downloadTableCsv(): Promise<void> {
+  const rows = filteredTableRows.value;
+  if (!rows.length) return;
+  const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+  const header = ["branch", "source_table", "source_layer", "relation", "script", "target_table", "target_layer", "status", "problems"];
+  const lines = [
+    header.join(","),
+    ...rows.map((r) =>
+      [
+        r.branchLabel,
+        r.sourceName,
+        r.sourceLayer,
+        r.edge.relation_type,
+        r.scriptLabel,
+        r.targetName,
+        r.targetLayer,
+        r.edge.verification_status,
+        r.problems.join(" | "),
+      ]
+        .map(esc)
+        .join(","),
+    ),
+  ];
+  const csv = "﻿" + lines.join("
+");
+  const fileName = `${(graph.value?.name || "lineage").replace(/[^a-zA-Z0-9_-]/g, "_")}_branches.csv`;
+  try {
+    const savedPath = await lineageExportFile({
+      project_root: root.value || "",
+      file_name: fileName,
+      content: csv,
+    });
+    showToast(t("lineageExportSaved", savedPath), { tone: "success" });
+  } catch {
+    triggerBrowserDownload(fileName, csv, "text/csv;charset=utf-8");
+    showToast(t("lineageExportDownloaded", fileName), { tone: "success" });
+  }
 }
 
 async function copyAiPrompt(): Promise<void> {
@@ -343,7 +890,7 @@ const root = computed(() => projectRoot.value);
 const quality = computed(() => graph.value?.quality ?? null);
 const edges = computed(() => graph.value?.edges ?? []);
 const issues = computed(() => graph.value?.issues ?? []);
-const selectedEdge = computed(() => edges.value.find((edge) => edge.id === selectedEdgeId.value) ?? null);
+const selectedEdge = computed(() => (workingGraph.value?.edges ?? edges.value).find((edge) => edge.id === selectedEdgeId.value) ?? edges.value.find((edge) => edge.id === selectedEdgeId.value) ?? null);
 const selectedNode = computed(() => graph.value?.nodes.find((node) => node.id === selectedNodeId.value) ?? null);
 const selectedField = computed(() => selectedNode.value?.fields.find((field) => field.id === selectedFieldId.value) ?? null);
 const canReview = computed(() => Boolean(graph.value && graph.value.status === "saved" && graph.value.id));
@@ -583,11 +1130,14 @@ function destroyViewer(): void {
   viewerFailed.value = false;
 }
 
-async function syncViewer(): Promise<void> {
-  const next = graph.value;
-  if (!next) {
-    destroyViewer();
+async function syncViewer(forceRemount = false): Promise<void> {
+  const next = displayGraph.value;
+  if (!next || canvasMode.value !== "viewer") {
+    if (!next) destroyViewer();
     return;
+  }
+  if (forceRemount && viewerHandle) {
+    destroyViewer();
   }
   if (viewerHandle) {
     viewerHandle.update(next);
@@ -596,40 +1146,51 @@ async function syncViewer(): Promise<void> {
   if (viewerMounting) return;
   viewerMounting = true;
   await nextTick();
+  await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
   const host = viewerHost.value;
-  if (!host || viewerClosed) {
+  if (!host || viewerClosed || canvasMode.value !== "viewer") {
     viewerMounting = false;
     return;
   }
-  const handle = await mountLineageViewer(host, next, {
-    onEdgeClick: (detail) => {
-      selectedEdgeId.value = detail.edge.id ?? "";
-      selectedNodeId.value = "";
-      selectedFieldId.value = "";
-    },
-    onNodeClick: (detail) => {
-      selectedNodeId.value = detail.nodeId;
-      selectedFieldId.value = "";
-      selectedEdgeId.value = "";
-    },
-    onFieldClick: (detail) => {
-      selectedNodeId.value = detail.nodeId;
-      selectedFieldId.value = detail.fieldId;
-      selectedEdgeId.value = "";
-    },
-  });
-  viewerMounting = false;
-  if (viewerClosed || !graph.value) {
-    handle.destroy();
-    return;
+  try {
+    const handle = await mountLineageViewer(host, next, {
+      onEdgeClick: (detail) => {
+        selectedEdgeId.value = detail.edge.id ?? "";
+        selectedNodeId.value = "";
+        selectedFieldId.value = "";
+      },
+      onNodeClick: (detail) => {
+        selectedNodeId.value = detail.nodeId;
+        selectedFieldId.value = "";
+        selectedEdgeId.value = "";
+      },
+      onFieldClick: (detail) => {
+        selectedNodeId.value = detail.nodeId;
+        selectedFieldId.value = detail.fieldId;
+        selectedEdgeId.value = "";
+      },
+    });
+    viewerMounting = false;
+    if (viewerClosed || !displayGraph.value || canvasMode.value !== "viewer") {
+      handle.destroy();
+      return;
+    }
+    viewerHandle = handle;
+    viewerFailed.value = handle.viewer === null;
+    if (displayGraph.value !== next) handle.update(displayGraph.value);
+  } catch {
+    viewerMounting = false;
+    viewerFailed.value = true;
   }
-  viewerHandle = handle;
-  viewerFailed.value = handle.viewer === null;
-  if (graph.value !== next) handle.update(graph.value);
 }
 
 function applyGraph(next: LineageGraph): void {
   graph.value = next;
+  focusNodeId.value = "";
+  focusHistory.value = [];
+  selectedBranchKey.value = "all";
+  showAllLargeGraph.value = false;
+  tablePage.value = 1;
   if (selectedEdgeId.value && !next.edges.some((edge) => edge.id === selectedEdgeId.value)) {
     selectedEdgeId.value = "";
   }
@@ -637,7 +1198,10 @@ function applyGraph(next: LineageGraph): void {
     selectedNodeId.value = "";
     selectedFieldId.value = "";
   }
-  void syncViewer();
+  if (next.nodes.length > GRAPH_NODE_CAP && !activeEgo.value) {
+    canvasMode.value = "table";
+  }
+  void syncViewer(true);
 }
 
 
@@ -891,6 +1455,7 @@ async function confirmSave(): Promise<void> {
     showToast(t("lineageSaved", entry.name), { tone: "success" });
     await refreshSaved();
     await refreshStale();
+    void loadCatalogOverview();
   } catch (reason) {
     error.value = describe(reason);
     saveModal.close();
@@ -1604,6 +2169,14 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="export-aikb-pill"
+                  :class="{ active: canvasMode === 'table' }"
+                  @click="canvasMode = 'table'"
+                >
+                  {{ t("lineageModeTable") }}
+                </button>
+                <button
+                  type="button"
+                  class="export-aikb-pill"
                   :class="{ active: canvasMode === 'flow' }"
                   @click="canvasMode = 'flow'"
                 >
@@ -1728,6 +2301,254 @@ onBeforeUnmount(() => {
               <pre class="lineage-ai-preview mono">{{ aiPromptText }}</pre>
             </div>
 
+            <div v-if="graph && focusedStats" class="lineage-focus-bar">
+              <div class="lineage-focus-bar-left">
+                <button type="button" class="btn btn-sm btn-primary" @click="stepBackFocus">
+                  ← {{ focusHistory.length ? t("lineageBackPrev") : t("lineageBackAll") }}
+                </button>
+                <button
+                  v-if="focusHistory.length"
+                  type="button"
+                  class="btn btn-sm"
+                  @click="clearLocalFocus"
+                >
+                  {{ t("lineageBackAll") }}
+                </button>
+                <span class="mono lineage-focus-name">{{ focusedStats.name }}</span>
+              </div>
+              <span class="section-note tabular">
+                {{ t("lineageFocusFullMeta", focusedStats.upstreamCount, focusedStats.downstreamCount, focusedStats.graph.edges.length) }}
+              </span>
+            </div>
+
+            <div v-if="graph" class="lineage-unified-toolbar">
+              <div class="lineage-filter-group">
+                <button
+                  type="button"
+                  class="lineage-history-chip"
+                  :class="{ active: issueFilter === 'all' }"
+                  @click="issueFilter = 'all'"
+                >
+                  {{ t("lineageIssueFilterAll", filterCounts.all) }}
+                </button>
+                <button
+                  type="button"
+                  class="lineage-history-chip"
+                  :class="{ active: issueFilter === 'problems', 'is-problem-chip': filterCounts.problems > 0 }"
+                  @click="issueFilter = 'problems'"
+                >
+                  {{ t("lineageIssueFilterProblems", filterCounts.problems) }}
+                </button>
+                <button
+                  type="button"
+                  class="lineage-history-chip"
+                  :class="{ active: issueFilter === 'review' }"
+                  @click="issueFilter = 'review'"
+                >
+                  {{ t("lineageIssueFilterReview", filterCounts.review) }}
+                </button>
+                <button
+                  type="button"
+                  class="lineage-history-chip"
+                  :class="{ active: issueFilter === 'verified' }"
+                  @click="issueFilter = 'verified'"
+                >
+                  {{ t("lineageIssueFilterVerified", filterCounts.verified) }}
+                </button>
+                <button
+                  v-if="hasScriptNodes"
+                  type="button"
+                  class="lineage-history-chip"
+                  :class="{ active: hideScriptNodes }"
+                  @click="hideScriptNodes = !hideScriptNodes"
+                >
+                  {{ t("lineageHideScriptNodes") }}
+                </button>
+              </div>
+              <div class="lineage-search-group">
+                <select
+                  v-if="branchCatalog.branches.length > 1"
+                  v-model="selectedBranchKey"
+                  class="select lineage-branch-select"
+                  :aria-label="t('lineageBranchSelect')"
+                >
+                  <option value="all">{{ t("lineageBranchAll", branchCatalog.branches.length) }}</option>
+                  <option v-for="b in branchCatalog.branches" :key="b.key" :value="b.key">
+                    {{ b.label }} ({{ b.edgeCount }}{{ b.problemCount ? ` · ⚠${b.problemCount}` : "" }})
+                  </option>
+                </select>
+                <input
+                  v-model="graphSearch"
+                  type="text"
+                  class="input lineage-graph-search"
+                  :placeholder="t('lineageGraphSearchPlaceholder')"
+                />
+                <button
+                  v-if="focusNodeId"
+                  type="button"
+                  class="lineage-history-chip active"
+                  @click="clearLocalFocus"
+                >
+                  {{ t("lineageClearFocus", workingNodeMap.get(focusNodeId)?.name ?? focusNodeId) }} ×
+                </button>
+              </div>
+            </div>
+
+            <div
+              v-if="graph && issueFilter === 'problems' && graph.issues.length > 0"
+              class="lineage-issues-strip"
+            >
+              <div class="lineage-issues-strip-head">
+                <Icon name="alert" :size="13" />
+                <span>{{ t("lineageIssuesStripTitle", graph.issues.length) }}</span>
+              </div>
+              <div class="lineage-issues-strip-list">
+                <div v-for="iss in graph.issues.slice(0, 12)" :key="iss.id" class="lineage-issue-pill-row">
+                  <span class="badge" :class="iss.severity === 'error' ? 'is-danger' : 'is-warn'">{{ iss.code }}</span>
+                  <span class="mono">{{ iss.file_id ? (fileNameById.get(iss.file_id) ?? iss.file_id) : "" }}{{ iss.line ? `:${iss.line}` : "" }}</span>
+                  <span>{{ iss.message }}</span>
+                </div>
+              </div>
+            </div>
+
+            <div
+              v-if="graph && canvasMode !== 'table' && graphViewportInfo.truncated"
+              class="lineage-cap-banner"
+            >
+              <span>{{ t("lineageCapNotice", graphViewportInfo.totalNodes, GRAPH_NODE_CAP) }}</span>
+              <div class="lineage-cap-actions">
+                <button type="button" class="btn btn-sm btn-primary" @click="canvasMode = 'table'">
+                  {{ t("lineageSwitchToTable") }}
+                </button>
+                <button type="button" class="btn btn-sm" @click="showAllLargeGraph = true">
+                  {{ t("lineageShowAllNodes", graphViewportInfo.totalNodes) }}
+                </button>
+              </div>
+            </div>
+
+            <div v-if="graph && canvasMode === 'table'" class="lineage-table-wrap">
+              <div class="lineage-table-head">
+                <span class="section-note tabular">
+                  {{ t("lineageTableSummary", filteredTableRows.length, branchCatalog.branches.length, filterCounts.problemEdges) }}
+                </span>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  :disabled="!filteredTableRows.length"
+                  @click="downloadTableCsv"
+                >
+                  <Icon name="download" :size="12" />
+                  <span>{{ t("lineageExportCsv") }}</span>
+                </button>
+              </div>
+              <div v-if="!filteredTableRows.length" class="lineage-empty">
+                <p class="section-note">{{ t("lineageTableEmpty") }}</p>
+              </div>
+              <div v-else class="lineage-table-scroll">
+                <table class="data-table lineage-branch-table">
+                  <thead>
+                    <tr>
+                      <th>{{ t("lineageColBranch") }}</th>
+                      <th>{{ t("lineageColSource") }}</th>
+                      <th>{{ t("lineageColScript") }}</th>
+                      <th>{{ t("lineageColTarget") }}</th>
+                      <th>{{ t("lineageColStatus") }}</th>
+                      <th>{{ t("lineageColActions") }}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr
+                      v-for="row in pagedTableRows"
+                      :key="row.edge.id"
+                      :class="{ active: row.edge.id === selectedEdgeId, 'is-problem-row': row.problems.length > 0 }"
+                      @click="selectEdge(row.edge.id)"
+                    >
+                      <td>
+                        <button
+                          type="button"
+                          class="lineage-branch-tag mono"
+                          @click.stop="selectedBranchKey = selectedBranchKey === row.branchKey ? 'all' : row.branchKey"
+                        >
+                          {{ row.branchLabel }}
+                        </button>
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          class="lineage-cell-table lineage-table-link"
+                          @click.stop="focusNodeInGraph(row.edge.source_node_id)"
+                        >
+                          <i class="sl-dot" :class="`sl-layer-${row.sourceLayer.toLowerCase()}`"></i>
+                          <span class="mono">{{ row.sourceName }}</span>
+                        </button>
+                      </td>
+                      <td>
+                        <div class="lineage-cell-script">
+                          <span class="badge">{{ row.edge.relation_type }}</span>
+                          <span class="mono section-note">{{ row.scriptLabel }}</span>
+                        </div>
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          class="lineage-cell-table lineage-table-link"
+                          @click.stop="focusNodeInGraph(row.edge.target_node_id)"
+                        >
+                          <i class="sl-dot" :class="`sl-layer-${row.targetLayer.toLowerCase()}`"></i>
+                          <span class="mono">{{ row.targetName }}</span>
+                        </button>
+                      </td>
+                      <td>
+                        <div class="lineage-cell-status">
+                          <span class="badge">{{ statusLabel(row.edge.verification_status) }}</span>
+                          <span v-for="reason in row.problems" :key="reason" class="lineage-problem-badge">
+                            {{ reason }}
+                          </span>
+                        </div>
+                      </td>
+                      <td>
+                        <div class="lineage-cell-actions">
+                          <button
+                            type="button"
+                            class="btn btn-sm"
+                            @click.stop="focusNodeInGraph(row.edge.target_node_id)"
+                          >
+                            {{ t("lineageFocusAction") }}
+                          </button>
+                          <button
+                            type="button"
+                            class="btn btn-sm"
+                            @click.stop="selectEdge(row.edge.id)"
+                          >
+                            {{ t("lineageDetailAction") }}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div v-if="totalTablePages > 1" class="lineage-pager">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  :disabled="tablePage <= 1"
+                  @click="tablePage -= 1"
+                >
+                  {{ t("lineagePrevPage") }}
+                </button>
+                <span class="mono section-note">{{ tablePage }} / {{ totalTablePages }}</span>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  :disabled="tablePage >= totalTablePages"
+                  @click="tablePage += 1"
+                >
+                  {{ t("lineageNextPage") }}
+                </button>
+              </div>
+            </div>
+
             <div v-if="(canvasMode === 'flow' || canvasMode === 'swimlane') && swimlane" class="lineage-risk-filter-bar lineage-toolbar-row">
               <div class="lineage-filter-group">
                 <button
@@ -1847,7 +2668,7 @@ onBeforeUnmount(() => {
                     'sl-node-hot': hoverChain && hoverChain.nodes.has(node.id),
                   }"
                   @mouseenter="hoveredNodeId = node.id"
-                  @click="openEgoGraph(node.name)"
+                  @click="focusNodeInGraph(node.id, false)"
                 >
                   <rect :x="node.x" :y="node.y" :width="node.w" :height="node.h" rx="9" class="sl-node-rect" />
                   <rect :x="node.x" :y="node.y + 8" width="4" :height="node.h - 16" rx="2" :class="`sl-layer-${node.layer.toLowerCase()}`" />

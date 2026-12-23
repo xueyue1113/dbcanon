@@ -106,6 +106,13 @@ pub struct LineageSearchInput {
     pub query: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct LineageExportFileInput {
+    pub project_root: String,
+    pub file_name: String,
+    pub content: String,
+}
+
 struct LineageAiOutcome {
     prompt_version: String,
 }
@@ -138,11 +145,79 @@ pub async fn lineage_analyze(input: LineageAnalyzeInput) -> Result<LineageAnalyz
     })
 }
 
+fn sync_lineage_kb_markdown(project_root: &Path) {
+    let graphs = load_saved_graphs_for_scale(project_root);
+    if graphs.is_empty() {
+        return;
+    }
+    let dir = project_root.join("docs").join("lineage");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let mut md = String::from("# Data Lineage Knowledge Base\n\n");
+    md.push_str(&format!("- Saved lineage graphs: {}\n\n", graphs.len()));
+    for graph in &graphs {
+        let accepted = graph
+            .edges
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.verification_status,
+                    dbcanon_core::lineage::VerificationStatus::Accepted
+                        | dbcanon_core::lineage::VerificationStatus::Parsed
+                )
+            })
+            .count();
+        md.push_str(&format!(
+            "## {} (`{}`)\n\n- Nodes: {} · Edges: {} · Verified/Parsed: {} · Updated: {}\n\n",
+            graph.name,
+            graph.id,
+            graph.nodes.len(),
+            graph.edges.len(),
+            accepted,
+            graph.updated_at
+        ));
+        let node_names: std::collections::HashMap<&str, &str> = graph
+            .nodes
+            .iter()
+            .map(|n| (n.id.as_str(), n.name.as_str()))
+            .collect();
+        md.push_str("| Upstream | Relation | Downstream | Status |\n| --- | --- | --- | --- |\n");
+        for edge in graph.edges.iter().take(200) {
+            let src = node_names
+                .get(edge.source_node_id.as_str())
+                .copied()
+                .unwrap_or(edge.source_node_id.as_str());
+            let dst = node_names
+                .get(edge.target_node_id.as_str())
+                .copied()
+                .unwrap_or(edge.target_node_id.as_str());
+            md.push_str(&format!(
+                "| `{}` | {:?} | `{}` | {:?} |\n",
+                src, edge.relation_type, dst, edge.verification_status
+            ));
+        }
+        if graph.edges.len() > 200 {
+            md.push_str(&format!(
+                "\n... ({} more edges in `.dbcanon/lineage/{}.json`)\n",
+                graph.edges.len() - 200,
+                graph.id
+            ));
+        }
+        md.push('
+');
+    }
+    let _ = dbcanon_export::write_text_atomic(&dir.join("README.md"), &md);
+}
+
 #[tauri::command]
 pub fn lineage_save(input: LineageSaveInput) -> Result<LineageIndexEntry, String> {
     let mut graph = input.graph;
     command_result(|| {
-        dbcanon_core::lineage::save_graph(Path::new(&input.project_root), &input.name, &mut graph)
+        let root = Path::new(&input.project_root);
+        let entry = dbcanon_core::lineage::save_graph(root, &input.name, &mut graph)?;
+        sync_lineage_kb_markdown(root);
+        Ok(entry)
     })
 }
 
@@ -181,7 +256,10 @@ pub fn lineage_review(input: LineageReviewInput) -> Result<LineageGraph, String>
         expression: input.expression,
     };
     command_result(|| {
-        dbcanon_core::lineage::review_edge(Path::new(&input.project_root), &input.id, &review)
+        let root = Path::new(&input.project_root);
+        let updated = dbcanon_core::lineage::review_edge(root, &input.id, &review)?;
+        sync_lineage_kb_markdown(root);
+        Ok(updated)
     })
 }
 
@@ -283,6 +361,41 @@ pub fn lineage_ego_graph(input: LineageEgoInput) -> Result<EgoLineageResult, Str
             &saved_graphs,
             &options,
         ))
+    })
+}
+
+#[tauri::command]
+pub fn lineage_export_file(input: LineageExportFileInput) -> Result<String, String> {
+    command_result(|| {
+        let safe_name: String = input
+            .file_name
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.') {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let clean_name = safe_name.trim_matches('.').trim();
+        let file_name = if clean_name.is_empty() {
+            "lineage.svg".to_string()
+        } else {
+            clean_name.to_string()
+        };
+        let base_dir = if input.project_root.trim().is_empty() {
+            std::env::temp_dir().join("dbcanon-lineage")
+        } else {
+            Path::new(input.project_root.trim())
+                .join("docs")
+                .join("lineage")
+        };
+        std::fs::create_dir_all(&base_dir)
+            .map_err(|err| dbcanon_core::DbCanonError::Io(err.to_string()))?;
+        let target = base_dir.join(file_name);
+        dbcanon_export::write_text_atomic(&target, &input.content)?;
+        Ok(target.to_string_lossy().into_owned())
     })
 }
 
