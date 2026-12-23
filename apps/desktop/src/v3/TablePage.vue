@@ -99,10 +99,8 @@ const issueExpanded = ref(false);
 const coveragePct = computed(() => {
   const list = columns.value;
   if (!list.length) return 0;
-  const covered = list.filter(
-    (row) => (row.source_comment ?? "").trim() !== "" || (row.confirmed_note ?? "").trim() !== "",
-  ).length;
-  return Math.round((covered / list.length) * 100);
+  const covered = list.filter((row) => (row.meaning ?? "").trim() !== "").length;
+  return Math.round((covered / list.length) * 1000) / 10;
 });
 
 const coverageFill = computed(() => {
@@ -444,7 +442,7 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
             <span class="dc-bar table-health__bar">
               <span class="dc-bar__fill" :class="coverageFill" :style="{ width: `${coveragePct}%` }"></span>
             </span>
-            <span class="table-health__value tabular">{{ coveragePct }}%</span>
+            <span class="table-health__value tabular">{{ coveragePct.toFixed(1) }}%</span>
           </div>
           <div class="table-health__cell">
             <span class="table-health__label">{{ t("tableHealthConfirmed") }}</span>

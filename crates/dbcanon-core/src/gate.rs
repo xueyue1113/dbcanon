@@ -140,6 +140,14 @@ pub fn metrics_of(
     metrics_of_with_governance(snapshot, registry, None, scanned_at, now)
 }
 
+pub fn round_pct_1dec(numerator: usize, denominator: usize, empty_default: f64) -> f64 {
+    if denominator == 0 {
+        empty_default
+    } else {
+        ((numerator as f64) * 1000.0 / (denominator as f64)).round() / 10.0
+    }
+}
+
 pub fn metrics_of_with_governance(
     snapshot: &ScanSnapshot,
     registry: Option<&dbcanon_export::registry::RegistryDocument>,
@@ -183,11 +191,7 @@ pub fn metrics_of_with_governance(
         }
     }
     let missing_columns = total_columns - documented_columns;
-    let comment_coverage_pct = if total_columns == 0 {
-        100.0
-    } else {
-        ((documented_columns as f64) * 1000.0 / (total_columns as f64)).round() / 10.0
-    };
+    let comment_coverage_pct = round_pct_1dec(documented_columns, total_columns, 100.0);
     let conflicts = registry
         .map(|registry| {
             registry
@@ -796,5 +800,14 @@ mod tests {
         let md = render_gate_markdown("./gov", &report);
         assert!(md.contains("FAILED"));
         assert!(md.contains("`unconfirmed_pii`"));
+    }
+
+    #[test]
+    fn round_pct_1dec_matches_one_decimal_contract() {
+        assert_eq!(round_pct_1dec(0, 0, 0.0), 0.0);
+        assert_eq!(round_pct_1dec(0, 0, 100.0), 100.0);
+        assert_eq!(round_pct_1dec(14488, 15725, 0.0), 92.1);
+        assert_eq!(round_pct_1dec(13775, 15725, 0.0), 87.6);
+        assert_eq!(round_pct_1dec(1237, 15725, 0.0), 7.9);
     }
 }

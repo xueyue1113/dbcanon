@@ -930,6 +930,70 @@ pub async fn ai_models() -> Result<AiModelsView, String> {
     payload_result(list_models().await)
 }
 
+#[tauri::command]
+pub async fn ai_models_draft(input: AiProbeDraftInput) -> Result<AiModelsView, String> {
+    payload_result(list_models_draft(input).await)
+}
+
+async fn list_models_draft(input: AiProbeDraftInput) -> Result<AiModelsView, AiErrorPayload> {
+    #[cfg(feature = "ai")]
+    {
+        use dbcanon_ai::provider::{ProviderConfig, ProviderKind};
+        use dbcanon_ai::secret::{MemorySecretStore, SecretStore};
+
+        let kind = ProviderKind::parse(&input.kind).ok_or_else(|| {
+            AiErrorPayload::new(
+                error_code::NOT_CONFIGURED,
+                format!("未知的 AI 提供方: {}", input.kind.trim()),
+                hint_key::CHECK_SETTINGS,
+            )
+        })?;
+        if kind == ProviderKind::Disabled {
+            return Err(AiErrorPayload::new(
+                error_code::NOT_CONFIGURED,
+                "请先选择 AI 服务商，再获取模型列表",
+                hint_key::CHECK_SETTINGS,
+            ));
+        }
+        let key = match clean(input.api_key.clone()) {
+            Some(value) => Some(value),
+            None => read_key()
+                .ok()
+                .flatten()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+        };
+        let secrets = MemorySecretStore::new();
+        if let Some(value) = key.as_deref() {
+            secrets
+                .set_api_key(AI_DRAFT_KEY_ACCOUNT, value)
+                .map_err(|error| {
+                    AiErrorPayload::new(error_code::INTERNAL, error.to_string(), "")
+                })?;
+        }
+        let config = ProviderConfig {
+            kind,
+            base_url: clean(input.base_url),
+            model: None,
+            api_key_account: Some(AI_DRAFT_KEY_ACCOUNT.to_string()),
+        };
+        let client = dbcanon_ai::client::default_http_client();
+        let models = model_call(MODELS_DEADLINE_SECS, async move {
+            dbcanon_ai::models::fetch_models(&client, &config, &secrets).await
+        })
+        .await?;
+        Ok(AiModelsView {
+            models,
+            provider: kind.code().to_string(),
+        })
+    }
+    #[cfg(not(feature = "ai"))]
+    {
+        let _ = input;
+        Err(feature_disabled())
+    }
+}
+
 async fn list_models() -> Result<AiModelsView, AiErrorPayload> {
     #[cfg(feature = "ai")]
     {

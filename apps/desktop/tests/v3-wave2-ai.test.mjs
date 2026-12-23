@@ -160,7 +160,7 @@ function makeInvoke(options = {}) {
         lineage_enabled: args.input.lineage_enabled === true,
       };
     }
-    if (command === "ai_models") return { models: ["qwen2.5", "qwen2.5-coder"], provider: "ollama" };
+    if (command === "ai_models" || command === "ai_models_draft") return { models: ["qwen2.5", "qwen2.5-coder"], provider: "ollama" };
     if (command === "ai_probe_draft") return { ok: true, provider: "ollama", model: "qwen2.5-coder", latency_ms: 42, reply: "可用" };
     if (command === "ai_draft_comments") {
       drafted = true;

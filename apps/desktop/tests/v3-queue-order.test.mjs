@@ -224,6 +224,9 @@ test("the status guide explains the facet order without counting patch copy", as
     await ui.clickLabel("问题清单");
     await delay(300);
     await delay(60);
+    assert.equal(ui.text().includes("优先级：已确认"), false, "the guide starts collapsed");
+    await ui.clickLabel("状态说明");
+    await delay(60);
     const text = ui.text();
     assert.ok(text.includes("优先级：已确认"), "the guide must spell out the facet order on first visit");
     assert.equal(text.includes("两者数字不必相等"), false, "the counting patch copy is gone");

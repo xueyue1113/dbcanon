@@ -15335,8 +15335,8 @@ html[data-theme="dark"] .lineage-canvas {
 }
 
 .export-aikb-pill.active {
-  background: var(--accent);
-  color: #ffffff;
+  background: var(--dc-accent);
+  color: var(--dc-text-on-accent);
 }
 
 .export-aikb-metrics {

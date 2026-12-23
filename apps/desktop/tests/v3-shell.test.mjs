@@ -214,7 +214,7 @@ test("v3 shell renders the four surfaces and the ledger", async () => {
     assert.ok(ui.text().includes("只读查询"));
     assert.ok(ui.text().includes("问题清单"));
     assert.ok(ui.text().includes("巡查与留档"));
-    assert.ok(ui.text().includes("80%"));
+    assert.ok(ui.text().includes("80.0%"));
   } finally {
     await ui.cleanup();
   }
@@ -408,7 +408,7 @@ test("overview shows the governance gate verdict with failed checks", async () =
   const ui = await mountApp(makeInvoke());
   try {
     await waitFor(ui, "导出检查未通过");
-    await waitFor(ui, "字段注释覆盖率 50.0%（要求 >= 80.0%）");
+    await waitFor(ui, "源库注释覆盖率 50.0%（要求 >= 80.0%）");
     await waitFor(ui, "50%");
     assert.ok(ui.host.querySelector(".gate-strip.failed"));
   } finally {

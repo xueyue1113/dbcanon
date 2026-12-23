@@ -1747,6 +1747,10 @@ pub struct AiKbScorecard {
     pub total_tables: usize,
     pub commented_tables: usize,
     pub comment_coverage_pct: f64,
+    pub table_comment_coverage_pct: f64,
+    pub total_columns: usize,
+    pub commented_columns: usize,
+    pub column_comment_coverage_pct: f64,
     pub tables_with_pk: usize,
     pub pk_coverage_pct: f64,
     pub chunk_count: usize,
@@ -1763,6 +1767,20 @@ pub fn build_ai_kb_scorecard(bundle: &AiKbBundle, snapshot: &ScanSnapshot) -> Ai
         .iter()
         .filter(|t| t.comment.as_deref().is_some_and(|c| !c.trim().is_empty()))
         .count();
+    let mut total_columns = 0usize;
+    let mut commented_columns = 0usize;
+    for table in &snapshot.catalog.tables {
+        for column in &table.columns {
+            total_columns += 1;
+            if column
+                .comment
+                .as_deref()
+                .is_some_and(|c| !c.trim().is_empty())
+            {
+                commented_columns += 1;
+            }
+        }
+    }
     let tables_with_pk = snapshot
         .catalog
         .tables
@@ -1776,10 +1794,16 @@ pub fn build_ai_kb_scorecard(bundle: &AiKbBundle, snapshot: &ScanSnapshot) -> Ai
             ((num as f64 / den as f64) * 1000.0).round() / 10.0
         }
     };
+    let table_comment_coverage_pct = pct(commented_tables, total_tables);
+    let column_comment_coverage_pct = pct(commented_columns, total_columns);
     AiKbScorecard {
         total_tables,
         commented_tables,
-        comment_coverage_pct: pct(commented_tables, total_tables),
+        comment_coverage_pct: table_comment_coverage_pct,
+        table_comment_coverage_pct,
+        total_columns,
+        commented_columns,
+        column_comment_coverage_pct,
         tables_with_pk,
         pk_coverage_pct: pct(tables_with_pk, total_tables),
         chunk_count: bundle.manifest.total_chunks,
@@ -1896,6 +1920,8 @@ mod v43_eval_tests {
         let sc = build_ai_kb_scorecard(&bundle, &snap);
         assert_eq!(sc.total_tables, 1);
         assert_eq!(sc.comment_coverage_pct, 100.0);
+        assert_eq!(sc.table_comment_coverage_pct, 100.0);
+        assert_eq!(sc.column_comment_coverage_pct, 100.0);
         assert_eq!(sc.pk_coverage_pct, 100.0);
 
         bundle.eval_pairs_jsonl = [

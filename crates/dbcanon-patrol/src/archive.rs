@@ -64,11 +64,8 @@ pub fn compute_metrics(snapshot: &ScanSnapshot, issues: &[Issue]) -> ArchiveMetr
         }
     }
     metrics.missing_columns = metrics.columns - metrics.documented_columns;
-    metrics.comment_coverage_pct = if metrics.columns == 0 {
-        100.0
-    } else {
-        ((metrics.documented_columns as f64) * 1000.0 / (metrics.columns as f64)).round() / 10.0
-    };
+    metrics.comment_coverage_pct =
+        dbcanon_core::gate::round_pct_1dec(metrics.documented_columns, metrics.columns, 100.0);
     metrics.conflicts = issues
         .iter()
         .filter(|issue| issue.status == AssetStatus::Conflict)

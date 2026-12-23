@@ -23,6 +23,7 @@ import {
   aiConfigGet,
   aiConfigSave,
   aiModels,
+  aiModelsDraft,
   aiProbeDraft,
   notifyConfigGet,
   notifyConfigSave,
@@ -249,6 +250,7 @@ const aiView = ref<AiConfigView | null>(null);
 const aiModelOptions = ref<string[]>([]);
 const aiModelsView = ref<AiModelsView | null>(null);
 const aiModelsError = ref("");
+const aiModelsBusy = ref(false);
 const aiProbeResult = ref<AiProbeView | null>(null);
 const aiBusy = ref(false);
 const aiError = ref("");
@@ -554,6 +556,31 @@ async function saveAi(clearKey = false): Promise<void> {
   }
 }
 
+async function fetchAiModels(): Promise<void> {
+  if (aiBusy.value || aiModelsBusy.value) return;
+  aiModelsBusy.value = true;
+  aiModelsError.value = "";
+  try {
+    const models = await aiModelsDraft({
+      kind: aiForm.kind,
+      base_url: aiForm.base_url.trim() || null,
+      model: null,
+      api_key: aiForm.api_key.trim() || null,
+    });
+    aiModelsView.value = models;
+    aiModelOptions.value = models.models;
+    if (!aiForm.model.trim() && aiModelOptions.value.length) {
+      aiForm.model = aiModelOptions.value[0];
+    }
+  } catch (reason) {
+    aiModelsView.value = null;
+    aiModelOptions.value = [];
+    aiModelsError.value = aiFailureText(reason);
+  } finally {
+    aiModelsBusy.value = false;
+  }
+}
+
 async function probeAi(): Promise<void> {
   if (aiBusy.value) return;
   aiBusy.value = true;
@@ -562,7 +589,12 @@ async function probeAi(): Promise<void> {
   aiProbeResult.value = null;
   try {
     try {
-      const models = await aiModels();
+      const models = await aiModelsDraft({
+        kind: aiForm.kind,
+        base_url: aiForm.base_url.trim() || null,
+        model: null,
+        api_key: aiForm.api_key.trim() || null,
+      });
       aiModelsView.value = models;
       aiModelOptions.value = models.models;
       if (!aiForm.model.trim() && aiModelOptions.value.length) {
@@ -1617,7 +1649,7 @@ onMounted(async () => {
                   </div>
                   <div class="setting-row">
                     <span class="setting-label">{{ t("settingAiFormat") }}</span>
-                    <div class="setting-model-control">
+                    <div class="setting-model-control ai-wide-control">
                       <select v-model="aiForm.kind" class="select" :aria-label="t('settingAiFormat')">
                         <option v-for="kind in AI_FORMATS" :key="kind" :value="kind">{{ aiFormatLabel(kind) }}</option>
                       </select>
@@ -1626,7 +1658,7 @@ onMounted(async () => {
                   </div>
                   <div class="setting-row">
                     <span class="setting-label">{{ t("settingAiBaseUrl") }}</span>
-                    <input v-model="aiForm.base_url" class="input mono" type="text" autocomplete="off" :placeholder="aiBasePlaceholder" />
+                    <input v-model="aiForm.base_url" class="input mono ai-wide-input" type="text" autocomplete="off" :placeholder="aiBasePlaceholder" />
                   </div>
                   <p v-if="aiBaseUrlInsecure" class="ai-status ai-status-warn" role="status">
                     <Icon name="alert" :size="13" />
@@ -1666,18 +1698,37 @@ onMounted(async () => {
                   </div>
                   <div class="setting-row">
                     <span class="setting-label">{{ t("settingAiModel") }}</span>
-                    <div class="setting-model-control">
-                      <input
-                        v-model="aiForm.model"
-                        class="input mono"
-                        type="text"
-                        list="ai-model-options"
-                        autocomplete="off"
-                        :placeholder="aiModelPlaceholder"
-                      />
+                    <div class="setting-model-control ai-wide-control">
+                      <div class="ai-model-row">
+                        <input
+                          v-model="aiForm.model"
+                          class="input mono"
+                          type="text"
+                          list="ai-model-options"
+                          autocomplete="off"
+                          :placeholder="aiModelPlaceholder"
+                        />
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          :disabled="aiBusy || aiModelsBusy || aiForm.kind === 'disabled'"
+                          @click="fetchAiModels()"
+                        >
+                          {{ aiModelsBusy ? t("settingAiFetchingModels") : t("settingAiFetchModels") }}
+                        </button>
+                      </div>
                       <datalist id="ai-model-options">
                         <option v-for="model in aiModelOptions" :key="model" :value="model"></option>
                       </datalist>
+                      <select
+                        v-if="aiModelOptions.length"
+                        v-model="aiForm.model"
+                        class="select mono ai-model-select"
+                        :aria-label="t('settingAiModelSelectPlaceholder')"
+                      >
+                        <option value="" disabled>{{ t("settingAiModelSelectPlaceholder") }}</option>
+                        <option v-for="model in aiModelOptions" :key="model" :value="model">{{ model }}</option>
+                      </select>
                       <span v-if="aiModelsView" class="section-note">
                         {{ aiModelOptions.length ? t("settingAiModelsReady", aiModelOptions.length) : t("settingAiModelsManual") }}
                       </span>

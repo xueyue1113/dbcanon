@@ -97,7 +97,9 @@ pub struct CatalogCounts {
     pub fields: usize,
     pub confirmed_fields: usize,
     pub covered_fields: usize,
-    pub coverage_pct: u32,
+    pub coverage_pct: f64,
+    pub raw_comment_fields: usize,
+    pub raw_comment_coverage_pct: f64,
     pub issues: usize,
     pub drafts_pending: usize,
 }
@@ -612,6 +614,7 @@ fn build_index(data: &ProjectData) -> CatalogIndex {
     let mut fields = 0usize;
     let mut confirmed = 0usize;
     let mut covered = 0usize;
+    let mut raw_comment_fields = 0usize;
     let mut drafts = 0usize;
     for table in &data.snapshot_tables {
         let (schema, _) = table_parts(&table.name);
@@ -636,6 +639,13 @@ fn build_index(data: &ProjectData) -> CatalogIndex {
             }
             if !view.meaning.trim().is_empty() {
                 covered += 1;
+            }
+            if view
+                .source_comment
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty())
+            {
+                raw_comment_fields += 1;
             }
             if view.draft_state == "prefill" || view.draft_state == "translation_pending" {
                 drafts += 1;
@@ -683,11 +693,9 @@ fn build_index(data: &ProjectData) -> CatalogIndex {
             (name, rows)
         })
         .collect();
-    let coverage_pct = if fields == 0 {
-        0
-    } else {
-        ((covered as f64 / fields as f64) * 100.0).round() as u32
-    };
+    let coverage_pct = dbcanon_core::gate::round_pct_1dec(covered, fields, 0.0);
+    let raw_comment_coverage_pct =
+        dbcanon_core::gate::round_pct_1dec(raw_comment_fields, fields, 0.0);
     let counts = CatalogCounts {
         tables: tables.iter().filter(|item| item.kind == "table").count(),
         views: tables.iter().filter(|item| item.kind == "view").count(),
@@ -695,6 +703,8 @@ fn build_index(data: &ProjectData) -> CatalogIndex {
         confirmed_fields: confirmed,
         covered_fields: covered,
         coverage_pct,
+        raw_comment_fields,
+        raw_comment_coverage_pct,
         issues: data.issue_mentions.len(),
         drafts_pending: drafts,
     };

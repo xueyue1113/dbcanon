@@ -207,7 +207,7 @@ const confirmedViewModel = computed({
 });
 const caseSensitive = ref(false);
 const guideSeen = ref(localStorage.getItem("dbcanon.v3.guideSeen") === "1");
-const facetGuideOpen = ref(!guideSeen.value);
+const facetGuideOpen = ref(false);
 const summary = ref<RegistrySummary | null>(null);
 const rows = ref<RegistryRow[]>([]);
 const matched = ref(0);
@@ -1329,18 +1329,26 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <div class="triage-toolbar-meta">
-            <span class="triage-kbd-hint">{{ t("issueKbdHint") }}</span>
             <span class="mono tabular triage-count">
               {{ t("issueQueue") }} {{ queueTotal }} {{ t("issueGroups") }}
             </span>
-            <button type="button" class="btn btn-sm btn-quiet facet-guide-trigger" :aria-expanded="facetGuideOpen" @click="toggleGuide()">
-              {{ facetGuideOpen ? t("facetGuideCollapse") : t("facetGuideExpand") }}
+            <button
+              type="button"
+              class="btn btn-sm btn-quiet facet-guide-trigger"
+              :aria-expanded="facetGuideOpen"
+              :title="t('facetGuideExpand')"
+              @click="toggleGuide()"
+            >
+              ? {{ facetGuideOpen ? t("facetGuideCollapse") : t("facetGuideExpand") }}
             </button>
           </div>
         </div>
       </div>
 
       <div v-if="facetGuideOpen" class="facet-guide">
+        <div class="facet-guide-kbd">
+          <span class="triage-kbd-hint">{{ t("issueKbdHint") }}</span>
+        </div>
         <div class="facet-guide-body">
           <div class="facet-guide-item">
             <span class="status-mark issue">{{ t("queueConflict") }}</span>

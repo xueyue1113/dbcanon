@@ -190,6 +190,12 @@ const tables = computed(() => overview.value?.tables ?? []);
 const objectTotal = computed(() => (counts.value?.tables ?? 0) + (counts.value?.views ?? 0));
 
 const coveragePct = computed(() => counts.value?.coverage_pct ?? 0);
+const rawCommentFields = computed(() => counts.value?.raw_comment_fields ?? null);
+const rawCommentPct = computed(() => counts.value?.raw_comment_coverage_pct ?? null);
+const coverageDeltaPct = computed(() => {
+  if (rawCommentPct.value === null) return 0;
+  return Math.round((coveragePct.value - rawCommentPct.value) * 10) / 10;
+});
 
 const statusDist = computed(() => {
   let confirmed = 0;
@@ -560,8 +566,12 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
               <div>
                 <span class="ov-label">{{ t("ovMaturityTitle") }}</span>
                 <div class="ov-maturity-score-row">
-                  <span class="ov-big tabular">{{ coveragePct }}<span class="ov-pct">%</span></span>
+                  <span class="ov-big tabular">{{ coveragePct.toFixed(1) }}<span class="ov-pct">%</span></span>
                   <span class="ov-lead-note tabular">{{ counts?.covered_fields ?? 0 }} / {{ counts?.fields ?? 0 }} {{ t("ledgerFields") }}</span>
+                </div>
+                <div v-if="rawCommentPct !== null && rawCommentFields !== null" class="ov-maturity-explain tabular">
+                  <span>{{ t("ovMaturityRawNote", rawCommentPct, rawCommentFields) }}</span>
+                  <span v-if="coverageDeltaPct > 0" class="ov-maturity-delta">{{ t("ovMaturityDelta", coverageDeltaPct) }}</span>
                 </div>
               </div>
               <span v-if="statusDist.total > 0" class="ov-maturity-hint">{{ t("ovMaturityClickHint") }}</span>
@@ -578,19 +588,19 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
                 <span class="ov-dot is-confirmed"></span>
                 <span class="ov-mp-label">{{ t("ovMaturityConfirmed") }}</span>
                 <strong class="ov-mp-val tabular">{{ statusDist.confirmed }}</strong>
-                <span class="ov-mp-pct tabular">{{ distShare(statusDist.confirmed) }}%</span>
+                <span class="ov-mp-pct tabular">{{ distShare(statusDist.confirmed).toFixed(1) }}%</span>
               </button>
               <button type="button" class="ov-maturity-pill" @click="jumpDictionary('all')">
                 <span class="ov-dot is-commented"></span>
                 <span class="ov-mp-label">{{ t("ovMaturityPrefill") }}</span>
                 <strong class="ov-mp-val tabular">{{ statusDist.commented }}</strong>
-                <span class="ov-mp-pct tabular">{{ distShare(statusDist.commented) }}%</span>
+                <span class="ov-mp-pct tabular">{{ distShare(statusDist.commented).toFixed(1) }}%</span>
               </button>
               <button type="button" class="ov-maturity-pill" @click="jumpDictionary('missing')">
                 <span class="ov-dot is-missing"></span>
                 <span class="ov-mp-label">{{ t("ovMaturityMissing") }}</span>
                 <strong class="ov-mp-val tabular">{{ statusDist.missing }}</strong>
-                <span class="ov-mp-pct tabular">{{ distShare(statusDist.missing) }}%</span>
+                <span class="ov-mp-pct tabular">{{ distShare(statusDist.missing).toFixed(1) }}%</span>
               </button>
             </div>
           </div>

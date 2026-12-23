@@ -285,7 +285,7 @@ function makeInvoke(options) {
       ];
     }
     if (command === "ai_config_get") return { ...config };
-    if (command === "ai_models") {
+    if (command === "ai_models" || command === "ai_models_draft") {
       return { models: options.models ?? [], provider: config.kind };
     }
     if (command === "ai_probe_draft") {
@@ -700,7 +700,7 @@ test("testing connection fetches models and never saves the draft", { timeout: 3
     await waitFor(() => !buttonByText(ui, "测试连接").disabled);
     buttonByText(ui, "测试连接").click();
 
-    await waitFor(() => invoke.count("ai_models") === 1);
+    await waitFor(() => invoke.count("ai_models_draft") === 1);
     await waitFor(() => ui.host.querySelector("datalist option") !== null);
     const modelOptions = [...ui.host.querySelectorAll("datalist option")].map((item) =>
       item.getAttribute("value"),

@@ -50,6 +50,8 @@ export interface CatalogCounts {
   confirmed_fields: number;
   covered_fields: number;
   coverage_pct: number;
+  raw_comment_fields?: number;
+  raw_comment_coverage_pct?: number;
   issues: number;
   drafts_pending: number;
 }
@@ -433,6 +435,10 @@ export interface AiModelsView {
 
 export function aiModels(): Promise<AiModelsView> {
   return invoke<AiModelsView>("ai_models", {});
+}
+
+export function aiModelsDraft(input: AiProbeDraftInput): Promise<AiModelsView> {
+  return invoke<AiModelsView>("ai_models_draft", { input });
 }
 
 export function aiProbe(): Promise<AiProbeView> {

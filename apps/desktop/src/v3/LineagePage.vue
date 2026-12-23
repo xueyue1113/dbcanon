@@ -1288,7 +1288,7 @@ onBeforeUnmount(() => {
                         <span class="lineage-hub-name mono">{{ hub.table }}</span>
                         <span class="lineage-hub-badges">
                           <span v-if="hub.risk_tier" class="badge lineage-chip mono">{{ hub.risk_tier }}</span>
-                          <span v-if="hub.has_pii_risk" class="badge lineage-chip lineage-chip-warn">PII</span>
+                          <span v-if="hub.has_pii_risk" class="badge lineage-chip lineage-chip-warn">{{ t("govPiiConfirmed") }}</span>
                         </span>
                       </span>
                       <span class="section-note tabular">
@@ -1474,7 +1474,7 @@ onBeforeUnmount(() => {
                     {{ node.name.length > 23 ? node.name.slice(0, 22) + "…" : node.name }}
                   </text>
                   <text :x="node.x + 10" :y="node.y + 45" class="sl-node-meta tabular">
-                    {{ node.fieldCount }} cols · ↑{{ node.upstreamCount }} ↓{{ node.downstreamCount }}{{ node.riskTier ? " · " + node.riskTier : "" }}{{ node.hasPii ? " · PII" : "" }}
+                    {{ node.fieldCount }} cols · ↑{{ node.upstreamCount }} ↓{{ node.downstreamCount }}{{ node.riskTier ? " · " + node.riskTier : "" }}{{ node.hasPii ? " · " + t("govPiiConfirmed") : "" }}
                   </text>
                 </g>
               </svg>
