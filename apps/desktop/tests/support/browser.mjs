@@ -15,6 +15,13 @@ const removeOutput = () => {
 };
 process.on("exit", removeOutput);
 const testWindow = new Window({ url: "http://localhost/" });
+process.on("beforeExit", () => {
+  try {
+    testWindow.happyDOM.close();
+  } catch {
+    void 0;
+  }
+});
 globalThis.window = testWindow;
 globalThis.document = testWindow.document;
 globalThis.SVGElement = testWindow.SVGElement;
@@ -83,11 +90,11 @@ export async function mountApp(invoke) {
     },
     async cleanup() {
       app.unmount();
+      host.remove();
       for (const [key, value] of previous) {
         if (value === undefined) delete globalThis[key];
         else globalThis[key] = value;
       }
-      window.happyDOM.close();
       await fs.promises.rm(output, { recursive: true, force: true }).catch(removeOutput);
     },
   };

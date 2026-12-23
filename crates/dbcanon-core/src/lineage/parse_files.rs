@@ -35,7 +35,8 @@ pub fn classify(name: &str, content: &str) -> FileKind {
         Some("xlsx") => FileKind::Excel,
         Some("csv") | Some("tsv") => FileKind::Csv,
         Some("md") | Some("markdown") => FileKind::Markdown,
-        Some("txt") | Some("text") | Some("json") | Some("jsonl") | Some("yaml") | Some("yml") | Some("log") => FileKind::Text,
+        Some("txt") | Some("text") | Some("json") | Some("jsonl") | Some("yaml") | Some("yml")
+        | Some("log") => FileKind::Text,
         Some(_) => FileKind::Unsupported,
         None => sniff(content),
     }
@@ -181,7 +182,6 @@ pub fn dataset_node_id(name: &str) -> String {
     node_id_for(&file_stem(name))
 }
 
-
 /// A single SQL unit extracted from a container file (CSV/TSV task list, JSON workflow, or Markdown).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractedSqlTask {
@@ -271,10 +271,21 @@ pub fn parse_csv_records(content: &str, delim: char) -> Vec<Vec<String>> {
 
 fn score_sql_header(name: &str) -> i32 {
     let low = name.trim().to_ascii_lowercase();
-    if low.contains("sql") || low.contains("hql") || low.contains("query") || low.contains("ddl") || low.contains("dml") {
+    if low.contains("sql")
+        || low.contains("hql")
+        || low.contains("query")
+        || low.contains("ddl")
+        || low.contains("dml")
+    {
         return 10;
     }
-    if low.contains("script") || low.contains("code") || low.contains("statement") || name.contains("脚本") || name.contains("语句") || name.contains("内容") {
+    if low.contains("script")
+        || low.contains("code")
+        || low.contains("statement")
+        || name.contains("脚本")
+        || name.contains("语句")
+        || name.contains("内容")
+    {
         return 6;
     }
     0
@@ -282,10 +293,17 @@ fn score_sql_header(name: &str) -> i32 {
 
 fn score_name_header(name: &str) -> i32 {
     let low = name.trim().to_ascii_lowercase();
-    if low.contains("task") || low.contains("job") || name.contains("任务") || name.contains("作业") {
+    if low.contains("task") || low.contains("job") || name.contains("任务") || name.contains("作业")
+    {
         return 10;
     }
-    if low.contains("name") || low.contains("title") || low.contains("table") || low == "id" || name.contains("名称") || name.contains("表名") {
+    if low.contains("name")
+        || low.contains("title")
+        || low.contains("table")
+        || low == "id"
+        || name.contains("名称")
+        || name.contains("表名")
+    {
         return 6;
     }
     0
@@ -294,7 +312,10 @@ fn score_name_header(name: &str) -> i32 {
 /// Extracts SQL tasks from a CSV/TSV scheduler export (e.g. `任务名称,SQL内容`).
 /// Returns empty vectors for normal business CSVs so row data is never copied.
 pub fn extract_csv_sql_tasks(content: &str) -> (Vec<ExtractedSqlTask>, Vec<String>) {
-    let first_line = content.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
+    let first_line = content
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or_default();
     let tab_count = first_line.chars().filter(|c| *c == '\t').count();
     let comma_count = first_line.chars().filter(|c| *c == ',').count();
     let delim = if tab_count > comma_count { '\t' } else { ',' };
@@ -308,7 +329,7 @@ pub fn extract_csv_sql_tasks(content: &str) -> (Vec<ExtractedSqlTask>, Vec<Strin
         return (Vec::new(), Vec::new());
     }
     let mut best_sql_col: Option<(usize, i32)> = None;
-    for col in 0..col_count {
+    for (col, header_cell) in header.iter().enumerate() {
         let mut sql_hits = 0i32;
         for row in records.iter().skip(1).take(30) {
             if let Some(cell) = row.get(col) {
@@ -318,7 +339,7 @@ pub fn extract_csv_sql_tasks(content: &str) -> (Vec<ExtractedSqlTask>, Vec<Strin
             }
         }
         if sql_hits > 0 {
-            let total = sql_hits * 4 + score_sql_header(&header[col]);
+            let total = sql_hits * 4 + score_sql_header(header_cell);
             if best_sql_col.is_none_or(|(_, best)| total > best) {
                 best_sql_col = Some((col, total));
             }
@@ -376,7 +397,17 @@ pub fn extract_fenced_sql_blocks(content: &str) -> Vec<ExtractedSqlTask> {
                 let lang = rest.trim().to_ascii_lowercase();
                 if matches!(
                     lang.as_str(),
-                    "sql" | "hive" | "hql" | "spark" | "sparksql" | "mysql" | "postgres" | "postgresql" | "tsql" | "doris" | "clickhouse"
+                    "sql"
+                        | "hive"
+                        | "hql"
+                        | "spark"
+                        | "sparksql"
+                        | "mysql"
+                        | "postgres"
+                        | "postgresql"
+                        | "tsql"
+                        | "doris"
+                        | "clickhouse"
                 ) {
                     in_sql = true;
                     buf.clear();
@@ -392,7 +423,11 @@ pub fn extract_fenced_sql_blocks(content: &str) -> Vec<ExtractedSqlTask> {
     tasks
 }
 
-fn collect_json_sql_tasks(val: &serde_json::Value, out: &mut Vec<ExtractedSqlTask>, counter: &mut usize) {
+fn collect_json_sql_tasks(
+    val: &serde_json::Value,
+    out: &mut Vec<ExtractedSqlTask>,
+    counter: &mut usize,
+) {
     match val {
         serde_json::Value::Array(items) => {
             for item in items {
@@ -401,7 +436,19 @@ fn collect_json_sql_tasks(val: &serde_json::Value, out: &mut Vec<ExtractedSqlTas
         }
         serde_json::Value::Object(map) => {
             let mut found_sql: Option<&str> = None;
-            for key in ["sql", "sql_content", "query", "script", "rawScript", "code", "statement", "hql", "ddl", "dml", "content"] {
+            for key in [
+                "sql",
+                "sql_content",
+                "query",
+                "script",
+                "rawScript",
+                "code",
+                "statement",
+                "hql",
+                "ddl",
+                "dml",
+                "content",
+            ] {
                 if let Some(serde_json::Value::String(s)) = map.get(key) {
                     if looks_like_sql_statement(s) {
                         found_sql = Some(s.as_str());
@@ -410,14 +457,26 @@ fn collect_json_sql_tasks(val: &serde_json::Value, out: &mut Vec<ExtractedSqlTas
                 }
             }
             if let Some(sql) = found_sql {
-                let name = ["task_name", "taskName", "job_name", "jobName", "name", "title", "id"]
-                    .iter()
-                    .find_map(|k| map.get(*k).and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()))
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or_else(|| {
-                        *counter += 1;
-                        format!("json_task_{}", *counter)
-                    });
+                let name = [
+                    "task_name",
+                    "taskName",
+                    "job_name",
+                    "jobName",
+                    "name",
+                    "title",
+                    "id",
+                ]
+                .iter()
+                .find_map(|k| {
+                    map.get(*k)
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| {
+                    *counter += 1;
+                    format!("json_task_{}", *counter)
+                });
                 out.push(ExtractedSqlTask {
                     task_name: name,
                     sql: sql.trim().to_string(),
@@ -451,7 +510,10 @@ pub fn extract_json_sql_tasks(content: &str) -> Vec<ExtractedSqlTask> {
                     .iter()
                     .map(|dep| dep.rsplit('.').next().unwrap_or(dep).to_string())
                     .collect();
-                let mut sql = format!("INSERT OVERWRITE TABLE {}\nSELECT * FROM {}", model.name, sources[0]);
+                let mut sql = format!(
+                    "INSERT OVERWRITE TABLE {}\nSELECT * FROM {}",
+                    model.name, sources[0]
+                );
                 for src in sources.iter().skip(1) {
                     sql.push_str(&format!("\nJOIN {src} ON 1 = 1"));
                 }

@@ -479,6 +479,8 @@ test("the workbench mounts a real lineage-viewer element with status part tokens
     await waitFor(() => !buttonByText(ui, "开始分析").disabled);
     buttonByText(ui, "开始分析").click();
     await waitFor(() => invoke.count("lineage_analyze") === 1);
+    await waitFor(() => ui.host.querySelector(".lineage-unified-toolbar") !== null);
+    buttonByText(ui, "画布视图").click();
 
     await waitFor(() => ui.host.querySelector("lineage-viewer") !== null);
     const viewer = ui.host.querySelector("lineage-viewer");

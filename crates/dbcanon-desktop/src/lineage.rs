@@ -204,8 +204,7 @@ fn sync_lineage_kb_markdown(project_root: &Path) {
                 graph.id
             ));
         }
-        md.push('
-');
+        md.push('\n');
     }
     let _ = dbcanon_export::write_text_atomic(&dir.join("README.md"), &md);
 }
@@ -392,7 +391,7 @@ pub fn lineage_export_file(input: LineageExportFileInput) -> Result<String, Stri
                 .join("lineage")
         };
         std::fs::create_dir_all(&base_dir)
-            .map_err(|err| dbcanon_core::DbCanonError::Io(err.to_string()))?;
+            .map_err(|err| dbcanon_types::DbCanonError::Io(err.to_string()))?;
         let target = base_dir.join(file_name);
         dbcanon_export::write_text_atomic(&target, &input.content)?;
         Ok(target.to_string_lossy().into_owned())

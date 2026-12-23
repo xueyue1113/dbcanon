@@ -89,7 +89,11 @@ pub fn expand_input_files(inputs: &[LineageInputFile]) -> Vec<LineageInputFile> 
                         ));
                     }
                     if !skipped.is_empty() {
-                        let mut md = format!("# {} 未包含 SQL 的任务清单 ({})\n\n", input.name, skipped.len());
+                        let mut md = format!(
+                            "# {} 未包含 SQL 的任务清单 ({})\n\n",
+                            input.name,
+                            skipped.len()
+                        );
                         for name in skipped.iter().take(200) {
                             md.push_str(&format!("- {name}\n"));
                         }

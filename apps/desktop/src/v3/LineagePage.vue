@@ -277,13 +277,6 @@ const workingNodeMap = computed(() => {
   return map;
 });
 
-const fileNameById = computed(() => {
-  const map = new Map<string, string>();
-  for (const file of graph.value?.source_files ?? []) {
-    map.set(file.file_id, file.name);
-  }
-  return map;
-});
 
 const edgeProblemMap = computed(() => {
   const map = new Map<string, string[]>();
@@ -792,8 +785,7 @@ async function downloadTableCsv(): Promise<void> {
         .join(","),
     ),
   ];
-  const csv = "﻿" + lines.join("
-");
+  const csv = "﻿" + lines.join("\n");
   const fileName = `${(graph.value?.name || "lineage").replace(/[^a-zA-Z0-9_-]/g, "_")}_branches.csv`;
   try {
     const savedPath = await lineageExportFile({
@@ -1455,7 +1447,7 @@ async function confirmSave(): Promise<void> {
     showToast(t("lineageSaved", entry.name), { tone: "success" });
     await refreshSaved();
     await refreshStale();
-    void loadCatalogOverview();
+    void refreshCatalogOverview();
   } catch (reason) {
     error.value = describe(reason);
     saveModal.close();

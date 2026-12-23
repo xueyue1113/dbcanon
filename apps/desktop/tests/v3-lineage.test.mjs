@@ -458,6 +458,12 @@ function selectEdge(ui, index, id) {
 }
 
 async function waitForGraph(ui) {
+  await waitFor(() => ui.host.querySelector(".lineage-unified-toolbar") !== null);
+  assert.ok(ui.text().includes("ods_orders"));
+  assert.ok(ui.text().includes("dwd_orders"));
+  if (!ui.host.querySelector("lineage-viewer") && buttonByText(ui, "画布视图")) {
+    buttonByText(ui, "画布视图").click();
+  }
   await waitFor(() => ui.host.querySelector("lineage-viewer") !== null || ui.host.querySelector(".lineage-edge-fallback") !== null);
   await waitFor(
     () =>
@@ -546,8 +552,6 @@ test("lineage workbench analyzes pasted sql, renders the graph and shows evidenc
     assert.equal(sent.files[0].name, "etl.sql");
 
     await waitForGraph(ui);
-    assert.ok(ui.text().includes("ods_orders"));
-    assert.ok(ui.text().includes("dwd_orders"));
 
     assert.ok(ui.text().includes("1 个 SQL 文件解析成功；1 条关系来自解析器，1 条来自 AI 推断。"));
     assert.ok(ui.text().includes("已解析文件 1/1"));
