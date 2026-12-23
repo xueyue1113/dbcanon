@@ -164,6 +164,7 @@ pub struct LineageAiRepairResult {
     pub prompt_version: Option<String>,
 }
 
+#[cfg(any(feature = "ai", test))]
 pub(crate) fn build_verified_repair_candidates(
     file_id: &str,
     file_name: &str,

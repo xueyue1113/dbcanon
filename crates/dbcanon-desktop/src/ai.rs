@@ -302,9 +302,13 @@ fn key_status() -> KeyStatus {
 
 pub mod error_code {
     pub const CANCELED: &str = "canceled";
+    #[cfg(any(feature = "ai", test))]
     pub const UNAUTHORIZED: &str = "unauthorized";
+    #[cfg(any(feature = "ai", test))]
     pub const FORBIDDEN: &str = "forbidden";
+    #[cfg(any(feature = "ai", test))]
     pub const NOT_FOUND: &str = "not_found";
+    #[cfg(any(feature = "ai", test))]
     pub const RATE_LIMITED: &str = "rate_limited";
     #[cfg(feature = "ai")]
     pub const TIMEOUT: &str = "timeout";
@@ -318,17 +322,23 @@ pub mod error_code {
     pub const INVALID_INPUT: &str = "invalid_input";
     #[cfg(not(feature = "ai"))]
     pub const FEATURE_DISABLED: &str = "feature_disabled";
+    #[cfg(any(feature = "ai", test))]
     pub const REQUEST_FAILED: &str = "request_failed";
     pub const INTERNAL: &str = "internal";
 }
 
 pub mod hint_key {
+    #[cfg(any(feature = "ai", test))]
     pub const CHECK_API_KEY: &str = "aiHintCheckApiKey";
+    #[cfg(any(feature = "ai", test))]
     pub const CHECK_PERMISSION: &str = "aiHintCheckPermission";
+    #[cfg(any(feature = "ai", test))]
     pub const CHECK_BASE_URL: &str = "aiHintCheckBaseUrl";
+    #[cfg(any(feature = "ai", test))]
     pub const RATE_LIMITED: &str = "aiHintRateLimited";
     #[cfg(feature = "ai")]
     pub const CHECK_NETWORK: &str = "aiHintCheckNetwork";
+    #[cfg(any(feature = "ai", test))]
     pub const RETRY_LATER: &str = "aiHintRetryLater";
     pub const CHECK_SETTINGS: &str = "aiHintCheckSettings";
     #[cfg(feature = "ai")]
