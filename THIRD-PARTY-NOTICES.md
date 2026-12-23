@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This repository is licensed under the MIT License (see [LICENSE](LICENSE)). The sections below document architectural references and dependency license boundaries.
+This repository is licensed under the Apache License, Version 2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). The sections below document architectural references and dependency license boundaries.
 
 ## DBX
 

@@ -1533,14 +1533,14 @@ mod tests {
             )
             .unwrap();
             let profile = ConnectionProfile {
-                id: "conn-yiming".to_string(),
-                name: "一鸣查询账户".to_string(),
+                id: "conn-demo".to_string(),
+                name: "示例查询账户".to_string(),
                 type_key: "doris".to_string(),
                 project_root: String::new(),
-                host: Some("10.11.3.190".to_string()),
+                host: Some("192.0.2.10".to_string()),
                 port: Some(6030),
-                database: Some("dw_pro".to_string()),
-                username: Some("yryb".to_string()),
+                database: Some("demo_dw".to_string()),
+                username: Some("demo_user".to_string()),
                 sqlite_path: None,
                 sql_directory: None,
                 ssl: false,
@@ -1552,12 +1552,12 @@ mod tests {
             };
             let config_json = serde_json::to_string(&profile).unwrap();
             conn.execute(
-                "INSERT INTO connections (id, type_key, config_json, created_at, updated_at) VALUES ('conn-yiming', 'doris', ?1, 't', 't')",
+                "INSERT INTO connections (id, type_key, config_json, created_at, updated_at) VALUES ('conn-demo', 'doris', ?1, 't', 't')",
                 params![config_json],
             )
             .unwrap();
             conn.execute(
-                "INSERT INTO connection_secrets (connection_id, key, secret_enc) VALUES ('conn-yiming', 'password', 'govenv1.aaa.bbb')",
+                "INSERT INTO connection_secrets (connection_id, key, secret_enc) VALUES ('conn-demo', 'password', 'govenv1.aaa.bbb')",
                 [],
             )
             .unwrap();
@@ -1566,7 +1566,7 @@ mod tests {
         assert_eq!(imported, 1);
         let profiles = list_connections(&data_dir).unwrap();
         assert_eq!(profiles.len(), 1);
-        assert_eq!(profiles[0].host.as_deref(), Some("10.11.3.190"));
+        assert_eq!(profiles[0].host.as_deref(), Some("192.0.2.10"));
         assert!(profiles[0].has_password);
         let again = migrate_legacy_connections(&data_dir).unwrap();
         assert_eq!(again, 0);

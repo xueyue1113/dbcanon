@@ -7,7 +7,7 @@ This walkthrough uses the synthetic fixture `fixtures/messy-demo` (a small legac
 Install and open the desktop app. In the empty state you get two choices:
 
 - **Load demo library**（体验示例库）— imports the bundled fixture as a project. Fastest path for this walkthrough.
-- **Connect read-only database**（直连只读数据库）— starts the connection wizard: **New connection**（新建连接）→ **Choose database type**（选择数据库类型：SQLite, PostgreSQL, MySQL, Apache Doris）→ **Configure connection**（配置连接）. Fill in name, host/port/database/user/password (or the database file for SQLite) and the **Project directory**（项目目录）that will hold the dictionary. Optional **Scan scope**（扫描范围）lets you whitelist schemas or exclude table patterns. Press **Test**（测试）, then **Save and connect**（保存并连接）.
+- **Connect read-only database**（直连只读数据库）— starts the connection wizard: **New connection**（新建连接）→ **Choose database type**（选择数据库类型：SQLite, PostgreSQL, MySQL, Apache Doris, ClickHouse）→ **Configure connection**（配置连接）. Fill in name, host/port/database/user/password (or the database file for SQLite) and the **Project directory**（项目目录）that will hold the dictionary. Optional **Scan scope**（扫描范围）lets you whitelist schemas or exclude table patterns. Press **Test**（测试）, then **Save and connect**（保存并连接）.
 
 Passwords go to the OS credential store, never into the project directory. The header shows **Read-only locked**（只读已锁定）once connected.
 
@@ -54,7 +54,7 @@ The zero-credential MCP server reads only the local project files:
 dbcanon mcp ./my-db-canon
 ```
 
-It exposes `list_tables`, `describe_table`, `search_semantics`, `get_traps`, `get_metrics`, `lint_sql_governance`, `find_join_path`, `lineage_impact`, `search_ai_kb`, `explain_metric` and `get_governance_conflicts`, and opens no database connection. In the app, **Settings → External Agents & MCP** can detect the local CLI and write `mcpServers` config for Claude Code, Cursor, Codex, Windsurf and Antigravity; leave **Allow read-only query (`--allow-readonly-query`)** off unless you want the agent to run whitelisted read-only SQL. See [mcp.md](mcp.md).
+It exposes 13 read-only tools — `list_tables`, `describe_table`, `search_semantics`, `get_traps`, `get_metrics`, `lint_sql_governance`, `find_join_path`, `lineage_impact`, `search_ai_kb`, `explain_metric`, `get_governance_conflicts`, `get_table_lineage` and `list_lineage_issues` — and opens no database connection. In the app, **Settings → External Agents & MCP** can detect the local CLI and write `mcpServers` config for Claude Code, Cursor, Codex, Windsurf and Antigravity; leave **Allow read-only query (`--allow-readonly-query`)** off unless you want the agent to run whitelisted read-only SQL. See [mcp.md](mcp.md).
 
 ## Same loop from the CLI
 

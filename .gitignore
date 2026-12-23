@@ -68,3 +68,11 @@ scripts/publish-release.env
 # Local AI agent workspace & handoff files
 .workbuddy/
 *.miora
+
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+.mimosa/
+ym_runsql*

@@ -2725,7 +2725,7 @@ mod tests {
     #[test]
     fn source_line_never_prints_a_machine_path_outside_the_folder() {
         for label in [
-            "E:/统一AI工具/gov/scratch/verify-006\\snapshot.json",
+            "E:/workspace/project/scratch/verify-006\\snapshot.json",
             "/srv/updates/snapshot.json",
             "\\server\\share\\snapshot.json",
             "../snapshot.json",
@@ -2757,8 +2757,8 @@ mod tests {
             "local database file (file not inside this folder)"
         );
         assert_eq!(
-            source_display("一鸣生产库", ExportLang::Zh, false),
-            "一鸣生产库"
+            source_display("示例生产库", ExportLang::Zh, false),
+            "示例生产库"
         );
         assert_eq!(
             source_display("tables/snapshot.json", ExportLang::Zh, true),
@@ -2777,7 +2777,7 @@ mod tests {
         let bundle = render_knowledge_with_options(
             &catalog,
             &gaps_markdown_with_lang(&counts, ExportLang::Zh),
-            "E:/统一AI工具/gov/scratch/verify-006\\snapshot.json",
+            "E:/workspace/project/scratch/verify-006\\snapshot.json",
             "t",
             &SemanticMap::new(),
             KnowledgeRenderOptions {

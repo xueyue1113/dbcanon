@@ -72,6 +72,12 @@ New to `dbcanon`? Great starter areas include:
 
 For larger architectural proposals (new crates, schema format changes, or new MCP tools), open a Feature Request issue prefixed with `[RFC]` to align with maintainers before writing code.
 
+## License
+
+This project is licensed under the **Apache License, Version 2.0** (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
+
+By submitting a pull request or other contribution to `dbcanon`, you agree that your contribution will be licensed under the Apache License, Version 2.0 and subject to the `NOTICE` attribution retention requirements in Section 4(d) of the license.
+
 ## Verification Checklist
 
 ```bash
