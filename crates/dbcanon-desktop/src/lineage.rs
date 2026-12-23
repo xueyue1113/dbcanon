@@ -259,7 +259,7 @@ pub async fn lineage_ai_repair_script(
             graph
                 .files
                 .iter()
-                .find(|file| file.id == input.file_id || file.name == input.file_id)
+                .find(|file| file.file_id == input.file_id || file.name == input.file_id)
                 .map(|file| file.name.clone())
         })
         .unwrap_or_else(|| {
