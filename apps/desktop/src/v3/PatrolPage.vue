@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
 import VimViewer from "./VimViewer.vue";
@@ -694,6 +694,22 @@ async function loadPreview(): Promise<void> {
     error.value = String(reason);
   }
 }
+
+watch(projectRoot, () => {
+  plan.value = null;
+  history.value = null;
+  planOpen.value = false;
+  detail.value = null;
+  preview.value = null;
+  diffText.value = "";
+  diffNote.value = "";
+  diffFrom.value = "";
+  diffTo.value = "";
+  compareRunA.value = "";
+  compareRunB.value = "";
+  error.value = "";
+  void load();
+});
 
 onMounted(() => {
   void load();

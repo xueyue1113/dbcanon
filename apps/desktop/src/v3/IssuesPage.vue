@@ -1133,7 +1133,11 @@ function toggleTables(key: string): void {
 }
 
 function rememberActor(): void {
-  localStorage.setItem("dbcanon.v3.actor", actor.value.trim());
+  try {
+    localStorage.setItem("dbcanon.v3.actor", actor.value.trim());
+  } catch {
+    return;
+  }
 }
 
 function undoToast(name: string, fields: number): void {
@@ -1434,7 +1438,11 @@ function toggleGuide(): void {
   facetGuideOpen.value = !facetGuideOpen.value;
   if (facetGuideOpen.value && !guideSeen.value) {
     guideSeen.value = true;
+    try {
     localStorage.setItem("dbcanon.v3.guideSeen", "1");
+  } catch {
+    undefined;
+  }
   }
 }
 
@@ -1595,6 +1603,18 @@ watch(caseSensitive, () => {
   if (first) void select(first.row);
 });
 
+watch(projectRoot, () => {
+  selected.value = null;
+  checkedGroups.value = [];
+  ignoreConfirmOpen.value = false;
+  batchOpen.value = false;
+  undoTarget.value = false;
+  rawLoaded.value = 0;
+  void loadSummary();
+  void loadPage(true);
+  void loadAiRequestCount();
+});
+
 onMounted(() => {
   window.addEventListener("keydown", onKey);
   void loadSummary();
@@ -1604,6 +1624,14 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKey);
+  if (searchTimer !== undefined) {
+    window.clearTimeout(searchTimer);
+    searchTimer = undefined;
+  }
+  if (undoTimer.value !== null) {
+    window.clearTimeout(undoTimer.value);
+    undoTimer.value = null;
+  }
 });
 </script>
 

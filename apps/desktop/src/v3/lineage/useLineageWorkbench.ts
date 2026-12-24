@@ -38,6 +38,30 @@ import {
 } from "./lineageHelpers";
 import { prepareFilePayload, type CsvMappingConfig, type LineageTableRow } from "./useLineageGraph";
 
+interface PreEgoSnapshot {
+  graph: LineageGraph;
+  currentId: string;
+  saveName: string;
+  aiUsed: boolean;
+  aiError: string;
+}
+
+interface LineageSessionSnapshot {
+  files: LineageInputFile[];
+  csvMappings: Record<number, CsvMappingConfig>;
+  graph: LineageGraph | null;
+  currentId: string;
+  saveName: string;
+  activeEgo: EgoLineageResult | null;
+  preEgoSnapshot: PreEgoSnapshot | null;
+  aiUsed: boolean;
+  aiError: string;
+  focusNodeId: string;
+  focusHistory: string[];
+}
+
+const lineageSessionStore = new Map<string, LineageSessionSnapshot>();
+
 export interface UseLineageWorkbenchOptions {
   graph: ReturnType<typeof ref<LineageGraph | null>>;
   displayGraph: { value: LineageGraph | null };
@@ -96,6 +120,7 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
   const egoMaxNodes = ref<40 | 60 | 100>(60);
   const activeDomainFilter = ref("");
   const activeEgo = ref<EgoLineageResult | null>(null);
+  const preEgoSnapshot = ref<PreEgoSnapshot | null>(null);
   const aiQuestion = ref("");
   const mermaidCopied = ref(false);
   const aiPromptCopied = ref(false);
@@ -276,6 +301,8 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
       });
       aiUsed.value = view.ai_used;
       aiError.value = view.ai_error ?? "";
+      activeEgo.value = null;
+      preEgoSnapshot.value = null;
       const next = reuseId ? { ...view.graph, id: reuseId } : view.graph;
       currentId.value = next.id;
       saveName.value = next.name || files.value[0]?.name || t("lineageDefaultName");
@@ -372,6 +399,8 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     error.value = "";
     try {
       const loaded = await lineageGet({ project_root: root.value, id: entry.id });
+      activeEgo.value = null;
+      preEgoSnapshot.value = null;
       currentId.value = loaded.id;
       saveName.value = loaded.name;
       aiUsed.value = false;
@@ -507,6 +536,15 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     busy.value = true;
     error.value = "";
     try {
+      if (!activeEgo.value && graph.value) {
+        preEgoSnapshot.value = {
+          graph: graph.value,
+          currentId: currentId.value,
+          saveName: saveName.value,
+          aiUsed: aiUsed.value,
+          aiError: aiError.value,
+        };
+      }
       const res = await lineageEgoGraph({
         project_root: root.value,
         focus_table: target,
@@ -531,6 +569,76 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     } finally {
       busy.value = false;
     }
+  }
+
+  const isUnsavedAnalysis = computed(() => {
+    if (!graph.value || activeEgo.value) return false;
+    if (graph.value.status === "saved" && currentId.value && saved.value.some((s) => s.id === currentId.value)) {
+      return false;
+    }
+    return !currentId.value || !saved.value.some((s) => s.id === currentId.value);
+  });
+
+  function exitEgoGraph(): void {
+    const snap = preEgoSnapshot.value;
+    activeEgo.value = null;
+    preEgoSnapshot.value = null;
+    if (snap) {
+      currentId.value = snap.currentId;
+      saveName.value = snap.saveName;
+      aiUsed.value = snap.aiUsed;
+      aiError.value = snap.aiError;
+      applyGraph(snap.graph);
+      showToast(t("lineageBackToFullDone"), { tone: "info" });
+    } else {
+      graph.value = null;
+      void autoLoadLatestSaved();
+    }
+  }
+
+  function sessionKey(): string {
+    return root.value || "__default__";
+  }
+
+  function persistSession(focusId: string, history: string[]): void {
+    if (!files.value.length && !graph.value) {
+      lineageSessionStore.delete(sessionKey());
+      return;
+    }
+    lineageSessionStore.set(sessionKey(), {
+      files: files.value.slice(),
+      csvMappings: { ...csvMappings.value },
+      graph: graph.value ?? null,
+      currentId: currentId.value,
+      saveName: saveName.value,
+      activeEgo: activeEgo.value,
+      preEgoSnapshot: preEgoSnapshot.value,
+      aiUsed: aiUsed.value,
+      aiError: aiError.value,
+      focusNodeId: focusId,
+      focusHistory: history.slice(),
+    });
+  }
+
+  function restoreSession(): { restored: boolean; focusNodeId: string; focusHistory: string[] } {
+    const snap = lineageSessionStore.get(sessionKey());
+    if (!snap) return { restored: false, focusNodeId: "", focusHistory: [] };
+    files.value = snap.files.slice();
+    csvMappings.value = { ...snap.csvMappings };
+    currentId.value = snap.currentId;
+    saveName.value = snap.saveName;
+    activeEgo.value = snap.activeEgo;
+    preEgoSnapshot.value = snap.preEgoSnapshot;
+    aiUsed.value = snap.aiUsed;
+    aiError.value = snap.aiError;
+    if (snap.graph) {
+      applyGraph(snap.graph);
+    }
+    return {
+      restored: Boolean(snap.graph || snap.files.length),
+      focusNodeId: snap.focusNodeId,
+      focusHistory: snap.focusHistory.slice(),
+    };
   }
 
   return {
@@ -603,5 +711,10 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     confirmReview,
     batchConfirmCleanEdges,
     openEgoGraph,
+    preEgoSnapshot,
+    isUnsavedAnalysis,
+    exitEgoGraph,
+    persistSession,
+    restoreSession,
   };
 }

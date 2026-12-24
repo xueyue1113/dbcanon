@@ -22,6 +22,7 @@ import {
   toast,
 } from "./state";
 import { formatStamp } from "./time";
+import { registerDismissable } from "./useModal";
 
 const crumb = computed(() => {
   if (state.surface === "table") return state.table;
@@ -69,6 +70,14 @@ function onDocClick(event: MouseEvent): void {
     switcherOpen.value = false;
   }
 }
+
+registerDismissable({
+  active: () => switcherOpen.value,
+  priority: 30,
+  onDismiss: () => {
+    switcherOpen.value = false;
+  },
+});
 
 onMounted(() => window.addEventListener("mousedown", onDocClick));
 onBeforeUnmount(() => window.removeEventListener("mousedown", onDocClick));

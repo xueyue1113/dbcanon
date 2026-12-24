@@ -808,7 +808,24 @@ const {
   updateCsvMapping, onPick, addDroppedFiles, addPasted, analyze, refreshSaved, autoLoadLatestSaved,
   refreshStale, refreshCatalogOverview, runSearch, requestSave, confirmSave, openSaved,
   confirmDelete, requestReview, quickReviewEdge, confirmReview, batchConfirmCleanEdges, openEgoGraph,
+  preEgoSnapshot, isUnsavedAnalysis, exitEgoGraph, persistSession, restoreSession,
 } = wb;
+
+const canvasFocusLabel = computed(() => {
+  if (focusedStats.value) return focusedStats.value.name;
+  if (activeEgo.value) return activeEgo.value.focus_table;
+  return "";
+});
+
+function exitAnyFocus(): void {
+  if (focusNodeId.value) {
+    clearLocalFocus();
+    return;
+  }
+  if (activeEgo.value) {
+    exitEgoGraph();
+  }
+}
 
 function zoomIn(): void { zoomLevel.value = Math.min(2.2, Math.round((zoomLevel.value + 0.15) * 100) / 100); }
 function zoomOut(): void { zoomLevel.value = Math.max(0.35, Math.round((zoomLevel.value - 0.15) * 100) / 100); }
@@ -902,7 +919,15 @@ async function initProjectLineage(): Promise<void> {
   if (lineageFocusTable.value.trim()) {
     await consumeFocusRequest();
   } else {
-    await autoLoadLatestSaved();
+    const cached = restoreSession();
+    if (cached.restored) {
+      if (cached.focusNodeId && graph.value?.nodes.some((n) => n.id === cached.focusNodeId)) {
+        focusHistory.value = cached.focusHistory;
+        focusNodeId.value = cached.focusNodeId;
+      }
+    } else {
+      await autoLoadLatestSaved();
+    }
   }
 }
 function onDocClick(): void {
@@ -958,6 +983,7 @@ const dismissStops = [
   registerDismissable({ active: () => pathFinderOpen.value, priority: 108, onDismiss: () => { pathFinderOpen.value = false; } }),
   registerDismissable({ active: () => qualityOpen.value, priority: 105, onDismiss: () => { qualityOpen.value = false; } }),
   registerDismissable({ active: () => Boolean(focusNodeId.value), priority: 90, onDismiss: () => { stepBackFocus(); } }),
+  registerDismissable({ active: () => Boolean(activeEgo.value), priority: 88, onDismiss: () => { exitEgoGraph(); } }),
   registerDismissable({ active: () => !detailCollapsed.value, priority: 80, onDismiss: () => { detailCollapsed.value = true; } }),
 ];
 
@@ -1024,7 +1050,12 @@ onMounted(() => {
   loadBookmarks();
   void initProjectLineage();
 });
+watch([files, graph, currentId, activeEgo, focusNodeId], () => {
+  persistSession(focusNodeId.value, focusHistory.value);
+});
+
 onBeforeUnmount(() => {
+  persistSession(focusNodeId.value, focusHistory.value);
   for (const stop of dismissStops) stop();
   window.removeEventListener("click", onDocClick);
   window.removeEventListener("keydown", onLineageKey);
@@ -1111,9 +1142,15 @@ onBeforeUnmount(() => {
             <Icon name="download" :size="12" />
             <span>{{ t("lineageDownloadSvgBtn") }}</span>
           </button>
-          <button class="btn btn-sm btn-primary" type="button" :disabled="!graph || busy" @click="requestSave">
-            <Icon name="download" :size="12" />
-            <span>{{ t("lineageSave") }}</span>
+          <button
+            class="btn btn-sm"
+            :class="isUnsavedAnalysis ? 'btn-primary' : 'btn-quiet'"
+            type="button"
+            :disabled="!graph || busy"
+            @click="requestSave"
+          >
+            <Icon :name="isUnsavedAnalysis ? 'archive' : 'check'" :size="12" />
+            <span>{{ isUnsavedAnalysis ? t("lineageSaveResult") : t("lineageSavedAlready") }}</span>
           </button>
           <button
             class="btn btn-sm btn-quiet"
@@ -1242,7 +1279,24 @@ onBeforeUnmount(() => {
                 <span v-if="activeEgo.risk_tier" class="badge lineage-chip mono">{{ activeEgo.risk_tier }}</span>
                 <span v-if="activeEgo.pii_alerts?.length" class="badge lineage-chip lineage-chip-warn">{{ t("lineageHealthPiiAlerts", activeEgo.pii_alerts.length) }}</span>
               </div>
-              <button v-if="activeEgo.impact_brief_markdown" type="button" class="btn btn-sm" @click="copyEgoBrief()"><Icon name="copy" :size="12" /><span>{{ briefCopied ? t("lineageEgoBriefCopied") : t("lineageEgoCopyBrief") }}</span></button>
+              <div class="lineage-ego-actions">
+                <button type="button" class="btn btn-sm btn-primary" @click="exitEgoGraph()">
+                  <Icon name="arrowLeft" :size="12" />
+                  <span>{{ preEgoSnapshot ? t("lineageBackToFullGraph") : t("lineageExitEgo") }}</span>
+                </button>
+                <button v-if="activeEgo.impact_brief_markdown" type="button" class="btn btn-sm" @click="copyEgoBrief()"><Icon name="copy" :size="12" /><span>{{ briefCopied ? t("lineageEgoBriefCopied") : t("lineageEgoCopyBrief") }}</span></button>
+              </div>
+            </div>
+
+            <div v-if="isUnsavedAnalysis" class="lineage-unsaved-banner" role="status">
+              <div class="lineage-unsaved-text">
+                <Icon name="info" :size="13" />
+                <span>{{ t("lineageUnsavedBanner") }}</span>
+              </div>
+              <button type="button" class="btn btn-sm btn-primary" :disabled="busy" @click="requestSave">
+                <Icon name="archive" :size="12" />
+                <span>{{ t("lineageSaveResultNow") }}</span>
+              </button>
             </div>
 
             <div v-if="aiPanelOpen" class="lineage-ai-panel">
@@ -1264,7 +1318,15 @@ onBeforeUnmount(() => {
 
             <div v-if="focusedStats" class="lineage-focus-bar">
               <div class="lineage-focus-bar-left">
-                <button type="button" class="btn btn-sm" @click="stepBackFocus">←</button>
+                <div class="lineage-focus-actions">
+                  <button type="button" class="btn btn-sm btn-primary" @click="clearLocalFocus">
+                    <Icon name="arrowLeft" :size="12" />
+                    <span>{{ t("lineageBackToFullGraph") }}</span>
+                  </button>
+                  <button v-if="focusHistory.length > 0" type="button" class="btn btn-sm" @click="stepBackFocus">
+                    <span>{{ t("lineageStepBackFocus") }}</span>
+                  </button>
+                </div>
                 <nav class="lineage-breadcrumbs" aria-label="Lineage focus path">
                   <button type="button" class="lineage-crumb" @click="clearLocalFocus">{{ t("lineageBreadcrumbAll") }}</button>
                   <template v-for="(crumb, idx) in focusBreadcrumbs" :key="`${crumb.id}-${idx}`">
@@ -1580,6 +1642,7 @@ onBeforeUnmount(() => {
               :active-chain="activeChain"
               :path-node-ids="pathHighlightNodeIds"
               :path-edge-keys="pathHighlightEdgeKeys"
+              :focus-banner-label="canvasFocusLabel"
               :has-catalog="hasCatalog"
               :match-by-node-id="catalogMatchMap"
               :viewer-failed="viewerFailed"
@@ -1593,6 +1656,7 @@ onBeforeUnmount(() => {
               @zoom-fit="zoomFit"
               @select-node="selectNode"
               @focus-node="focusNodeInGraph($event, false)"
+              @exit-focus="exitAnyFocus"
               @select-edge="selectEdge"
               @clear-selection="clearSelection"
             />

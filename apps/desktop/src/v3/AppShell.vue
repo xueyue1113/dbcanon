@@ -35,9 +35,11 @@ import {
   state,
   toggleRailCollapsed,
   loadAiConfig,
+  describe,
   loadOverview,
   openTable,
   projectRoot,
+  showToast,
   type ToastTone,
 } from "./state";
 import { hasOpenModal } from "./useModal";
@@ -134,12 +136,15 @@ async function loadGlobalPiiAudit(): Promise<void> {
   const root = projectRoot.value;
   if (!root) {
     globalPiiAudit.value = null;
+    state.piiTriageOpen = false;
     return;
   }
   try {
     globalPiiAudit.value = await governanceAudit(root);
-  } catch {
+  } catch (reason) {
     globalPiiAudit.value = null;
+    state.piiTriageOpen = false;
+    showToast(describe(reason), { tone: "error" });
   }
 }
 

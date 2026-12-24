@@ -49,6 +49,7 @@ const props = defineProps<{
   statusLabel: (status: LineageVerificationStatus) => string;
   pathNodeIds?: Set<string> | null;
   pathEdgeKeys?: Set<string> | null;
+  focusBannerLabel?: string;
 }>();
 
 const emit = defineEmits<{
@@ -63,6 +64,7 @@ const emit = defineEmits<{
   focusNode: [nodeId: string];
   selectEdge: [edgeId: string];
   clearSelection: [];
+  exitFocus: [];
 }>();
 
 const swimlaneWrap = ref<HTMLElement | null>(null);
@@ -339,6 +341,18 @@ function nodeTitle(node: { id: string; name: string; layer: string; fieldCount: 
 
 <template>
   <div v-if="(canvasMode === 'flow' || canvasMode === 'swimlane') && swimlane" class="lineage-canvas-stage">
+    <button
+      v-if="focusBannerLabel"
+      type="button"
+      class="lineage-canvas-back-pill"
+      @click="emit('exitFocus')"
+    >
+      <Icon name="arrowLeft" :size="12" />
+      <span>{{ t("lineageBackToFullGraph") }}</span>
+      <span class="lineage-canvas-back-sep">·</span>
+      <span class="mono">{{ focusBannerLabel }}</span>
+      <kbd>Esc</kbd>
+    </button>
     <div v-if="legendOpen" class="lineage-legend-bar lineage-legend-floating">
       <span class="lineage-legend-item"><i class="sl-dot sl-layer-ods"></i>ODS</span>
       <span class="lineage-legend-item"><i class="sl-dot sl-layer-dwd"></i>DWD</span>

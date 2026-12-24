@@ -13,6 +13,7 @@ import {
 } from "./api";
 import { copyText } from "./clipboard";
 import { t, toast } from "./state";
+import { useModal } from "./useModal";
 
 const props = defineProps<{
   projectRoot: string;
@@ -27,6 +28,8 @@ const emit = defineEmits<{
 
 type DrawerTab = "pii" | "owners" | "stale" | "conflicts" | "audit";
 
+const drawerEl = ref<HTMLElement | null>(null);
+const drawerOpen = ref(true);
 const activeTab = ref<DrawerTab>("pii");
 const filterQuery = ref("");
 const selectedPii = ref<Set<string>>(new Set());
@@ -37,6 +40,12 @@ const ownerInput = ref("");
 const domainInput = ref("");
 const ownerLevel = ref("");
 const busy = ref(false);
+const drawerModal = useModal({
+  open: drawerOpen,
+  container: drawerEl,
+  busy,
+  onClose: () => emit("close"),
+});
 const notice = ref("");
 const errorText = ref("");
 const conflicts = ref<GovernanceConflict[]>([]);
@@ -343,8 +352,8 @@ async function runPruneStale(): Promise<void> {
 </script>
 
 <template>
-  <div class="pii-drawer-backdrop" @click.self="emit('close')">
-    <aside class="pii-drawer" role="dialog" aria-modal="true">
+  <div class="pii-drawer-backdrop" @click.self="drawerModal.closeFromOverlay()">
+    <aside ref="drawerEl" class="pii-drawer" role="dialog" aria-modal="true">
       <header class="pii-drawer-head">
         <div>
           <h3 class="pii-drawer-title">{{ t("piiDrawerTitle") }}</h3>

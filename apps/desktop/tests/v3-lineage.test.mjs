@@ -615,7 +615,7 @@ test("lineage workbench saves, reviews and lists saved lineage", { timeout: 4000
     selectEdge(ui, 1, "e2");
     await waitFor(() => ui.text().includes("文档提到 dwd_orders 依赖 ods_orders"));
 
-    buttonByText(ui, "保存到知识库").click();
+    buttonByText(ui, "保存分析结果").click();
     await waitFor(() => ui.text().includes("将保存 2 个节点、2 条关系。"));
     assert.ok(ui.text().includes("每条关系的校验状态、证据引用与复核记录会一并保存。"));
     assert.ok(ui.text().includes("写入 E:/work/demo/lineage/"));

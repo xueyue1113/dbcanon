@@ -6,7 +6,7 @@ import { connectionDelete } from "../api";
 import { aiRequestsList } from "./api/ai";
 import { CONNECTION_COLOR_SWATCH } from "./connUrl";
 import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
-import { useModal } from "./useModal";
+import { hasOpenModal, useModal } from "./useModal";
 import { useQueryPreset } from "./queryBus";
 import {
   activeConnection,
@@ -30,6 +30,7 @@ import {
   t,
   tableState,
   toast,
+  toggleRailCollapsed,
   treeFilter,
   treeGroupBy,
   treeGroups,
@@ -123,12 +124,14 @@ function onPinnedChanged(): void {
 }
 
 function onRailKey(event: KeyboardEvent): void {
+  if (event.defaultPrevented || event.isComposing || hasOpenModal()) return;
   if (event.ctrlKey || event.metaKey || event.altKey || event.key !== "/") return;
   const target = event.target as HTMLElement | null;
   const tag = target?.tagName?.toLowerCase() ?? "";
   if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) return;
   if (state.surface === "issues") return;
   event.preventDefault();
+  if (state.railCollapsed) toggleRailCollapsed();
   state.railOpen = true;
   void nextTick(() => {
     treeSearchInput.value?.focus();

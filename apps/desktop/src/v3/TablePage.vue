@@ -27,7 +27,7 @@ import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
 import { issueKindKey, objectKindKey } from "./i18n";
 import { annotationSave, governanceSaveColumn, governanceSaveTable, lineageEgoGraph, tableDetail, tableQualityProbePlan, tableQualityProbeRun, type CatalogColumn, type CatalogTable, type ColumnQualityMetric, type EgoLineageResult, type TableProbeSqlPlan, type TableQualityProbeReport } from "./api";
 import { useQueryPreset } from "./queryBus";
-import { useModal } from "./useModal";
+import { registerDismissable, useModal } from "./useModal";
 
 const drawer = ref<CatalogColumn | null>(null);
 const drawerTab = ref<"overview" | "governance">("overview");
@@ -507,7 +507,7 @@ function stepDrawer(delta: -1 | 1): void {
 }
 
 function onDrawerStepKey(event: KeyboardEvent): void {
-  if (!drawer.value || !event.altKey) return;
+  if (!drawer.value || !drawerModal.isTop() || !event.altKey) return;
   const target = event.target as HTMLElement | null;
   const tag = target?.tagName?.toLowerCase() ?? "";
   if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) return;
@@ -532,22 +532,22 @@ function onRecipeDocClick(event: MouseEvent): void {
   }
 }
 
-function onRecipeKey(event: KeyboardEvent): void {
-  if (recipeMenuOpen.value && event.key === "Escape") {
+registerDismissable({
+  active: () => recipeMenuOpen.value,
+  priority: 40,
+  onDismiss: () => {
     recipeMenuOpen.value = false;
-  }
-}
+  },
+});
 
 onMounted(() => {
   window.addEventListener("keydown", onDrawerStepKey);
   window.addEventListener("click", onRecipeDocClick);
-  window.addEventListener("keydown", onRecipeKey);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onDrawerStepKey);
   window.removeEventListener("click", onRecipeDocClick);
-  window.removeEventListener("keydown", onRecipeKey);
 });
 
 async function copyColumnName(name: string): Promise<void> {
@@ -1455,20 +1455,20 @@ function onCookbookDocClick(event: MouseEvent): void {
   }
 }
 
-function onCookbookKey(event: KeyboardEvent): void {
-  if (cookbookOpen.value && event.key === "Escape") {
+registerDismissable({
+  active: () => cookbookOpen.value,
+  priority: 40,
+  onDismiss: () => {
     cookbookOpen.value = false;
-  }
-}
+  },
+});
 
 onMounted(() => {
   window.addEventListener("click", onCookbookDocClick);
-  window.addEventListener("keydown", onCookbookKey);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("click", onCookbookDocClick);
-  window.removeEventListener("keydown", onCookbookKey);
 });
 
 function buildCookbookSql(kind: "null_rate" | "dup_pk" | "top20" | "trend7d"): string {

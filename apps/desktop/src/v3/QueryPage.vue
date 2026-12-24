@@ -30,6 +30,7 @@ const MAX_TABS = 6;
 const TAB_STORAGE_KEY = "dbcanon.v3.queryTabs";
 
 let tabCounter = 1;
+let loadedTabScope = "default";
 
 function createTab(sql = DEFAULT_SQL): Tab {
   const seq = tabCounter++;
@@ -175,6 +176,7 @@ import {
   type SqlCompletionKind,
 } from "./sqlCompletion";
 import { highlightText, type SqlTokenKind } from "./sqlHighlight";
+import { registerDismissable, useModal } from "./useModal";
 import type { CatalogTable } from "./api";
 
 const limit = ref(prefs.defaultLimit);
@@ -182,11 +184,19 @@ const timeout = ref(prefs.defaultTimeout);
 const history = ref<QueryHistoryListResult | null>(null);
 const saved = ref<SavedSqlEntry[]>([]);
 const closePending = ref<Tab | null>(null);
+const closePendingEl = ref<HTMLElement | null>(null);
+const closePendingOpen = computed(() => closePending.value !== null);
+const closePendingModal = useModal({
+  open: closePendingOpen,
+  container: closePendingEl,
+  onClose: () => {
+    closePending.value = null;
+  },
+});
 
 const editingTabId = ref("");
 const editingTabTitle = ref("");
 const tabScopeKey = computed(() => activeConnection.value?.id || "default");
-let loadedTabScope = "default";
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -206,7 +216,7 @@ function persistTabsSoon(): void {
 
 watch(tabs, () => persistTabsSoon(), { deep: true });
 
-watch(tabScopeKey, (scope) => {
+function syncTabScope(scope: string): void {
   if (scope === loadedTabScope) return;
   loadedTabScope = scope;
   const restored = loadTabsSnapshot(scope);
@@ -220,6 +230,12 @@ watch(tabScopeKey, (scope) => {
   }
   editingTabId.value = "";
   editingTabTitle.value = "";
+}
+
+watch(tabScopeKey, (scope) => {
+  syncTabScope(scope);
+  void loadHistory();
+  void loadSaved();
 });
 
 function startTabRename(tab: Tab): void {
@@ -1620,6 +1636,15 @@ const filteredHistory = computed(() => {
 });
 
 const inspectedRowIndex = ref<number | null>(null);
+const inspectorEl = ref<HTMLElement | null>(null);
+const inspectorOpen = computed(() => inspectedRowIndex.value !== null);
+const inspectorModal = useModal({
+  open: inspectorOpen,
+  container: inspectorEl,
+  onClose: () => {
+    closeRowInspector();
+  },
+});
 const inspectorFilter = ref("");
 
 const inspectedRowFields = computed(() => {
@@ -1682,12 +1707,7 @@ async function copyInspectedRowJson(): Promise<void> {
 }
 
 function onInspectorKey(event: KeyboardEvent): void {
-  if (inspectedRowIndex.value === null) return;
-  if (event.key === "Escape") {
-    event.preventDefault();
-    closeRowInspector();
-    return;
-  }
+  if (inspectedRowIndex.value === null || !inspectorModal.isTop()) return;
   const target = event.target as HTMLElement | null;
   const tag = target?.tagName?.toLowerCase() ?? "";
   if (tag === "input" || tag === "textarea" || tag === "select") return;
@@ -2505,11 +2525,20 @@ function onCellPopoverDocClick(event: MouseEvent): void {
   }
 }
 
-function onCellPopoverKey(event: KeyboardEvent): void {
-  if (cellPopover.value && event.key === "Escape") {
+registerDismissable({
+  active: () => cellPopover.value !== null,
+  priority: 50,
+  onDismiss: () => {
     cellPopover.value = null;
-  }
-}
+  },
+});
+registerDismissable({
+  active: () => colPickerOpen.value,
+  priority: 45,
+  onDismiss: () => {
+    colPickerOpen.value = false;
+  },
+});
 
 function resetResultTools(): void {
   resultQuery.value = "";
@@ -2547,17 +2576,21 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  if (persistTimer !== null) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+    persistTabs();
+  }
   window.removeEventListener("keydown", onInspectorKey);
   window.removeEventListener("click", onColPickerDocClick);
   window.removeEventListener("click", onCellPopoverDocClick);
-  window.removeEventListener("keydown", onCellPopoverKey);
 });
 
 onMounted(() => {
+  syncTabScope(tabScopeKey.value);
   window.addEventListener("keydown", onInspectorKey);
   window.addEventListener("click", onColPickerDocClick);
   window.addEventListener("click", onCellPopoverDocClick);
-  window.addEventListener("keydown", onCellPopoverKey);
   if (pendingQueryIntent.value) {
     applyQueryIntent(pendingQueryIntent.value);
   } else if (pendingSql.value) {
@@ -3671,8 +3704,8 @@ onMounted(() => {
         </div>
       </div>
     </div>
-    <div v-if="inspectedRowIndex !== null" class="backdrop query-inspector-backdrop" @click.self="closeRowInspector()">
-      <aside class="query-inspector-drawer" role="dialog" aria-modal="true" :aria-label="t('queryRowInspectorTitle', inspectedRowIndex + 1, inspectedRowCount)">
+    <div v-if="inspectedRowIndex !== null" class="backdrop query-inspector-backdrop" @click.self="inspectorModal.closeFromOverlay()">
+      <aside ref="inspectorEl" class="query-inspector-drawer" role="dialog" aria-modal="true" :aria-label="t('queryRowInspectorTitle', inspectedRowIndex + 1, inspectedRowCount)">
         <div class="query-inspector-head">
           <div class="query-inspector-title tabular">
             {{ t("queryRowInspectorTitle", inspectedRowIndex + 1, inspectedRowCount) }}
@@ -3736,8 +3769,9 @@ onMounted(() => {
       </aside>
     </div>
 
-    <div v-if="closePending" class="backdrop" @click.self="closePending = null">
+    <div v-if="closePending" class="backdrop" @click.self="closePendingModal.closeFromOverlay()">
       <div
+        ref="closePendingEl"
         class="modal-sheet"
         role="alertdialog"
         aria-modal="true"
