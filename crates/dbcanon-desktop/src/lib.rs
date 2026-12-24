@@ -3,6 +3,7 @@ mod ai;
 mod ai_requests_cmd;
 mod cache;
 mod catalog;
+mod collab_cmd;
 mod confirm;
 mod connections;
 mod demo;
@@ -38,6 +39,10 @@ use crate::ai_requests_cmd::{
 };
 use crate::catalog::{
     catalog_fields, export_inventory, gate_status, project_status, relation_mark,
+};
+use crate::collab_cmd::{
+    federation_diff_envs, governance_merge_apply, governance_split_apply, governance_split_status,
+    policy_init_rules,
 };
 pub(crate) use crate::connections::app_data_dir;
 use crate::connections::{connection_meta_list, connection_meta_save, connection_test_draft};
@@ -255,7 +260,12 @@ pub fn run() {
             ai_request_dismiss,
             field_standards_audit,
             policy_check_rules,
-            export_weekly_report
+            export_weekly_report,
+            governance_split_status,
+            governance_split_apply,
+            governance_merge_apply,
+            policy_init_rules,
+            federation_diff_envs
         ])
         .run(tauri::generate_context!())
         .expect("error while running dbcanon desktop");

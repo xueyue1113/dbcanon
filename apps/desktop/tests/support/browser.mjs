@@ -30,21 +30,24 @@ globalThis.localStorage = testWindow.localStorage;
 const vue = await import("vue");
 
 export async function mountApp(invoke) {
+  const { default: vuePlugin } = await import("@vitejs/plugin-vue");
   await build({
-    configFile: path.join(root, "vite.config.ts"),
+    configFile: false,
+    plugins: [vuePlugin()],
     root,
     logLevel: "silent",
     build: {
       outDir: output,
       emptyOutDir: true,
       lib: {
-        entry: {
-          App: path.join(root, "src/App.vue"),
-        },
+        entry: path.join(root, "src/App.vue"),
         formats: ["es"],
-        fileName: (_format, name) => name,
+        fileName: () => "App",
       },
-      rollupOptions: { external: ["vue"] },
+      rollupOptions: {
+        external: ["vue"],
+        output: { inlineDynamicImports: true },
+      },
     },
   });
 

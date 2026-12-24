@@ -1,0 +1,48 @@
+version: "1"
+name: "finance-compliance"
+description: "金融合规治理规则包，强制要求表负责人、安全分级、业务注释与字段说明，并拦截临时表、备份表及测试表进入生产目录。"
+rules:
+  - id: "fin-table-owner-required"
+    name: "金融表必须明确负责人"
+    message: "每张金融业务与核算表必须指定数据负责人，满足审计追责要求。"
+    suggestion: "通过 dbcanon policy set-table --owner <OWNER> 补充负责人。"
+    severity: error
+    target: table
+    require_owner: true
+  - id: "fin-table-security-level-required"
+    name: "金融表必须标注安全等级"
+    message: "金融表必须声明 L1-L4 安全分级，确保敏感资产分级管控。"
+    suggestion: "通过 dbcanon policy set-table --level <L1|L2|L3|L4> 补充安全等级。"
+    severity: error
+    target: table
+    require_security_level: true
+  - id: "fin-table-comment-required"
+    name: "金融表必须填写业务注释"
+    message: "金融报表与账务表必须具备清晰的业务口径说明。"
+    severity: error
+    target: table
+    require_comment: true
+  - id: "fin-column-comment-required"
+    name: "金融字段必须填写含义说明"
+    message: "金额、币种、科目、交易状态等字段应提供明确注释以避免误用。"
+    severity: warning
+    target: column
+    require_comment: true
+  - id: "fin-no-temp-or-backup-table"
+    name: "禁止生产保留临时表或备份表"
+    message: "拦截包含 _tmp、_bak 或 _backup 的表进入正式金融治理目录。"
+    suggestion: "清理临时对象或迁移至独立隔离沙盒库。"
+    severity: error
+    target: table
+    forbid_contains:
+      - "_tmp"
+      - "_bak"
+      - "_backup"
+  - id: "fin-no-uncontrolled-test-table"
+    name: "禁止生产残留测试表或开发表"
+    message: "拦截包含 _test 或 _dev 的非生产表进入合规范围。"
+    severity: warning
+    target: table
+    forbid_contains:
+      - "_test"
+      - "_dev"

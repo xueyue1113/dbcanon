@@ -310,7 +310,8 @@ fn mcp_stdio_lifecycle_and_five_readonly_tools_work_without_credentials() {
             "list_ai_requests",
             "audit_field_standards",
             "get_lineage_feedback",
-            "check_custom_rules"
+            "check_custom_rules",
+            "diff_environments"
         ]
     );
 
@@ -1207,4 +1208,149 @@ fn mcp_check_custom_rules_evaluates_dw_standard_example() {
     assert!(!violations.iter().any(|v| v["table"] == "dim_users"));
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_diff_environments_detects_table_and_column_drift() {
+    let base_dir = temp_dir("diff-env-base");
+    let target_dir = temp_dir("diff-env-target");
+    fs::create_dir_all(&base_dir).unwrap();
+    fs::create_dir_all(&target_dir).unwrap();
+
+    let base_snapshot = ScanSnapshot {
+        catalog: Catalog {
+            foreign_keys: Default::default(),
+            tables: vec![
+                TableMeta {
+                    name: "orders".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![ColumnMeta {
+                        name: "amount".to_string(),
+                        data_type: "INTEGER".to_string(),
+                        nullable: false,
+                        comment: None,
+                        primary_key: false,
+                        unique: false,
+                        comment_source: None,
+                    }],
+                },
+                TableMeta {
+                    name: "legacy_audit".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![],
+                },
+            ],
+        },
+        routines: Vec::new(),
+        profiles: Vec::new(),
+    };
+    let target_snapshot = ScanSnapshot {
+        catalog: Catalog {
+            foreign_keys: Default::default(),
+            tables: vec![
+                TableMeta {
+                    name: "orders".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![ColumnMeta {
+                        name: "amount".to_string(),
+                        data_type: "DECIMAL(18,2)".to_string(),
+                        nullable: false,
+                        comment: None,
+                        primary_key: false,
+                        unique: false,
+                        comment_source: None,
+                    }],
+                },
+                TableMeta {
+                    name: "refunds".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![],
+                },
+            ],
+        },
+        routines: Vec::new(),
+        profiles: Vec::new(),
+    };
+
+    ProjectPaths::new(&base_dir)
+        .save_scan_inputs(
+            &ProjectMeta::new(DriverKind::Sqlite),
+            &base_snapshot,
+            &StoredSqlDocuments::default(),
+        )
+        .unwrap();
+    ProjectPaths::new(&target_dir)
+        .save_scan_inputs(
+            &ProjectMeta::new(DriverKind::Sqlite),
+            &target_snapshot,
+            &StoredSqlDocuments::default(),
+        )
+        .unwrap();
+
+    let runtime = test_runtime();
+    let server = McpServer::from_args(&runtime, &default_args(&base_dir)).unwrap();
+    let tools_resp = server
+        .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        .unwrap();
+    let tool_names: Vec<&str> = tools_resp["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(tool_names.len(), 20);
+    assert!(tool_names.contains(&"diff_environments"));
+
+    let call = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "diff_environments",
+            "arguments": {
+                "from_project_root": base_dir.to_string_lossy(),
+                "to_project_root": target_dir.to_string_lossy(),
+                "from_label": "staging",
+                "to_label": "prod"
+            }
+        }
+    });
+    let resp = server.handle_value(call).unwrap();
+    assert_eq!(resp["result"]["isError"], false);
+    let payload = parse_tool_json(&resp);
+    assert_eq!(payload["from_env"], "staging");
+    assert_eq!(payload["to_env"], "prod");
+    assert_eq!(payload["tables_added"], 1);
+    assert_eq!(payload["tables_removed"], 1);
+    assert_eq!(payload["tables_modified"], 1);
+    assert!(payload["breaking_count"].as_u64().unwrap() >= 1);
+
+    let drifts = payload["drifts"].as_array().unwrap();
+    assert!(drifts
+        .iter()
+        .any(|d| d["table"] == "refunds" && d["status"] == "added"));
+    assert!(drifts
+        .iter()
+        .any(|d| d["table"] == "legacy_audit" && d["status"] == "removed"));
+    assert!(drifts.iter().any(|d| {
+        d["table"] == "orders"
+            && d["status"] == "modified"
+            && d["column_drifts"].as_array().unwrap().iter().any(|c| {
+                c["column"] == "amount"
+                    && c["from_type"] == "INTEGER"
+                    && c["to_type"] == "DECIMAL(18,2)"
+            })
+    }));
+    let md = payload["markdown"].as_str().unwrap();
+    assert!(md.contains("`staging` -> `prod`"));
+    assert!(md.contains("refunds"));
+    assert!(md.contains("legacy_audit"));
+    assert!(md.contains("amount"));
+
+    let _ = fs::remove_dir_all(&base_dir);
+    let _ = fs::remove_dir_all(&target_dir);
 }

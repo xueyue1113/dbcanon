@@ -24,6 +24,7 @@ import {
   type PatrolHistoryView,
   type PatrolView,
 } from "./api";
+import { federationDiffEnvs, type FederationEnvDiffView } from "./api/ai";
 import { activeConnection, go, loadLedger, openTable, projectRoot, state, t, toast } from "./state";
 import { useQueryPreset } from "./queryBus";
 import { patrolDecisionLabel, patrolGitLabel } from "./i18n";
@@ -45,6 +46,13 @@ const diffNote = ref("");
 const diffFrom = ref("");
 const diffTo = ref("");
 const preview = ref<DigestPreviewView | null>(null);
+const fedOpen = ref(false);
+const fedTargetRoot = ref("");
+const fedFromLabel = ref("Dev");
+const fedToLabel = ref("Prod");
+const fedBusy = ref(false);
+const fedError = ref("");
+const fedResult = ref<FederationEnvDiffView | null>(null);
 const form = ref({
   enabled: false,
   interval_hours: 24,
@@ -688,6 +696,53 @@ async function exportScript(os: string): Promise<void> {
   }
 }
 
+async function runFedDiff(): Promise<void> {
+  const fromRoot = projectRoot.value;
+  const toRoot = fedTargetRoot.value.trim();
+  if (!fromRoot) return;
+  if (!toRoot) {
+    fedError.value = t("fedNeedTarget");
+    return;
+  }
+  fedBusy.value = true;
+  fedError.value = "";
+  try {
+    fedResult.value = await federationDiffEnvs({
+      from_project_root: fromRoot,
+      to_project_root: toRoot,
+      from_label: fedFromLabel.value.trim() || undefined,
+      to_label: fedToLabel.value.trim() || undefined,
+    });
+  } catch (reason) {
+    fedError.value = String(reason);
+    fedResult.value = null;
+  } finally {
+    fedBusy.value = false;
+  }
+}
+
+async function copyFedMarkdown(): Promise<void> {
+  const res = fedResult.value;
+  if (!res) return;
+  const lines = res.markdown
+    ? res.markdown
+    : [
+        `# Multi-Env Diff (${res.from_label} -> ${res.to_label})`,
+        "",
+        res.summary,
+        "",
+        `- Added tables (${res.added_tables.length}): ${res.added_tables.join(", ") || "none"}`,
+        `- Removed tables (${res.removed_tables.length}): ${res.removed_tables.join(", ") || "none"}`,
+        `- Modified tables (${res.modified_tables.length}): ${res.modified_tables.map((m) => m.table).join(", ") || "none"}`,
+      ].join("\n");
+  try {
+    await copyText(lines);
+    toast(t("fedMdCopied"));
+  } catch (reason) {
+    toast(String(reason));
+  }
+}
+
 async function loadPreview(): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
@@ -711,6 +766,8 @@ watch(projectRoot, () => {
   diffTo.value = "";
   compareRunA.value = "";
   compareRunB.value = "";
+  fedResult.value = null;
+  fedError.value = "";
   error.value = "";
   void load();
 });
@@ -768,6 +825,110 @@ onMounted(() => {
       <p v-if="plan?.enabled" class="section-note patrol-note">{{ t("patrolInAppHint") }}</p>
       <p v-if="lastRun" class="mono section-note patrol-note" role="status">{{ lastRun }}</p>
       <ErrorBanner v-if="error" :summary="error" />
+
+      <section class="well patrol-well" :aria-label="t('fedTitle')">
+        <div class="page-title-row" style="margin-bottom:0;align-items:center;">
+          <div>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :aria-expanded="fedOpen"
+              @click="fedOpen = !fedOpen"
+            >
+              <span>{{ t("fedTitle") }}</span>
+            </button>
+          </div>
+          <button
+            v-if="fedOpen && fedResult"
+            type="button"
+            class="btn btn-sm"
+            @click="copyFedMarkdown()"
+          >
+            <Icon name="copy" :size="12" />
+            <span>{{ t("fedCopyMd") }}</span>
+          </button>
+        </div>
+
+        <div v-if="fedOpen" style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+          <p class="section-note" style="margin:0;">{{ t("fedHint") }}</p>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+            <input
+              v-model="fedTargetRoot"
+              type="text"
+              class="input"
+              style="flex:1 1 240px;"
+              :aria-label="t('fedTargetRootLabel')"
+              :placeholder="t('fedTargetRootPlaceholder')"
+            />
+            <input
+              v-model="fedFromLabel"
+              type="text"
+              class="input"
+              style="width:110px;"
+              :aria-label="t('fedFromLabel')"
+              :placeholder="t('fedFromLabel')"
+            />
+            <input
+              v-model="fedToLabel"
+              type="text"
+              class="input"
+              style="width:110px;"
+              :aria-label="t('fedToLabel')"
+              :placeholder="t('fedToLabel')"
+            />
+            <button
+              type="button"
+              class="btn btn-sm btn-primary"
+              :disabled="fedBusy"
+              @click="runFedDiff()"
+            >
+              {{ fedBusy ? t("fedComparing") : t("fedCompareBtn") }}
+            </button>
+          </div>
+
+          <ErrorBanner v-if="fedError" :summary="fedError" />
+
+          <div v-if="fedResult" style="display:flex;flex-direction:column;gap:8px;">
+            <div class="section-note">{{ fedResult.summary }}</div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;">
+              <span class="badge teal">{{ t("fedAddedTables", fedResult.added_tables.length) }}</span>
+              <span class="badge issue">{{ t("fedRemovedTables", fedResult.removed_tables.length) }}</span>
+              <span class="badge warn">{{ t("fedModifiedTables", fedResult.modified_tables.length) }}</span>
+            </div>
+
+            <div
+              v-if="!fedResult.added_tables.length && !fedResult.removed_tables.length && !fedResult.modified_tables.length"
+              class="section-note"
+            >
+              {{ t("fedNoDrift") }}
+            </div>
+
+            <div v-if="fedResult.added_tables.length" style="display:flex;flex-wrap:wrap;gap:4px;">
+              <span v-for="tbl in fedResult.added_tables" :key="`add-${tbl}`" class="pill mono">+ {{ tbl }}</span>
+            </div>
+            <div v-if="fedResult.removed_tables.length" style="display:flex;flex-wrap:wrap;gap:4px;">
+              <span v-for="tbl in fedResult.removed_tables" :key="`rem-${tbl}`" class="pill mono">- {{ tbl }}</span>
+            </div>
+            <div v-if="fedResult.modified_tables.length" style="display:flex;flex-direction:column;gap:6px;">
+              <div
+                v-for="mod in fedResult.modified_tables"
+                :key="`mod-${mod.table}`"
+                class="section-note mono"
+              >
+                <strong>{{ mod.table }}</strong>
+                <span v-if="mod.added_columns.length"> · +{{ mod.added_columns.join(", ") }}</span>
+                <span v-if="mod.removed_columns.length"> · -{{ mod.removed_columns.join(", ") }}</span>
+                <span
+                  v-for="col in mod.modified_columns"
+                  :key="`${mod.table}-${col.column}`"
+                >
+                  · {{ col.column }}: {{ col.from_type ?? "?" }} → {{ col.to_type ?? "?" }}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
 
       <div v-if="latestSummary" class="patrol-kpi-grid">
         <div class="patrol-kpi-card">

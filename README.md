@@ -8,7 +8,7 @@
 
 Connect read-only to your databases, trace deterministic SQL lineage, classify L1–L4 security levels and PII with UTC audit trails, enforce CI gates with SARIF 2.1.0, export ODCS v3.0.2 & dbt `schema.yml` contracts, and serve a zero-credential MCP server for Claude Code, Cursor, Codex, Windsurf, and Antigravity.
 
-![Release](https://img.shields.io/badge/release-v0.1.14-10b981?style=flat-square)
+![Release](https://img.shields.io/badge/release-v0.1.15-10b981?style=flat-square)
 ![License](https://img.shields.io/badge/license-Apache--2.0%20%2B%20NOTICE-2563eb?style=flat-square)
 ![TLS](https://img.shields.io/badge/TLS-pure%20Rust%20(zero%20OpenSSL)-0f172a?style=flat-square)
 ![CI](https://img.shields.io/github/actions/workflow/status/xueyue1113/dbcanon/ci.yml?branch=main&style=flat-square&label=CI)
@@ -17,7 +17,7 @@ Connect read-only to your databases, trace deterministic SQL lineage, classify L
 
 ~5.6 MB desktop installer · ~0.7 s cold start · < 50 MB RAM · 16,000-field dictionary in ~58 ms
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [Changelog](docs/CHANGELOG-v0.1.14.md) · [Roadmap](docs/ROADMAP.md) · [Vision & Trust](docs/VISION-AND-TRUST.md) · [Contributing](CONTRIBUTING.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [Changelog](docs/CHANGELOG-v0.1.15.md) · [Roadmap](docs/ROADMAP.md) · [Vision & Trust](docs/VISION-AND-TRUST.md) · [Contributing](CONTRIBUTING.md)
 
 > If dbcanon helps you or your team, please consider giving it a Star ⭐ on GitHub!
 
@@ -35,7 +35,7 @@ Modern data teams face two painful extremes: heavyweight metadata platforms that
 
 `dbcanon` takes a first-principles approach: **one tiny native Rust binary** that reads metadata only (never business rows), stores every human decision in deterministic Git-friendly YAML, and plugs straight into your existing CI/CD, data contracts, and AI coding workflows.
 
-| Pillar | What `v0.1.14` Delivers |
+| Pillar | What `v0.1.15` Delivers |
 | --- | --- |
 | **Read-Only Security by Construction** | Every ad-hoc or MCP query passes the `dbcanon-sql` AST whitelist (single top-level `SELECT` or non-recursive `WITH` only) plus driver-level read-only sessions and query timeouts. Write SQL, DDL, `EXPLAIN`, `SHOW`, `INTO OUTFILE`, and row locks are rejected before reaching any database. Credentials live in the OS keyring. |
 | **5 Native Pure-Rust Drivers** | PostgreSQL, MySQL, Apache Doris, ClickHouse, and SQLite with pure-Rust `rustls` TLS and zero OpenSSL dependency, covering 10+ wire-compatible engines. |
@@ -104,11 +104,11 @@ Start the stdio MCP server straight from your local Git-tracked project director
 dbcanon mcp ./demo-project
 ```
 
-`v0.1.8` exposes **19 read-only/local MCP tools** by default (verified against `crates/dbcanon-cli/src/mcp/schema.rs`):
+`v0.1.15` exposes **20 read-only/local MCP tools** by default (verified against `crates/dbcanon-cli/src/mcp/schema.rs`):
 
 - **Catalog & Semantics**: `list_tables`, `describe_table`, `search_semantics`, `get_traps`, `get_metrics`
 - **Lineage, Impact & Feedback**: `get_table_lineage`, `list_lineage_issues`, `lineage_impact`, `get_column_impact`, `get_lineage_feedback`
-- **AI-to-Human Governance & Field Standards**: `request_human_review`, `list_ai_requests`, `audit_field_standards`, `check_custom_rules` *(new in v0.1.8)*
+- **AI-to-Human Governance, Rules & Federation**: `request_human_review`, `list_ai_requests`, `audit_field_standards`, `check_custom_rules`, `diff_environments` *(new in v0.1.15)*
 - **AI Governance & KB Guardrails**: `lint_sql_governance`, `find_join_path`, `search_ai_kb`, `explain_metric`, `get_governance_conflicts`
 - **Opt-In Query**: `query_readonly` is exposed **only** when `--allow-readonly-query` is explicitly passed, and remains guarded by the `dbcanon-sql` AST whitelist and row/timeout clamps.
 

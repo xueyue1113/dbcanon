@@ -1,0 +1,51 @@
+version: "1"
+name: "pii-strict"
+description: "个人隐私与敏感数据严格治理规则包，要求全量责任归属、安全分级与注释覆盖，并阻断未脱敏凭据字段和临时导出表。"
+rules:
+  - id: "pii-table-owner-required"
+    name: "所有涉敏表必须指定数据负责人"
+    message: "缺乏负责人的表不得存放个人身份信息或敏感业务数据。"
+    suggestion: "通过 dbcanon policy set-table --owner <OWNER> 指定负责人。"
+    severity: error
+    target: table
+    require_owner: true
+  - id: "pii-table-security-level-required"
+    name: "所有表必须声明安全分级"
+    message: "严格隐私合规模式下，每张表必须明确 L1-L4 安全级别。"
+    suggestion: "通过 dbcanon policy set-table --level <L1|L2|L3|L4> 声明分级。"
+    severity: error
+    target: table
+    require_security_level: true
+  - id: "pii-table-comment-required"
+    name: "所有表必须填写用途说明"
+    message: "数据目录必须清晰记录表用途，支撑个人信息保护影响评估。"
+    severity: error
+    target: table
+    require_comment: true
+  - id: "pii-column-comment-required"
+    name: "所有字段必须填写含义说明"
+    message: "避免未标注字段隐藏手机号、身份证、地址或凭据等 PII 数据。"
+    severity: error
+    target: column
+    require_comment: true
+  - id: "pii-forbid-temp-export-table"
+    name: "禁止保留临时导出或转储表"
+    message: "拦截包含 _tmp、_export、_dump 或 _bak 的表，防止敏感数据扩散。"
+    severity: error
+    target: table
+    forbid_contains:
+      - "_tmp"
+      - "_export"
+      - "_dump"
+      - "_bak"
+  - id: "pii-forbid-raw-credential-column"
+    name: "禁止定义明文凭据或未脱敏敏感字段"
+    message: "拦截包含 raw_password、plain_password、plaintext_pwd 或 unmasked_id 的字段。"
+    suggestion: "改为存储加盐哈希或脱敏后的替代标识。"
+    severity: error
+    target: column
+    forbid_contains:
+      - "raw_password"
+      - "plain_password"
+      - "plaintext_pwd"
+      - "unmasked_id"

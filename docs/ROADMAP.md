@@ -33,6 +33,13 @@
 | **v0.1.6** *(已发布)* | 轻量质量探查与血缘反哺闭环 | 5 引擎只读受限采样质量探查 + 泳道图拖拽平移/滚轮缩放/连线点击高亮 + 血缘语义/敏感等级反哺（桌面端 + CLI + 第 18 个 MCP 工具 `get_lineage_feedback`） |
 | **v0.1.7** *(已发布)* | 整体 UI/布局合理化与质量探查直连 | 统一顶栏/卡片韵律、修复 `<=1280px` 断点与 `triage-sticky` 透底重叠 + `table_quality_probe_run` 实时只读执行（138 命令）+ 新增反哺/探查前端单测 + 全量焕新 `messy-demo` 文档截图 |
 | **v0.1.8** *(已发布)* | Policy-as-Code 闭环与健康周报导出 | 桌面端 `policy_check_rules` + 第 19 个 MCP 工具 `check_custom_rules` + 单文件零依赖治理健康度离线周报（HTML/MD，`patrol report` + `ExportSheet`）+ 前端单测（140 命令） |
+| **v0.1.9** *(已发布)* | 桌面端 UX 全面重构 | 可折叠侧栏（`Ctrl+B`）+ 血缘工作台重塑 + 统一 `ErrorBanner` |
+| **v0.1.10** *(已发布)* | 全局交互栈与样式护栏 | `CommandPalette` 2.0 + `registerDismissable` 优先级栈 + `QueryIntent` + `check-css-guardrails.mjs`（`!important` `6 → 4`） |
+| **v0.1.11** *(已发布)* | 工作流提效与 Token 清零 | `ShortcutsModal` + `VimViewer` + 旧版 CSS Token 引用清零（`1109 → 0`） |
+| **v0.1.12** *(已发布)* | 工作台 2.0 | 血缘路径查找、书签、爆炸半径简报、拓扑诊断与全页面工作台升级 |
+| **v0.1.13** *(已发布)* | CI 韧性与全局交互隔离 | macOS CI 弹性加固与 Actions `v7`/`v6`/`v3` 升级 + 血缘会话持久化与返回全图胶囊 + 全局弹窗/快捷键隔离 |
+| **v0.1.14** *(已发布)* | 体验打磨与 CI 全覆盖 | 工作台 UX 精修 + Release 桌面端启用 `clickhouse`、CI 测试启用 `ai` + macOS CI 拆分为串行周更 `ci-macos.yml`（`main` CI 全绿） |
+| **v0.1.15** *(当前版本)* | Git-Native 协同与多环境联邦 | Git-Native 拆分治理 CLI & UI（`140 → 145` 命令）+ 多环境联邦 Diff UI & 第 20 个 MCP 工具（`diff_environments`）+ 4 套行业规则包模板（`init-rules`）+ 前端异步分包（`< 500 kB`）+ `package-app.sh` 补齐 `clickhouse` + 全新 `v0.1.15` 深/浅/血缘截图 |
 
 ---
 

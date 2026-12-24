@@ -1,25 +1,26 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import TopBar from "./TopBar.vue";
 import SideRail from "./SideRail.vue";
 import StatusBar from "./StatusBar.vue";
-import CommandPalette from "./CommandPalette.vue";
-import ShortcutsModal from "./ShortcutsModal.vue";
-import SettingsSheet from "./SettingsSheet.vue";
-import ExportSheet from "./ExportSheet.vue";
-import ConnWizard from "./ConnWizard.vue";
-import PiiTriageDrawer from "./PiiTriageDrawer.vue";
 import { governanceAudit, type GovernanceAuditReport } from "./api";
 import UpdateNotice from "./UpdateNotice.vue";
 import AutoScan from "./AutoScan.vue";
 import OverviewPage from "./OverviewPage.vue";
-import TablePage from "./TablePage.vue";
-import QueryPage from "./QueryPage.vue";
-import IssuesPage from "./IssuesPage.vue";
-import SemanticPage from "./SemanticPage.vue";
-import LineagePage from "./LineagePage.vue";
-import PatrolPage from "./PatrolPage.vue";
 import Icon from "./Icon.vue";
+
+const CommandPalette = defineAsyncComponent(() => import("./CommandPalette.vue"));
+const ShortcutsModal = defineAsyncComponent(() => import("./ShortcutsModal.vue"));
+const ConnWizard = defineAsyncComponent(() => import("./ConnWizard.vue"));
+const PiiTriageDrawer = defineAsyncComponent(() => import("./PiiTriageDrawer.vue"));
+const TablePage = defineAsyncComponent(() => import("./TablePage.vue"));
+const SettingsSheet = defineAsyncComponent(() => import("./SettingsSheet.vue"));
+const ExportSheet = defineAsyncComponent(() => import("./ExportSheet.vue"));
+const QueryPage = defineAsyncComponent(() => import("./QueryPage.vue"));
+const IssuesPage = defineAsyncComponent(() => import("./IssuesPage.vue"));
+const SemanticPage = defineAsyncComponent(() => import("./SemanticPage.vue"));
+const LineagePage = defineAsyncComponent(() => import("./LineagePage.vue"));
+const PatrolPage = defineAsyncComponent(() => import("./PatrolPage.vue"));
 import {
   applyDocumentAttrs,
   applyPrefs,

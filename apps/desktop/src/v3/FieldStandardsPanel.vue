@@ -4,8 +4,14 @@ import ErrorBanner from "./ErrorBanner.vue";
 import Icon from "./Icon.vue";
 import {
   fieldStandardsAudit,
+  governanceMergeApply,
+  governanceSplitApply,
+  governanceSplitStatus,
   policyCheckRules,
+  policyInitRules,
   type FieldStandardReport,
+  type GovernanceSplitStatusView,
+  type PolicyPreset,
   type PolicyRulesCheckView,
 } from "./api/ai";
 import { copyText } from "./clipboard";
@@ -18,6 +24,12 @@ const loading = ref(false);
 const errorText = ref("");
 const policy = ref<PolicyRulesCheckView | null>(null);
 const policyLoading = ref(false);
+const policyInitBusy = ref<PolicyPreset | null>(null);
+const splitStatus = ref<GovernanceSplitStatusView | null>(null);
+const splitLoading = ref(false);
+const splitBusy = ref<"split" | "merge" | null>(null);
+const splitMessage = ref("");
+const POLICY_PRESETS: PolicyPreset[] = ["dw", "finance", "ecommerce", "pii"];
 
 const ruleKeys = computed<{ code: string; count: number }[]>(() => {
   const byRule = report.value?.by_rule ?? {};
@@ -144,16 +156,95 @@ async function copyPolicyMarkdown(): Promise<void> {
   }
 }
 
+async function initPolicyPreset(preset: PolicyPreset): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || policyInitBusy.value) return;
+  policyInitBusy.value = preset;
+  try {
+    const res = await policyInitRules({ project_root: root, preset, overwrite: false });
+    const count = (res?.created_files?.length ?? 0) + (res?.overwritten_files?.length ?? 0);
+    toast(t("pcInitDone", t(`pcPreset_${preset}`), count));
+    await loadPolicy();
+  } catch (reason) {
+    toast(String(reason));
+  } finally {
+    policyInitBusy.value = null;
+  }
+}
+
+async function loadSplitStatus(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) {
+    splitStatus.value = null;
+    return;
+  }
+  splitLoading.value = true;
+  try {
+    const res = await governanceSplitStatus({ project_root: root });
+    if (res && typeof res === "object" && typeof res.split_file_count === "number") {
+      splitStatus.value = res;
+    } else {
+      splitStatus.value = null;
+    }
+  } catch {
+    splitStatus.value = null;
+  } finally {
+    splitLoading.value = false;
+  }
+}
+
+async function applySplit(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || splitBusy.value) return;
+  splitBusy.value = "split";
+  splitMessage.value = "";
+  try {
+    const res = await governanceSplitApply({ project_root: root });
+    const msg = res?.message || t("gsSplitDone", res?.written_files ?? 0, res?.tables_exported ?? 0);
+    splitMessage.value = msg;
+    toast(msg);
+    await loadSplitStatus();
+  } catch (reason) {
+    const msg = String(reason);
+    splitMessage.value = msg;
+    toast(msg);
+  } finally {
+    splitBusy.value = null;
+  }
+}
+
+async function applyMerge(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || splitBusy.value) return;
+  splitBusy.value = "merge";
+  splitMessage.value = "";
+  try {
+    const res = await governanceMergeApply({ project_root: root });
+    const msg = res?.message || t("gsMergeDone", res?.merged_tables ?? 0, res?.source_files ?? 0);
+    splitMessage.value = msg;
+    toast(msg);
+    await loadSplitStatus();
+  } catch (reason) {
+    const msg = String(reason);
+    splitMessage.value = msg;
+    toast(msg);
+  } finally {
+    splitBusy.value = null;
+  }
+}
+
 async function runAudit(): Promise<void> {
   const root = projectRoot.value;
   if (!root) {
     report.value = null;
     policy.value = null;
+    splitStatus.value = null;
     return;
   }
   loading.value = true;
   errorText.value = "";
   void loadPolicy();
+  void loadSplitStatus();
   try {
     report.value = await fieldStandardsAudit({
       project_root: root,
@@ -343,21 +434,21 @@ onMounted(() => {
       </table>
     </div>
 
-    <section v-if="projectRoot && policy" class="pc-section" :aria-label="t('pcTitle')">
+    <section v-if="projectRoot" class="pc-section" :aria-label="t('pcTitle')">
       <div class="pc-head">
         <div class="pc-head-text">
           <div class="pc-title-row">
             <h3 class="pc-title">{{ t("pcTitle") }}</h3>
-            <span v-if="policy.found" class="pc-status" :class="policy.passed ? 'is-pass' : 'is-fail'">
+            <span v-if="policy?.found" class="pc-status" :class="policy.passed ? 'is-pass' : 'is-fail'">
               {{ policy.passed ? t("pcPassed") : t("pcFailed") }}
             </span>
-            <span v-if="policy.rules_dir" class="pc-dir dc-mono">{{ policy.rules_dir }}</span>
+            <span v-if="policy?.rules_dir" class="pc-dir dc-mono">{{ policy.rules_dir }}</span>
           </div>
           <p class="pc-hint">{{ t("pcHint") }}</p>
         </div>
         <div class="pc-head-actions">
           <button
-            v-if="policy.found && policy.markdown"
+            v-if="policy?.found && policy.markdown"
             type="button"
             class="btn btn-sm"
             @click="copyPolicyMarkdown()"
@@ -371,7 +462,21 @@ onMounted(() => {
         </div>
       </div>
 
-      <div v-if="!policy.found" class="pc-empty">
+      <div class="pc-metrics" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+        <span class="section-note">{{ t("pcInitTitle") }}:</span>
+        <button
+          v-for="preset in POLICY_PRESETS"
+          :key="preset"
+          type="button"
+          class="pill"
+          :disabled="policyInitBusy !== null"
+          @click="initPolicyPreset(preset)"
+        >
+          {{ t(`pcPreset_${preset}`) }}
+        </button>
+      </div>
+
+      <div v-if="!policy || !policy.found" class="pc-empty">
         <div class="pc-empty-title">{{ t("pcEmptyTitle") }}</div>
         <p class="pc-empty-hint">{{ t("pcEmptyHint") }}</p>
       </div>
@@ -436,6 +541,58 @@ onMounted(() => {
           </table>
         </div>
       </template>
+    </section>
+
+    <section v-if="projectRoot" class="pc-section" :aria-label="t('gsTitle')">
+      <div class="pc-head">
+        <div class="pc-head-text">
+          <div class="pc-title-row">
+            <h3 class="pc-title">{{ t("gsTitle") }}</h3>
+            <span v-if="splitStatus?.split_dir" class="pc-dir dc-mono">{{ splitStatus.split_dir }}</span>
+          </div>
+          <p class="pc-hint">{{ t("gsHint") }}</p>
+        </div>
+        <div class="pc-head-actions">
+          <button
+            type="button"
+            class="btn btn-sm"
+            :disabled="splitBusy !== null || splitLoading"
+            @click="applySplit()"
+          >
+            {{ t("gsSplitBtn") }}
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm"
+            :disabled="splitBusy !== null || splitLoading"
+            @click="applyMerge()"
+          >
+            {{ t("gsMergeBtn") }}
+          </button>
+          <button type="button" class="btn btn-sm" :disabled="splitLoading" @click="loadSplitStatus()">
+            {{ t("gsRefresh") }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="splitStatus" class="pc-metrics dc-num">
+        <span class="pc-badge is-neutral">
+          {{ splitStatus.has_single_file ? t("gsSingleCount", splitStatus.single_file_tables) : t("gsNoSingleFile") }}
+        </span>
+        <span class="pc-badge is-info">{{ t("gsSplitCount", splitStatus.split_file_count) }}</span>
+        <span class="pc-badge is-neutral">{{ t("gsSplitTables", splitStatus.split_tables) }}</span>
+        <span v-if="splitStatus.conflicts.length" class="pc-badge is-error">
+          {{ t("gsConflictsTitle", splitStatus.conflicts.length) }}
+        </span>
+      </div>
+
+      <div v-if="splitStatus?.conflicts.length" class="well" role="alert">
+        <div v-for="(conflict, idx) in splitStatus.conflicts" :key="idx" class="dc-mono section-note">
+          {{ conflict }}
+        </div>
+      </div>
+
+      <div v-if="splitMessage" class="section-note" role="status">{{ splitMessage }}</div>
     </section>
   </div>
 </template>

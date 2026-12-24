@@ -9,6 +9,9 @@ use dbcanon_core::ai_requests::{
 use dbcanon_core::custom_rules::{
     evaluate_rulepacks, load_rulepack_path, render_rule_eval_markdown,
 };
+use dbcanon_core::federation::{
+    diff_environments, render_environment_diff_markdown, FederatedSource,
+};
 use dbcanon_core::field_standards::audit_field_standards;
 use dbcanon_types::{Catalog, ColumnMeta, ForeignKeys, ScanSnapshot, TableMeta};
 use serde_json::{json, Map, Value};
@@ -294,6 +297,98 @@ impl<'a> McpServer<'a> {
         tool_result_ok(req_id, &payload)
     }
 
+    pub(super) fn call_diff_environments(&self, req_id: Value, args: &Map<String, Value>) -> Value {
+        let from_root_raw = match required_string_arg(args, "from_project_root") {
+            Ok(value) => value,
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let to_root_raw = match required_string_arg(args, "to_project_root") {
+            Ok(value) => value,
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let from_label = match optional_string_arg(args, "from_label") {
+            Ok(value) => value,
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let to_label = match optional_string_arg(args, "to_label") {
+            Ok(value) => value,
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+
+        let resolve_dir = |raw: &str| {
+            let candidate = PathBuf::from(raw);
+            if candidate.is_absolute() || candidate.exists() {
+                candidate
+            } else {
+                self.context.root_dir.join(candidate)
+            }
+        };
+
+        let from_dir = resolve_dir(&from_root_raw);
+        let to_dir = resolve_dir(&to_root_raw);
+        let from_ctx = match McpContext::load(&from_dir) {
+            Ok(ctx) => ctx,
+            Err(error) => {
+                return tool_result_error(
+                    req_id,
+                    format!(
+                        "failed to load baseline environment '{}': {error}",
+                        from_dir.display()
+                    ),
+                );
+            }
+        };
+        let to_ctx = match McpContext::load(&to_dir) {
+            Ok(ctx) => ctx,
+            Err(error) => {
+                return tool_result_error(
+                    req_id,
+                    format!(
+                        "failed to load target environment '{}': {error}",
+                        to_dir.display()
+                    ),
+                );
+            }
+        };
+
+        let env_label = |label: Option<String>, dir: &PathBuf, fallback: &str| {
+            label.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
+                dir.file_name()
+                    .and_then(|name| name.to_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(fallback)
+                    .to_string()
+            })
+        };
+
+        let from_source = FederatedSource {
+            env_name: env_label(from_label, &from_dir, "from"),
+            engine: "catalog".to_string(),
+            database: String::new(),
+            snapshot: snapshot_from_context(&from_ctx),
+        };
+        let to_source = FederatedSource {
+            env_name: env_label(to_label, &to_dir, "to"),
+            engine: "catalog".to_string(),
+            database: String::new(),
+            snapshot: snapshot_from_context(&to_ctx),
+        };
+
+        let report = diff_environments(&from_source, &to_source);
+        let markdown = render_environment_diff_markdown(&report);
+        let payload = json!({
+            "from_env": report.from_env,
+            "to_env": report.to_env,
+            "tables_added": report.tables_added,
+            "tables_removed": report.tables_removed,
+            "tables_modified": report.tables_modified,
+            "breaking_count": report.breaking_count,
+            "drifts": report.drifts,
+            "markdown": markdown,
+        });
+        tool_result_ok(req_id, &payload)
+    }
+
     fn build_audit_inputs(&self) -> (Catalog, BTreeMap<(String, String), String>) {
         let mut annotations = BTreeMap::new();
         for table in &self.context.tables {
@@ -338,6 +433,41 @@ impl<'a> McpServer<'a> {
             }
         };
         (catalog, annotations)
+    }
+}
+
+fn snapshot_from_context(ctx: &McpContext) -> ScanSnapshot {
+    if let Some(snapshot) = &ctx.snapshot {
+        return snapshot.clone();
+    }
+    ScanSnapshot {
+        catalog: Catalog {
+            tables: ctx
+                .tables
+                .iter()
+                .map(|table| TableMeta {
+                    name: table.name.clone(),
+                    kind: table.kind.clone(),
+                    comment: table.comment.clone(),
+                    columns: table
+                        .columns
+                        .iter()
+                        .map(|col| ColumnMeta {
+                            name: col.name.clone(),
+                            data_type: col.data_type.clone(),
+                            nullable: col.nullable,
+                            comment: col.comment.clone(),
+                            primary_key: col.primary_key,
+                            unique: col.unique,
+                            comment_source: col.comment_source.clone(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+            foreign_keys: ForeignKeys::default(),
+        },
+        routines: Vec::new(),
+        profiles: Vec::new(),
     }
 }
 

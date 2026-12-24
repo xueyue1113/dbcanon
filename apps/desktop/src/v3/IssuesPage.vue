@@ -495,9 +495,15 @@ const queueEntries = computed<QueueEntry[]>(() => {
 
 const triageProgress = computed(() => {
   const f = summary.value?.group_facets;
-  if (!f || f.all_groups <= 0) return null;
-  const total = f.all_groups;
-  const resolved = f.confirmed_groups + f.ignored_groups;
+  const total = f?.all_groups ?? 0;
+  if (!f || total <= 0) return null;
+  const confirmed = f.confirmed_groups ?? 0;
+  const ignored = f.ignored_groups ?? 0;
+  const conflict = f.conflict_groups ?? 0;
+  const prefill = f.prefill_groups ?? 0;
+  const suggest = f.suggest_groups ?? 0;
+  const none = f.none_groups ?? 0;
+  const resolved = confirmed + ignored;
   const open = Math.max(0, total - resolved);
   const pct = Math.round((resolved / total) * 100);
   const toPct = (n: number) => `${(n / total) * 100}%`;
@@ -506,18 +512,18 @@ const triageProgress = computed(() => {
     resolved,
     open,
     pct,
-    confirmed: f.confirmed_groups,
-    ignored: f.ignored_groups,
-    conflict: f.conflict_groups,
-    prefill: f.prefill_groups,
-    suggest: f.suggest_groups,
-    none: f.none_groups,
-    confirmedPct: toPct(f.confirmed_groups),
-    ignoredPct: toPct(f.ignored_groups),
-    conflictPct: toPct(f.conflict_groups),
-    prefillPct: toPct(f.prefill_groups),
-    suggestPct: toPct(f.suggest_groups),
-    nonePct: toPct(f.none_groups),
+    confirmed,
+    ignored,
+    conflict,
+    prefill,
+    suggest,
+    none,
+    confirmedPct: toPct(confirmed),
+    ignoredPct: toPct(ignored),
+    conflictPct: toPct(conflict),
+    prefillPct: toPct(prefill),
+    suggestPct: toPct(suggest),
+    nonePct: toPct(none),
   };
 });
 

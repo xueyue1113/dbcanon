@@ -5,9 +5,10 @@ use dbcanon_core::custom_rules::{
     evaluate_rulepacks, load_rulepack_path, render_rule_eval_markdown, RuleEvalReport,
 };
 use dbcanon_core::governance::{
-    audit_governance, load_governance, prune_stale_governance, upsert_column_governance,
-    upsert_table_governance,
+    audit_governance, load_governance, prune_stale_governance, save_governance,
+    upsert_column_governance, upsert_table_governance,
 };
+use dbcanon_core::governance_split::{load_split_governance_dir, write_split_governance_dir};
 use dbcanon_core::project::ProjectPaths;
 use dbcanon_types::governance::{MaskPolicy, PiiCategory, PiiState, SecurityLevel};
 
@@ -117,6 +118,69 @@ pub enum PolicyCommand {
         #[arg(long, help = "Print rule evaluation report as Markdown.")]
         markdown: bool,
     },
+    #[command(
+        about = "Split governance.yaml into index.yaml and per-table files under governance.d."
+    )]
+    Split {
+        #[arg(value_name = "PROJECT_DIR")]
+        project_root: PathBuf,
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "Output directory for split governance files (defaults to <project>/governance.d)."
+        )]
+        out_dir: Option<PathBuf>,
+        #[arg(long, help = "Print split result as JSON.")]
+        json: bool,
+    },
+    #[command(about = "Merge split governance directory back into governance.yaml.")]
+    Merge {
+        #[arg(value_name = "PROJECT_DIR")]
+        project_root: PathBuf,
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "Split governance directory to merge (defaults to <project>/governance.d)."
+        )]
+        dir: Option<PathBuf>,
+        #[arg(long, help = "Print merge result as JSON.")]
+        json: bool,
+    },
+    #[command(about = "Write a starter Policy-as-Code YAML rulepack preset to disk.")]
+    InitRules {
+        #[arg(long, value_name = "PATH", help = "Destination YAML file path.")]
+        out: PathBuf,
+        #[arg(
+            long,
+            default_value = "dw",
+            value_name = "dw|finance|ecommerce|pii",
+            help = "Rulepack preset name."
+        )]
+        preset: String,
+        #[arg(long, help = "Overwrite destination file if it already exists.")]
+        force: bool,
+    },
+}
+
+const RULEPACK_DW: &str = include_str!("../../../examples/rulepacks/dw-standard.yaml");
+const RULEPACK_FINANCE: &str = include_str!("../../../examples/rulepacks/finance-compliance.yaml");
+const RULEPACK_ECOMMERCE: &str = include_str!("../../../examples/rulepacks/ecommerce-dw.yaml");
+const RULEPACK_PII: &str = include_str!("../../../examples/rulepacks/pii-strict.yaml");
+
+fn rulepack_preset_content(preset: &str) -> Result<&'static str, String> {
+    match preset.trim().to_ascii_lowercase().as_str() {
+        "dw" | "dw-standard" => Ok(RULEPACK_DW),
+        "finance" | "finance-compliance" => Ok(RULEPACK_FINANCE),
+        "ecommerce" | "ecommerce-dw" => Ok(RULEPACK_ECOMMERCE),
+        "pii" | "pii-strict" => Ok(RULEPACK_PII),
+        other => Err(format!(
+            "unknown rulepack preset '{other}' (expected dw, finance, ecommerce, or pii)"
+        )),
+    }
+}
+
+fn split_governance_dir(project_root: &Path) -> PathBuf {
+    project_root.join("governance.d")
 }
 
 fn resolve_rules_path(project_root: &Path, explicit: Option<&str>) -> Result<PathBuf, String> {
@@ -429,6 +493,85 @@ pub fn policy_command(command: PolicyCommand) -> CliResult {
             }
             Ok(())
         }
+        PolicyCommand::Split {
+            project_root,
+            out_dir,
+            json,
+        } => {
+            let paths = ProjectPaths::new(&project_root);
+            let doc = load_governance(&paths.governance_path())?;
+            let target_dir = out_dir.unwrap_or_else(|| split_governance_dir(&paths.root));
+            let written = write_split_governance_dir(&target_dir, &doc)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "project_root": paths.root,
+                        "out_dir": target_dir,
+                        "file_count": written.len(),
+                        "files": written,
+                    }))?
+                );
+            } else {
+                println!(
+                    "split governance: dir={} files={}",
+                    target_dir.display(),
+                    written.len()
+                );
+            }
+            Ok(())
+        }
+        PolicyCommand::Merge {
+            project_root,
+            dir,
+            json,
+        } => {
+            let paths = ProjectPaths::new(&project_root);
+            let split_dir = dir.unwrap_or_else(|| split_governance_dir(&paths.root));
+            let doc = load_split_governance_dir(&split_dir)?;
+            let governance_path = paths.governance_path();
+            save_governance(&governance_path, &doc)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "project_root": paths.root,
+                        "dir": split_dir,
+                        "governance_path": governance_path,
+                        "table_count": doc.tables.len(),
+                    }))?
+                );
+            } else {
+                println!(
+                    "merged governance: path={} tables={}",
+                    governance_path.display(),
+                    doc.tables.len()
+                );
+            }
+            Ok(())
+        }
+        PolicyCommand::InitRules { out, preset, force } => {
+            let content = rulepack_preset_content(&preset)?;
+            if out.exists() && !force {
+                return Err(format!(
+                    "destination already exists: {} (pass --force to overwrite)",
+                    out.display()
+                )
+                .into());
+            }
+            if let Some(parent) = out.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            std::fs::write(&out, content)?;
+            println!(
+                "initialized rulepack '{}' at {}",
+                preset.trim(),
+                out.display()
+            );
+            Ok(())
+        }
     }
 }
 
@@ -591,6 +734,87 @@ rules:
             markdown: false,
         })
         .is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn all_bundled_rulepack_presets_parse_cleanly() {
+        for preset in ["dw", "finance", "ecommerce", "pii"] {
+            let content = rulepack_preset_content(preset).unwrap();
+            let doc = dbcanon_core::custom_rules::parse_rulepack_yaml(content).unwrap();
+            assert!(!doc.name.trim().is_empty());
+            assert!(doc.rules.len() >= 5);
+        }
+        assert!(rulepack_preset_content("unknown-pack").is_err());
+    }
+
+    #[test]
+    fn init_rules_creates_parents_and_respects_force_flag() {
+        let dir = setup_project("init-rules");
+        let target = dir.join("nested").join("rules").join("finance.yaml");
+
+        policy_command(PolicyCommand::InitRules {
+            out: target.clone(),
+            preset: "finance".to_string(),
+            force: false,
+        })
+        .unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), RULEPACK_FINANCE);
+
+        assert!(policy_command(PolicyCommand::InitRules {
+            out: target.clone(),
+            preset: "pii".to_string(),
+            force: false,
+        })
+        .is_err());
+
+        policy_command(PolicyCommand::InitRules {
+            out: target.clone(),
+            preset: "pii".to_string(),
+            force: true,
+        })
+        .unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), RULEPACK_PII);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn split_and_merge_roundtrip_governance_yaml() {
+        let dir = setup_project("split-merge");
+        let paths = ProjectPaths::new(&dir);
+        upsert_table_governance(
+            &paths.governance_path(),
+            "orders",
+            Some(SecurityLevel::L3),
+            Some("fin_team"),
+            Some("finance"),
+            vec!["core".to_string()],
+        )
+        .unwrap();
+        let original = load_governance(&paths.governance_path()).unwrap();
+
+        let split_dir = dir.join("governance.d");
+        policy_command(PolicyCommand::Split {
+            project_root: dir.clone(),
+            out_dir: None,
+            json: true,
+        })
+        .unwrap();
+        assert!(split_dir.join("index.yaml").is_file());
+        assert!(split_dir.join("tables").is_dir());
+
+        fs::remove_file(paths.governance_path()).unwrap();
+        policy_command(PolicyCommand::Merge {
+            project_root: dir.clone(),
+            dir: None,
+            json: true,
+        })
+        .unwrap();
+        let merged = load_governance(&paths.governance_path()).unwrap();
+        assert_eq!(merged.tables, original.tables);
+        assert_eq!(merged.version, original.version);
 
         let _ = fs::remove_dir_all(&dir);
     }

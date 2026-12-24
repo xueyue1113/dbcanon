@@ -252,6 +252,21 @@ impl<'a> McpServer<'a> {
                     "additionalProperties": false
                 }
             }),
+            json!({
+                "name": "diff_environments",
+                "description": "Compare two local dbcanon project snapshots for table additions, removals, column type drift, and breaking changes.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "from_project_root": { "type": "string", "description": "Baseline project directory path." },
+                        "to_project_root": { "type": "string", "description": "Target project directory path." },
+                        "from_label": { "type": "string", "description": "Optional display label for the baseline environment." },
+                        "to_label": { "type": "string", "description": "Optional display label for the target environment." }
+                    },
+                    "required": ["from_project_root", "to_project_root"],
+                    "additionalProperties": false
+                }
+            }),
         ];
         if self.readonly.is_some() {
             tools.push(json!({

@@ -421,3 +421,127 @@ export function exportWeeklyReport(input: ExportWeeklyReportInput): Promise<Week
     },
   });
 }
+
+export type PolicyPreset = "dw" | "finance" | "ecommerce" | "pii";
+
+export interface GovernanceSplitStatusView {
+  has_single_file: boolean;
+  single_file_path: string;
+  single_file_tables: number;
+  split_dir: string;
+  split_file_count: number;
+  split_tables: number;
+  conflicts: string[];
+}
+
+export interface GovernanceSplitApplyView {
+  split_dir: string;
+  written_files: number;
+  tables_exported: number;
+  removed_single_file?: boolean;
+  conflicts?: string[];
+  message?: string;
+}
+
+export interface GovernanceMergeApplyView {
+  output_path: string;
+  merged_tables: number;
+  source_files: number;
+  conflicts?: string[];
+  message?: string;
+}
+
+export interface PolicyInitRulesView {
+  preset: PolicyPreset | string;
+  rules_dir: string;
+  created_files: string[];
+  skipped_files: string[];
+  overwritten_files?: string[];
+}
+
+export interface FederationColumnDrift {
+  column: string;
+  kind: string;
+  from_type?: string | null;
+  to_type?: string | null;
+  detail?: string | null;
+}
+
+export interface FederationTableDrift {
+  table: string;
+  added_columns: string[];
+  removed_columns: string[];
+  modified_columns: FederationColumnDrift[];
+}
+
+export interface FederationEnvDiffView {
+  from_label: string;
+  to_label: string;
+  from_project_root: string;
+  to_project_root: string;
+  added_tables: string[];
+  removed_tables: string[];
+  modified_tables: FederationTableDrift[];
+  summary: string;
+  markdown: string;
+}
+
+export function governanceSplitStatus(input: {
+  project_root: string;
+}): Promise<GovernanceSplitStatusView> {
+  return invoke<GovernanceSplitStatusView>("governance_split_status", {
+    input: {
+      project_root: input.project_root,
+    },
+  });
+}
+
+export function governanceSplitApply(input: {
+  project_root: string;
+}): Promise<GovernanceSplitApplyView> {
+  return invoke<GovernanceSplitApplyView>("governance_split_apply", {
+    input: {
+      project_root: input.project_root,
+    },
+  });
+}
+
+export function governanceMergeApply(input: {
+  project_root: string;
+}): Promise<GovernanceMergeApplyView> {
+  return invoke<GovernanceMergeApplyView>("governance_merge_apply", {
+    input: {
+      project_root: input.project_root,
+    },
+  });
+}
+
+export function policyInitRules(input: {
+  project_root: string;
+  preset: PolicyPreset;
+  overwrite?: boolean;
+}): Promise<PolicyInitRulesView> {
+  return invoke<PolicyInitRulesView>("policy_init_rules", {
+    input: {
+      project_root: input.project_root,
+      preset: input.preset,
+      overwrite: input.overwrite ?? false,
+    },
+  });
+}
+
+export function federationDiffEnvs(input: {
+  from_project_root: string;
+  to_project_root: string;
+  from_label?: string;
+  to_label?: string;
+}): Promise<FederationEnvDiffView> {
+  return invoke<FederationEnvDiffView>("federation_diff_envs", {
+    input: {
+      from_project_root: input.from_project_root,
+      to_project_root: input.to_project_root,
+      from_label: input.from_label ?? null,
+      to_label: input.to_label ?? null,
+    },
+  });
+}

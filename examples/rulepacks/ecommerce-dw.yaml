@@ -1,0 +1,47 @@
+version: "1"
+name: "ecommerce-dw"
+description: "电商数仓治理规则包，覆盖 ods/dwd/dws/ads 通用建模质量、注释完整度、负责人归属、安全等级以及临时测试表拦截。"
+rules:
+  - id: "ec-table-owner-required"
+    name: "数仓表必须指定负责人"
+    message: "正式电商数仓表必须指定责任人，保障大促值班与变更通知。"
+    suggestion: "通过 dbcanon policy set-table --owner <OWNER> 指定负责人。"
+    severity: error
+    target: table
+    require_owner: true
+  - id: "ec-table-security-level-required"
+    name: "数仓表建议标注安全等级"
+    message: "交易、会员、营销、物流等数仓表应声明安全分级（L1-L4）。"
+    severity: warning
+    target: table
+    require_security_level: true
+  - id: "ec-table-comment-required"
+    name: "数仓表必须填写业务注释"
+    message: "请补充表的粒度与业务用途（如订单明细、店铺日汇总）。"
+    severity: warning
+    target: table
+    require_comment: true
+  - id: "ec-column-comment-required"
+    name: "数仓字段必须填写业务注释"
+    message: "GMV、退款、优惠券、SKU 等核心口径字段必须补充定义说明。"
+    severity: warning
+    target: column
+    require_comment: true
+  - id: "ec-no-temp-or-test-table"
+    name: "禁止保留临时表与测试表"
+    message: "拦截表名包含 _tmp、_test 或 _demo 的对象进入正式数仓目录。"
+    severity: error
+    target: table
+    forbid_contains:
+      - "_tmp"
+      - "_test"
+      - "_demo"
+  - id: "ec-no-backup-or-legacy-table"
+    name: "避免正式目录堆积备份与历史拷贝表"
+    message: "拦截表名包含 _bak、_old 或 _copy 的冗余表。"
+    severity: warning
+    target: table
+    forbid_contains:
+      - "_bak"
+      - "_old"
+      - "_copy"
