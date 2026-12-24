@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import GovSwitch from "../GovSwitch.vue";
 import Icon from "../Icon.vue";
+import { copyText } from "../clipboard";
 import type {
   CatalogLineageOverview,
   EgoLineageResult,
@@ -10,7 +11,7 @@ import type {
   LineageStaleInfo,
 } from "../api";
 import type { Lang } from "../i18n";
-import { t } from "../state";
+import { t, toast } from "../state";
 import { formatStamp } from "../time";
 import type { CsvMappingConfig } from "./useLineageGraph";
 
@@ -124,6 +125,80 @@ function onCsvColChange(fileId: number, field: "nameCol" | "sqlCol", event: Even
   const value = Number((event.target as HTMLSelectElement).value);
   emit("updateCsvMapping", fileId, { [field]: value });
 }
+
+const sourceSearch = ref("");
+const previewFileId = ref<number | null>(null);
+const copiedFileId = ref<number | null>(null);
+let copiedFileTimer: number | null = null;
+
+function countOccurrences(text: string, query: string): number {
+  if (!query) return 0;
+  const hay = text.toLowerCase();
+  const needle = query.toLowerCase();
+  let count = 0;
+  let pos = 0;
+  while ((pos = hay.indexOf(needle, pos)) !== -1) {
+    count += 1;
+    pos += needle.length;
+  }
+  return count;
+}
+
+const filteredFiles = computed(() => {
+  const q = sourceSearch.value.trim();
+  if (!q) return props.files;
+  const ql = q.toLowerCase();
+  return props.files.filter(
+    (f) => f.name.toLowerCase().includes(ql) || f.content.toLowerCase().includes(ql),
+  );
+});
+
+const totalMatchStats = computed(() => {
+  const q = sourceSearch.value.trim();
+  if (!q) return null;
+  let matches = 0;
+  let filesMatched = 0;
+  for (const f of props.files) {
+    const n = countOccurrences(f.content, q) + (f.name.toLowerCase().includes(q.toLowerCase()) ? 1 : 0);
+    if (n > 0) {
+      matches += n;
+      filesMatched += 1;
+    }
+  }
+  return { matches, filesMatched };
+});
+
+function togglePreview(fileId: number): void {
+  previewFileId.value = previewFileId.value === fileId ? null : fileId;
+}
+
+function snippetLines(content: string): Array<{ num: number; text: string; hit: boolean }> {
+  const q = sourceSearch.value.trim().toLowerCase();
+  const raw = content.split(/\r?\n/);
+  const maxLines = 120;
+  const out: Array<{ num: number; text: string; hit: boolean }> = [];
+  for (let i = 0; i < raw.length && out.length < maxLines; i++) {
+    const line = raw[i];
+    const hit = q ? line.toLowerCase().includes(q) : false;
+    if (!q || hit) {
+      out.push({ num: i + 1, text: line, hit });
+    }
+  }
+  return out;
+}
+
+async function copySqlSnippet(file: LineageInputFile): Promise<void> {
+  const payload = `-- Source: ${file.name}\n${file.content}`;
+  try {
+    await copyText(payload);
+    copiedFileId.value = file.id;
+    if (copiedFileTimer !== null) window.clearTimeout(copiedFileTimer);
+    copiedFileTimer = window.setTimeout(() => { copiedFileId.value = null; }, 1600);
+    toast(t("lineageSourceCopied", file.name));
+  } catch {
+    toast(t("lineageTableCopyFailed"));
+  }
+}
 </script>
 
 <template>
@@ -212,14 +287,44 @@ function onCsvColChange(fileId: number, field: "nameCol" | "sqlCol", event: Even
           <Icon name="download" :size="18" />
           <span>{{ dragOver ? t("lineageDropActive") : t("lineageDropTitle") }}</span>
         </button>
-        <div v-if="files.length" class="lineage-file-list">
-          <div v-for="file in files" :key="file.id" class="lineage-file-item">
+        <div v-if="files.length" class="lineage-source-search-bar">
+          <div class="lineage-table-search-wrap">
+            <Icon name="search" :size="12" />
+            <input
+              v-model="sourceSearch"
+              type="search"
+              class="input lineage-table-search"
+              :placeholder="t('lineageSourceSearchPlaceholder')"
+            />
+          </div>
+          <span v-if="totalMatchStats" class="section-note tabular lineage-source-match">
+            {{ t("lineageSourceMatchCount", totalMatchStats.matches, totalMatchStats.filesMatched) }}
+          </span>
+        </div>
+        <div v-if="files.length && filteredFiles.length" class="lineage-file-list">
+          <div v-for="file in filteredFiles" :key="file.id" class="lineage-file-item">
             <div class="lineage-file-chip">
               <span class="mono lineage-file-name">{{ file.name }}</span>
               <span class="section-note lineage-file-meta">{{ t("lineageFileSize", fileKb(file.content)) }}</span>
               <span v-if="csvMappings[file.id]" class="badge lineage-chip lineage-chip-parsed">
                 {{ csvMappings[file.id].sqlCount > 0 ? t("lineageCsvSqlBadge", csvMappings[file.id].sqlCount, csvMappings[file.id].rowCount) : t("lineageCsvHeaderBadge", csvMappings[file.id].headers.length) }}
               </span>
+              <button
+                type="button"
+                class="btn btn-sm btn-quiet"
+                :title="t('lineageSourceCopySql')"
+                @click="copySqlSnippet(file)"
+              >
+                <Icon :name="copiedFileId === file.id ? 'check' : 'copy'" :size="12" />
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm btn-quiet"
+                :aria-expanded="previewFileId === file.id || Boolean(sourceSearch.trim())"
+                @click="togglePreview(file.id)"
+              >
+                {{ previewFileId === file.id ? t("lineageSourcePreviewClose") : t("lineageSourcePreview") }}
+              </button>
               <button
                 v-if="csvMappings[file.id]"
                 type="button"
@@ -238,6 +343,26 @@ function onCsvColChange(fileId: number, field: "nameCol" | "sqlCol", event: Even
               >
                 <Icon name="close" :size="12" />
               </button>
+            </div>
+            <div v-if="previewFileId === file.id || sourceSearch.trim()" class="lineage-source-snippet">
+              <div class="lineage-source-snippet-head">
+                <span class="mono section-note">{{ file.name }}</span>
+                <button type="button" class="btn btn-sm btn-quiet" @click="copySqlSnippet(file)">
+                  <Icon :name="copiedFileId === file.id ? 'check' : 'copy'" :size="11" />
+                  <span>{{ t("lineageSourceCopySql") }}</span>
+                </button>
+              </div>
+              <div class="lineage-source-code mono">
+                <div
+                  v-for="row in snippetLines(file.content)"
+                  :key="row.num"
+                  class="lineage-code-line"
+                  :class="{ 'is-hit': row.hit }"
+                >
+                  <span class="lineage-code-ln tabular">{{ row.num }}</span>
+                  <span class="lineage-code-txt">{{ row.text || " " }}</span>
+                </div>
+              </div>
             </div>
             <div v-if="csvMappings[file.id]?.expanded" class="lineage-csv-map-panel">
               <label class="lineage-csv-map-field">
@@ -275,6 +400,7 @@ function onCsvColChange(fileId: number, field: "nameCol" | "sqlCol", event: Even
             </div>
           </div>
         </div>
+        <p v-else-if="files.length" class="section-note lineage-file-empty">{{ t("lineageSourceFilterEmpty") }}</p>
         <p v-else class="section-note lineage-file-empty">{{ t("lineageNeedFiles") }}</p>
         <div class="lineage-paste">
           <input

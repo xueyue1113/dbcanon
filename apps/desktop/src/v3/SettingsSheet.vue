@@ -11,13 +11,55 @@ import { useModal } from "./useModal";
 
 type Section = "general" | "data" | "notify" | "ai" | "agents" | "update";
 
-const SECTIONS: { key: Section; icon: string; label: string; hint: string; manual: boolean }[] = [
-  { key: "general", icon: "settings", label: "settingsGeneral", hint: "settingPaneHintAuto", manual: false },
-  { key: "data", icon: "scan", label: "settingsDataScan", hint: "settingPaneHintAuto", manual: false },
-  { key: "notify", icon: "alert", label: "settingsNotifications", hint: "settingPaneHintManual", manual: true },
-  { key: "ai", icon: "sparkles", label: "settingsAi", hint: "settingPaneHintManual", manual: true },
-  { key: "agents", icon: "terminal", label: "settingsAgents", hint: "settingPaneHintAuto", manual: false },
-  { key: "update", icon: "download", label: "settingsUpdatesAbout", hint: "settingPaneHintAuto", manual: false },
+const SECTIONS: { key: Section; icon: string; label: string; hint: string; manual: boolean; keywords: string[] }[] = [
+  {
+    key: "general",
+    icon: "settings",
+    label: "settingsGeneral",
+    hint: "settingPaneHintAuto",
+    manual: false,
+    keywords: ["general", "language", "theme", "dark", "light", "accent", "density", "editor", "backup", "export", "import", "json", "layout", "通用", "语言", "主题", "强调色", "密度", "编辑器", "备份", "导出", "导入", "布局"],
+  },
+  {
+    key: "data",
+    icon: "scan",
+    label: "settingsDataScan",
+    hint: "settingPaneHintAuto",
+    manual: false,
+    keywords: ["data", "scan", "connection", "connections", "directory", "archive", "log", "cache", "keychain", "markdown", "team", "数据", "扫描", "连接", "目录", "留档", "日志", "缓存", "钥匙串", "团队"],
+  },
+  {
+    key: "notify",
+    icon: "alert",
+    label: "settingsNotifications",
+    hint: "settingPaneHintManual",
+    manual: true,
+    keywords: ["notify", "notifications", "email", "smtp", "webhook", "alert", "patrol", "通知", "邮件", "告警", "推送", "巡查"],
+  },
+  {
+    key: "ai",
+    icon: "sparkles",
+    label: "settingsAi",
+    hint: "settingPaneHintManual",
+    manual: true,
+    keywords: ["ai", "llm", "model", "provider", "openai", "claude", "anthropic", "deepseek", "ollama", "api", "key", "lineage", "模型", "服务商", "密钥", "血缘", "协作"],
+  },
+  {
+    key: "agents",
+    icon: "terminal",
+    label: "settingsAgents",
+    hint: "settingPaneHintAuto",
+    manual: false,
+    keywords: ["agent", "agents", "mcp", "cli", "cursor", "claude", "codex", "windsurf", "外部", "命令"],
+  },
+  {
+    key: "update",
+    icon: "download",
+    label: "settingsUpdatesAbout",
+    hint: "settingPaneHintAuto",
+    manual: false,
+    keywords: ["update", "updates", "version", "about", "license", "diagnostics", "更新", "版本", "关于", "诊断"],
+  },
 ];
 
 const sheetEl = ref<HTMLElement | null>(null);
@@ -40,10 +82,22 @@ const totalSecretCount = computed(() => (aiHasKey.value ? 1 : 0) + notifySecretC
 
 const activeSection = computed(() => SECTIONS.find((item) => item.key === active.value) ?? SECTIONS[0]);
 
+const searchNeedle = computed(() => search.value.trim().toLowerCase());
+
 const visibleSections = computed(() => {
-  const needle = search.value.trim().toLowerCase();
-  return SECTIONS.filter((section) => !needle || t(section.label).toLowerCase().includes(needle));
+  const needle = searchNeedle.value;
+  if (!needle) return SECTIONS;
+  return SECTIONS.filter(
+    (section) =>
+      t(section.label).toLowerCase().includes(needle) ||
+      section.keywords.some((kw) => kw.toLowerCase().includes(needle)),
+  );
 });
+
+function jumpToFirstMatch(): void {
+  const first = visibleSections.value[0];
+  if (first) active.value = first.key;
+}
 
 const activeLabel = computed(() => activeSection.value.label);
 const paneHint = computed(() => t(activeSection.value.hint));
@@ -170,18 +224,35 @@ const discardModal = useModal({
           <div class="settings-rail">
             <div class="tree-search-wrap">
               <span class="tree-search-icon"><Icon name="search" :size="12" /></span>
-              <input v-model="search" class="tree-search-input" type="text" :placeholder="t('settingsSearch')" />
+              <input
+                v-model="search"
+                class="tree-search-input"
+                type="text"
+                :placeholder="t('settingsSearch')"
+                :aria-label="t('settingsSearch')"
+                @keydown.enter.prevent="jumpToFirstMatch()"
+              />
+              <button
+                v-if="search"
+                type="button"
+                class="tree-search-clear"
+                :aria-label="t('treeClearSearch')"
+                @click="search = ''"
+              >
+                <Icon name="close" :size="11" />
+              </button>
             </div>
             <button
               v-for="section in visibleSections"
               :key="section.key"
               class="settings-nav-btn"
-              :class="{ active: active === section.key }"
+              :class="{ active: active === section.key, 'is-match': Boolean(searchNeedle) }"
               @click="pick(section.key)"
             >
               <span class="settings-nav-ico"><Icon :name="section.icon" :size="14" /></span>
               <span>{{ t(section.label) }}</span>
             </button>
+            <p v-if="!visibleSections.length" class="settings-search-empty">{{ t("settingsSearchEmpty") }}</p>
           </div>
 
           <div class="settings-pane" :class="{ 'settings-pane-fixed': activeSection.manual }">

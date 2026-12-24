@@ -216,6 +216,38 @@ function syncEngineFromId(engineId: string | undefined, driverKey: string): void
   chosen.value = catalogByKey.value.get(driverKey) ?? matched?.descriptor ?? chosen.value;
 }
 
+const ENV_PRESETS = [
+  { id: "prod", labelKey: "connEnvProd", color: "rose" },
+  { id: "staging", labelKey: "connEnvStaging", color: "amber" },
+  { id: "dev", labelKey: "connEnvDev", color: "teal" },
+] as const;
+
+const selectedEnv = ref<"" | "prod" | "staging" | "dev">("");
+
+function applyEnvPreset(preset: (typeof ENV_PRESETS)[number]): void {
+  selectedEnv.value = preset.id;
+  color.value = preset.color;
+  group.value = t(preset.labelKey);
+}
+
+const isProdEnv = computed(() => {
+  if (selectedEnv.value === "prod") return true;
+  const g = group.value.trim().toLowerCase();
+  return g === "prod" || g === "production" || g === "生产" || g === "生产环境";
+});
+
+function normalizePasteUrl(raw: string): string {
+  const trimmed = raw.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith("jdbc:")) {
+    const rest = trimmed.slice(5);
+    if (/^(mysql|postgresql|postgres|clickhouse|sqlite):/i.test(rest) && rest.includes(":")) {
+      return rest;
+    }
+  }
+  return trimmed;
+}
+
 function applyPaste(): void {
   pasteError.value = "";
   saveWarn.value = false;
@@ -242,10 +274,12 @@ function applyPaste(): void {
     if (parsed.sqlitePath) form.sqlite_path = parsed.sqlitePath;
     if (parsed.name && !name.value) name.value = parsed.name;
     syncEngineFromId(parsed.engineId, form.driver);
+    paste.value = "";
     if (form.driver) step.value = 2;
+    toast(t("connPasteSuccess", form.driver || "db", form.host || form.sqlite_path || "local"));
     return;
   }
-  const parsed = parseConnectionUrl(text);
+  const parsed = parseConnectionUrl(normalizePasteUrl(text));
   if (!parsed) {
     pasteError.value = t("connPasteFail");
     return;
@@ -261,7 +295,9 @@ function applyPaste(): void {
   syncEngineFromId(parsed.engineId, parsed.driver);
   const descriptor = chosen.value;
   if (descriptor && !form.port && descriptor.default_port) form.port = descriptor.default_port;
+  paste.value = "";
   step.value = 2;
+  toast(t("connPasteSuccess", parsed.driver, parsed.host || parsed.sqlitePath || "local"));
 }
 
 async function copyMasked(): Promise<void> {
@@ -705,6 +741,27 @@ onMounted(async () => {
               </div>
               <span class="cw-color-name">{{ t("connColor_" + color) }}</span>
             </div>
+          </div>
+          <div class="cw-row">
+            <span class="cw-row-label">{{ t("connEnvLabel") }}</span>
+            <div class="cw-env-presets" role="group" :aria-label="t('connEnvLabel')">
+              <button
+                v-for="preset in ENV_PRESETS"
+                :key="preset.id"
+                type="button"
+                class="cw-env-chip"
+                :class="[`is-${preset.id}`, { active: selectedEnv === preset.id }]"
+                :aria-pressed="selectedEnv === preset.id"
+                @click="applyEnvPreset(preset)"
+              >
+                <span class="cw-env-dot" :style="{ background: CONNECTION_COLOR_SWATCH[preset.color] }"></span>
+                <span>{{ t(preset.labelKey) }}</span>
+              </button>
+            </div>
+          </div>
+          <div v-if="isProdEnv" class="cw-prod-banner" role="note">
+            <Icon name="shield" :size="14" />
+            <span>{{ t("connEnvProdWarn") }}</span>
           </div>
           <div class="cw-row">
             <label class="cw-row-label" for="cw-group">{{ t("connGroup") }}</label>

@@ -28,6 +28,35 @@ import {
 } from "./state";
 
 const MAX_TABLES = 8;
+const MAX_RECENT_COMMANDS = 5;
+const RECENT_COMMANDS_KEY = "dbcanon.v3.recentCommands";
+
+function readRecentCommands(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_COMMANDS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === "string" && id.length > 0).slice(0, MAX_RECENT_COMMANDS)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+const recentCommandIds = ref<string[]>(readRecentCommands());
+
+function recordRecentCommand(id: string): void {
+  if (!id || id.startsWith("tbl-") || id.startsWith("pinned-") || id.startsWith("recent-")) return;
+  const normalized = id.startsWith("rc-") ? id.slice(3) : id;
+  const next = [normalized, ...recentCommandIds.value.filter((item) => item !== normalized)].slice(0, MAX_RECENT_COMMANDS);
+  recentCommandIds.value = next;
+  try {
+    localStorage.setItem(RECENT_COMMANDS_KEY, JSON.stringify(next));
+  } catch {
+    return;
+  }
+}
 
 const query = ref("");
 const input = ref<HTMLInputElement | null>(null);
@@ -89,6 +118,13 @@ const needle = computed(() => {
   }
   return val.toLowerCase();
 });
+
+function setModePrefix(prefix: "" | ">" | "@" | "#"): void {
+  const stripped = rawQuery.value.replace(/^[>@#]\s*/, "");
+  query.value = prefix ? `${prefix} ${stripped}` : stripped;
+  activeIndex.value = 0;
+  void nextTick(() => input.value?.focus());
+}
 
 const contextItems = computed<PaletteItem[]>(() => {
   if (modeFilter.value === "tables" || modeFilter.value === "connections") return [];
@@ -282,9 +318,28 @@ const actionItems = computed<PaletteItem[]>(() => {
   return list.filter((item) => !needle.value || item.label.toLowerCase().includes(needle.value));
 });
 
+const recentActionItems = computed<PaletteItem[]>(() => {
+  if (modeFilter.value !== "all" || needle.value.length > 0) return [];
+  if (!recentCommandIds.value.length) return [];
+  const lookup = new Map<string, PaletteItem>();
+  for (const item of actionItems.value) lookup.set(item.id, item);
+  for (const item of viewItems.value) lookup.set(item.id, item);
+  for (const item of connectionItems.value) lookup.set(item.id, item);
+  const out: PaletteItem[] = [];
+  for (const id of recentCommandIds.value) {
+    const found = lookup.get(id);
+    if (!found) continue;
+    out.push({ ...found, id: `rc-${found.id}`, badge: found.badge || undefined });
+  }
+  return out;
+});
+
 const groups = computed<PaletteGroup[]>(() => {
   const result: PaletteGroup[] = [];
   if (contextItems.value.length) result.push({ id: "context", label: t("cmdkContext"), items: contextItems.value });
+  if (recentActionItems.value.length) {
+    result.push({ id: "recent-actions", label: t("cmdkRecentActions"), items: recentActionItems.value });
+  }
   if (pinnedTableItems.value.length) {
     result.push({ id: "pinned", label: t("treePinned"), items: pinnedTableItems.value });
   }
@@ -348,6 +403,7 @@ function pickItem(item: PaletteItem): void {
     void focusConfirmCancel();
     return;
   }
+  recordRecentCommand(item.id);
   close();
   item.run();
 }
@@ -366,6 +422,7 @@ function confirmPending(): void {
   const item = flatRows.value.find((entry) => entry.id === pending.value);
   pending.value = "";
   if (!item) return;
+  recordRecentCommand(item.id);
   close();
   item.run();
 }
@@ -412,6 +469,32 @@ function onKeydown(event: KeyboardEvent): void {
           @keydown="onKeydown"
         />
         <span class="kbd">Esc</span>
+      </div>
+      <div class="cmdk-mode-pills" role="group" :aria-label="t('cmdkHintPrefix')">
+        <button
+          type="button"
+          class="cmdk-mode-pill"
+          :class="{ active: modeFilter === 'all' }"
+          @click="setModePrefix('')"
+        >{{ t("cmdkModeAll") }}</button>
+        <button
+          type="button"
+          class="cmdk-mode-pill"
+          :class="{ active: modeFilter === 'actions' }"
+          @click="setModePrefix('>')"
+        >{{ t("cmdkModeActions") }}</button>
+        <button
+          type="button"
+          class="cmdk-mode-pill"
+          :class="{ active: modeFilter === 'connections' }"
+          @click="setModePrefix('@')"
+        >{{ t("cmdkModeConnections") }}</button>
+        <button
+          type="button"
+          class="cmdk-mode-pill"
+          :class="{ active: modeFilter === 'tables' }"
+          @click="setModePrefix('#')"
+        >{{ t("cmdkModeTables") }}</button>
       </div>
       <div v-if="pending" class="cmdk-confirm">
         <span>{{ t("cmdkDemoConfirm") }}</span>

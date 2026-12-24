@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import Icon from "../Icon.vue";
 import type { LineageEdge, LineageVerificationStatus } from "../api";
 import type { SwimlaneEdge, SwimlaneLayout } from "../lineageViewer";
@@ -17,6 +17,9 @@ function readHintOpen(): boolean {
 }
 
 const hintOpen = ref<boolean>(readHintOpen());
+const minimapOpen = ref(true);
+const MINIMAP_MAX_W = 180;
+const MINIMAP_MAX_H = 116;
 
 function toggleHintOpen(): void {
   hintOpen.value = !hintOpen.value;
@@ -44,6 +47,8 @@ const props = defineProps<{
   edgeEndLabel: (edge: LineageEdge, side: "source" | "target") => string;
   statusIcon: (status: LineageVerificationStatus) => string;
   statusLabel: (status: LineageVerificationStatus) => string;
+  pathNodeIds?: Set<string> | null;
+  pathEdgeKeys?: Set<string> | null;
 }>();
 
 const emit = defineEmits<{
@@ -62,14 +67,99 @@ const emit = defineEmits<{
 
 const swimlaneWrap = ref<HTMLElement | null>(null);
 const viewerHost = ref<HTMLElement | null>(null);
+const svgEl = ref<SVGSVGElement | null>(null);
+const minimapSvgEl = ref<SVGSVGElement | null>(null);
 const isPanning = ref(false);
+const isMinimapDragging = ref(false);
+const viewportBox = ref({ x: 0, y: 0, w: 0, h: 0 });
 let panMoved = false;
 let panStartX = 0;
 let panStartY = 0;
 let panScrollLeft = 0;
 let panScrollTop = 0;
 
-defineExpose({ swimlaneWrap, viewerHost });
+defineExpose({ swimlaneWrap, viewerHost, svgEl });
+
+const showMinimap = computed(() =>
+  Boolean((props.canvasMode === "flow" || props.canvasMode === "swimlane") && props.swimlane && props.swimlane.nodes.length >= 6),
+);
+
+const minimapMetrics = computed(() => {
+  const lay = props.swimlane;
+  if (!lay || lay.width <= 0 || lay.height <= 0) return null;
+  const scale = Math.min(MINIMAP_MAX_W / lay.width, MINIMAP_MAX_H / lay.height);
+  return {
+    scale,
+    w: Math.max(80, Math.round(lay.width * scale)),
+    h: Math.max(52, Math.round(lay.height * scale)),
+    worldW: lay.width,
+    worldH: lay.height,
+  };
+});
+
+function updateViewportBox(): void {
+  const wrap = swimlaneWrap.value;
+  const lay = props.swimlane;
+  const z = props.zoomLevel || 1;
+  if (!wrap || !lay) {
+    viewportBox.value = { x: 0, y: 0, w: 0, h: 0 };
+    return;
+  }
+  const vx = Math.max(0, wrap.scrollLeft / z);
+  const vy = Math.max(0, wrap.scrollTop / z);
+  const vw = Math.min(lay.width, wrap.clientWidth / z);
+  const vh = Math.min(lay.height, wrap.clientHeight / z);
+  viewportBox.value = { x: vx, y: vy, w: vw, h: vh };
+}
+
+function panFromMinimapEvent(event: PointerEvent): void {
+  const wrap = swimlaneWrap.value;
+  const mini = minimapSvgEl.value;
+  const metrics = minimapMetrics.value;
+  if (!wrap || !mini || !metrics) return;
+  const rect = mini.getBoundingClientRect();
+  const mx = Math.max(0, Math.min(rect.width, event.clientX - rect.left));
+  const my = Math.max(0, Math.min(rect.height, event.clientY - rect.top));
+  const worldX = (mx / rect.width) * metrics.worldW;
+  const worldY = (my / rect.height) * metrics.worldH;
+  const z = props.zoomLevel || 1;
+  wrap.scrollLeft = Math.max(0, worldX * z - wrap.clientWidth / 2);
+  wrap.scrollTop = Math.max(0, worldY * z - wrap.clientHeight / 2);
+  updateViewportBox();
+}
+
+function onMinimapPointerMove(event: PointerEvent): void {
+  if (!isMinimapDragging.value) return;
+  panFromMinimapEvent(event);
+}
+
+function detachMinimapListeners(): void {
+  window.removeEventListener("pointermove", onMinimapPointerMove);
+  window.removeEventListener("pointerup", onMinimapPointerEnd);
+  window.removeEventListener("pointercancel", onMinimapPointerEnd);
+}
+
+function onMinimapPointerEnd(): void {
+  isMinimapDragging.value = false;
+  detachMinimapListeners();
+}
+
+function onMinimapPointerDown(event: PointerEvent): void {
+  if (event.button !== 0) return;
+  isMinimapDragging.value = true;
+  panFromMinimapEvent(event);
+  window.addEventListener("pointermove", onMinimapPointerMove);
+  window.addEventListener("pointerup", onMinimapPointerEnd);
+  window.addEventListener("pointercancel", onMinimapPointerEnd);
+}
+
+function minimapNodeClass(node: { id: string; hasPii: boolean }): string {
+  if (node.id === props.selectedNodeId) return "mm-node-selected";
+  if (hasPathHighlight.value && isNodeInPath(node.id)) return "mm-node-path";
+  if (node.hasPii) return "mm-node-pii";
+  if (isGhostNode(node.id)) return "mm-node-ghost";
+  return "mm-node-normal";
+}
 
 const nodeNameById = computed(() => {
   const map = new Map<string, string>();
@@ -173,8 +263,22 @@ function onEdgeClick(edgeId: string) {
   emit("selectEdge", edgeId);
 }
 
+onMounted(() => {
+  void nextTick(() => updateViewportBox());
+  window.addEventListener("resize", updateViewportBox);
+});
+
+watch(
+  [() => props.zoomLevel, () => props.swimlane?.width, () => props.swimlane?.height, () => props.canvasMode],
+  () => {
+    void nextTick(() => updateViewportBox());
+  },
+);
+
 onBeforeUnmount(() => {
   detachPanListeners();
+  detachMinimapListeners();
+  window.removeEventListener("resize", updateViewportBox);
 });
 
 function matchesRiskFilter(node: { hasPii: boolean; riskTier?: string; isFocus: boolean }): boolean {
@@ -183,7 +287,19 @@ function matchesRiskFilter(node: { hasPii: boolean; riskTier?: string; isFocus: 
   return true;
 }
 
+const hasPathHighlight = computed(() => Boolean(props.pathNodeIds && props.pathNodeIds.size > 0));
+
+function isNodeInPath(nodeId: string): boolean {
+  return Boolean(props.pathNodeIds && props.pathNodeIds.has(nodeId));
+}
+
+function isEdgeInPath(edge: SwimlaneEdge): boolean {
+  if (!props.pathEdgeKeys || props.pathEdgeKeys.size === 0) return false;
+  return props.pathEdgeKeys.has(`${edge.sourceId}->${edge.targetId}`);
+}
+
 function isNodeDimmed(node: { id: string; hasPii: boolean; riskTier?: string; isFocus: boolean }): boolean {
+  if (hasPathHighlight.value) return !isNodeInPath(node.id);
   if (props.activeChain && !props.activeChain.nodes.has(node.id)) return true;
   return !matchesRiskFilter(node);
 }
@@ -243,9 +359,11 @@ function nodeTitle(node: { id: string; name: string; layer: string; fieldCount: 
       :class="{ 'is-panning': isPanning }"
       @pointerdown="onPanStart"
       @wheel="onSwimlaneWheel"
+      @scroll="updateViewportBox"
       @click="onCanvasClick"
     >
       <svg
+        ref="svgEl"
         class="lineage-swimlane-svg"
         :viewBox="`0 0 ${swimlane.width} ${swimlane.height}`"
         :width="Math.round(swimlane.width * zoomLevel)"
@@ -261,6 +379,9 @@ function nodeTitle(node: { id: string; name: string; layer: string; fieldCount: 
           </marker>
           <marker id="sl-arrow-reverse" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth">
             <path d="M 0 1 L 7 4 L 0 7 z" class="sl-arrow-fill-reverse" />
+          </marker>
+          <marker id="sl-arrow-path" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth">
+            <path d="M 0 1 L 7 4 L 0 7 z" class="sl-arrow-fill-path" />
           </marker>
         </defs>
         <g v-for="col in swimlane.columns" :key="col.key">
@@ -290,12 +411,13 @@ function nodeTitle(node: { id: string; name: string; layer: string; fieldCount: 
             <path
               :d="edge.path"
               class="sl-edge"
-              :marker-end="edge.isReverse ? 'url(#sl-arrow-reverse)' : (edge.id === selectedEdgeId || (activeChain && activeChain.edges.has(edge.id)) ? 'url(#sl-arrow-hot)' : 'url(#sl-arrow-default)')"
+              :marker-end="isEdgeInPath(edge) ? 'url(#sl-arrow-path)' : (edge.isReverse ? 'url(#sl-arrow-reverse)' : (edge.id === selectedEdgeId || (activeChain && activeChain.edges.has(edge.id)) ? 'url(#sl-arrow-hot)' : 'url(#sl-arrow-default)'))"
               :class="{
                 'sl-edge-reverse': edge.isReverse,
                 'sl-edge-inferred': edge.status === 'inferred',
-                'sl-edge-dim': activeChain && !activeChain.edges.has(edge.id) && edge.id !== selectedEdgeId,
-                'sl-edge-hot': activeChain && activeChain.edges.has(edge.id),
+                'sl-edge-dim': hasPathHighlight ? !isEdgeInPath(edge) : (activeChain && !activeChain.edges.has(edge.id) && edge.id !== selectedEdgeId),
+                'sl-edge-hot': !hasPathHighlight && activeChain && activeChain.edges.has(edge.id),
+                'sl-edge-path': isEdgeInPath(edge),
                 'sl-edge-selected': edge.id === selectedEdgeId,
               }"
             />
@@ -319,7 +441,8 @@ function nodeTitle(node: { id: string; name: string; layer: string; fieldCount: 
             'sl-node-pii': node.hasPii,
             'sl-node-ghost': isGhostNode(node.id),
             'sl-node-dim': isNodeDimmed(node),
-            'sl-node-hot': activeChain && activeChain.nodes.has(node.id),
+            'sl-node-hot': !hasPathHighlight && activeChain && activeChain.nodes.has(node.id),
+            'sl-node-path': isNodeInPath(node.id),
           }"
           @mouseenter="emit('update:hoveredNodeId', node.id)"
           @click.stop="onNodeClick(node.id)"
@@ -423,6 +546,71 @@ function nodeTitle(node: { id: string; name: string; layer: string; fieldCount: 
       <button type="button" class="lineage-hud-btn tabular" title="Reset 100%" @click="emit('update:zoomLevel', 1)">{{ Math.round(zoomLevel * 100) }}%</button>
       <button type="button" class="lineage-hud-btn" @click="emit('zoomIn')">+</button>
       <button type="button" class="lineage-hud-btn" @click="emit('zoomFit')">{{ t("lineageZoomFit") }}</button>
+    </div>
+
+    <div
+      v-if="showMinimap && minimapMetrics"
+      class="lineage-minimap"
+      :class="{ 'is-collapsed': !minimapOpen }"
+      @click.stop
+      @pointerdown.stop
+    >
+      <button
+        v-if="!minimapOpen"
+        type="button"
+        class="lineage-minimap-toggle"
+        :title="t('lineageMinimapToggle')"
+        :aria-label="t('lineageMinimapToggle')"
+        aria-expanded="false"
+        @click="minimapOpen = true"
+      >
+        <Icon name="grid" :size="11" />
+        <span>{{ t("lineageMinimapTitle") }}</span>
+      </button>
+      <template v-else>
+        <div class="lineage-minimap-head">
+          <span class="lineage-minimap-label">{{ t("lineageMinimapTitle") }}</span>
+          <button
+            type="button"
+            class="lineage-minimap-close"
+            :title="t('lineageMinimapClose')"
+            :aria-label="t('lineageMinimapClose')"
+            aria-expanded="true"
+            @click="minimapOpen = false"
+          >
+            <Icon name="close" :size="10" />
+          </button>
+        </div>
+        <svg
+          ref="minimapSvgEl"
+          class="lineage-minimap-svg"
+          :width="minimapMetrics.w"
+          :height="minimapMetrics.h"
+          :viewBox="`0 0 ${minimapMetrics.worldW} ${minimapMetrics.worldH}`"
+          @pointerdown="onMinimapPointerDown"
+        >
+          <rect
+            v-for="node in swimlane.nodes"
+            :key="`mm-${node.id}`"
+            :x="node.x"
+            :y="node.y"
+            :width="Math.max(node.w, 30)"
+            :height="Math.max(node.h, 18)"
+            rx="4"
+            class="mm-node"
+            :class="minimapNodeClass(node)"
+          />
+          <rect
+            v-if="viewportBox.w > 0 && viewportBox.h > 0"
+            :x="viewportBox.x"
+            :y="viewportBox.y"
+            :width="viewportBox.w"
+            :height="viewportBox.h"
+            rx="4"
+            class="mm-viewport"
+          />
+        </svg>
+      </template>
     </div>
   </div>
 

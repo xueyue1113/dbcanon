@@ -271,6 +271,480 @@ const selectedNodeImpact = computed(() => {
     maxDownDepth: down.maxDepth,
   };
 });
+
+function inferLayerFromName(name: string): string {
+  const lower = name.toLowerCase();
+  const bare = lower.includes(".") ? lower.split(".").pop() ?? lower : lower;
+  for (const prefix of ["ods", "dwd", "dws", "ads", "dim", "dm", "stg", "raw", "mart"]) {
+    if (bare.startsWith(`${prefix}_`) || lower.startsWith(`${prefix}.`)) return prefix.toUpperCase();
+  }
+  return "OTHER";
+}
+
+const selectedNodeImpactDetails = computed(() => {
+  const node = selectedNode.value;
+  const g = graph.value;
+  if (!node || !g) return null;
+  const nodeById = new Map(g.nodes.map((n) => [n.id, n]));
+  const upDirect = new Set<string>();
+  const downAdj = new Map<string, Set<string>>();
+  for (const edge of g.edges) {
+    if (edge.source_node_id === edge.target_node_id) continue;
+    if (edge.target_node_id === node.id) upDirect.add(edge.source_node_id);
+    let d = downAdj.get(edge.source_node_id);
+    if (!d) { d = new Set(); downAdj.set(edge.source_node_id, d); }
+    d.add(edge.target_node_id);
+  }
+  const directUpNames = Array.from(upDirect).map((id) => nodeById.get(id)?.name ?? id);
+  const directDownIds = Array.from(downAdj.get(node.id) ?? []);
+  const directDownNames = directDownIds.map((id) => nodeById.get(id)?.name ?? id);
+  const visited = new Set<string>();
+  const queue: { id: string; depth: number }[] = [{ id: node.id, depth: 0 }];
+  const byHop = new Map<number, Array<{ name: string; layer: string }>>();
+  const adsDwsAffected: Array<{ name: string; layer: string; depth: number }> = [];
+  while (queue.length) {
+    const cur = queue.shift()!;
+    const neighbors = downAdj.get(cur.id);
+    if (!neighbors) continue;
+    for (const nxt of neighbors) {
+      if (nxt === node.id || visited.has(nxt)) continue;
+      visited.add(nxt);
+      const depth = cur.depth + 1;
+      const targetNode = nodeById.get(nxt);
+      const name = targetNode?.name ?? nxt;
+      const layer = inferLayerFromName(name);
+      let arr = byHop.get(depth);
+      if (!arr) { arr = []; byHop.set(depth, arr); }
+      arr.push({ name, layer });
+      if (layer === "ADS" || layer === "DWS") {
+        adsDwsAffected.push({ name, layer, depth });
+      }
+      queue.push({ id: nxt, depth });
+    }
+  }
+  const downstreamByHop = Array.from(byHop.keys())
+    .sort((a, b) => a - b)
+    .map((depth) => ({ depth, tables: byHop.get(depth)! }));
+  return { directUpNames, directDownNames, downstreamByHop, adsDwsAffected };
+});
+
+const pathFinderOpen = ref(false);
+const pathSourceId = ref("");
+const pathTargetId = ref("");
+
+const pathNodeOptions = computed(() => {
+  const nodes = graph.value?.nodes ?? [];
+  return [...nodes].sort((a, b) => a.name.localeCompare(b.name));
+});
+
+function findDirectedPath(edgesList: LineageEdge[], startId: string, endId: string): string[] | null {
+  const adj = new Map<string, Set<string>>();
+  for (const edge of edgesList) {
+    if (edge.source_node_id === edge.target_node_id) continue;
+    let s = adj.get(edge.source_node_id);
+    if (!s) { s = new Set(); adj.set(edge.source_node_id, s); }
+    s.add(edge.target_node_id);
+  }
+  const prev = new Map<string, string | null>([[startId, null]]);
+  const queue: string[] = [startId];
+  while (queue.length) {
+    const cur = queue.shift()!;
+    if (cur === endId) {
+      const path: string[] = [];
+      let p: string | null = endId;
+      while (p !== null) {
+        path.push(p);
+        p = prev.get(p) ?? null;
+      }
+      return path.reverse();
+    }
+    const nexts = adj.get(cur);
+    if (!nexts) continue;
+    for (const nxt of nexts) {
+      if (prev.has(nxt)) continue;
+      prev.set(nxt, cur);
+      queue.push(nxt);
+    }
+  }
+  return null;
+}
+
+const shortestPathResult = computed(() => {
+  const g = graph.value;
+  const src = pathSourceId.value;
+  const dst = pathTargetId.value;
+  if (!g || !src || !dst) return null;
+  if (src === dst) {
+    return {
+      sameNode: true,
+      notFound: false,
+      reversed: false,
+      nodeIds: [src],
+      nodeIdSet: new Set<string>([src]),
+      edgeKeys: new Set<string>(),
+      hops: 0,
+    };
+  }
+  const direct = findDirectedPath(g.edges, src, dst);
+  const path = direct ?? findDirectedPath(g.edges, dst, src);
+  if (!path) {
+    return {
+      sameNode: false,
+      notFound: true,
+      reversed: false,
+      nodeIds: [] as string[],
+      nodeIdSet: new Set<string>(),
+      edgeKeys: new Set<string>(),
+      hops: 0,
+    };
+  }
+  const edgeKeys = new Set<string>();
+  for (let i = 0; i < path.length - 1; i++) {
+    edgeKeys.add(`${path[i]}->${path[i + 1]}`);
+  }
+  return {
+    sameNode: false,
+    notFound: false,
+    reversed: direct === null,
+    nodeIds: path,
+    nodeIdSet: new Set<string>(path),
+    edgeKeys,
+    hops: path.length - 1,
+  };
+});
+
+const pathHighlightNodeIds = computed(() =>
+  shortestPathResult.value && !shortestPathResult.value.notFound && shortestPathResult.value.nodeIds.length > 0
+    ? shortestPathResult.value.nodeIdSet
+    : null,
+);
+const pathHighlightEdgeKeys = computed(() =>
+  shortestPathResult.value && !shortestPathResult.value.notFound && shortestPathResult.value.edgeKeys.size > 0
+    ? shortestPathResult.value.edgeKeys
+    : null,
+);
+
+function swapPathEndpoints(): void {
+  const tmp = pathSourceId.value;
+  pathSourceId.value = pathTargetId.value;
+  pathTargetId.value = tmp;
+}
+
+function clearPathFinder(): void {
+  pathSourceId.value = "";
+  pathTargetId.value = "";
+}
+
+function jumpPathNode(nodeId: string): void {
+  selectedNodeId.value = nodeId;
+  selectedEdgeId.value = "";
+  selectedFieldId.value = "";
+  if (canvasMode.value === "table") canvasMode.value = lastGraphLayout.value;
+}
+
+const diagOpen = ref(false);
+
+const topologyDiagnostics = computed(() => {
+  const g = graph.value;
+  if (!g) return null;
+  const nodes = g.nodes;
+  const nodeIds = new Set(nodes.map((n) => n.id));
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const inDeg = new Map<string, number>();
+  const outDeg = new Map<string, number>();
+  const adj = new Map<string, Set<string>>();
+  for (const n of nodes) {
+    inDeg.set(n.id, 0);
+    outDeg.set(n.id, 0);
+    adj.set(n.id, new Set());
+  }
+  const cycles: string[][] = [];
+  const seenCycleKeys = new Set<string>();
+  const selfLoopNodes = new Set<string>();
+  for (const edge of g.edges) {
+    if (!nodeIds.has(edge.source_node_id) || !nodeIds.has(edge.target_node_id)) continue;
+    if (edge.source_node_id === edge.target_node_id) {
+      if (!selfLoopNodes.has(edge.source_node_id)) {
+        selfLoopNodes.add(edge.source_node_id);
+        cycles.push([edge.source_node_id, edge.source_node_id]);
+      }
+      continue;
+    }
+    const nbrs = adj.get(edge.source_node_id)!;
+    if (!nbrs.has(edge.target_node_id)) {
+      nbrs.add(edge.target_node_id);
+      outDeg.set(edge.source_node_id, (outDeg.get(edge.source_node_id) ?? 0) + 1);
+      inDeg.set(edge.target_node_id, (inDeg.get(edge.target_node_id) ?? 0) + 1);
+    }
+  }
+  const color = new Map<string, number>();
+  const stack: string[] = [];
+  const MAX_CYCLES = 20;
+  function dfs(u: string): void {
+    if (cycles.length >= MAX_CYCLES) return;
+    color.set(u, 1);
+    stack.push(u);
+    const nbrs = adj.get(u);
+    if (nbrs) {
+      for (const v of nbrs) {
+        if (cycles.length >= MAX_CYCLES) break;
+        const c = color.get(v) ?? 0;
+        if (c === 1) {
+          const idx = stack.indexOf(v);
+          if (idx >= 0) {
+            const raw = stack.slice(idx);
+            let minIdx = 0;
+            for (let i = 1; i < raw.length; i++) {
+              if (raw[i] < raw[minIdx]) minIdx = i;
+            }
+            const norm = [...raw.slice(minIdx), ...raw.slice(0, minIdx)];
+            const key = norm.join("->");
+            if (!seenCycleKeys.has(key)) {
+              seenCycleKeys.add(key);
+              cycles.push([...raw, v]);
+            }
+          }
+        } else if (c === 0) {
+          dfs(v);
+        }
+      }
+    }
+    stack.pop();
+    color.set(u, 2);
+  }
+  for (const n of nodes) {
+    if (cycles.length >= MAX_CYCLES) break;
+    if ((color.get(n.id) ?? 0) === 0) dfs(n.id);
+  }
+  const hubs: Array<{ id: string; name: string; inDeg: number; outDeg: number; total: number }> = [];
+  const roots: Array<{ id: string; name: string; outDeg: number }> = [];
+  const sinks: Array<{ id: string; name: string; inDeg: number }> = [];
+  const orphans: Array<{ id: string; name: string }> = [];
+  for (const n of nodes) {
+    const iDeg = inDeg.get(n.id) ?? 0;
+    const oDeg = outDeg.get(n.id) ?? 0;
+    const total = iDeg + oDeg;
+    const label = nodeById.get(n.id)?.name ?? n.id;
+    if (total > 0) hubs.push({ id: n.id, name: label, inDeg: iDeg, outDeg: oDeg, total });
+    if (iDeg === 0 && oDeg > 0) roots.push({ id: n.id, name: label, outDeg: oDeg });
+    else if (oDeg === 0 && iDeg > 0) sinks.push({ id: n.id, name: label, inDeg: iDeg });
+    else if (iDeg === 0 && oDeg === 0) orphans.push({ id: n.id, name: label });
+  }
+  hubs.sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
+  roots.sort((a, b) => b.outDeg - a.outDeg || a.name.localeCompare(b.name));
+  sinks.sort((a, b) => b.inDeg - a.inDeg || a.name.localeCompare(b.name));
+  orphans.sort((a, b) => a.name.localeCompare(b.name));
+  return {
+    totalNodes: nodes.length,
+    totalEdges: g.edges.length,
+    cycles,
+    hubs: hubs.slice(0, 8),
+    roots,
+    sinks,
+    orphans,
+  };
+});
+
+async function copyTopologyAudit(): Promise<void> {
+  const diag = topologyDiagnostics.value;
+  if (!diag || !graph.value) return;
+  const lines: string[] = [
+    `# dbcanon Lineage Topology Audit — ${graph.value.name}`,
+    "",
+    `- Nodes: ${diag.totalNodes} · Edges: ${diag.totalEdges}`,
+    `- Circular Dependencies: ${diag.cycles.length}`,
+    `- Source Roots: ${diag.roots.length} · Terminal Sinks: ${diag.sinks.length} · Isolated Nodes: ${diag.orphans.length}`,
+  ];
+  if (diag.cycles.length) {
+    lines.push("", "## Circular Dependencies");
+    for (const chain of diag.cycles) {
+      lines.push(`- ${chain.map((id) => `\`${nodeNames.value.get(id) ?? id}\``).join(" → ")}`);
+    }
+  }
+  if (diag.hubs.length) {
+    lines.push("", "## Top Hub Bottlenecks");
+    for (const h of diag.hubs) {
+      lines.push(`- \`${h.name}\`: total ${h.total} (in ${h.inDeg} / out ${h.outDeg})`);
+    }
+  }
+  if (diag.roots.length) {
+    lines.push("", `## Source Roots (${diag.roots.length})`, diag.roots.slice(0, 30).map((r) => `- \`${r.name}\` (out ${r.outDeg})`).join("\n"));
+  }
+  if (diag.sinks.length) {
+    lines.push("", `## Terminal Sinks (${diag.sinks.length})`, diag.sinks.slice(0, 30).map((s) => `- \`${s.name}\` (in ${s.inDeg})`).join("\n"));
+  }
+  if (diag.orphans.length) {
+    lines.push("", `## Isolated / Orphan Nodes (${diag.orphans.length})`, diag.orphans.slice(0, 30).map((o) => `- \`${o.name}\``).join("\n"));
+  }
+  try {
+    await copyText(lines.join("\n"));
+    toast(t("lineageDiagCopied"));
+  } catch {
+    toast(t("lineageDiagCopyFailed"));
+  }
+}
+
+function exportRenderedCanvasSvg(): void {
+  const sourceSvg = canvasRef.value?.svgEl;
+  const lay = swimlane.value;
+  if (!sourceSvg || !lay) {
+    void downloadSvg();
+    return;
+  }
+  const clone = sourceSvg.cloneNode(true) as SVGSVGElement;
+  const w = Math.max(1, Math.round(lay.width));
+  const h = Math.max(1, Math.round(lay.height));
+  clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  clone.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  clone.setAttribute("width", String(w));
+  clone.setAttribute("height", String(h));
+  const origEls = [sourceSvg, ...Array.from(sourceSvg.querySelectorAll("*"))];
+  const cloneEls = [clone, ...Array.from(clone.querySelectorAll("*"))];
+  const styleProps = [
+    "fill",
+    "stroke",
+    "stroke-width",
+    "stroke-dasharray",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "opacity",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "text-anchor",
+    "dominant-baseline",
+  ];
+  for (let i = 0; i < Math.min(origEls.length, cloneEls.length); i++) {
+    const orig = origEls[i] as Element;
+    const target = cloneEls[i] as Element;
+    const cs = window.getComputedStyle(orig);
+    const inlined: string[] = [];
+    for (const prop of styleProps) {
+      const val = cs.getPropertyValue(prop);
+      if (val && val !== "none" && val !== "normal" && val !== "auto") {
+        inlined.push(`${prop}:${val}`);
+      } else if (prop === "fill" && val === "none") {
+        inlined.push("fill:none");
+      }
+    }
+    if (inlined.length) {
+      const prev = target.getAttribute("style");
+      target.setAttribute("style", prev ? `${prev};${inlined.join(";")}` : inlined.join(";"));
+    }
+  }
+  const wrapEl = canvasRef.value?.swimlaneWrap;
+  const bgColor = (wrapEl ? window.getComputedStyle(wrapEl).backgroundColor : "") || "#f8fafc";
+  const bgRect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+  bgRect.setAttribute("x", "0");
+  bgRect.setAttribute("y", "0");
+  bgRect.setAttribute("width", String(w));
+  bgRect.setAttribute("height", String(h));
+  bgRect.setAttribute("fill", bgColor);
+  clone.insertBefore(bgRect, clone.firstChild);
+  const xml = new XMLSerializer().serializeToString(clone);
+  const fullSvg = `<?xml version="1.0" encoding="UTF-8"?>\n${xml}`;
+  const rawName = (graph.value?.name || "lineage").replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 40) || "lineage";
+  const stamp = new Date().toISOString().slice(0, 10);
+  const filename = `dbcanon-lineage-${rawName}-${stamp}.svg`;
+  const blob = new Blob([fullSvg], { type: "image/svg+xml;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast(t("lineageDownloadSvgDone", filename));
+}
+
+interface LineageBookmark {
+  id: string;
+  name: string;
+  focusNodeId: string;
+  graphSearch: string;
+  issueFilter: typeof issueFilter.value;
+  nodeRiskFilter: "all" | "pii" | "risk";
+  hideScriptNodes: boolean;
+  canvasMode: "table" | "viewer" | "flow" | "swimlane";
+  egoDirection: "both" | "upstream" | "downstream";
+  egoDepth: 1 | 2 | 3;
+  createdAt: number;
+}
+
+const bookmarkOpen = ref(false);
+const bookmarkName = ref("");
+const bookmarks = ref<LineageBookmark[]>([]);
+
+function bookmarkStorageKey(): string {
+  const connId = activeConnection.value?.id || "default";
+  return `dbcanon.v3.lineage.bookmarks.${connId}`;
+}
+
+function loadBookmarks(): void {
+  try {
+    const raw = localStorage.getItem(bookmarkStorageKey());
+    if (!raw) { bookmarks.value = []; return; }
+    const parsed = JSON.parse(raw);
+    bookmarks.value = Array.isArray(parsed) ? parsed : [];
+  } catch {
+    bookmarks.value = [];
+  }
+}
+
+function persistBookmarks(): void {
+  try {
+    localStorage.setItem(bookmarkStorageKey(), JSON.stringify(bookmarks.value));
+  } catch {
+    undefined;
+  }
+}
+
+function saveCurrentBookmark(): void {
+  const rawName = bookmarkName.value.trim();
+  const focusName = focusNodeId.value ? (workingNodeMap.value.get(focusNodeId.value)?.name ?? "") : "";
+  const name = rawName || focusName || (graphSearch.value.trim() || `${graph.value?.name ?? "Lineage"} #${bookmarks.value.length + 1}`);
+  const item: LineageBookmark = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name,
+    focusNodeId: focusNodeId.value,
+    graphSearch: graphSearch.value,
+    issueFilter: issueFilter.value,
+    nodeRiskFilter: nodeRiskFilter.value,
+    hideScriptNodes: hideScriptNodes.value,
+    canvasMode: canvasMode.value,
+    egoDirection: egoDirection.value,
+    egoDepth: egoDepth.value,
+    createdAt: Date.now(),
+  };
+  bookmarks.value = [item, ...bookmarks.value].slice(0, 20);
+  persistBookmarks();
+  bookmarkName.value = "";
+  toast(t("lineageBookmarkSaved", name));
+}
+
+function recallBookmark(bm: LineageBookmark): void {
+  graphSearch.value = bm.graphSearch;
+  issueFilter.value = bm.issueFilter;
+  nodeRiskFilter.value = bm.nodeRiskFilter;
+  hideScriptNodes.value = bm.hideScriptNodes;
+  canvasMode.value = bm.canvasMode;
+  egoDirection.value = bm.egoDirection;
+  egoDepth.value = bm.egoDepth;
+  if (bm.focusNodeId && graph.value?.nodes.some((n) => n.id === bm.focusNodeId)) {
+    focusNodeId.value = bm.focusNodeId;
+    selectedNodeId.value = bm.focusNodeId;
+  } else {
+    focusNodeId.value = "";
+  }
+  toast(t("lineageBookmarkRecalled", bm.name));
+}
+
+function deleteBookmark(id: string): void {
+  bookmarks.value = bookmarks.value.filter((b) => b.id !== id);
+  persistBookmarks();
+}
+
 const fallbackEdges = computed(() => edges.value.slice(0, FALLBACK_LIMIT));
 const edgeEndLabel = (edge: LineageEdge, side: "source" | "target") => formatEdgeEndLabel(edge, side, nodeNames.value);
 const evidenceRefLabel = (ref: EvidenceRef) => formatEvidenceRefLabel(ref, fileNameById.value, t);
@@ -367,6 +841,8 @@ async function syncViewer(forceRemount = false): Promise<void> {
 }
 function applyGraph(next: LineageGraph): void {
   graph.value = next; resetForGraph();
+  if (pathSourceId.value && !next.nodes.some((n) => n.id === pathSourceId.value)) pathSourceId.value = "";
+  if (pathTargetId.value && !next.nodes.some((n) => n.id === pathTargetId.value)) pathTargetId.value = "";
   if (selectedEdgeId.value && !next.edges.some((e) => e.id === selectedEdgeId.value)) selectedEdgeId.value = "";
   if (selectedNodeId.value && !next.nodes.some((n) => n.id === selectedNodeId.value)) { selectedNodeId.value = ""; selectedFieldId.value = ""; }
   if (next.nodes.length > GRAPH_NODE_CAP && !wb.activeEgo.value) canvasMode.value = "table";
@@ -472,10 +948,14 @@ watch(files, (list) => {
   }
 }, { deep: true });
 watch(root, () => { void initProjectLineage(); });
+watch(() => activeConnection.value?.id, () => { loadBookmarks(); });
 watch(lineageFocusTable, () => { void consumeFocusRequest(); });
 const dismissStops = [
   registerDismissable({ active: () => moreOpen.value, priority: 120, onDismiss: () => { moreOpen.value = false; } }),
+  registerDismissable({ active: () => bookmarkOpen.value, priority: 115, onDismiss: () => { bookmarkOpen.value = false; } }),
+  registerDismissable({ active: () => diagOpen.value, priority: 112, onDismiss: () => { diagOpen.value = false; } }),
   registerDismissable({ active: () => aiPanelOpen.value, priority: 110, onDismiss: () => { aiPanelOpen.value = false; } }),
+  registerDismissable({ active: () => pathFinderOpen.value, priority: 108, onDismiss: () => { pathFinderOpen.value = false; } }),
   registerDismissable({ active: () => qualityOpen.value, priority: 105, onDismiss: () => { qualityOpen.value = false; } }),
   registerDismissable({ active: () => Boolean(focusNodeId.value), priority: 90, onDismiss: () => { stepBackFocus(); } }),
   registerDismissable({ active: () => !detailCollapsed.value, priority: 80, onDismiss: () => { detailCollapsed.value = true; } }),
@@ -541,6 +1021,7 @@ async function copyNodeLineageContext(): Promise<void> {
 onMounted(() => {
   window.addEventListener("click", onDocClick);
   window.addEventListener("keydown", onLineageKey);
+  loadBookmarks();
   void initProjectLineage();
 });
 onBeforeUnmount(() => {
@@ -626,6 +1107,10 @@ onBeforeUnmount(() => {
             <Icon :name="mermaidCopied ? 'check' : 'copy'" :size="12" />
             <span>{{ mermaidCopied ? t("lineageExportCopied") : t("lineageExportMermaid") }}</span>
           </button>
+          <button class="btn btn-sm btn-quiet" type="button" :disabled="!graph" @click="exportRenderedCanvasSvg()">
+            <Icon name="download" :size="12" />
+            <span>{{ t("lineageDownloadSvgBtn") }}</span>
+          </button>
           <button class="btn btn-sm btn-primary" type="button" :disabled="!graph || busy" @click="requestSave">
             <Icon name="download" :size="12" />
             <span>{{ t("lineageSave") }}</span>
@@ -662,7 +1147,7 @@ onBeforeUnmount(() => {
                 <Icon name="copy" :size="13" />
                 <span>{{ mermaidCopied ? t("lineageExportCopied") : t("lineageExportMermaid") }}</span>
               </button>
-              <button type="button" class="lineage-more-item" :disabled="!graph" @click="moreOpen = false; downloadSvg()">
+              <button type="button" class="lineage-more-item" :disabled="!graph" @click="moreOpen = false; exportRenderedCanvasSvg()">
                 <Icon name="download" :size="13" />
                 <span>{{ t("lineageExportSvg") }}</span>
               </button>
@@ -808,6 +1293,23 @@ onBeforeUnmount(() => {
                 <button v-if="hasCatalog" type="button" class="lineage-history-chip" :class="{ active: issueFilter === 'unmatched', 'is-ghost-chip': filterCounts.unmatched > 0 }" @click="issueFilter = 'unmatched'">{{ t("lineageFilterUnmatched", filterCounts.unmatched) }}</button>
                 <button v-if="isGraphView" type="button" class="lineage-history-chip" :class="{ active: nodeRiskFilter === 'risk' }" @click="nodeRiskFilter = nodeRiskFilter === 'risk' ? 'all' : 'risk'">{{ t("lineageQuickFilterRisk") }}</button>
                 <button v-if="hasScriptNodes" type="button" class="lineage-history-chip" :class="{ active: hideScriptNodes }" @click="hideScriptNodes = !hideScriptNodes">{{ t("lineageHideScriptNodes") }}</button>
+                <button type="button" class="lineage-history-chip lineage-pf-toggle" :class="{ active: pathFinderOpen || Boolean(pathHighlightNodeIds) }" @click="pathFinderOpen = !pathFinderOpen">
+                  <Icon name="link" :size="11" />
+                  <span>{{ t("lineagePathToggle") }}</span>
+                </button>
+                <button type="button" class="lineage-history-chip lineage-bm-toggle" :class="{ active: bookmarkOpen }" @click="bookmarkOpen = !bookmarkOpen">
+                  <Icon name="archive" :size="11" />
+                  <span>{{ t("lineageBookmarkToggle") }}<template v-if="bookmarks.length"> ({{ bookmarks.length }})</template></span>
+                </button>
+                <button
+                  type="button"
+                  class="lineage-history-chip lineage-diag-toggle"
+                  :class="{ active: diagOpen, 'is-problem-chip': Boolean(topologyDiagnostics && topologyDiagnostics.cycles.length > 0) }"
+                  @click="diagOpen = !diagOpen"
+                >
+                  <Icon name="shield" :size="11" />
+                  <span>{{ t("lineageDiagToggle") }}<template v-if="topologyDiagnostics && topologyDiagnostics.cycles.length"> ({{ topologyDiagnostics.cycles.length }})</template></span>
+                </button>
               </div>
               <div class="lineage-search-group">
                 <select v-if="branchCatalog.branches.length > 1" v-model="selectedBranchKey" class="select lineage-branch-select" :aria-label="t('lineageBranchSelect')">
@@ -815,6 +1317,223 @@ onBeforeUnmount(() => {
                   <option v-for="b in branchCatalog.branches" :key="b.key" :value="b.key">{{ b.label }} ({{ b.edgeCount }}{{ b.problemCount ? ` · ⚠${b.problemCount}` : "" }})</option>
                 </select>
                 <input ref="searchInputRef" v-model="graphSearch" type="text" class="input lineage-graph-search" :placeholder="t('lineageGraphSearchPlaceholder')" />
+              </div>
+            </div>
+
+            <div v-if="pathFinderOpen" class="lineage-path-bar" role="region" :aria-label="t('lineagePathToggle')">
+              <div class="lineage-path-controls">
+                <select v-model="pathSourceId" class="select lineage-path-select" :aria-label="t('lineagePathSource')">
+                  <option value="">{{ t("lineagePathSource") }}: {{ t("lineagePathPlaceholder") }}</option>
+                  <option v-for="n in pathNodeOptions" :key="`src-${n.id}`" :value="n.id">{{ n.name }}</option>
+                </select>
+                <button type="button" class="btn btn-sm btn-quiet" :title="t('lineagePathSwap')" :disabled="!pathSourceId && !pathTargetId" @click="swapPathEndpoints()">
+                  <Icon name="arrowRight" :size="12" />
+                </button>
+                <select v-model="pathTargetId" class="select lineage-path-select" :aria-label="t('lineagePathTarget')">
+                  <option value="">{{ t("lineagePathTarget") }}: {{ t("lineagePathPlaceholder") }}</option>
+                  <option v-for="n in pathNodeOptions" :key="`dst-${n.id}`" :value="n.id">{{ n.name }}</option>
+                </select>
+                <button type="button" class="btn btn-sm btn-quiet" :disabled="!pathSourceId && !pathTargetId" @click="clearPathFinder()">
+                  {{ t("lineagePathClear") }}
+                </button>
+              </div>
+              <div v-if="shortestPathResult" class="lineage-path-result">
+                <span v-if="shortestPathResult.notFound" class="badge lineage-chip lineage-chip-warn">{{ t("lineagePathNotFound") }}</span>
+                <span v-else-if="shortestPathResult.sameNode" class="badge lineage-chip">{{ t("lineagePathSameNode") }}</span>
+                <template v-else>
+                  <span class="badge lineage-chip lineage-path-badge tabular">{{ t("lineagePathHops", shortestPathResult.hops) }}</span>
+                  <span v-if="shortestPathResult.reversed" class="badge lineage-chip lineage-chip-warn">{{ t("lineagePathReversed") }}</span>
+                  <nav class="lineage-breadcrumbs lineage-path-crumbs" aria-label="Shortest path hops">
+                    <template v-for="(nid, idx) in shortestPathResult.nodeIds" :key="`${nid}-${idx}`">
+                      <span v-if="idx > 0" class="lineage-crumb-sep">→</span>
+                      <button type="button" class="lineage-crumb mono lineage-path-crumb" @click="jumpPathNode(nid)">
+                        {{ nodeNames.get(nid) ?? nid }}
+                      </button>
+                    </template>
+                  </nav>
+                </template>
+              </div>
+            </div>
+
+            <div v-if="bookmarkOpen" class="lineage-bookmark-bar" role="region" :aria-label="t('lineageBookmarkToggle')">
+              <div class="lineage-bookmark-save-row">
+                <input
+                  v-model="bookmarkName"
+                  type="text"
+                  class="input lineage-bookmark-input"
+                  :placeholder="t('lineageBookmarkPlaceholder')"
+                  @keydown.enter="saveCurrentBookmark()"
+                />
+                <button type="button" class="btn btn-sm btn-primary" @click="saveCurrentBookmark()">
+                  <Icon name="plus" :size="12" />
+                  <span>{{ t("lineageBookmarkSave") }}</span>
+                </button>
+              </div>
+              <div v-if="!bookmarks.length" class="section-note lineage-bookmark-empty">{{ t("lineageBookmarkEmpty") }}</div>
+              <div v-else class="lineage-bookmark-chips">
+                <span v-for="bm in bookmarks" :key="bm.id" class="lineage-bookmark-chip">
+                  <button type="button" class="lineage-bookmark-chip-btn" @click="recallBookmark(bm)">
+                    <span>{{ bm.name }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="lineage-bookmark-chip-del"
+                    :title="t('lineageBookmarkDelete')"
+                    :aria-label="t('lineageBookmarkDelete')"
+                    @click="deleteBookmark(bm.id)"
+                  >
+                    <Icon name="close" :size="10" />
+                  </button>
+                </span>
+              </div>
+            </div>
+
+            <div v-if="diagOpen && topologyDiagnostics" class="lineage-diag-panel" role="region" :aria-label="t('lineageDiagTitle')">
+              <div class="lineage-diag-head">
+                <div class="lineage-diag-head-left">
+                  <strong class="lineage-diag-title">
+                    <Icon name="shield" :size="13" />
+                    <span>{{ t("lineageDiagTitle") }}</span>
+                  </strong>
+                  <span class="section-note">{{ t("lineageDiagSubtitle") }}</span>
+                </div>
+                <div class="lineage-head-actions">
+                  <button type="button" class="btn btn-sm" @click="copyTopologyAudit()">
+                    <Icon name="copy" :size="12" />
+                    <span>{{ t("lineageDiagCopyMd") }}</span>
+                  </button>
+                  <button type="button" class="btn btn-sm btn-quiet" :aria-label="t('cancel')" @click="diagOpen = false">
+                    <Icon name="close" :size="12" />
+                  </button>
+                </div>
+              </div>
+
+              <div class="lineage-diag-kpis tabular">
+                <span class="lineage-diag-kpi" :class="topologyDiagnostics.cycles.length ? 'is-danger' : 'is-ok'">
+                  {{ t("lineageDiagCycles") }}: <strong>{{ topologyDiagnostics.cycles.length }}</strong>
+                </span>
+                <span class="lineage-diag-kpi">
+                  {{ t("lineageDiagHubs") }}: <strong>{{ topologyDiagnostics.hubs.length }}</strong>
+                </span>
+                <span class="lineage-diag-kpi">
+                  {{ t("lineageDiagRoots") }}: <strong>{{ topologyDiagnostics.roots.length }}</strong>
+                </span>
+                <span class="lineage-diag-kpi">
+                  {{ t("lineageDiagSinks") }}: <strong>{{ topologyDiagnostics.sinks.length }}</strong>
+                </span>
+                <span class="lineage-diag-kpi" :class="{ 'is-warn': topologyDiagnostics.orphans.length > 0 }">
+                  {{ t("lineageDiagOrphans") }}: <strong>{{ topologyDiagnostics.orphans.length }}</strong>
+                </span>
+              </div>
+
+              <div class="lineage-diag-grid">
+                <div class="lineage-diag-section">
+                  <div class="lineage-diag-section-title">
+                    <span>{{ t("lineageDiagCycles") }}</span>
+                    <span class="badge mono" :class="topologyDiagnostics.cycles.length ? 'lineage-chip-rejected' : 'lineage-chip-parsed'">
+                      {{ topologyDiagnostics.cycles.length }}
+                    </span>
+                  </div>
+                  <div v-if="!topologyDiagnostics.cycles.length" class="section-note">{{ t("lineageDiagCyclesNone") }}</div>
+                  <div v-else class="lineage-diag-cycles">
+                    <div v-for="(chain, ci) in topologyDiagnostics.cycles" :key="`cyc-${ci}`" class="lineage-diag-cycle-row">
+                      <template v-for="(nid, ni) in chain" :key="`cn-${ci}-${ni}`">
+                        <span v-if="ni > 0" class="lineage-crumb-sep">→</span>
+                        <button type="button" class="lineage-diag-chip is-cycle mono" @click="jumpPathNode(nid)">
+                          {{ nodeNames.get(nid) ?? nid }}
+                        </button>
+                      </template>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="lineage-diag-section">
+                  <div class="lineage-diag-section-title">
+                    <span>{{ t("lineageDiagHubs") }}</span>
+                    <span class="badge mono">{{ topologyDiagnostics.hubs.length }}</span>
+                  </div>
+                  <div v-if="!topologyDiagnostics.hubs.length" class="section-note">{{ t("lineageDiagHubsNone") }}</div>
+                  <div v-else class="lineage-diag-chips">
+                    <button
+                      v-for="hub in topologyDiagnostics.hubs"
+                      :key="`hub-${hub.id}`"
+                      type="button"
+                      class="lineage-diag-chip mono"
+                      @click="jumpPathNode(hub.id)"
+                    >
+                      <span>{{ hub.name }}</span>
+                      <span class="lineage-diag-deg tabular">{{ t("lineageDiagDegree", hub.inDeg, hub.outDeg) }}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="lineage-diag-section">
+                  <div class="lineage-diag-section-title">
+                    <span>{{ t("lineageDiagRoots") }}</span>
+                    <span class="badge mono">{{ topologyDiagnostics.roots.length }}</span>
+                  </div>
+                  <div v-if="!topologyDiagnostics.roots.length" class="section-note">{{ t("lineageDiagNone") }}</div>
+                  <div v-else class="lineage-diag-chips">
+                    <button
+                      v-for="r in topologyDiagnostics.roots.slice(0, 18)"
+                      :key="`rt-${r.id}`"
+                      type="button"
+                      class="lineage-diag-chip mono"
+                      @click="jumpPathNode(r.id)"
+                    >
+                      <span>{{ r.name }}</span>
+                      <span class="lineage-diag-deg tabular">↓{{ r.outDeg }}</span>
+                    </button>
+                    <span v-if="topologyDiagnostics.roots.length > 18" class="section-note">
+                      {{ t("lineageDiagMore", topologyDiagnostics.roots.length - 18) }}
+                    </span>
+                  </div>
+                </div>
+
+                <div class="lineage-diag-section">
+                  <div class="lineage-diag-section-title">
+                    <span>{{ t("lineageDiagSinks") }}</span>
+                    <span class="badge mono">{{ topologyDiagnostics.sinks.length }}</span>
+                  </div>
+                  <div v-if="!topologyDiagnostics.sinks.length" class="section-note">{{ t("lineageDiagNone") }}</div>
+                  <div v-else class="lineage-diag-chips">
+                    <button
+                      v-for="s in topologyDiagnostics.sinks.slice(0, 18)"
+                      :key="`sk-${s.id}`"
+                      type="button"
+                      class="lineage-diag-chip mono"
+                      @click="jumpPathNode(s.id)"
+                    >
+                      <span>{{ s.name }}</span>
+                      <span class="lineage-diag-deg tabular">↑{{ s.inDeg }}</span>
+                    </button>
+                    <span v-if="topologyDiagnostics.sinks.length > 18" class="section-note">
+                      {{ t("lineageDiagMore", topologyDiagnostics.sinks.length - 18) }}
+                    </span>
+                  </div>
+                </div>
+
+                <div class="lineage-diag-section">
+                  <div class="lineage-diag-section-title">
+                    <span>{{ t("lineageDiagOrphans") }}</span>
+                    <span class="badge mono">{{ topologyDiagnostics.orphans.length }}</span>
+                  </div>
+                  <div v-if="!topologyDiagnostics.orphans.length" class="section-note">{{ t("lineageDiagNone") }}</div>
+                  <div v-else class="lineage-diag-chips">
+                    <button
+                      v-for="o in topologyDiagnostics.orphans.slice(0, 18)"
+                      :key="`or-${o.id}`"
+                      type="button"
+                      class="lineage-diag-chip mono"
+                      @click="jumpPathNode(o.id)"
+                    >
+                      <span>{{ o.name }}</span>
+                    </button>
+                    <span v-if="topologyDiagnostics.orphans.length > 18" class="section-note">
+                      {{ t("lineageDiagMore", topologyDiagnostics.orphans.length - 18) }}
+                    </span>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -859,6 +1578,8 @@ onBeforeUnmount(() => {
               :node-risk-filter="nodeRiskFilter"
               :selected-node-id="selectedNodeId"
               :active-chain="activeChain"
+              :path-node-ids="pathHighlightNodeIds"
+              :path-edge-keys="pathHighlightEdgeKeys"
               :has-catalog="hasCatalog"
               :match-by-node-id="catalogMatchMap"
               :viewer-failed="viewerFailed"
@@ -882,7 +1603,8 @@ onBeforeUnmount(() => {
           v-show="!detailCollapsed" v-model:actor="actor" v-model:selected-field-id="selectedFieldId"
           :selected-edge="selectedEdge" :selected-node="selectedNode" :selected-field="selectedField"
           :can-review="canReview" :review-busy="reviewBusy" :root="root" :busy="busy" :lang="state.lang"
-          :field-flows="fieldFlows" :has-catalog="hasCatalog" :selected-node-match="selectedNodeMatch" :node-impact="selectedNodeImpact"
+          :field-flows="fieldFlows" :has-catalog="hasCatalog" :selected-node-match="selectedNodeMatch"
+          :node-impact="selectedNodeImpact" :node-impact-details="selectedNodeImpactDetails"
           :upstream-formula="upstreamFormula" :downstream-formula="downstreamFormula"
           :edge-end-label="edgeEndLabel" :evidence-ref-label="evidenceRefLabel" :relation-label="relationLabel"
           :transform-label="transformLabel" :evidence-label="evidenceLabel" :confidence-label="confidenceLabel"

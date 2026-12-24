@@ -2,7 +2,7 @@
 import { computed, ref } from "vue";
 import Icon from "./Icon.vue";
 import { copyText } from "./clipboard";
-import { t, toast } from "./state";
+import { activeConnection, state, t, toast } from "./state";
 
 const props = defineProps<{
   summary: string;
@@ -11,11 +11,27 @@ const props = defineProps<{
 }>();
 
 const expanded = ref(false);
+const APP_VERSION = "0.1.12";
 
 const technicalDetail = computed(() => (props.detail ?? "").trim());
+const diagTimestamp = computed(() => new Date().toISOString());
+const diagDriver = computed(() => activeConnection.value?.type_key || "none");
+const diagPage = computed(() => (state.surface === "table" && state.table ? `table:${state.table}` : state.surface));
+
 const diagnosticsText = computed(() => {
-  const parts = [props.title?.trim(), props.summary.trim(), technicalDetail.value].filter(Boolean);
-  return parts.join("\n\n");
+  const lines = [
+    "### dbcanon Diagnostic Report",
+    `- **Version**: \`${APP_VERSION}\``,
+    `- **Page**: \`${diagPage.value}\``,
+    `- **Driver**: \`${diagDriver.value}\``,
+    `- **Timestamp**: \`${diagTimestamp.value}\``,
+  ];
+  if (props.title?.trim()) lines.push(`- **Title**: ${props.title.trim()}`);
+  lines.push(`- **Error**: ${props.summary.trim()}`);
+  if (technicalDetail.value) {
+    lines.push("", "```text", technicalDetail.value, "```");
+  }
+  return lines.join("\n");
 });
 
 async function copyDiagnostics(): Promise<void> {
@@ -41,24 +57,31 @@ async function copyDiagnostics(): Promise<void> {
       </div>
       <div class="error-banner-actions">
         <button
-          v-if="technicalDetail"
           type="button"
           class="btn btn-sm btn-quiet"
           :aria-expanded="expanded"
           @click="expanded = !expanded"
         >
-          {{ expanded ? t("errorDetailsHide") : t("errorDetailsShow") }}
+          {{ expanded ? t("errorDiagToggleHide") : t("errorDiagToggleShow") }}
         </button>
         <button
           type="button"
           class="btn btn-sm"
           @click="copyDiagnostics()"
         >
-          {{ t("errorCopyDiagnostics") }}
+          {{ t("errorDiagCopyReport") }}
         </button>
       </div>
     </div>
-    <pre v-if="technicalDetail && expanded" class="error-banner-detail mono">{{ technicalDetail }}</pre>
+    <div v-if="expanded" class="error-diag-drawer">
+      <div class="error-diag-meta">
+        <span class="error-diag-chip"><span class="error-diag-label">{{ t("errorDiagVersion") }}</span> <code class="mono">{{ APP_VERSION }}</code></span>
+        <span class="error-diag-chip"><span class="error-diag-label">{{ t("errorDiagPage") }}</span> <code class="mono">{{ diagPage }}</code></span>
+        <span class="error-diag-chip"><span class="error-diag-label">{{ t("errorDiagDriver") }}</span> <code class="mono">{{ diagDriver }}</code></span>
+        <span class="error-diag-chip"><span class="error-diag-label">{{ t("errorDiagTime") }}</span> <code class="mono">{{ diagTimestamp }}</code></span>
+      </div>
+      <pre v-if="technicalDetail" class="error-banner-detail mono">{{ technicalDetail }}</pre>
+    </div>
   </div>
 </template>
 

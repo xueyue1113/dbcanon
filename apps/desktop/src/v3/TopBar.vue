@@ -1,16 +1,20 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import Icon from "./Icon.vue";
+import { CONNECTION_COLOR_SWATCH } from "./connUrl";
 import {
   activeConnection,
   canGoBack,
   canGoForward,
+  connectionMeta,
+  connections,
   goBack,
   goForward,
   projectStatus,
   resolvedTheme,
   runScan,
   scanProgress,
+  selectConnection,
   setTheme,
   state,
   toggleRailCollapsed,
@@ -28,6 +32,46 @@ const crumb = computed(() => {
   if (state.surface === "patrol") return t("navPatrol");
   return t("navOverview");
 });
+
+const switcherOpen = ref(false);
+const switcherQuery = ref("");
+const switcherWrap = ref<HTMLElement | null>(null);
+
+function connDotColor(id: string): string {
+  const key = connectionMeta.value[id]?.color ?? "teal";
+  return CONNECTION_COLOR_SWATCH[key] ?? "var(--dc-accent)";
+}
+
+const filteredConnections = computed(() => {
+  const q = switcherQuery.value.trim().toLowerCase();
+  if (!q) return connections.value;
+  return connections.value.filter((c) => {
+    const group = connectionMeta.value[c.id]?.group ?? "";
+    return `${c.name} ${c.type_key} ${group}`.toLowerCase().includes(q);
+  });
+});
+
+function toggleSwitcher(): void {
+  if (!connections.value.length) return;
+  switcherOpen.value = !switcherOpen.value;
+  if (switcherOpen.value) switcherQuery.value = "";
+}
+
+function pickConnection(id: string): void {
+  switcherOpen.value = false;
+  switcherQuery.value = "";
+  if (id !== activeConnection.value?.id) selectConnection(id);
+}
+
+function onDocClick(event: MouseEvent): void {
+  if (!switcherOpen.value) return;
+  if (switcherWrap.value && !switcherWrap.value.contains(event.target as Node)) {
+    switcherOpen.value = false;
+  }
+}
+
+onMounted(() => window.addEventListener("mousedown", onDocClick));
+onBeforeUnmount(() => window.removeEventListener("mousedown", onDocClick));
 
 const SCAN_STALE_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -100,7 +144,7 @@ const scanPercent = computed(() => scanProgress.value?.percent ?? 0);
         <button
           class="history-btn"
           :disabled="!canGoBack"
-          :title="t('navBack')"
+          :title="`${t('navBack')} (Alt+←)`"
           :aria-label="t('navBack')"
           @click="goBack()"
         >
@@ -109,15 +153,55 @@ const scanPercent = computed(() => scanProgress.value?.percent ?? 0);
         <button
           class="history-btn"
           :disabled="!canGoForward"
-          :title="t('navForward')"
+          :title="`${t('navForward')} (Alt+→)`"
           :aria-label="t('navForward')"
           @click="goForward()"
         >
           <Icon name="arrowRight" :size="14" />
         </button>
       </div>
-      <div class="breadcrumb">
-        <span class="mono">{{ activeConnection?.name ?? t("emptyTitle") }}</span>
+      <div ref="switcherWrap" class="breadcrumb topbar-switcher-wrap">
+        <button
+          type="button"
+          class="topbar-conn-btn mono"
+          :aria-expanded="switcherOpen"
+          @click="toggleSwitcher()"
+        >
+          <span
+            v-if="activeConnection"
+            class="topbar-env-dot"
+            :style="{ background: connDotColor(activeConnection.id) }"
+          ></span>
+          <span>{{ activeConnection?.name ?? t("emptyTitle") }}</span>
+          <Icon v-if="connections.length > 1" name="chevronDown" :size="12" />
+        </button>
+        <div v-if="switcherOpen" class="topbar-conn-menu" role="menu">
+          <input
+            v-if="connections.length > 1"
+            v-model="switcherQuery"
+            type="search"
+            class="topbar-conn-search"
+            :placeholder="t('connSwitchPlaceholder')"
+            :aria-label="t('connSwitchPlaceholder')"
+            @keydown.esc.stop="switcherOpen = false"
+          />
+          <button
+            v-for="conn in filteredConnections"
+            :key="conn.id"
+            type="button"
+            role="menuitem"
+            class="topbar-conn-item"
+            :class="{ active: conn.id === activeConnection?.id }"
+            @click="pickConnection(conn.id)"
+          >
+            <span class="topbar-env-dot" :style="{ background: connDotColor(conn.id) }"></span>
+            <span class="topbar-conn-item-name mono">{{ conn.name }}</span>
+            <span class="topbar-conn-item-meta mono">{{ conn.type_key }}</span>
+          </button>
+          <div v-if="!filteredConnections.length" class="topbar-conn-empty">
+            {{ t("connSwitchEmpty") }}
+          </div>
+        </div>
         <span class="breadcrumb-sep">/</span>
         <span class="breadcrumb-current" :class="{ mono: state.surface === 'table' }">{{ crumb }}</span>
       </div>

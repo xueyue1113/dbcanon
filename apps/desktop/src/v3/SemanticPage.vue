@@ -1237,6 +1237,95 @@ function resetRowFilters(): void {
   filter.value = "all";
 }
 const pagedRows = computed(() => filteredRows.value.slice(0, visibleCount.value));
+const groupByTable = ref(false);
+const collapsedTables = ref<Record<string, boolean>>({});
+
+const driftDistribution = computed(() => {
+  const list = rows.value;
+  const total = list.length;
+  if (!total) return null;
+  let ok = 0;
+  let partial = 0;
+  let mismatch = 0;
+  let err = 0;
+  let other = 0;
+  for (const r of list) {
+    if (r.status === "ok") ok += 1;
+    else if (r.status === "partial") partial += 1;
+    else if (r.status === "mismatch") mismatch += 1;
+    else if (r.status === "error") err += 1;
+    else other += 1;
+  }
+  const pct = (n: number) => `${Math.round((n / total) * 1000) / 10}%`;
+  return {
+    total,
+    ok,
+    partial,
+    mismatch,
+    err,
+    other,
+    okPct: pct(ok),
+    partialPct: pct(partial),
+    mismatchPct: pct(mismatch),
+    errPct: pct(err),
+  };
+});
+
+const groupedResultTables = computed(() => {
+  if (!groupByTable.value) return [];
+  const map = new Map<string, SemanticCheckRow[]>();
+  for (const row of filteredRows.value) {
+    const list = map.get(row.table) ?? [];
+    list.push(row);
+    map.set(row.table, list);
+  }
+  return Array.from(map.entries())
+    .map(([table, items]) => {
+      const abnormal = items.filter((r) => isAbnormalRow(r)).length;
+      return { table, items, abnormal };
+    })
+    .sort((a, b) => b.abnormal - a.abnormal || b.items.length - a.items.length || a.table.localeCompare(b.table));
+});
+
+function toggleSemanticTable(table: string): void {
+  collapsedTables.value = {
+    ...collapsedTables.value,
+    [table]: !collapsedTables.value[table],
+  };
+}
+
+async function copyYamlOrTrapFix(row: SemanticCheckRow): Promise<void> {
+  const full = `${row.table}.${row.column}`;
+  const unexpected = row.unexpected ?? [];
+  const observed = row.observed ?? [];
+  const lines: string[] = [];
+  if (unexpected.length || row.declared.length) {
+    lines.push("tables:", `  ${row.table}:`, "    columns:", `      ${row.column}:`);
+    lines.push(`        note: "${(row.comment || "").replace(/"/g, "'")}"`);
+    lines.push("        values:");
+    for (const d of row.declared) {
+      lines.push(`          "${d.value}": "${d.label}"`);
+    }
+    for (const u of unexpected.slice(0, 20)) {
+      lines.push(`          "${u}": "TODO: clarify meaning"`);
+    }
+    if (!unexpected.length && !row.declared.length) {
+      for (const o of observed.slice(0, 10)) {
+        lines.push(`          "${o.value}": "TODO: clarify meaning"`);
+      }
+    }
+    lines.push("", "---", "");
+  }
+  lines.push(
+    `### \`${full}\` — ${statusLabel(row.status)}`,
+    `- Comment: ${row.comment || "—"}`,
+    unexpected.length ? `- Unexpected values: ${unexpected.map((v) => `\`${v}\``).join(", ")}` : `- Observed sample: ${observedText(row)}`,
+    row.rule_issues?.length ? `- Rule issues: ${row.rule_issues.join("; ")}` : "",
+    "- Guidance: Verify business meaning with table owner and update annotations.yaml before writing SQL filters.",
+  );
+  await copyText(lines.filter((line) => line !== "").join("\n"));
+  toast(t("semanticYamlFixCopied", full));
+}
 const batchBusy = ref(false);
 const selectedMap = ref<Record<string, boolean>>({});
 
@@ -2266,6 +2355,20 @@ onMounted(() => {
           </button>
         </div>
       </div>
+      <div v-if="driftDistribution" class="semantic-drift-bar-wrap" :aria-label="t('semanticDistLabel')">
+        <div class="semantic-drift-track">
+          <span v-if="driftDistribution.ok > 0" class="semantic-drift-seg is-ok" :style="{ width: driftDistribution.okPct }" :title="`${t('semanticDistOk')}: ${driftDistribution.ok} (${driftDistribution.okPct})`" />
+          <span v-if="driftDistribution.partial > 0" class="semantic-drift-seg is-partial" :style="{ width: driftDistribution.partialPct }" :title="`${t('semanticDistPartial')}: ${driftDistribution.partial} (${driftDistribution.partialPct})`" />
+          <span v-if="driftDistribution.mismatch > 0" class="semantic-drift-seg is-mismatch" :style="{ width: driftDistribution.mismatchPct }" :title="`${t('semanticDistMismatch')}: ${driftDistribution.mismatch} (${driftDistribution.mismatchPct})`" />
+          <span v-if="driftDistribution.err > 0" class="semantic-drift-seg is-error" :style="{ width: driftDistribution.errPct }" :title="`${t('semanticDistError')}: ${driftDistribution.err} (${driftDistribution.errPct})`" />
+        </div>
+        <div class="semantic-drift-legend tabular">
+          <span class="semantic-drift-legend-item is-ok">{{ t("semanticDistOk") }} {{ driftDistribution.ok }}</span>
+          <span class="semantic-drift-legend-item is-partial">{{ t("semanticDistPartial") }} {{ driftDistribution.partial }}</span>
+          <span class="semantic-drift-legend-item is-mismatch">{{ t("semanticDistMismatch") }} {{ driftDistribution.mismatch }}</span>
+          <span class="semantic-drift-legend-item is-error">{{ t("semanticDistError") }} {{ driftDistribution.err }}</span>
+        </div>
+      </div>
       <div class="semantic-result-tools">
         <input
           v-model="rowQuery"
@@ -2296,6 +2399,16 @@ onMounted(() => {
           <option value="table">{{ t("semanticSortTable") }}</option>
           <option value="field">{{ t("semanticSortField") }}</option>
         </select>
+        <button
+          type="button"
+          class="btn btn-sm"
+          :class="{ 'btn-primary': groupByTable }"
+          :aria-pressed="groupByTable"
+          @click="groupByTable = !groupByTable"
+        >
+          <Icon name="layers" :size="12" />
+          <span>{{ t("semanticGroupByTable") }}</span>
+        </button>
         <button
           v-if="rowFiltersActive"
           type="button"
@@ -2416,6 +2529,51 @@ onMounted(() => {
         <p v-if="!filteredRows.length" class="section-note semantic-empty">
           {{ t("semanticNoRowsFiltered") }}
         </p>
+        <div v-else-if="groupByTable" class="semantic-grouped-tables">
+          <div v-for="grp in groupedResultTables" :key="grp.table" class="semantic-table-group">
+            <button type="button" class="semantic-table-group-head" @click="toggleSemanticTable(grp.table)">
+              <Icon :name="collapsedTables[grp.table] ? 'chevronRight' : 'chevronDown'" :size="12" />
+              <span class="mono semantic-table-group-name">{{ grp.table }}</span>
+              <span class="badge mono tabular">{{ t("semanticGroupCount", grp.items.length) }}</span>
+              <span v-if="grp.abnormal > 0" class="badge issue mono tabular">{{ t("semanticStepMismatchCount", grp.abnormal) }}</span>
+            </button>
+            <div v-if="!collapsedTables[grp.table]" class="table-wrap semantic-table-wrap">
+              <table class="precision-table semantic-table">
+                <tbody>
+                  <tr
+                    v-for="row in grp.items"
+                    :key="rowKey(row)"
+                    class="semantic-row"
+                    :class="[`status-${row.status}`, { 'is-resolved': Boolean(row.resolved) }]"
+                  >
+                    <td class="semantic-cell-field">
+                      <span class="mono semantic-field-name">{{ row.column }}</span>
+                    </td>
+                    <td class="mono semantic-cell-type">{{ row.data_type }}</td>
+                    <td class="semantic-cell-comment">{{ row.comment }}</td>
+                    <td class="mono semantic-cell-observed">
+                      <span>{{ observedText(row) }}</span>
+                      <div v-if="row.unexpected.length" class="semantic-row-foot">
+                        <span class="badge issue">{{ t("semanticUnexpected", row.unexpected.join(t("listSep"))) }}</span>
+                      </div>
+                    </td>
+                    <td class="semantic-cell-status">
+                      <span class="status-mark" :class="markClass(row.status)">{{ statusLabel(row.status) }}</span>
+                    </td>
+                    <td class="semantic-cell-actions">
+                      <div v-if="isAbnormalRow(row)" class="semantic-row-fix">
+                        <button type="button" class="btn btn-sm btn-quiet" @click="copyYamlOrTrapFix(row)">
+                          <Icon name="copy" :size="12" />
+                          <span>{{ t("semanticCopyYamlFix") }}</span>
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
         <div v-else class="table-wrap semantic-table-wrap">
           <table class="precision-table semantic-table">
             <thead>
@@ -2532,6 +2690,15 @@ onMounted(() => {
                     <button
                       type="button"
                       class="btn btn-sm btn-quiet"
+                      :aria-label="`${t('semanticCopyYamlFix')} ${row.table}.${row.column}`"
+                      @click="copyYamlOrTrapFix(row)"
+                    >
+                      <Icon name="copy" :size="12" />
+                      <span>{{ t("semanticCopyYamlFix") }}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-quiet"
                       :disabled="busy || appendingNoteKey === rowKey(row)"
                       :aria-label="`${t('semanticAppendNoteBtn')} ${row.table}.${row.column}`"
                       @click="appendFindingToNote(row)"
@@ -2625,8 +2792,8 @@ onMounted(() => {
   font-size: 10px;
   padding: 0 5px;
   line-height: 16px;
-  border-color: var(--warn-line, var(--dc-line));
-  background: var(--warn-wash, var(--dc-inset));
+  border-color: var(--dc-warn-line);
+  background: var(--dc-warn-soft);
   color: var(--dc-warn, var(--dc-text-2));
 }
 </style>

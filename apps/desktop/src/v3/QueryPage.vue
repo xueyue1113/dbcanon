@@ -51,19 +51,24 @@ function isDirtyTab(tab: Tab): boolean {
 
 function tabStorage(): Storage | null {
   try {
-    if (typeof sessionStorage !== "undefined") return sessionStorage;
-    return typeof window === "undefined" ? null : window.sessionStorage;
+    if (typeof localStorage !== "undefined") return localStorage;
+    return typeof window === "undefined" ? null : window.localStorage;
   } catch {
     return null;
   }
 }
 
-function loadTabsSnapshot(): QueryTabsSnapshot {
+function scopedTabKey(scope: string): string {
+  const safe = (scope || "default").trim() || "default";
+  return `${TAB_STORAGE_KEY}.${safe}`;
+}
+
+function loadTabsSnapshot(scope = "default"): QueryTabsSnapshot {
   const empty: QueryTabsSnapshot = { tabs: [], activeId: "", counter: tabCounter };
   const storage = tabStorage();
   if (!storage) return empty;
   try {
-    const raw = storage.getItem(TAB_STORAGE_KEY);
+    const raw = storage.getItem(scopedTabKey(scope)) ?? (scope === "default" ? storage.getItem(TAB_STORAGE_KEY) : null);
     if (!raw) return empty;
     const parsed = JSON.parse(raw) as Partial<QueryTabsSnapshot> | null;
     if (!parsed || !Array.isArray(parsed.tabs)) return empty;
@@ -101,12 +106,12 @@ function loadTabsSnapshot(): QueryTabsSnapshot {
   }
 }
 
-function saveTabsSnapshot(snapshot: QueryTabsSnapshot): void {
+function saveTabsSnapshot(snapshot: QueryTabsSnapshot, scope = "default"): void {
   const storage = tabStorage();
   if (!storage) return;
   try {
     storage.setItem(
-      TAB_STORAGE_KEY,
+      scopedTabKey(scope),
       JSON.stringify({
         activeId: snapshot.activeId,
         counter: snapshot.counter,
@@ -123,7 +128,7 @@ function saveTabsSnapshot(snapshot: QueryTabsSnapshot): void {
   }
 }
 
-const tabStore: QueryTabsSnapshot = loadTabsSnapshot();
+const tabStore: QueryTabsSnapshot = loadTabsSnapshot("default");
 
 const tabs = ref<Tab[]>(tabStore.tabs);
 const activeId = ref(tabStore.activeId);
@@ -144,7 +149,7 @@ import { copyText } from "./clipboard";
 import { tauriQueryBackend } from "../api/query-backend";
 import { validateSql } from "../ipc";
 import type { ConnectionTarget, QueryHistoryListResult, SavedSqlEntry, TruncationReason } from "../types";
-import { catalogFields, type CatalogColumn } from "./api";
+import { catalogFields, tableDetail, type CatalogColumn } from "./api";
 import {
   activeConnection,
   detail,
@@ -178,12 +183,17 @@ const history = ref<QueryHistoryListResult | null>(null);
 const saved = ref<SavedSqlEntry[]>([]);
 const closePending = ref<Tab | null>(null);
 
+const editingTabId = ref("");
+const editingTabTitle = ref("");
+const tabScopeKey = computed(() => activeConnection.value?.id || "default");
+let loadedTabScope = "default";
+
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 
 function persistTabs(): void {
   tabStore.tabs = tabs.value;
   tabStore.activeId = activeId.value;
-  saveTabsSnapshot({ tabs: tabs.value, activeId: activeId.value, counter: tabCounter });
+  saveTabsSnapshot({ tabs: tabs.value, activeId: activeId.value, counter: tabCounter }, tabScopeKey.value);
 }
 
 function persistTabsSoon(): void {
@@ -195,6 +205,46 @@ function persistTabsSoon(): void {
 }
 
 watch(tabs, () => persistTabsSoon(), { deep: true });
+
+watch(tabScopeKey, (scope) => {
+  if (scope === loadedTabScope) return;
+  loadedTabScope = scope;
+  const restored = loadTabsSnapshot(scope);
+  if (restored.tabs.length) {
+    tabs.value = restored.tabs;
+    activeId.value = restored.activeId;
+  } else {
+    const first = createTab();
+    tabs.value = [first];
+    activeId.value = first.id;
+  }
+  editingTabId.value = "";
+  editingTabTitle.value = "";
+});
+
+function startTabRename(tab: Tab): void {
+  editingTabId.value = tab.id;
+  editingTabTitle.value = tab.title;
+  void nextTick(() => {
+    const input = document.querySelector<HTMLInputElement>(".query-tab-rename-input");
+    input?.focus();
+    input?.select();
+  });
+}
+
+function commitTabRename(tab: Tab): void {
+  if (editingTabId.value !== tab.id) return;
+  const next = editingTabTitle.value.trim();
+  if (next) tab.title = next.slice(0, 48);
+  editingTabId.value = "";
+  editingTabTitle.value = "";
+  persistTabs();
+}
+
+function cancelTabRename(): void {
+  editingTabId.value = "";
+  editingTabTitle.value = "";
+}
 
 const active = computed(() => tabs.value.find((tab) => tab.id === activeId.value) ?? tabs.value[0]);
 const error = computed(() => active.value?.error ?? null);
@@ -301,11 +351,49 @@ function positionCompletion(start: number): void {
   completionPos.value = { top: Math.max(4, top), left: Math.max(4, Math.min(left, 240)) };
 }
 
+const fetchedCompletionTables = new Set<string>();
+
+async function ensureTableColumnsForCompletion(qualifier: string): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || !qualifier) return;
+  const aliases = extractAliases(sqlCodeText.value);
+  const lower = qualifier.toLowerCase();
+  const target = aliases.get(lower) ?? shortTableName(lower);
+  const { byFull, byShort } = tableIndex.value;
+  const tbl = byFull.get(target) ?? byShort.get(target);
+  if (!tbl) return;
+  const key = `${root}:${tbl.name.toLowerCase()}`;
+  if (fetchedCompletionTables.has(key)) return;
+  const hasCols = loadedColumns.value.some(
+    (col) => shortTableName(col.table).toLowerCase() === shortTableName(tbl.name).toLowerCase(),
+  );
+  if (hasCols) {
+    fetchedCompletionTables.add(key);
+    return;
+  }
+  fetchedCompletionTables.add(key);
+  try {
+    const res = await tableDetail(root, tbl.name, false);
+    if (Array.isArray(res?.columns) && res.columns.length) {
+      loadedColumns.value = [...loadedColumns.value, ...res.columns];
+      if (completionOpen.value || editorRef.value) {
+        updateCompletion(false);
+      }
+    }
+  } catch {
+    fetchedCompletionTables.delete(key);
+  }
+}
+
 function updateCompletion(manual = false): void {
   const editor = editorRef.value;
   if (!editor) return;
   const sql = editor.value;
   const caret = editor.selectionStart ?? sql.length;
+  const wordCtx = getWordContext(sql, caret);
+  if (wordCtx.qualifier) {
+    void ensureTableColumnsForCompletion(wordCtx.qualifier);
+  }
   const result = completionCandidates({ sql, caret, catalog: sqlCatalog.value, manual });
   if (!result) {
     closeCompletion();
@@ -751,11 +839,16 @@ function onEditorKeydown(event: KeyboardEvent): void {
     formatActiveSql();
     return;
   }
-  if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "t") {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "t" && !event.altKey) {
     event.preventDefault();
-    const tab = createTab();
-    tabs.value.push(tab);
-    activeId.value = tab.id;
+    addTab();
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "w" && !event.altKey) {
+    if (tabs.value.length > 1) {
+      event.preventDefault();
+      closeTab(activeId.value);
+    }
     return;
   }
   if (event.ctrlKey && event.key === " ") {
@@ -830,6 +923,148 @@ function target(): ConnectionTarget {
   };
 }
 
+const sqlParamValues = ref<Record<string, string>>({});
+
+function detectSqlParams(sql: string): string[] {
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const add = (name: string) => {
+    const key = name.trim();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    found.push(key);
+  };
+  let i = 0;
+  const len = sql.length;
+  while (i < len) {
+    const ch = sql[i];
+    const next = sql[i + 1] ?? "";
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      i += 1;
+      while (i < len) {
+        const c = sql[i];
+        i += 1;
+        if (c === "\\" && quote === "'" && i < len) {
+          i += 1;
+        } else if (c === quote) {
+          if (sql[i] === quote) i += 1;
+          else break;
+        }
+      }
+      continue;
+    }
+    if (ch === "-" && next === "-") {
+      while (i < len && sql[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < len && !(sql[i] === "*" && sql[i + 1] === "/")) i += 1;
+      i += 2;
+      continue;
+    }
+    if (ch === "{" && next === "{") {
+      const end = sql.indexOf("}}", i + 2);
+      if (end !== -1) {
+        const inner = sql.slice(i + 2, end).trim();
+        if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(inner)) add(inner);
+        i = end + 2;
+        continue;
+      }
+    }
+    if (ch === ":" && next !== ":" && (i === 0 || sql[i - 1] !== ":")) {
+      const match = /^:([A-Za-z_][A-Za-z0-9_]*)/.exec(sql.slice(i));
+      if (match) {
+        add(match[1]);
+        i += match[0].length;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return found;
+}
+
+function substituteSqlParams(sql: string, values: Record<string, string>): string {
+  let out = "";
+  let i = 0;
+  const len = sql.length;
+  while (i < len) {
+    const ch = sql[i];
+    const next = sql[i + 1] ?? "";
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      out += ch;
+      i += 1;
+      while (i < len) {
+        const c = sql[i];
+        out += c;
+        i += 1;
+        if (c === "\\" && quote === "'" && i < len) {
+          out += sql[i];
+          i += 1;
+        } else if (c === quote) {
+          if (sql[i] === quote) {
+            out += sql[i];
+            i += 1;
+          } else {
+            break;
+          }
+        }
+      }
+      continue;
+    }
+    if (ch === "-" && next === "-") {
+      while (i < len && sql[i] !== "\n") {
+        out += sql[i];
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      out += "/*";
+      i += 2;
+      while (i < len && !(sql[i] === "*" && sql[i + 1] === "/")) {
+        out += sql[i];
+        i += 1;
+      }
+      if (i < len) {
+        out += "*/";
+        i += 2;
+      }
+      continue;
+    }
+    if (ch === "{" && next === "{") {
+      const end = sql.indexOf("}}", i + 2);
+      if (end !== -1) {
+        const inner = sql.slice(i + 2, end).trim();
+        if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(inner) && values[inner] !== undefined && values[inner] !== "") {
+          out += values[inner];
+          i = end + 2;
+          continue;
+        }
+      }
+    }
+    if (ch === ":" && next !== ":" && (i === 0 || sql[i - 1] !== ":")) {
+      const match = /^:([A-Za-z_][A-Za-z0-9_]*)/.exec(sql.slice(i));
+      if (match && values[match[1]] !== undefined && values[match[1]] !== "") {
+        out += values[match[1]];
+        i += match[0].length;
+        continue;
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+const detectedParams = computed(() => detectSqlParams(active.value?.sql ?? ""));
+const boundParamsCount = computed(
+  () => detectedParams.value.filter((name) => (sqlParamValues.value[name] ?? "").trim() !== "").length,
+);
+
 async function run(): Promise<void> {
   const tab = active.value;
   if (!tab || !validation.value.ok || tab.running) return;
@@ -837,7 +1072,8 @@ async function run(): Promise<void> {
     tab.error = { message: t("emptyTitle"), code: null, suggestion: null };
     return;
   }
-  const sql = tab.sql;
+  const rawSql = tab.sql;
+  const sql = detectedParams.value.length ? substituteSqlParams(rawSql, sqlParamValues.value) : rawSql;
   tab.running = true;
   tab.error = null;
   tab.executionId = `exec-${Date.now()}`;
@@ -851,7 +1087,7 @@ async function run(): Promise<void> {
       project_root: projectRoot.value || null,
       sql_file: null,
     });
-    tab.baseline = sql;
+    tab.baseline = rawSql;
     if (tab.outcome.status !== "succeeded" && tab.outcome.error) {
       tab.error = {
         message: tab.outcome.error.message,
@@ -1070,6 +1306,197 @@ function downloadCsv(): void {
   link.download = "query-result.csv";
   link.click();
   URL.revokeObjectURL(url);
+}
+
+function sqlLiteralForCell(value: unknown, dataType?: string | null): string {
+  if (isNullCell(value)) return "NULL";
+  const typed = typedCellValue(value);
+  if (typeof typed === "number" && Number.isFinite(typed)) return String(typed);
+  if (typeof typed === "boolean") return typed ? "TRUE" : "FALSE";
+  const text = rawCell(value);
+  const isNumType = Boolean(dataType && /int|num|dec|float|double|real|bigint/i.test(dataType));
+  if (isNumType && text.trim() !== "" && Number.isFinite(Number(text))) return text.trim();
+  return `'${text.replace(/'/g, "''")}'`;
+}
+
+async function copyWhereIn(): Promise<void> {
+  const result = resultView();
+  if (!result || !result.columns.length || !result.rows.length) return;
+  const colIdx =
+    profileCol.value !== null && result.columns[profileCol.value]
+      ? profileCol.value
+      : sortCol.value !== null && result.columns[sortCol.value]
+        ? sortCol.value
+        : 0;
+  const col = result.columns[colIdx];
+  const seen = new Set<string>();
+  const literals: string[] = [];
+  for (const { row } of displayResultRows.value) {
+    const cell = row[colIdx];
+    if (isNullCell(cell)) continue;
+    const key = rawCell(cell);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    literals.push(sqlLiteralForCell(cell, col.data_type));
+    if (literals.length >= 200) break;
+  }
+  if (!literals.length) return;
+  await copyText(`WHERE ${col.name} IN (${literals.join(", ")})`);
+  toast(t("queryWhereInCopied", col.name, literals.length));
+}
+
+async function copyInsertSql(): Promise<void> {
+  const result = resultView();
+  if (!result || !result.columns.length || !result.rows.length) return;
+  const tableName = referencedTables.value[0]?.name ?? "target_table";
+  const colsList = result.columns.map((column) => column.name).join(", ");
+  const rows = displayResultRows.value.slice(0, 200);
+  const lines = rows.map(({ row }) => {
+    const vals = result.columns.map((column, i) => sqlLiteralForCell(row[i], column.data_type)).join(", ");
+    return `INSERT INTO ${tableName} (${colsList}) VALUES (${vals});`;
+  });
+  await copyText(lines.join("\n"));
+  toast(t("queryInsertCopied", lines.length));
+}
+
+const hiddenCols = ref<Set<number>>(new Set());
+const pinnedCols = ref<number[]>([]);
+const colPickerOpen = ref(false);
+const colPickerRef = ref<HTMLElement | null>(null);
+
+const visibleColumnIndices = computed<number[]>(() => {
+  const result = resultView();
+  if (!result) return [];
+  const pinnedSet = new Set(pinnedCols.value);
+  const pinnedOrder = pinnedCols.value.filter((idx) => idx >= 0 && idx < result.columns.length && !hiddenCols.value.has(idx));
+  const rest: number[] = [];
+  for (let i = 0; i < result.columns.length; i += 1) {
+    if (!pinnedSet.has(i) && !hiddenCols.value.has(i)) rest.push(i);
+  }
+  return [...pinnedOrder, ...rest];
+});
+
+function isColHidden(colIndex: number): boolean {
+  return hiddenCols.value.has(colIndex);
+}
+
+function toggleColumnVisibility(colIndex: number): void {
+  const next = new Set(hiddenCols.value);
+  if (next.has(colIndex)) next.delete(colIndex);
+  else {
+    const total = resultView()?.columns.length ?? 0;
+    if (total - next.size <= 1) return;
+    next.add(colIndex);
+    pinnedCols.value = pinnedCols.value.filter((idx) => idx !== colIndex);
+  }
+  hiddenCols.value = next;
+}
+
+function showAllColumns(): void {
+  hiddenCols.value = new Set();
+}
+
+function isColPinned(colIndex: number): boolean {
+  return pinnedCols.value.includes(colIndex);
+}
+
+function togglePinCol(colIndex: number): void {
+  if (pinnedCols.value.includes(colIndex)) {
+    pinnedCols.value = pinnedCols.value.filter((idx) => idx !== colIndex);
+  } else {
+    pinnedCols.value = [...pinnedCols.value, colIndex];
+  }
+}
+
+function pinnedLeftPx(colIndex: number): string | undefined {
+  const pos = pinnedCols.value.indexOf(colIndex);
+  if (pos === -1) return undefined;
+  return `${pos * 160}px`;
+}
+
+interface QuerySnapshot {
+  columns: string[];
+  rows: string[][];
+}
+
+const snapshot = ref<QuerySnapshot | null>(null);
+const compareSnapshot = ref(false);
+
+const snapshotCompatible = computed(() => {
+  const snap = snapshot.value;
+  const result = resultView();
+  if (!snap || !result) return false;
+  if (snap.columns.length !== result.columns.length) return false;
+  return snap.columns.every((name, idx) => name === result.columns[idx].name);
+});
+
+const snapshotDiff = computed(() => {
+  const snap = snapshot.value;
+  const result = resultView();
+  const changedCells = new Set<string>();
+  const addedRows = new Set<number>();
+  let added = 0;
+  let changed = 0;
+  let removed = 0;
+  if (!compareSnapshot.value || !snap || !result || !snapshotCompatible.value) {
+    return { active: false, added, changed, removed, changedCells, addedRows };
+  }
+  const curRows = result.rows;
+  const maxLen = Math.max(snap.rows.length, curRows.length);
+  for (let r = 0; r < maxLen; r += 1) {
+    if (r >= snap.rows.length) {
+      added += 1;
+      addedRows.add(r);
+      continue;
+    }
+    if (r >= curRows.length) {
+      removed += 1;
+      continue;
+    }
+    let rowChanged = false;
+    for (let c = 0; c < result.columns.length; c += 1) {
+      const oldVal = snap.rows[r][c] ?? "";
+      const newVal = isNullCell(curRows[r][c]) ? "__NULL__" : rawCell(curRows[r][c]);
+      if (oldVal !== newVal) {
+        changedCells.add(`${r}:${c}`);
+        rowChanged = true;
+      }
+    }
+    if (rowChanged) changed += 1;
+  }
+  return { active: true, added, changed, removed, changedCells, addedRows };
+});
+
+function pinSnapshot(): void {
+  const result = resultView();
+  if (!result) return;
+  snapshot.value = {
+    columns: result.columns.map((c) => c.name),
+    rows: result.rows.map((row) => row.map((cell) => (isNullCell(cell) ? "__NULL__" : rawCell(cell)))),
+  };
+  compareSnapshot.value = false;
+  toast(t("querySnapshotPinned"));
+}
+
+function clearSnapshot(): void {
+  snapshot.value = null;
+  compareSnapshot.value = false;
+}
+
+function toggleCompareSnapshot(): void {
+  if (!snapshot.value || !snapshotCompatible.value) {
+    toast(t("querySnapshotMismatch"));
+    return;
+  }
+  compareSnapshot.value = !compareSnapshot.value;
+}
+
+function onColPickerDocClick(event: MouseEvent): void {
+  if (!colPickerOpen.value) return;
+  const target = event.target as Node | null;
+  if (colPickerRef.value && target && !colPickerRef.value.contains(target)) {
+    colPickerOpen.value = false;
+  }
 }
 
 const resultQuery = ref("");
@@ -1351,17 +1778,757 @@ watch(pendingSql, (value) => {
   }
 });
 
+const qText = (zh: string, en: string): string => (state.lang === "zh" ? zh : en);
+
+interface SqlLintItem {
+  id: string;
+  tone: "warn" | "info";
+  message: string;
+  fixable?: boolean;
+}
+
+const sqlLintWarnings = computed<SqlLintItem[]>(() => {
+  const code = sqlCodeText.value.trim();
+  if (!code) return [];
+  const items: SqlLintItem[] = [];
+  const isSelect = /^\s*(?:with\b[\s\S]+?\bselect\b|select\b)/i.test(code);
+  const hasLimit = /\b(?:limit\s+\d+|fetch\s+first\s+\d+\s+rows?\s+only|select\s+top\s+\d+)\b/i.test(code);
+  if (isSelect && sqlHasSelectStar.value && !hasLimit) {
+    items.push({
+      id: "select_star_no_limit",
+      tone: "warn",
+      message: qText("SELECT * 未包含 LIMIT，可能返回大量数据", "SELECT * without LIMIT may scan too many rows"),
+      fixable: true,
+    });
+  } else if (isSelect && !hasLimit) {
+    items.push({
+      id: "missing_limit",
+      tone: "info",
+      message: qText("SELECT 语句未包含 LIMIT", "SELECT query has no LIMIT clause"),
+      fixable: true,
+    });
+  }
+  if (/\bcross\s+join\b/i.test(code)) {
+    items.push({
+      id: "cross_join",
+      tone: "warn",
+      message: qText("检测到 CROSS JOIN，请确认是否会产生笛卡尔积", "CROSS JOIN detected; check for Cartesian product"),
+    });
+  } else if (/\bfrom\s+[a-z0-9_$.`"\[\]]+(?:\s+(?:as\s+)?[a-z0-9_]+)?\s*,\s*[a-z0-9_$.`"\[\]]+/i.test(code)) {
+    items.push({
+      id: "comma_join",
+      tone: "warn",
+      message: qText("检测到逗号隐式连接，建议使用显式 JOIN", "Comma join detected; prefer explicit JOIN"),
+    });
+  }
+  const unbound = detectedParams.value.filter((name) => !(sqlParamValues.value[name] ?? "").trim());
+  if (unbound.length) {
+    items.push({
+      id: "unbound_params",
+      tone: "warn",
+      message: qText(`存在未绑定参数: ${unbound.join(", ")}`, `Unbound parameters: ${unbound.join(", ")}`),
+    });
+  }
+  return items;
+});
+
+function appendLimit100(): void {
+  const tab = active.value;
+  if (!tab) return;
+  const trimmed = tab.sql.trimEnd();
+  const hasSemi = trimmed.endsWith(";");
+  const body = hasSemi ? trimmed.slice(0, -1).trimEnd() : trimmed;
+  tab.sql = `${body}\nLIMIT 100${hasSemi ? ";" : ""}`;
+  toast(qText("已追加 LIMIT 100", "Appended LIMIT 100"));
+}
+
+type ResultViewMode = "table" | "chart" | "pivot";
+type ChartType = "bar" | "line" | "hbar" | "donut";
+
+const resultViewMode = ref<ResultViewMode>("table");
+const chartType = ref<ChartType>("bar");
+const chartLabelCol = ref(0);
+const chartValueCol = ref(0);
+const chartTopN = ref<10 | 20 | 50>(20);
+const chartHoverIdx = ref<number | null>(null);
+const chartSvgRef = ref<SVGSVGElement | null>(null);
+
+const chartColumns = computed(() => {
+  const result = resultView();
+  if (!result) return [] as { index: number; name: string; dataType: string; isNumeric: boolean }[];
+  const sample = result.rows.slice(0, 20);
+  return result.columns.map((col, index) => {
+    const typeMatch = /int|num|dec|float|double|real|bigint/i.test(col.data_type || "");
+    let numericHits = 0;
+    let nonNullHits = 0;
+    for (const row of sample) {
+      const cell = row[index];
+      if (isNullCell(cell)) continue;
+      nonNullHits += 1;
+      const typed = typedCellValue(cell);
+      const num = typeof typed === "number" ? typed : rawCell(cell).trim() !== "" ? Number(rawCell(cell)) : NaN;
+      if (Number.isFinite(num)) numericHits += 1;
+    }
+    const inferredNumeric = nonNullHits > 0 && numericHits === nonNullHits;
+    return { index, name: col.name, dataType: col.data_type, isNumeric: typeMatch || inferredNumeric };
+  });
+});
+
+function autoSelectChartCols(): void {
+  const cols = chartColumns.value;
+  if (!cols.length) {
+    chartLabelCol.value = 0;
+    chartValueCol.value = 0;
+    return;
+  }
+  const numCol = cols.find((col) => col.isNumeric);
+  chartValueCol.value = numCol ? numCol.index : cols[Math.min(1, cols.length - 1)].index;
+  const lblCol = cols.find((col) => col.index !== chartValueCol.value && !col.isNumeric) ?? cols.find((col) => col.index !== chartValueCol.value);
+  chartLabelCol.value = lblCol ? lblCol.index : 0;
+  chartHoverIdx.value = null;
+}
+
+function formatChartTick(value: number): string {
+  if (!Number.isFinite(value)) return "0";
+  const abs = Math.abs(value);
+  if (abs >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (abs >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
+  if (Number.isInteger(value)) return String(value);
+  return value.toFixed(2);
+}
+
+const CHART_W = 720;
+const CHART_H = 260;
+const CHART_PAD = { top: 20, right: 20, bottom: 52, left: 60 };
+
+const chartSeries = computed(() => {
+  const result = resultView();
+  if (!result || !result.columns.length) return null;
+  const lIdx = Math.min(chartLabelCol.value, result.columns.length - 1);
+  const vIdx = Math.min(chartValueCol.value, result.columns.length - 1);
+  const items: { label: string; value: number; displayVal: string }[] = [];
+  for (const { row } of displayResultRows.value) {
+    if (items.length >= chartTopN.value) break;
+    const rawV = row[vIdx];
+    if (isNullCell(rawV)) continue;
+    const typed = typedCellValue(rawV);
+    const num = typeof typed === "number" ? typed : Number(rawCell(rawV));
+    if (!Number.isFinite(num)) continue;
+    const label = isNullCell(row[lIdx]) ? "NULL" : rawCell(row[lIdx]) || "—";
+    items.push({ label, value: num, displayVal: rawCell(rawV) });
+  }
+  if (!items.length) return null;
+  let minVal = items[0].value;
+  let maxVal = items[0].value;
+  let total = 0;
+  for (const item of items) {
+    if (item.value < minVal) minVal = item.value;
+    if (item.value > maxVal) maxVal = item.value;
+    total += item.value;
+  }
+  const yMin = chartType.value === "bar" ? Math.min(0, minVal) : minVal;
+  const yMax = maxVal === yMin ? yMin + 1 : maxVal;
+  const plotW = CHART_W - CHART_PAD.left - CHART_PAD.right;
+  const plotH = CHART_H - CHART_PAD.top - CHART_PAD.bottom;
+  const yOf = (v: number) => CHART_PAD.top + plotH - ((v - yMin) / (yMax - yMin)) * plotH;
+  const zeroY = yOf(Math.max(yMin, Math.min(yMax, 0)));
+  const stepX = plotW / Math.max(1, items.length);
+  const barW = Math.max(4, Math.min(40, stepX * 0.68));
+  const bars = items.map((item, idx) => {
+    const cx = CHART_PAD.left + stepX * idx + stepX / 2;
+    const y = yOf(item.value);
+    const topY = Math.min(y, zeroY);
+    const height = Math.max(2, Math.abs(zeroY - y));
+    return {
+      idx,
+      label: item.label,
+      shortLabel: item.label.length > 10 ? `${item.label.slice(0, 9)}…` : item.label,
+      value: item.value,
+      displayVal: item.displayVal,
+      cx,
+      x: cx - barW / 2,
+      y: topY,
+      valY: y,
+      width: barW,
+      height,
+    };
+  });
+  const linePoints = bars.map((b) => `${b.cx.toFixed(1)},${b.valY.toFixed(1)}`).join(" ");
+  const areaPoints =
+    bars.length > 0
+      ? `${bars[0].cx.toFixed(1)},${zeroY.toFixed(1)} ${linePoints} ${bars[bars.length - 1].cx.toFixed(1)},${zeroY.toFixed(1)}`
+      : "";
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((ratio) => {
+    const val = yMin + (yMax - yMin) * ratio;
+    return { val, label: formatChartTick(val), y: yOf(val) };
+  });
+  return {
+    labelName: result.columns[lIdx]?.name ?? "",
+    valueName: result.columns[vIdx]?.name ?? "",
+    items,
+    bars,
+    linePoints,
+    areaPoints,
+    ticks,
+    zeroY,
+    minVal,
+    maxVal,
+    total,
+    avg: total / items.length,
+    showXLabelEvery: Math.max(1, Math.ceil(bars.length / 10)),
+  };
+});
+
+async function copyChartSummary(): Promise<void> {
+  const s = chartSeries.value;
+  if (!s) return;
+  const lines = [
+    `### ${s.valueName} by ${s.labelName} (${chartType.value.toUpperCase()}, Top ${s.items.length})`,
+    `- Total: ${formatChartTick(s.total)} | Avg: ${formatChartTick(s.avg)} | Min: ${formatChartTick(s.minVal)} | Max: ${formatChartTick(s.maxVal)}`,
+    "",
+    `| ${s.labelName} | ${s.valueName} |`,
+    "| --- | --- |",
+    ...s.items.map((item) => `| ${mdCell(item.label)} | ${item.displayVal} |`),
+  ];
+  await copyText(lines.join("\n"));
+  toast(qText("已复制图表摘要 (Markdown)", "Copied chart summary (Markdown)"));
+}
+
+const CHART_PALETTE = [
+  "#3b82f6",
+  "#14b8a6",
+  "#f59e0b",
+  "#8b5cf6",
+  "#ec4899",
+  "#10b981",
+  "#6366f1",
+  "#f97316",
+  "#06b6d4",
+  "#84cc16",
+];
+
+const HBAR_W = 720;
+const HBAR_ROW_H = 26;
+const HBAR_PAD = { top: 14, right: 68, bottom: 14, left: 156 };
+
+const hbarSeries = computed(() => {
+  const s = chartSeries.value;
+  if (!s) return null;
+  const maxAbs = Math.max(1e-9, ...s.items.map((item) => Math.max(0, item.value)));
+  const plotW = HBAR_W - HBAR_PAD.left - HBAR_PAD.right;
+  const height = Math.max(160, HBAR_PAD.top + HBAR_PAD.bottom + s.items.length * HBAR_ROW_H);
+  const rows = s.items.map((item, idx) => {
+    const y = HBAR_PAD.top + idx * HBAR_ROW_H;
+    const width = Math.max(2, (Math.max(0, item.value) / maxAbs) * plotW);
+    return {
+      idx,
+      label: item.label,
+      shortLabel: item.label.length > 18 ? `${item.label.slice(0, 17)}…` : item.label,
+      value: item.value,
+      displayVal: item.displayVal,
+      x: HBAR_PAD.left,
+      y: y + 4,
+      cy: y + HBAR_ROW_H / 2 + 4,
+      width,
+      height: HBAR_ROW_H - 8,
+    };
+  });
+  return { height, rows };
+});
+
+function donutArcPath(cx: number, cy: number, rOuter: number, rInner: number, startAngle: number, endAngle: number): string {
+  const span = Math.min(Math.PI * 2 - 0.0001, Math.max(0.0001, endAngle - startAngle));
+  const eAngle = startAngle + span;
+  const large = span > Math.PI ? 1 : 0;
+  const x1 = cx + rOuter * Math.cos(startAngle);
+  const y1 = cy + rOuter * Math.sin(startAngle);
+  const x2 = cx + rOuter * Math.cos(eAngle);
+  const y2 = cy + rOuter * Math.sin(eAngle);
+  const x3 = cx + rInner * Math.cos(eAngle);
+  const y3 = cy + rInner * Math.sin(eAngle);
+  const x4 = cx + rInner * Math.cos(startAngle);
+  const y4 = cy + rInner * Math.sin(startAngle);
+  return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${rOuter} ${rOuter} 0 ${large} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} L ${x3.toFixed(2)} ${y3.toFixed(2)} A ${rInner} ${rInner} 0 ${large} 0 ${x4.toFixed(2)} ${y4.toFixed(2)} Z`;
+}
+
+const donutSeries = computed(() => {
+  const s = chartSeries.value;
+  if (!s) return null;
+  const positive = s.items.map((item, idx) => ({ ...item, idx, v: Math.max(0, item.value) })).filter((item) => item.v > 0);
+  const sum = positive.reduce((acc, item) => acc + item.v, 0);
+  if (!positive.length || sum <= 0) return null;
+  let angle = -Math.PI / 2;
+  const slices = positive.map((item, si) => {
+    const share = item.v / sum;
+    const sweep = share * Math.PI * 2;
+    const d = donutArcPath(130, 130, 108, 64, angle, angle + sweep);
+    angle += sweep;
+    return {
+      idx: item.idx,
+      label: item.label,
+      value: item.value,
+      displayVal: item.displayVal,
+      pct: (share * 100).toFixed(1),
+      color: CHART_PALETTE[si % CHART_PALETTE.length],
+      path: d,
+    };
+  });
+  return { total: sum, slices };
+});
+
+function downloadChartSvg(): void {
+  const el = chartSvgRef.value;
+  if (!el) return;
+  const serializer = new XMLSerializer();
+  let source = serializer.serializeToString(el);
+  if (!source.includes("xmlns=")) {
+    source = source.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  const blob = new Blob([source], { type: "image/svg+xml;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "query-chart.svg";
+  link.click();
+  URL.revokeObjectURL(url);
+  toast(qText("已下载图表 SVG", "Downloaded chart SVG"));
+}
+
+type PivotAgg = "COUNT" | "SUM" | "AVG" | "MIN" | "MAX";
+const pivotRowCol = ref(0);
+const pivotColCol = ref(-1);
+const pivotValCol = ref(0);
+const pivotAgg = ref<PivotAgg>("SUM");
+
+function autoSelectPivotCols(): void {
+  const cols = chartColumns.value;
+  if (!cols.length) {
+    pivotRowCol.value = 0;
+    pivotColCol.value = -1;
+    pivotValCol.value = 0;
+    return;
+  }
+  const numCol = cols.find((c) => c.isNumeric);
+  pivotValCol.value = numCol ? numCol.index : cols[0].index;
+  pivotAgg.value = numCol ? "SUM" : "COUNT";
+  const nonNumCols = cols.filter((c) => c.index !== pivotValCol.value && !c.isNumeric);
+  pivotRowCol.value = nonNumCols[0]?.index ?? cols.find((c) => c.index !== pivotValCol.value)?.index ?? 0;
+  pivotColCol.value = nonNumCols[1]?.index ?? -1;
+}
+
+function aggValue(values: number[], agg: PivotAgg, rawCount: number): number {
+  if (agg === "COUNT") return rawCount;
+  if (!values.length) return 0;
+  if (agg === "SUM") return values.reduce((a, b) => a + b, 0);
+  if (agg === "AVG") return values.reduce((a, b) => a + b, 0) / values.length;
+  if (agg === "MIN") return Math.min(...values);
+  return Math.max(...values);
+}
+
+function formatPivotNum(value: number): string {
+  if (!Number.isFinite(value)) return "0";
+  if (Number.isInteger(value)) return value.toLocaleString("en-US");
+  return value.toLocaleString("en-US", { maximumFractionDigits: 2 });
+}
+
+const pivotMatrix = computed(() => {
+  const result = resultView();
+  if (!result || !result.columns.length || !displayResultRows.value.length) return null;
+  const rIdx = Math.min(Math.max(0, pivotRowCol.value), result.columns.length - 1);
+  const cIdx = pivotColCol.value >= 0 && pivotColCol.value < result.columns.length ? pivotColCol.value : -1;
+  const vIdx = Math.min(Math.max(0, pivotValCol.value), result.columns.length - 1);
+  const agg = pivotAgg.value;
+  const rowKeys: string[] = [];
+  const rowSet = new Set<string>();
+  const colKeys: string[] = [];
+  const colSet = new Set<string>();
+  const cellVals = new Map<string, number[]>();
+  const cellCounts = new Map<string, number>();
+  const rowAllVals = new Map<string, number[]>();
+  const rowAllCounts = new Map<string, number>();
+  const colAllVals = new Map<string, number[]>();
+  const colAllCounts = new Map<string, number>();
+  const grandVals: number[] = [];
+  let grandCount = 0;
+
+  const singleColLabel = `${agg}(${result.columns[vIdx]?.name ?? ""})`;
+  if (cIdx === -1) {
+    colKeys.push(singleColLabel);
+    colSet.add(singleColLabel);
+  }
+
+  for (const { row } of displayResultRows.value) {
+    const rKey = isNullCell(row[rIdx]) ? "NULL" : rawCell(row[rIdx]) || "—";
+    const cKey = cIdx === -1 ? singleColLabel : isNullCell(row[cIdx]) ? "NULL" : rawCell(row[cIdx]) || "—";
+    if (!rowSet.has(rKey)) {
+      rowSet.add(rKey);
+      rowKeys.push(rKey);
+    }
+    if (!colSet.has(cKey)) {
+      if (colKeys.length < 40) {
+        colSet.add(cKey);
+        colKeys.push(cKey);
+      } else {
+        continue;
+      }
+    }
+    const rawV = row[vIdx];
+    const typed = isNullCell(rawV) ? null : typedCellValue(rawV);
+    const num = typed === null ? NaN : typeof typed === "number" ? typed : Number(rawCell(rawV));
+    const hasNum = Number.isFinite(num);
+    const k = `${rKey}\u0000${cKey}`;
+    cellCounts.set(k, (cellCounts.get(k) ?? 0) + 1);
+    rowAllCounts.set(rKey, (rowAllCounts.get(rKey) ?? 0) + 1);
+    colAllCounts.set(cKey, (colAllCounts.get(cKey) ?? 0) + 1);
+    grandCount += 1;
+    if (hasNum) {
+      let arr = cellVals.get(k);
+      if (!arr) {
+        arr = [];
+        cellVals.set(k, arr);
+      }
+      arr.push(num);
+      let rArr = rowAllVals.get(rKey);
+      if (!rArr) {
+        rArr = [];
+        rowAllVals.set(rKey, rArr);
+      }
+      rArr.push(num);
+      let cArr = colAllVals.get(cKey);
+      if (!cArr) {
+        cArr = [];
+        colAllVals.set(cKey, cArr);
+      }
+      cArr.push(num);
+      grandVals.push(num);
+    }
+  }
+
+  let maxAbsVal = 0;
+  const rows = rowKeys.map((rKey) => {
+    const cells = colKeys.map((cKey) => {
+      const k = `${rKey}\u0000${cKey}`;
+      const count = cellCounts.get(k) ?? 0;
+      const val = count ? aggValue(cellVals.get(k) ?? [], agg, count) : 0;
+      if (count && Math.abs(val) > maxAbsVal) maxAbsVal = Math.abs(val);
+      return { colKey: cKey, count, value: val, display: count ? formatPivotNum(val) : "—" };
+    });
+    const rTotalCount = rowAllCounts.get(rKey) ?? 0;
+    const rTotalVal = aggValue(rowAllVals.get(rKey) ?? [], agg, rTotalCount);
+    return { rowKey: rKey, cells, total: rTotalVal, totalDisplay: formatPivotNum(rTotalVal) };
+  });
+
+  const colTotals = colKeys.map((cKey) => {
+    const cCount = colAllCounts.get(cKey) ?? 0;
+    const val = aggValue(colAllVals.get(cKey) ?? [], agg, cCount);
+    return { colKey: cKey, value: val, display: formatPivotNum(val) };
+  });
+  const grandTotal = aggValue(grandVals, agg, grandCount);
+  const cappedRows = rows.slice(0, 200);
+  return {
+    rowDimName: result.columns[rIdx]?.name ?? "",
+    colDimName: cIdx === -1 ? "" : result.columns[cIdx]?.name ?? "",
+    colKeys,
+    rows: cappedRows,
+    totalRowsCount: rows.length,
+    colTotals,
+    grandTotalDisplay: formatPivotNum(grandTotal),
+    maxAbsVal: maxAbsVal || 1,
+    hasMultiCols: cIdx !== -1,
+  };
+});
+
+function pivotCellStyle(value: number, count: number, maxAbs: number): Record<string, string> | undefined {
+  if (!count || maxAbs <= 0 || value === 0) return undefined;
+  const ratio = Math.min(1, Math.abs(value) / maxAbs);
+  const pct = Math.round(6 + ratio * 24);
+  return { background: `color-mix(in srgb, var(--dc-accent) ${pct}%, transparent)` };
+}
+
+async function copyPivotMarkdown(): Promise<void> {
+  const m = pivotMatrix.value;
+  if (!m) return;
+  const headers = [m.rowDimName, ...m.colKeys, ...(m.hasMultiCols ? [qText("行合计", "Total")] : [])];
+  const sep = headers.map(() => "---");
+  const lines = [
+    `| ${headers.map(mdCell).join(" | ")} |`,
+    `| ${sep.join(" | ")} |`,
+    ...m.rows.map((r) => {
+      const vals = [r.rowKey, ...r.cells.map((c) => c.display), ...(m.hasMultiCols ? [r.totalDisplay] : [])];
+      return `| ${vals.map(mdCell).join(" | ")} |`;
+    }),
+  ];
+  await copyText(lines.join("\n"));
+  toast(qText("已复制透视表 (Markdown)", "Copied pivot table (Markdown)"));
+}
+
+async function copyPivotCsv(): Promise<void> {
+  const m = pivotMatrix.value;
+  if (!m) return;
+  const csvEsc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+  const headers = [m.rowDimName, ...m.colKeys, ...(m.hasMultiCols ? ["Total"] : [])];
+  const lines = [
+    headers.map(csvEsc).join(","),
+    ...m.rows.map((r) => {
+      const vals = [r.rowKey, ...r.cells.map((c) => (c.count ? String(c.value) : "")), ...(m.hasMultiCols ? [String(r.total)] : [])];
+      return vals.map(csvEsc).join(",");
+    }),
+  ];
+  await copyText(lines.join("\n"));
+  toast(qText("已复制透视表 (CSV)", "Copied pivot table (CSV)"));
+}
+
+type BuilderAgg = "NONE" | "COUNT" | "SUM" | "AVG" | "MIN" | "MAX";
+type BuilderFilterOp = "=" | "!=" | ">" | ">=" | "<" | "<=" | "LIKE" | "IS NULL" | "IS NOT NULL";
+const BUILDER_AGGS: BuilderAgg[] = ["NONE", "COUNT", "SUM", "AVG", "MIN", "MAX"];
+const BUILDER_OPS: BuilderFilterOp[] = ["=", "!=", ">", ">=", "<", "<=", "LIKE", "IS NULL", "IS NOT NULL"];
+
+const builderOpen = ref(false);
+const builderTable = ref("");
+const builderLoadingCols = ref(false);
+const builderColumns = ref<{ name: string; dataType: string; selected: boolean; agg: BuilderAgg }[]>([]);
+const builderFilters = ref<{ id: number; col: string; op: BuilderFilterOp; val: string }[]>([]);
+const builderOrderCol = ref("");
+const builderOrderDir = ref<"ASC" | "DESC">("ASC");
+const builderLimit = ref<50 | 100 | 500 | 1000>(100);
+let builderFilterSeq = 1;
+
+function builderQuoteIdent(name: string): string {
+  const key = (activeConnection.value?.type_key ?? "").toLowerCase();
+  if (key.includes("mysql") || key.includes("doris")) return `\`${name.replace(/`/g, "``")}\``;
+  if (key.includes("sqlserver") || key.includes("mssql")) return `[${name.replace(/]/g, "]]")}]`;
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
+function builderIsSqlServer(): boolean {
+  const key = (activeConnection.value?.type_key ?? "").toLowerCase();
+  return key.includes("sqlserver") || key.includes("mssql");
+}
+
+function toggleBuilderOpen(): void {
+  builderOpen.value = !builderOpen.value;
+  if (builderOpen.value && !builderTable.value) {
+    const tables = overview.value?.tables ?? [];
+    if (tables.length) {
+      builderTable.value = tables[0].name;
+      void loadBuilderColumns(tables[0].name);
+    }
+  }
+}
+
+async function loadBuilderColumns(tableName: string): Promise<void> {
+  builderFilters.value = [];
+  builderOrderCol.value = "";
+  if (!tableName) {
+    builderColumns.value = [];
+    return;
+  }
+  const short = shortTableName(tableName).toLowerCase();
+  let cols = loadedColumns.value.filter(
+    (c) => c.table.toLowerCase() === tableName.toLowerCase() || shortTableName(c.table).toLowerCase() === short,
+  );
+  if (!cols.length && projectRoot.value) {
+    builderLoadingCols.value = true;
+    try {
+      const res = await tableDetail(projectRoot.value, tableName, false);
+      if (Array.isArray(res?.columns) && res.columns.length) {
+        loadedColumns.value = [...loadedColumns.value, ...res.columns];
+        cols = res.columns;
+      }
+    } finally {
+      builderLoadingCols.value = false;
+    }
+  }
+  builderColumns.value = cols.map((c, idx) => ({
+    name: c.name,
+    dataType: c.data_type || "",
+    selected: idx < 8,
+    agg: "NONE" as BuilderAgg,
+  }));
+}
+
+function addBuilderFilter(): void {
+  const firstCol = builderColumns.value[0]?.name ?? "";
+  builderFilters.value.push({ id: builderFilterSeq++, col: firstCol, op: "=", val: "" });
+}
+
+function removeBuilderFilter(id: number): void {
+  builderFilters.value = builderFilters.value.filter((item) => item.id !== id);
+}
+
+function formatBuilderValue(op: BuilderFilterOp, raw: string): string {
+  const trimmed = raw.trim();
+  if (op !== "LIKE" && /^-?\d+(\.\d+)?$/.test(trimmed)) return trimmed;
+  return `'${trimmed.replace(/'/g, "''")}'`;
+}
+
+const builderGeneratedSql = computed(() => {
+  if (!builderTable.value) return "";
+  const isMssql = builderIsSqlServer();
+  const tblRef = builderTable.value.includes(".")
+    ? builderTable.value
+        .split(".")
+        .map((part) => builderQuoteIdent(part))
+        .join(".")
+    : builderQuoteIdent(builderTable.value);
+  const picked = builderColumns.value.filter((c) => c.selected);
+  const hasAgg = picked.some((c) => c.agg !== "NONE");
+  const selectParts = picked.length
+    ? picked.map((c) => {
+        const q = builderQuoteIdent(c.name);
+        if (c.agg === "NONE") return q;
+        return `${c.agg}(${q}) AS ${builderQuoteIdent(`${c.agg.toLowerCase()}_${c.name}`)}`;
+      })
+    : ["*"];
+  const groupParts = hasAgg ? picked.filter((c) => c.agg === "NONE").map((c) => builderQuoteIdent(c.name)) : [];
+  const whereParts: string[] = [];
+  for (const f of builderFilters.value) {
+    if (!f.col) continue;
+    const q = builderQuoteIdent(f.col);
+    if (f.op === "IS NULL" || f.op === "IS NOT NULL") {
+      whereParts.push(`${q} ${f.op}`);
+    } else if (f.val.trim() !== "") {
+      whereParts.push(`${q} ${f.op} ${formatBuilderValue(f.op, f.val)}`);
+    }
+  }
+  const head = isMssql ? `SELECT TOP ${builderLimit.value} ${selectParts.join(", ")}` : `SELECT ${selectParts.join(", ")}`;
+  const lines = [head, `FROM ${tblRef}`];
+  if (whereParts.length) lines.push(`WHERE ${whereParts.join("\n  AND ")}`);
+  if (groupParts.length) lines.push(`GROUP BY ${groupParts.join(", ")}`);
+  if (builderOrderCol.value) lines.push(`ORDER BY ${builderQuoteIdent(builderOrderCol.value)} ${builderOrderDir.value}`);
+  if (!isMssql) lines.push(`LIMIT ${builderLimit.value}`);
+  return `${lines.join("\n")};`;
+});
+
+function applyBuilderSql(runAfter: boolean): void {
+  const sql = builderGeneratedSql.value;
+  if (!sql) return;
+  active.value.sql = sql;
+  toast(qText("已应用可视化构建 SQL", "Applied visual builder SQL"));
+  if (runAfter) void run();
+}
+
+interface CellPopoverState {
+  rowIndex: number;
+  colIndex: number;
+  colName: string;
+  dataType: string;
+  isNull: boolean;
+  raw: string;
+  prettyJson: string;
+  valueKind: string;
+  whereClause: string;
+  x: number;
+  y: number;
+}
+
+const cellPopover = ref<CellPopoverState | null>(null);
+const cellPopoverRef = ref<HTMLElement | null>(null);
+
+function detectCellJson(raw: string): string {
+  const trimmed = raw.trim();
+  if (!((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]")))) {
+    return "";
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed !== null && typeof parsed === "object") {
+      return JSON.stringify(parsed, null, 2);
+    }
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+function openCellPopover(event: MouseEvent, rowIndex: number, colIndex: number): void {
+  const result = resultView();
+  if (!result || !result.columns[colIndex] || !result.rows[rowIndex]) return;
+  const col = result.columns[colIndex];
+  const cell = result.rows[rowIndex][colIndex];
+  const isNull = isNullCell(cell);
+  const raw = isNull ? "" : rawCell(cell);
+  const prettyJson = isNull ? "" : detectCellJson(raw);
+  const typed = typedCellValue(cell);
+  const valueKind = isNull
+    ? "NULL"
+    : prettyJson
+      ? "JSON"
+      : typeof typed === "number" || (/int|num|dec|float|double|real|bigint/i.test(col.data_type || "") && raw.trim() !== "" && Number.isFinite(Number(raw)))
+        ? "NUMBER"
+        : typeof typed === "boolean"
+          ? "BOOL"
+          : "TEXT";
+  const whereClause = isNull
+    ? `WHERE ${col.name} IS NULL`
+    : `WHERE ${col.name} = ${sqlLiteralForCell(cell, col.data_type)}`;
+  const maxW = typeof window !== "undefined" ? window.innerWidth : 1200;
+  const maxH = typeof window !== "undefined" ? window.innerHeight : 800;
+  const x = Math.max(12, Math.min(event.clientX + 10, maxW - 380));
+  const y = Math.max(12, Math.min(event.clientY + 10, maxH - 320));
+  cellPopover.value = {
+    rowIndex,
+    colIndex,
+    colName: col.name,
+    dataType: col.data_type,
+    isNull,
+    raw,
+    prettyJson,
+    valueKind,
+    whereClause,
+    x,
+    y,
+  };
+}
+
+function closeCellPopover(): void {
+  cellPopover.value = null;
+}
+
+async function copyCellPopoverValue(): Promise<void> {
+  if (!cellPopover.value) return;
+  await copyText(cellPopover.value.prettyJson || cellPopover.value.raw);
+  toast(t("toastCopied"));
+}
+
+async function copyCellPopoverWhere(): Promise<void> {
+  if (!cellPopover.value) return;
+  await copyText(cellPopover.value.whereClause);
+  toast(qText("已复制 WHERE 条件", "Copied WHERE clause"));
+}
+
+function onCellPopoverDocClick(event: MouseEvent): void {
+  if (!cellPopover.value) return;
+  const target = event.target as Node | null;
+  if (cellPopoverRef.value && target && !cellPopoverRef.value.contains(target)) {
+    cellPopover.value = null;
+  }
+}
+
+function onCellPopoverKey(event: KeyboardEvent): void {
+  if (cellPopover.value && event.key === "Escape") {
+    cellPopover.value = null;
+  }
+}
+
 function resetResultTools(): void {
   resultQuery.value = "";
   sortCol.value = null;
   sortDir.value = null;
   profileCol.value = null;
+  hiddenCols.value = new Set();
+  pinnedCols.value = [];
+  colPickerOpen.value = false;
+  cellPopover.value = null;
+  chartHoverIdx.value = null;
+  autoSelectChartCols();
 }
 
 watch(activeId, () => {
   closeCompletion();
   closeRowInspector();
   resetResultTools();
+  resultViewMode.value = "table";
 });
 watch(
   () => active.value?.outcome,
@@ -1381,10 +2548,16 @@ watch(
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onInspectorKey);
+  window.removeEventListener("click", onColPickerDocClick);
+  window.removeEventListener("click", onCellPopoverDocClick);
+  window.removeEventListener("keydown", onCellPopoverKey);
 });
 
 onMounted(() => {
   window.addEventListener("keydown", onInspectorKey);
+  window.addEventListener("click", onColPickerDocClick);
+  window.addEventListener("click", onCellPopoverDocClick);
+  window.addEventListener("keydown", onCellPopoverKey);
   if (pendingQueryIntent.value) {
     applyQueryIntent(pendingQueryIntent.value);
   } else if (pendingSql.value) {
@@ -1416,9 +2589,23 @@ onMounted(() => {
             :key="tab.id"
             class="tab-line"
             :class="{ active: tab.id === activeId }"
+            :title="t('queryTabRenameHint')"
             @click="selectTab(tab.id)"
+            @dblclick.stop="startTabRename(tab)"
           >
+            <input
+              v-if="editingTabId === tab.id"
+              v-model="editingTabTitle"
+              type="text"
+              class="input query-tab-rename-input mono"
+              maxlength="48"
+              @click.stop
+              @keydown.enter.prevent="commitTabRename(tab)"
+              @keydown.esc.prevent="cancelTabRename()"
+              @blur="commitTabRename(tab)"
+            />
             <div
+              v-else
               role="tab"
               tabindex="0"
               :aria-selected="tab.id === activeId"
@@ -1437,6 +2624,16 @@ onMounted(() => {
               ×
             </button>
           </div>
+          <button
+            type="button"
+            class="query-tab-add-btn"
+            :title="t('queryTabAdd')"
+            :aria-label="t('queryTabAdd')"
+            :disabled="tabs.length >= 6"
+            @click="addTab()"
+          >
+            <Icon name="plus" :size="12" />
+          </button>
         </div>
         <div class="query-limits">
           <label class="query-limit-field">
@@ -1510,6 +2707,16 @@ onMounted(() => {
           <div class="sql-editor-actions">
             <button
               type="button"
+              class="btn btn-sm"
+              :class="builderOpen ? 'btn-primary' : 'btn-quiet'"
+              :aria-expanded="builderOpen"
+              @click="toggleBuilderOpen()"
+            >
+              <Icon name="grid" :size="12" />
+              <span>{{ qText("可视化构建", "Visual Builder") }}</span>
+            </button>
+            <button
+              type="button"
               class="btn btn-sm btn-quiet"
               :disabled="active.running || !active.sql.trim()"
               :title="t('queryFormatSqlTitle')"
@@ -1535,9 +2742,139 @@ onMounted(() => {
             </button>
           </div>
         </div>
+        <div v-if="builderOpen" class="query-builder-panel" role="region" :aria-label="qText('可视化 SQL 构建器', 'Visual SQL Builder')">
+          <div class="query-builder-head">
+            <div class="query-builder-title">
+              <Icon name="grid" :size="13" />
+              <span>{{ qText("可视化 SQL 构建器", "Visual SQL Builder") }}</span>
+            </div>
+            <button type="button" class="btn btn-sm btn-ghost" :aria-label="t('close')" @click="builderOpen = false">
+              <Icon name="close" :size="12" />
+            </button>
+          </div>
+          <div class="query-builder-row">
+            <label class="query-builder-field">
+              <span>{{ qText("数据表", "Table") }}</span>
+              <select v-model="builderTable" class="input query-builder-select mono" @change="loadBuilderColumns(builderTable)">
+                <option value="" disabled>{{ qText("请选择数据表", "Select a table") }}</option>
+                <option v-for="tbl in overview?.tables ?? []" :key="`qb-t-${tbl.name}`" :value="tbl.name">
+                  {{ tbl.name }}
+                </option>
+              </select>
+            </label>
+            <label class="query-builder-field">
+              <span>{{ qText("排序列", "Order by") }}</span>
+              <select v-model="builderOrderCol" class="input query-builder-select mono">
+                <option value="">{{ qText("无", "None") }}</option>
+                <option v-for="col in builderColumns" :key="`qb-o-${col.name}`" :value="col.name">{{ col.name }}</option>
+              </select>
+            </label>
+            <select v-if="builderOrderCol" v-model="builderOrderDir" class="input query-builder-select mono">
+              <option value="ASC">ASC</option>
+              <option value="DESC">DESC</option>
+            </select>
+            <label class="query-builder-field">
+              <span>LIMIT</span>
+              <select v-model.number="builderLimit" class="input query-builder-select mono tabular">
+                <option :value="50">50</option>
+                <option :value="100">100</option>
+                <option :value="500">500</option>
+                <option :value="1000">1000</option>
+              </select>
+            </label>
+          </div>
+          <div class="query-builder-section-label">{{ qText("字段与聚合（选择聚合后自动生成 GROUP BY）", "Columns & Aggregations (auto GROUP BY when aggregated)") }}</div>
+          <div v-if="builderLoadingCols" class="section-note">{{ qText("正在加载字段...", "Loading columns...") }}</div>
+          <div v-else-if="builderColumns.length" class="query-builder-cols">
+            <div v-for="col in builderColumns" :key="`qb-c-${col.name}`" class="query-builder-col-item">
+              <label class="query-builder-col-check">
+                <input v-model="col.selected" type="checkbox" />
+                <span class="mono query-builder-col-name" :title="`${col.name} (${col.dataType})`">{{ col.name }}</span>
+              </label>
+              <select v-if="col.selected" v-model="col.agg" class="input query-builder-agg-select mono">
+                <option v-for="agg in BUILDER_AGGS" :key="`qb-a-${agg}`" :value="agg">{{ agg }}</option>
+              </select>
+            </div>
+          </div>
+          <div v-else class="section-note">{{ qText("当前表暂无已扫描字段，仍可生成 SELECT * 查询。", "No cached columns for this table; defaults to SELECT *.") }}</div>
+          <div class="query-builder-filters">
+            <div class="query-builder-row">
+              <span class="query-builder-section-label">WHERE</span>
+              <button type="button" class="btn btn-sm" @click="addBuilderFilter()">
+                <Icon name="plus" :size="11" />
+                <span>{{ qText("添加条件", "Add filter") }}</span>
+              </button>
+            </div>
+            <div v-for="flt in builderFilters" :key="flt.id" class="query-builder-filter-row">
+              <select v-model="flt.col" class="input query-builder-select mono">
+                <option v-for="col in builderColumns" :key="`qb-fc-${col.name}`" :value="col.name">{{ col.name }}</option>
+              </select>
+              <select v-model="flt.op" class="input query-builder-select mono">
+                <option v-for="op in BUILDER_OPS" :key="`qb-op-${op}`" :value="op">{{ op }}</option>
+              </select>
+              <input
+                v-if="flt.op !== 'IS NULL' && flt.op !== 'IS NOT NULL'"
+                v-model="flt.val"
+                type="text"
+                class="input query-builder-filter-val mono"
+                :placeholder="qText('筛选值', 'Filter value')"
+              />
+              <button type="button" class="btn btn-sm btn-ghost" :aria-label="qText('删除条件', 'Remove filter')" @click="removeBuilderFilter(flt.id)">
+                <Icon name="trash" :size="11" />
+              </button>
+            </div>
+          </div>
+          <pre v-if="builderGeneratedSql" class="query-builder-preview mono"><code>{{ builderGeneratedSql }}</code></pre>
+          <div class="query-builder-foot">
+            <button type="button" class="btn btn-sm" :disabled="!builderGeneratedSql" @click="applyBuilderSql(false)">
+              <Icon name="check" :size="11" />
+              <span>{{ qText("应用到编辑器", "Apply to Editor") }}</span>
+            </button>
+            <button type="button" class="btn btn-sm btn-primary" :disabled="!builderGeneratedSql || active.running" @click="applyBuilderSql(true)">
+              <Icon name="play" :size="11" />
+              <span>{{ qText("应用并执行", "Apply & Run") }}</span>
+            </button>
+          </div>
+        </div>
         <div v-if="sensitiveTablesInSql.length" class="query-gov-strip" role="status">
           <Icon name="alert" :size="13" />
           <span>{{ t("queryGovPrecheck", sensitiveTablesInSql.join(", ")) }}</span>
+        </div>
+        <div v-if="sqlLintWarnings.length" class="query-lint-strip" role="status">
+          <span
+            v-for="item in sqlLintWarnings"
+            :key="item.id"
+            class="query-lint-pill"
+            :class="`is-${item.tone}`"
+          >
+            <Icon :name="item.tone === 'warn' ? 'alert' : 'info'" :size="11" />
+            <span>{{ item.message }}</span>
+            <button
+              v-if="item.fixable"
+              type="button"
+              class="query-lint-fix-btn"
+              @click="appendLimit100()"
+            >
+              {{ qText("追加 LIMIT 100", "Append LIMIT 100") }}
+            </button>
+          </span>
+        </div>
+        <div v-if="detectedParams.length" class="query-params-bar" role="region" :aria-label="t('queryParamsLabel')">
+          <span class="query-params-label">{{ t("queryParamsLabel") }}</span>
+          <label v-for="param in detectedParams" :key="param" class="query-param-chip">
+            <span class="mono query-param-name">{{ param }}</span>
+            <input
+              v-model="sqlParamValues[param]"
+              type="text"
+              class="input query-param-input mono"
+              :placeholder="t('queryParamsEmptyValue')"
+              :aria-label="param"
+            />
+          </label>
+          <span v-if="boundParamsCount > 0" class="query-params-badge tabular">
+            {{ t("queryParamsBound", boundParamsCount) }}
+          </span>
+          <span class="section-note query-params-hint">{{ t("queryParamsHint") }}</span>
         </div>
         <div class="sql-editor-body">
           <div ref="gutterRef" class="sql-gutter" aria-hidden="true">
@@ -1676,6 +3013,41 @@ onMounted(() => {
             </span>
           </div>
           <div class="query-result-actions">
+            <div v-if="resultView() && (resultView()?.rows ?? []).length" class="query-view-switch" role="tablist">
+              <button
+                type="button"
+                class="btn btn-sm"
+                :class="{ 'btn-primary': resultViewMode === 'table' }"
+                :aria-selected="resultViewMode === 'table'"
+                role="tab"
+                @click="resultViewMode = 'table'"
+              >
+                <Icon name="table" :size="11" />
+                <span>{{ qText("表格", "Table") }}</span>
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                :class="{ 'btn-primary': resultViewMode === 'chart' }"
+                :aria-selected="resultViewMode === 'chart'"
+                role="tab"
+                @click="resultViewMode = 'chart'; autoSelectChartCols()"
+              >
+                <Icon name="barChart" :size="11" />
+                <span>{{ qText("图表", "Chart") }}</span>
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                :class="{ 'btn-primary': resultViewMode === 'pivot' }"
+                :aria-selected="resultViewMode === 'pivot'"
+                role="tab"
+                @click="resultViewMode = 'pivot'; autoSelectPivotCols()"
+              >
+                <Icon name="grid" :size="11" />
+                <span>{{ qText("透视表", "Pivot") }}</span>
+              </button>
+            </div>
             <input
               v-if="resultView() && (resultView()?.rows ?? []).length"
               v-model="resultQuery"
@@ -1688,9 +3060,72 @@ onMounted(() => {
               {{ t("queryResultFilteredCount", displayResultRows.length, (resultView()?.rows ?? []).length) }}
             </span>
             <span v-if="resultView() && (resultView()?.rows ?? []).length && !resultQuery.trim()" class="section-note query-result-hint">{{ t("queryRowInspectorHint") }}</span>
+            <div v-if="resultView()" ref="colPickerRef" class="query-col-picker-wrap">
+              <button
+                type="button"
+                class="btn btn-sm"
+                :aria-expanded="colPickerOpen"
+                @click.stop="colPickerOpen = !colPickerOpen"
+              >
+                <Icon name="filter" :size="11" />
+                <span>{{ t("queryColumnsBtn") }}</span>
+                <span v-if="hiddenCols.size" class="mono tabular">({{ visibleColumnIndices.length }}/{{ (resultView()?.columns ?? []).length }})</span>
+              </button>
+              <div v-if="colPickerOpen" class="query-col-picker-pop" role="menu">
+                <div class="query-col-picker-head">
+                  <span>{{ t("queryColumnsTitle") }}</span>
+                  <button type="button" class="btn btn-sm btn-ghost" @click="showAllColumns()">{{ t("queryColumnsShowAll") }}</button>
+                </div>
+                <label
+                  v-for="(column, colIndex) in resultView()?.columns ?? []"
+                  :key="`cp-${colIndex}-${column.name}`"
+                  class="query-col-picker-item"
+                >
+                  <input
+                    type="checkbox"
+                    :checked="!isColHidden(colIndex)"
+                    @change="toggleColumnVisibility(colIndex)"
+                  />
+                  <span class="mono">{{ column.name }}</span>
+                </label>
+              </div>
+            </div>
+            <button
+              v-if="resultView()"
+              type="button"
+              class="btn btn-sm"
+              @click="pinSnapshot()"
+            >
+              <Icon name="lock" :size="11" />
+              <span>{{ snapshot ? t("querySnapshotPinned") : t("querySnapshotPin") }}</span>
+            </button>
+            <button
+              v-if="resultView() && snapshot"
+              type="button"
+              class="btn btn-sm"
+              :class="{ 'btn-primary': compareSnapshot && snapshotCompatible }"
+              @click="toggleCompareSnapshot()"
+            >
+              <span>{{ t("querySnapshotCompare") }}</span>
+            </button>
+            <span v-if="snapshotDiff.active" class="query-snapshot-delta mono tabular">
+              {{ t("querySnapshotSummary", snapshotDiff.added, snapshotDiff.changed, snapshotDiff.removed) }}
+            </span>
+            <button
+              v-if="snapshot"
+              type="button"
+              class="btn btn-sm btn-ghost"
+              :aria-label="t('querySnapshotClear')"
+              :title="t('querySnapshotClear')"
+              @click="clearSnapshot()"
+            >
+              <Icon name="close" :size="11" />
+            </button>
             <button v-if="resultView()" type="button" class="btn btn-sm" @click="copyCsv()">{{ t("queryCopyCsv") }}</button>
             <button v-if="resultView()" type="button" class="btn btn-sm" @click="copyJson()">{{ t("queryCopyJson") }}</button>
             <button v-if="resultView()" type="button" class="btn btn-sm" @click="copyMarkdown()">{{ t("copyMarkdown") }}</button>
+            <button v-if="resultView() && (resultView()?.rows ?? []).length" type="button" class="btn btn-sm" :title="t('queryCopyWhereInTitle')" @click="copyWhereIn()">{{ t("queryCopyWhereIn") }}</button>
+            <button v-if="resultView() && (resultView()?.rows ?? []).length" type="button" class="btn btn-sm" :title="t('queryCopyInsertTitle')" @click="copyInsertSql()">{{ t("queryCopyInsert") }}</button>
             <button v-if="resultView()" type="button" class="btn btn-sm" @click="downloadCsv()">{{ t("exportCsv") }}</button>
           </div>
         </div>
@@ -1705,24 +3140,396 @@ onMounted(() => {
             <Icon name="close" :size="11" />
           </button>
         </div>
-        <div class="table-wrap query-result-table">
+        <div v-if="resultViewMode === 'chart' && resultView()" class="query-chart-panel">
+          <div class="query-chart-controls">
+            <label class="query-chart-field">
+              <span>{{ qText("维度", "Label") }}</span>
+              <select v-model.number="chartLabelCol" class="input query-chart-select mono">
+                <option v-for="col in chartColumns" :key="`cl-${col.index}`" :value="col.index">{{ col.name }}</option>
+              </select>
+            </label>
+            <label class="query-chart-field">
+              <span>{{ qText("指标", "Metric") }}</span>
+              <select v-model.number="chartValueCol" class="input query-chart-select mono">
+                <option v-for="col in chartColumns" :key="`cv-${col.index}`" :value="col.index">
+                  {{ col.name }}{{ col.isNumeric ? "" : " ?" }}
+                </option>
+              </select>
+            </label>
+            <div class="query-chart-toggle" role="group">
+              <button
+                type="button"
+                class="btn btn-sm"
+                :class="{ 'btn-primary': chartType === 'bar' }"
+                @click="chartType = 'bar'"
+              >
+                {{ qText("柱状图", "Bar") }}
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                :class="{ 'btn-primary': chartType === 'hbar' }"
+                @click="chartType = 'hbar'"
+              >
+                {{ qText("横向条形", "H-Bar") }}
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                :class="{ 'btn-primary': chartType === 'line' }"
+                @click="chartType = 'line'"
+              >
+                {{ qText("折线图", "Line") }}
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                :class="{ 'btn-primary': chartType === 'donut' }"
+                @click="chartType = 'donut'"
+              >
+                {{ qText("环形图", "Donut") }}
+              </button>
+            </div>
+            <label class="query-chart-field">
+              <span>Top</span>
+              <select v-model.number="chartTopN" class="input query-chart-select query-chart-topn tabular">
+                <option :value="10">10</option>
+                <option :value="20">20</option>
+                <option :value="50">50</option>
+              </select>
+            </label>
+            <button
+              type="button"
+              class="btn btn-sm query-chart-copy"
+              :disabled="!chartSeries"
+              @click="copyChartSummary()"
+            >
+              <Icon name="copy" :size="11" />
+              <span>{{ qText("复制摘要", "Copy Summary") }}</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :disabled="!chartSeries"
+              @click="downloadChartSvg()"
+            >
+              <Icon name="download" :size="11" />
+              <span>{{ qText("下载 SVG", "Download .svg") }}</span>
+            </button>
+          </div>
+          <div v-if="chartSeries" class="query-chart-readout mono tabular">
+            <template v-if="chartHoverIdx !== null && chartSeries.bars[chartHoverIdx]">
+              <strong>{{ chartSeries.bars[chartHoverIdx].label }}</strong>
+              <span class="query-chart-readout-val">{{ chartSeries.bars[chartHoverIdx].displayVal }}</span>
+              <span class="section-note">
+                ({{ chartSeries.total !== 0 ? ((chartSeries.bars[chartHoverIdx].value / chartSeries.total) * 100).toFixed(1) : "0.0" }}%)
+              </span>
+            </template>
+            <template v-else>
+              <span class="section-note">{{ qText("悬停查看精确数值", "Hover to inspect value") }}</span>
+              <span class="section-note">· {{ qText("合计", "Total") }} {{ formatChartTick(chartSeries.total) }}</span>
+              <span class="section-note">· {{ qText("最大", "Max") }} {{ formatChartTick(chartSeries.maxVal) }}</span>
+              <span class="section-note">· {{ qText("最小", "Min") }} {{ formatChartTick(chartSeries.minVal) }}</span>
+            </template>
+          </div>
+          <div v-if="chartSeries && chartType === 'hbar' && hbarSeries" class="query-chart-canvas">
+            <svg
+              ref="chartSvgRef"
+              class="query-chart-svg"
+              :viewBox="`0 0 ${HBAR_W} ${hbarSeries.height}`"
+              role="img"
+              :aria-label="`${chartSeries.valueName} by ${chartSeries.labelName}`"
+              @mouseleave="chartHoverIdx = null"
+            >
+              <g
+                v-for="row in hbarSeries.rows"
+                :key="`hb-${row.idx}`"
+                class="query-chart-bar-group"
+                :class="{ 'is-hover': chartHoverIdx === row.idx }"
+                @mouseenter="chartHoverIdx = row.idx"
+              >
+                <text
+                  :x="HBAR_PAD.left - 10"
+                  :y="row.cy"
+                  text-anchor="end"
+                  class="query-chart-hbar-label"
+                >
+                  {{ row.shortLabel }}
+                </text>
+                <rect
+                  :x="row.x"
+                  :y="row.y"
+                  :width="row.width"
+                  :height="row.height"
+                  rx="3"
+                  class="query-chart-bar"
+                />
+                <text
+                  :x="row.x + row.width + 6"
+                  :y="row.cy"
+                  class="query-chart-val-text"
+                >
+                  {{ formatChartTick(row.value) }}
+                </text>
+              </g>
+            </svg>
+          </div>
+          <div v-else-if="chartSeries && chartType === 'donut'" class="query-chart-canvas">
+            <div v-if="donutSeries" class="query-chart-donut-wrap">
+              <svg
+                ref="chartSvgRef"
+                class="query-chart-donut-svg"
+                viewBox="0 0 260 260"
+                role="img"
+                :aria-label="`${chartSeries.valueName} by ${chartSeries.labelName}`"
+                @mouseleave="chartHoverIdx = null"
+              >
+                <path
+                  v-for="slice in donutSeries.slices"
+                  :key="`dn-${slice.idx}`"
+                  :d="slice.path"
+                  :fill="slice.color"
+                  class="query-chart-donut-slice"
+                  :class="{ 'is-dim': chartHoverIdx !== null && chartHoverIdx !== slice.idx }"
+                  @mouseenter="chartHoverIdx = slice.idx"
+                />
+                <text x="130" y="122" text-anchor="middle" class="query-chart-donut-center-label">
+                  {{ qText("合计", "Total") }}
+                </text>
+                <text x="130" y="144" text-anchor="middle" class="query-chart-donut-center-val">
+                  {{ formatChartTick(donutSeries.total) }}
+                </text>
+              </svg>
+              <div class="query-chart-legend">
+                <div
+                  v-for="slice in donutSeries.slices"
+                  :key="`lg-${slice.idx}`"
+                  class="query-chart-legend-item"
+                  :class="{ 'is-hover': chartHoverIdx === slice.idx }"
+                  @mouseenter="chartHoverIdx = slice.idx"
+                  @mouseleave="chartHoverIdx = null"
+                >
+                  <span class="query-chart-legend-dot" :style="{ background: slice.color }"></span>
+                  <span class="query-chart-legend-name mono" :title="slice.label">{{ slice.label }}</span>
+                  <span class="query-chart-legend-val mono tabular">{{ formatChartTick(slice.value) }} ({{ slice.pct }}%)</span>
+                </div>
+              </div>
+            </div>
+            <div v-else class="query-chart-empty section-note">
+              {{ qText("环形图需要正数指标值。", "Donut chart requires positive numeric metric values.") }}
+            </div>
+          </div>
+          <div v-else-if="chartSeries" class="query-chart-canvas">
+            <svg
+              ref="chartSvgRef"
+              class="query-chart-svg"
+              :viewBox="`0 0 ${CHART_W} ${CHART_H}`"
+              role="img"
+              :aria-label="`${chartSeries.valueName} by ${chartSeries.labelName}`"
+              @mouseleave="chartHoverIdx = null"
+            >
+              <g v-for="(tick, ti) in chartSeries.ticks" :key="`tk-${ti}`">
+                <line
+                  :x1="CHART_PAD.left"
+                  :x2="CHART_W - CHART_PAD.right"
+                  :y1="tick.y"
+                  :y2="tick.y"
+                  class="query-chart-grid"
+                />
+                <text
+                  :x="CHART_PAD.left - 8"
+                  :y="tick.y + 4"
+                  text-anchor="end"
+                  class="query-chart-axis-text"
+                >
+                  {{ tick.label }}
+                </text>
+              </g>
+              <line
+                :x1="CHART_PAD.left"
+                :x2="CHART_W - CHART_PAD.right"
+                :y1="chartSeries.zeroY"
+                :y2="chartSeries.zeroY"
+                class="query-chart-baseline"
+              />
+              <template v-if="chartType === 'bar'">
+                <g
+                  v-for="bar in chartSeries.bars"
+                  :key="`b-${bar.idx}`"
+                  class="query-chart-bar-group"
+                  :class="{ 'is-hover': chartHoverIdx === bar.idx }"
+                  @mouseenter="chartHoverIdx = bar.idx"
+                >
+                  <rect
+                    :x="bar.x"
+                    :y="bar.y"
+                    :width="bar.width"
+                    :height="bar.height"
+                    rx="3"
+                    class="query-chart-bar"
+                  />
+                  <text
+                    v-if="chartSeries.bars.length <= 15 || chartHoverIdx === bar.idx"
+                    :x="bar.cx"
+                    :y="Math.max(12, bar.y - 4)"
+                    text-anchor="middle"
+                    class="query-chart-val-text"
+                  >
+                    {{ formatChartTick(bar.value) }}
+                  </text>
+                </g>
+              </template>
+              <template v-else>
+                <polygon :points="chartSeries.areaPoints" class="query-chart-area" />
+                <polyline :points="chartSeries.linePoints" class="query-chart-line" />
+                <circle
+                  v-for="bar in chartSeries.bars"
+                  :key="`pt-${bar.idx}`"
+                  :cx="bar.cx"
+                  :cy="bar.valY"
+                  :r="chartHoverIdx === bar.idx ? 5.5 : 3.5"
+                  class="query-chart-dot"
+                  :class="{ 'is-hover': chartHoverIdx === bar.idx }"
+                  @mouseenter="chartHoverIdx = bar.idx"
+                />
+              </template>
+              <g v-for="bar in chartSeries.bars" :key="`xl-${bar.idx}`">
+                <text
+                  v-if="bar.idx % chartSeries.showXLabelEvery === 0"
+                  :x="bar.cx"
+                  :y="CHART_H - CHART_PAD.bottom + 18"
+                  text-anchor="middle"
+                  class="query-chart-axis-text"
+                >
+                  {{ bar.shortLabel }}
+                </text>
+              </g>
+            </svg>
+          </div>
+          <div v-else class="query-chart-empty section-note">
+            {{ qText("所选指标列无有效数值数据，请切换为数值列。", "No numeric values in selected metric column. Pick a numeric column.") }}
+          </div>
+        </div>
+        <div v-else-if="resultViewMode === 'pivot' && resultView()" class="query-pivot-panel">
+          <div class="query-pivot-controls">
+            <label class="query-chart-field">
+              <span>{{ qText("行维度", "Row dim") }}</span>
+              <select v-model.number="pivotRowCol" class="input query-chart-select mono">
+                <option v-for="col in chartColumns" :key="`pr-${col.index}`" :value="col.index">{{ col.name }}</option>
+              </select>
+            </label>
+            <label class="query-chart-field">
+              <span>{{ qText("列维度", "Col dim") }}</span>
+              <select v-model.number="pivotColCol" class="input query-chart-select mono">
+                <option :value="-1">{{ qText("（无）", "(None)") }}</option>
+                <option v-for="col in chartColumns" :key="`pc-${col.index}`" :value="col.index">{{ col.name }}</option>
+              </select>
+            </label>
+            <label class="query-chart-field">
+              <span>{{ qText("指标", "Metric") }}</span>
+              <select v-model.number="pivotValCol" class="input query-chart-select mono">
+                <option v-for="col in chartColumns" :key="`pv-${col.index}`" :value="col.index">
+                  {{ col.name }}{{ col.isNumeric ? "" : " ?" }}
+                </option>
+              </select>
+            </label>
+            <label class="query-chart-field">
+              <span>{{ qText("聚合", "Agg") }}</span>
+              <select v-model="pivotAgg" class="input query-chart-select mono">
+                <option value="COUNT">COUNT</option>
+                <option value="SUM">SUM</option>
+                <option value="AVG">AVG</option>
+                <option value="MIN">MIN</option>
+                <option value="MAX">MAX</option>
+              </select>
+            </label>
+            <div class="query-pivot-actions">
+              <button type="button" class="btn btn-sm" :disabled="!pivotMatrix" @click="copyPivotMarkdown()">
+                <Icon name="copy" :size="11" />
+                <span>{{ qText("复制 Markdown", "Copy Markdown") }}</span>
+              </button>
+              <button type="button" class="btn btn-sm" :disabled="!pivotMatrix" @click="copyPivotCsv()">
+                <Icon name="copy" :size="11" />
+                <span>{{ qText("复制 CSV", "Copy CSV") }}</span>
+              </button>
+            </div>
+          </div>
+          <div v-if="pivotMatrix" class="table-wrap query-pivot-wrap">
+            <table class="precision-table query-pivot-table">
+              <thead>
+                <tr>
+                  <th class="mono">{{ pivotMatrix.rowDimName }}</th>
+                  <th v-for="cKey in pivotMatrix.colKeys" :key="`ph-${cKey}`" class="mono">{{ cKey }}</th>
+                  <th v-if="pivotMatrix.hasMultiCols" class="is-pivot-total">{{ qText("行合计", "Row Total") }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="r in pivotMatrix.rows" :key="`p-r-${r.rowKey}`">
+                  <td class="mono query-pivot-row-key">{{ r.rowKey }}</td>
+                  <td
+                    v-for="cell in r.cells"
+                    :key="`p-c-${r.rowKey}-${cell.colKey}`"
+                    class="mono tabular query-pivot-cell"
+                    :style="pivotCellStyle(cell.value, cell.count, pivotMatrix.maxAbsVal)"
+                  >
+                    {{ cell.display }}
+                  </td>
+                  <td v-if="pivotMatrix.hasMultiCols" class="mono tabular query-pivot-cell is-pivot-total">
+                    {{ r.totalDisplay }}
+                  </td>
+                </tr>
+              </tbody>
+              <tfoot>
+                <tr>
+                  <td>{{ qText("列合计", "Col Total") }}</td>
+                  <td v-for="ct in pivotMatrix.colTotals" :key="`pt-${ct.colKey}`" class="mono tabular query-pivot-cell is-pivot-total">
+                    {{ ct.display }}
+                  </td>
+                  <td v-if="pivotMatrix.hasMultiCols" class="mono tabular query-pivot-cell is-pivot-total">
+                    {{ pivotMatrix.grandTotalDisplay }}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+          <div v-else class="query-chart-empty section-note">
+            {{ qText("暂无可透视的结果数据。", "No rows available to pivot.") }}
+          </div>
+        </div>
+        <div v-else class="table-wrap query-result-table">
           <table v-if="resultView()" class="precision-table">
             <thead>
               <tr>
-                <th v-for="(column, colIndex) in resultView()?.columns ?? []" :key="`${colIndex}-${column.name}`" class="query-sort-th">
+                <th
+                  v-for="colIndex in visibleColumnIndices"
+                  :key="`${colIndex}-${resultView()?.columns[colIndex]?.name}`"
+                  class="query-sort-th"
+                  :class="{ 'is-col-pinned': isColPinned(colIndex) }"
+                  :style="isColPinned(colIndex) ? { left: pinnedLeftPx(colIndex) } : undefined"
+                >
                   <div class="query-th-inner">
                     <button type="button" class="query-sort-btn" @click="toggleSort(colIndex)">
-                      <span class="mono">{{ column.name }}</span>
-                      <span class="section-note"> {{ column.data_type }}</span>
+                      <span class="mono">{{ resultView()?.columns[colIndex]?.name }}</span>
+                      <span class="section-note"> {{ resultView()?.columns[colIndex]?.data_type }}</span>
                       <Icon v-if="sortCol === colIndex && sortDir === 'asc'" name="chevronUp" :size="11" />
                       <Icon v-else-if="sortCol === colIndex && sortDir === 'desc'" name="chevronDown" :size="11" />
+                    </button>
+                    <button
+                      type="button"
+                      class="query-col-pin-btn"
+                      :class="{ active: isColPinned(colIndex) }"
+                      :title="isColPinned(colIndex) ? t('queryUnpinCol') : t('queryPinCol')"
+                      :aria-label="isColPinned(colIndex) ? t('queryUnpinCol') : t('queryPinCol')"
+                      @click.stop="togglePinCol(colIndex)"
+                    >
+                      <Icon name="lock" :size="10" />
                     </button>
                     <button
                       type="button"
                       class="query-col-profile-btn"
                       :class="{ active: profileCol === colIndex }"
                       :title="t('queryProfileBtnTitle')"
-                      :aria-label="`${t('queryProfileBtnTitle')} ${column.name}`"
+                      :aria-label="`${t('queryProfileBtnTitle')} ${resultView()?.columns[colIndex]?.name}`"
                       @click.stop="toggleColumnProfile(colIndex)"
                     >
                       <Icon name="barChart" :size="11" />
@@ -1736,20 +3543,40 @@ onMounted(() => {
                 v-for="item in displayResultRows"
                 :key="item.origIndex"
                 class="clickable-row"
-                :class="{ 'is-selected': inspectedRowIndex === item.origIndex }"
+                :class="{
+                  'is-selected': inspectedRowIndex === item.origIndex,
+                  'is-diff-added': snapshotDiff.active && snapshotDiff.addedRows.has(item.origIndex),
+                }"
                 @click="openRowInspector(item.origIndex)"
               >
                 <td
-                  v-for="(value, cellIndex) in item.row"
+                  v-for="cellIndex in visibleColumnIndices"
                   :key="cellIndex"
-                  class="mono tabular"
-                  :class="{ 'cell-null': isNullCell(value) }"
+                  class="mono tabular query-cell-td"
+                  :class="{
+                    'cell-null': isNullCell(item.row[cellIndex]),
+                    'is-col-pinned': isColPinned(cellIndex),
+                    'is-diff-changed': snapshotDiff.active && snapshotDiff.changedCells.has(`${item.origIndex}:${cellIndex}`),
+                  }"
+                  :style="isColPinned(cellIndex) ? { left: pinnedLeftPx(cellIndex) } : undefined"
+                  @dblclick.stop="openCellPopover($event, item.origIndex, cellIndex)"
                 >
-                  {{ displayCell(value) }}
+                  <span class="query-cell-inner">
+                    <span class="query-cell-text">{{ displayCell(item.row[cellIndex]) }}</span>
+                    <button
+                      type="button"
+                      class="query-cell-inspect-btn"
+                      :title="qText('查看单元格 / JSON 格式化', 'Inspect cell / JSON')"
+                      :aria-label="qText('查看单元格', 'Inspect cell')"
+                      @click.stop="openCellPopover($event, item.origIndex, cellIndex)"
+                    >
+                      <Icon name="view" :size="10" />
+                    </button>
+                  </span>
                 </td>
               </tr>
               <tr v-if="!displayResultRows.length && (resultView()?.rows ?? []).length">
-                <td :colspan="(resultView()?.columns ?? []).length || 1" class="query-result-nomatch">
+                <td :colspan="visibleColumnIndices.length || 1" class="query-result-nomatch">
                   {{ t("queryResultNoMatch") }}
                 </td>
               </tr>
@@ -1937,6 +3764,41 @@ onMounted(() => {
             {{ t("queryCloseConfirmRun") }}
           </button>
         </div>
+      </div>
+    </div>
+    <div
+      v-if="cellPopover"
+      ref="cellPopoverRef"
+      class="query-cell-popover"
+      role="dialog"
+      :aria-label="cellPopover.colName"
+      :style="{ left: `${cellPopover.x}px`, top: `${cellPopover.y}px` }"
+      @click.stop
+    >
+      <div class="query-cell-pop-head">
+        <div class="query-cell-pop-title">
+          <strong class="mono">{{ cellPopover.colName }}</strong>
+          <span class="query-cell-pop-badge">{{ cellPopover.valueKind }}</span>
+          <span class="section-note tabular">{{ cellPopover.raw.length }} {{ qText("字符", "chars") }}</span>
+        </div>
+        <button type="button" class="btn btn-sm btn-ghost" :aria-label="t('close')" @click="closeCellPopover()">
+          <Icon name="close" :size="12" />
+        </button>
+      </div>
+      <div class="query-cell-pop-body">
+        <pre v-if="cellPopover.isNull" class="mono query-cell-pop-pre cell-null">NULL</pre>
+        <pre v-else-if="cellPopover.prettyJson" class="mono query-cell-pop-pre">{{ cellPopover.prettyJson }}</pre>
+        <pre v-else class="mono query-cell-pop-pre">{{ cellPopover.raw }}</pre>
+      </div>
+      <div class="query-cell-pop-foot">
+        <button type="button" class="btn btn-sm" @click="copyCellPopoverValue()">
+          <Icon name="copy" :size="11" />
+          <span>{{ qText("复制值", "Copy Value") }}</span>
+        </button>
+        <button type="button" class="btn btn-sm btn-primary" @click="copyCellPopoverWhere()">
+          <Icon name="copy" :size="11" />
+          <span>{{ qText("复制 WHERE", "Copy WHERE") }}</span>
+        </button>
       </div>
     </div>
   </div>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import GovSwitch from "../GovSwitch.vue";
+import Icon from "../Icon.vue";
 import SegmentedTabs from "../SegmentedTabs.vue";
 import {
   applyDocumentAttrs,
@@ -14,12 +15,15 @@ import {
   t,
   toast,
   type AccentPreset,
+  type Prefs,
   type ThemeChoice,
 } from "../state";
 
 type TabItem = { value: string; label: string; disabled?: boolean };
 
 const LAYOUT_DEFAULTS = { railWidth: 236, triageLeft: 520, drawerWidth: 540, semanticLeft: 440 };
+const importInput = ref<HTMLInputElement | null>(null);
+const backupError = ref("");
 
 const ACCENT_THEME_SWATCHES: { id: AccentPreset; hex: string; labelKey: string }[] = [
   { id: "emerald", hex: "#10b981", labelKey: "settingAccentEmerald" },
@@ -74,6 +78,107 @@ function applyDensity(value: string): void {
 function resetLayout(): void {
   savePrefs({ ...LAYOUT_DEFAULTS });
   toast(t("settingLayoutResetDone"));
+}
+
+function readJsonStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function collectLineageBookmarks(): Record<string, unknown[]> {
+  const result: Record<string, unknown[]> = {};
+  try {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (!key || !key.startsWith("dbcanon.v3.lineage.bookmarks.")) continue;
+      const parsed = readJsonStorage<unknown>(key, []);
+      if (Array.isArray(parsed)) result[key] = parsed;
+    }
+  } catch {
+    return result;
+  }
+  return result;
+}
+
+function exportWorkspaceBackup(): void {
+  backupError.value = "";
+  const payload = {
+    version: "0.1.12",
+    exportedAt: new Date().toISOString(),
+    preferences: {
+      lang: state.lang,
+      theme: state.theme,
+      density: state.density,
+      prefs: { ...prefs },
+    },
+    pinnedTables: readJsonStorage<Record<string, string[]>>("dbcanon.v3.pinnedTables", {}),
+    querySnippets: readJsonStorage<unknown[]>("dbcanon.v3.querySnippets", []),
+    lineageBookmarks: collectLineageBookmarks(),
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  const stamp = new Date().toISOString().slice(0, 10);
+  anchor.href = url;
+  anchor.download = `dbcanon-workspace-backup-${stamp}.json`;
+  anchor.click();
+  URL.revokeObjectURL(url);
+  toast(t("settingBackupExported"));
+}
+
+function triggerImportBackup(): void {
+  backupError.value = "";
+  importInput.value?.click();
+}
+
+async function onImportBackupFile(event: Event): Promise<void> {
+  const target = event.target as HTMLInputElement | null;
+  const file = target?.files?.[0];
+  if (target) target.value = "";
+  if (!file) return;
+  backupError.value = "";
+  try {
+    const text = await file.text();
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("invalid");
+    }
+    const prefBlock = parsed.preferences;
+    if (prefBlock && typeof prefBlock === "object" && !Array.isArray(prefBlock)) {
+      const p = prefBlock as Record<string, unknown>;
+      if (p.lang === "zh" || p.lang === "en") setLang(p.lang);
+      if (p.theme === "light" || p.theme === "dark" || p.theme === "system") setTheme(p.theme);
+      if (p.density === "comfort" || p.density === "compact") {
+        state.density = p.density;
+        persistPreferences();
+        applyDocumentAttrs();
+      }
+      if (p.prefs && typeof p.prefs === "object" && !Array.isArray(p.prefs)) {
+        savePrefs(p.prefs as Partial<Prefs>);
+      }
+    }
+    if (parsed.pinnedTables && typeof parsed.pinnedTables === "object" && !Array.isArray(parsed.pinnedTables)) {
+      localStorage.setItem("dbcanon.v3.pinnedTables", JSON.stringify(parsed.pinnedTables));
+      window.dispatchEvent(new CustomEvent("dbcanon:pinned-changed"));
+    }
+    if (Array.isArray(parsed.querySnippets)) {
+      localStorage.setItem("dbcanon.v3.querySnippets", JSON.stringify(parsed.querySnippets));
+    }
+    if (parsed.lineageBookmarks && typeof parsed.lineageBookmarks === "object" && !Array.isArray(parsed.lineageBookmarks)) {
+      for (const [key, val] of Object.entries(parsed.lineageBookmarks as Record<string, unknown>)) {
+        if (key.startsWith("dbcanon.v3.lineage.bookmarks.") && Array.isArray(val)) {
+          localStorage.setItem(key, JSON.stringify(val));
+        }
+      }
+    }
+    toast(t("settingBackupImported"));
+  } catch {
+    backupError.value = t("settingBackupInvalid");
+  }
 }
 </script>
 
@@ -253,6 +358,36 @@ function resetLayout(): void {
       <span class="setting-label">{{ t("settingNavKeys") }}</span>
       <span class="mono setting-shortcut-value">{{ t("settingNavKeysValue") }}</span>
     </div>
+  </div>
+  <div class="settings-group">
+    <h3 class="settings-group-title">{{ t("settingBackupTitle") }}</h3>
+    <div class="setting-row">
+      <div>
+        <div class="setting-label">{{ t("settingBackupTitle") }}</div>
+        <div class="setting-help">{{ t("settingBackupHint") }}</div>
+      </div>
+      <div class="backup-actions">
+        <button type="button" class="btn btn-sm" @click="exportWorkspaceBackup()">
+          <Icon name="download" :size="12" />
+          <span>{{ t("settingBackupExport") }}</span>
+        </button>
+        <button type="button" class="btn btn-sm btn-teal" @click="triggerImportBackup()">
+          <Icon name="publish" :size="12" />
+          <span>{{ t("settingBackupImport") }}</span>
+        </button>
+        <input
+          ref="importInput"
+          type="file"
+          accept=".json,application/json"
+          class="backup-file-input"
+          @change="onImportBackupFile"
+        />
+      </div>
+    </div>
+    <p v-if="backupError" class="setting-inline-error" role="alert">
+      <Icon name="alert" :size="12" />
+      <span>{{ backupError }}</span>
+    </p>
   </div>
 </template>
 

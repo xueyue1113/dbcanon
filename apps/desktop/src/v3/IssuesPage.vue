@@ -555,6 +555,120 @@ async function copyTriageDigest(useChecked = false): Promise<void> {
   toast(t("issueDigestCopied", target.length));
 }
 
+type IssueViewMode = "flat" | "table" | "category";
+const viewMode = ref<IssueViewMode>("flat");
+const collapsedGroups = ref<Record<string, boolean>>({});
+
+function entryGroupKey(entry: QueueEntry, mode: IssueViewMode): string {
+  if (mode === "table") {
+    const tbl = (entry.row.table ?? "").trim();
+    if (tbl) return tbl;
+    const raw = (entry.row.group ?? entry.name ?? "").trim();
+    const parts = raw.split("_");
+    if (parts.length > 1 && parts[0]) return `${parts[0]}_*`;
+    return entry.name || "—";
+  }
+  const kind = (entry.row.kind ?? entry.row.status ?? "none").trim();
+  return kind || "none";
+}
+
+function entryGroupLabel(key: string, mode: IssueViewMode): string {
+  if (mode === "table") return key;
+  return statusLabel(key);
+}
+
+const groupedQueueEntries = computed(() => {
+  if (viewMode.value === "flat") return [];
+  const map = new Map<string, QueueEntry[]>();
+  for (const entry of queueEntries.value) {
+    const key = entryGroupKey(entry, viewMode.value);
+    const list = map.get(key) ?? [];
+    list.push(entry);
+    map.set(key, list);
+  }
+  return Array.from(map.entries())
+    .map(([key, items]) => ({
+      key,
+      label: entryGroupLabel(key, viewMode.value),
+      items,
+      allChecked: items.length > 0 && items.every((item) => checkedGroupSet.value.has(item.name)),
+    }))
+    .sort((a, b) => b.items.length - a.items.length || a.label.localeCompare(b.label));
+});
+
+function toggleGroupCollapse(key: string): void {
+  collapsedGroups.value = {
+    ...collapsedGroups.value,
+    [key]: !collapsedGroups.value[key],
+  };
+}
+
+function toggleSelectGroup(items: QueueEntry[]): void {
+  const names = items.map((item) => item.name);
+  const allSelected = names.length > 0 && names.every((n) => checkedGroupSet.value.has(n));
+  const next = new Set(checkedGroups.value);
+  if (allSelected) {
+    for (const n of names) next.delete(n);
+  } else {
+    for (const n of names) next.add(n);
+  }
+  checkedGroups.value = Array.from(next);
+}
+
+function suggestedNextStep(row: RegistryRow): string {
+  const st = (row.status ?? "").toLowerCase();
+  if (st === "conflict") return state.lang === "zh" ? "统一冲突口径并确认唯一含义" : "Resolve conflicting meanings and pick canonical definition";
+  if (st === "prefill") return state.lang === "zh" ? "复核现有依据并批量采纳" : "Review existing basis and adopt draft";
+  if (st === "suggest") return state.lang === "zh" ? "核对建议注释并确认" : "Verify suggested comment and confirm";
+  if (st === "none") return state.lang === "zh" ? "补充字段业务含义注释" : "Add missing business meaning comment";
+  if (st === "ignored") return state.lang === "zh" ? "确认是否继续忽略" : "Confirm ignore status";
+  return state.lang === "zh" ? "保持已确认口径并定期复查" : "Maintain confirmed meaning and review periodically";
+}
+
+function buildRemediationPlanMarkdown(target: QueueEntry[]): string {
+  const stamp = new Date().toISOString().slice(0, 16).replace("T", " ");
+  const connLabel = activeConnection.value?.name || activeConnection.value?.database || projectRoot.value || "—";
+  const byBucket = new Map<string, QueueEntry[]>();
+  for (const entry of target) {
+    const key = entryGroupKey(entry, "table");
+    const list = byBucket.get(key) ?? [];
+    list.push(entry);
+    byBucket.set(key, list);
+  }
+  const lines: string[] = [
+    t("issueRemediationPlanHeading"),
+    "",
+    `- ${connLabel} · ${stamp} · ${target.length} ${t("issueGroups")}`,
+    "",
+  ];
+  const sorted = Array.from(byBucket.entries()).sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+  for (const [bucket, items] of sorted) {
+    lines.push(`## \`${bucket}\` (${items.length})`, "");
+    for (const entry of items.slice(0, 40)) {
+      const row = entry.row;
+      const caliber = row.caliber ? ` — ${row.caliber}` : "";
+      lines.push(
+        `- [ ] **[${statusLabel(row.status ?? "none")}]** \`${entry.name}\` (${row.table_count ?? 0} ${t("ledgerTables")} / ${row.field_count ?? 0} ${t("ledgerFields")})${caliber}`,
+        `  - ${t("issueRemediationNextStep")}: ${suggestedNextStep(row)}`,
+      );
+    }
+    if (items.length > 40) {
+      lines.push(t("issueDigestMore", items.length - 40));
+    }
+    lines.push("");
+  }
+  return lines.join("\n").trim();
+}
+
+async function copyRemediationPlan(): Promise<void> {
+  const target = checkedGroups.value.length
+    ? queueEntries.value.filter((entry) => checkedGroupSet.value.has(entry.name))
+    : queueEntries.value;
+  if (!target.length) return;
+  await copyText(buildRemediationPlanMarkdown(target));
+  toast(t("issueRemediationPlanCopied", target.length));
+}
+
 const selectedEntry = computed(() =>
   queueEntries.value.find((entry) => entry.row.name === selected.value?.name) ?? null,
 );
@@ -1606,9 +1720,24 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <div class="triage-toolbar-meta">
+            <div class="triage-view-toggle" role="group">
+              <button type="button" class="triage-chip" :class="{ active: viewMode === 'flat' }" @click="viewMode = 'flat'">
+                {{ t("issueViewFlat") }}
+              </button>
+              <button type="button" class="triage-chip" :class="{ active: viewMode === 'table' }" @click="viewMode = 'table'">
+                {{ t("issueViewByTable") }}
+              </button>
+              <button type="button" class="triage-chip" :class="{ active: viewMode === 'category' }" @click="viewMode = 'category'">
+                {{ t("issueViewByCategory") }}
+              </button>
+            </div>
             <span class="mono tabular triage-count">
               {{ t("issueQueue") }} {{ queueTotal }} {{ t("issueGroups") }}
             </span>
+            <button type="button" class="btn btn-sm" :disabled="!queueEntries.length" @click="copyRemediationPlan()">
+              <Icon name="export" :size="12" />
+              <span>{{ t("issueCopyRemediationPlan") }}</span>
+            </button>
             <button type="button" class="btn btn-sm" :disabled="!queueEntries.length" @click="copyTriageDigest(false)">
               <Icon name="copy" :size="12" />
               <span>{{ t("issueCopyDigest") }}</span>
@@ -1813,38 +1942,87 @@ onBeforeUnmount(() => {
               {{ t("batchClearSelection") }}
             </button>
           </div>
-          <button
-            v-for="(entry, entryIndex) in queueEntries"
-            :key="entry.key"
-            :data-entry="entry.key"
-            :data-status="entry.row.status ?? 'none'"
-            class="triage-item"
-            :class="{ active: selectedEntry?.key === entry.key, 'is-checked': checkedGroupSet.has(entry.name) }"
-            @click="select(entry.row)"
-          >
-            <span class="queue-item-main">
-              <input
-                type="checkbox"
-                class="triage-item-check"
-                :checked="checkedGroupSet.has(entry.name)"
-                :aria-label="entry.name"
-                @click.stop="toggleGroupCheck(entry.name, entryIndex, $event)"
-              />
-              <span class="status-mark" :class="statusMarkClass(entry.row.status ?? 'none')">
-                <Icon :name="statusIcon(entry.row.status ?? 'none')" :size="11" />
-                <span>{{ statusLabel(entry.row.status ?? "none") }}</span>
+          <template v-if="viewMode === 'flat'">
+            <button
+              v-for="(entry, entryIndex) in queueEntries"
+              :key="entry.key"
+              :data-entry="entry.key"
+              :data-status="entry.row.status ?? 'none'"
+              class="triage-item"
+              :class="{ active: selectedEntry?.key === entry.key, 'is-checked': checkedGroupSet.has(entry.name) }"
+              @click="select(entry.row)"
+            >
+              <span class="queue-item-main">
+                <input
+                  type="checkbox"
+                  class="triage-item-check"
+                  :checked="checkedGroupSet.has(entry.name)"
+                  :aria-label="entry.name"
+                  @click.stop="toggleGroupCheck(entry.name, entryIndex, $event)"
+                />
+                <span class="status-mark" :class="statusMarkClass(entry.row.status ?? 'none')">
+                  <Icon :name="statusIcon(entry.row.status ?? 'none')" :size="11" />
+                  <span>{{ statusLabel(entry.row.status ?? "none") }}</span>
+                </span>
+                <span class="mono queue-item-name">{{ entry.name }}</span>
               </span>
-              <span class="mono queue-item-name">{{ entry.name }}</span>
-            </span>
-            <span class="queue-item-meta">
-              <span class="mono">{{ entry.row.table_count ?? 0 }} {{ t("ledgerTables") }}</span>
-              <span class="mono">{{ entry.row.field_count ?? 0 }} {{ t("ledgerFields") }}</span>
-              <span :title="`${entry.row.comment_forms ?? 0}`">{{ t("colGroupForms", entry.row.meanings ?? 0) }}</span>
-              <span v-if="entry.variants.length > 1" class="queue-item-variants">
-                <span v-for="variant in entry.variants" :key="variant" class="variant-chip mono">{{ variant }}</span>
+              <span class="queue-item-meta">
+                <span class="mono">{{ entry.row.table_count ?? 0 }} {{ t("ledgerTables") }}</span>
+                <span class="mono">{{ entry.row.field_count ?? 0 }} {{ t("ledgerFields") }}</span>
+                <span :title="`${entry.row.comment_forms ?? 0}`">{{ t("colGroupForms", entry.row.meanings ?? 0) }}</span>
+                <span v-if="entry.variants.length > 1" class="queue-item-variants">
+                  <span v-for="variant in entry.variants" :key="variant" class="variant-chip mono">{{ variant }}</span>
+                </span>
               </span>
-            </span>
-          </button>
+            </button>
+          </template>
+          <template v-else>
+            <div v-for="grp in groupedQueueEntries" :key="grp.key" class="triage-group-block">
+              <div class="triage-group-head" @click="toggleGroupCollapse(grp.key)">
+                <Icon :name="collapsedGroups[grp.key] ? 'chevronRight' : 'chevronDown'" :size="12" />
+                <span class="mono triage-group-title">{{ grp.label }}</span>
+                <span class="badge mono tabular triage-group-count">{{ grp.items.length }}</span>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-quiet triage-group-select"
+                  @click.stop="toggleSelectGroup(grp.items)"
+                >
+                  {{ grp.allChecked ? t("issueGroupDeselect") : t("issueGroupSelect") }}
+                </button>
+              </div>
+              <div v-if="!collapsedGroups[grp.key]" class="triage-group-body">
+                <button
+                  v-for="(entry, entryIndex) in grp.items"
+                  :key="entry.key"
+                  :data-entry="entry.key"
+                  :data-status="entry.row.status ?? 'none'"
+                  class="triage-item"
+                  :class="{ active: selectedEntry?.key === entry.key, 'is-checked': checkedGroupSet.has(entry.name) }"
+                  @click="select(entry.row)"
+                >
+                  <span class="queue-item-main">
+                    <input
+                      type="checkbox"
+                      class="triage-item-check"
+                      :checked="checkedGroupSet.has(entry.name)"
+                      :aria-label="entry.name"
+                      @click.stop="toggleGroupCheck(entry.name, entryIndex, $event)"
+                    />
+                    <span class="status-mark" :class="statusMarkClass(entry.row.status ?? 'none')">
+                      <Icon :name="statusIcon(entry.row.status ?? 'none')" :size="11" />
+                      <span>{{ statusLabel(entry.row.status ?? "none") }}</span>
+                    </span>
+                    <span class="mono queue-item-name">{{ entry.name }}</span>
+                  </span>
+                  <span class="queue-item-meta">
+                    <span class="mono">{{ entry.row.table_count ?? 0 }} {{ t("ledgerTables") }}</span>
+                    <span class="mono">{{ entry.row.field_count ?? 0 }} {{ t("ledgerFields") }}</span>
+                    <span :title="`${entry.row.comment_forms ?? 0}`">{{ t("colGroupForms", entry.row.meanings ?? 0) }}</span>
+                  </span>
+                </button>
+              </div>
+            </div>
+          </template>
           <div v-if="loading && !rows.length" class="queue-skeleton">
             <span class="queue-skeleton-row"></span>
             <span class="queue-skeleton-row is-short"></span>

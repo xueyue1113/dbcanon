@@ -2829,3 +2829,239 @@ box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.08);
   height: var(--dc-ctrl-h-sm);
   font-size: var(--dc-fs-xs);
 }
+
+.triage-view-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.triage-group-block {
+  border-bottom: 1px solid var(--dc-line-subtle);
+}
+
+.triage-group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--dc-s2);
+  padding: 7px 10px;
+  background: var(--dc-inset);
+  cursor: pointer;
+  font-size: var(--dc-fs-11);
+  color: var(--dc-text-2);
+}
+
+.triage-group-head:hover {
+  background: var(--dc-hover);
+}
+
+.triage-group-title {
+  font-weight: var(--dc-fw-semibold);
+  color: var(--dc-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.triage-group-count {
+  margin-left: 2px;
+}
+
+.triage-group-select {
+  margin-left: auto;
+  height: 22px;
+  padding: 0 6px;
+  font-size: var(--dc-fs-xs);
+}
+
+.fs-search-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dc-s2);
+  flex-wrap: wrap;
+}
+
+.fs-top-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--dc-s3) var(--dc-s4);
+  margin-bottom: var(--dc-s3);
+  border: 1px solid var(--dc-line-subtle);
+  border-radius: var(--dc-r-md);
+  background: var(--dc-surface);
+}
+
+.fs-top-bars-title {
+  font-size: var(--dc-fs-11);
+  font-weight: var(--dc-fw-semibold);
+  color: var(--dc-text-2);
+}
+
+.fs-top-bar-row {
+  display: grid;
+  grid-template-columns: 160px 1fr 40px;
+  align-items: center;
+  gap: var(--dc-s2);
+  padding: 3px 6px;
+  border: 0;
+  border-radius: var(--dc-r-sm);
+  background: transparent;
+  color: var(--dc-text-2);
+  font-size: var(--dc-fs-11);
+  text-align: left;
+  cursor: pointer;
+}
+
+.fs-top-bar-row:hover {
+  background: var(--dc-hover);
+}
+
+.fs-top-bar-row.active {
+  background: var(--dc-brand-soft);
+  color: var(--dc-brand-ink);
+}
+
+.fs-top-bar-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fs-top-bar-track {
+  height: 8px;
+  border-radius: var(--dc-r-pill);
+  background: var(--dc-inset);
+  overflow: hidden;
+}
+
+.fs-top-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--dc-r-pill);
+  background: var(--dc-brand);
+}
+
+.fs-top-bar-count {
+  text-align: right;
+  font-weight: var(--dc-fw-semibold);
+  color: var(--dc-text);
+}
+
+.ai-req-prio-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: var(--dc-s2);
+}
+
+.pii-level-bar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--dc-line-subtle);
+  background: var(--dc-inset);
+}
+
+.pii-level-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pii-level-bar-title {
+  font-size: var(--dc-fs-11);
+  font-weight: var(--dc-fw-semibold);
+  color: var(--dc-text-2);
+}
+
+.pii-level-bar-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: var(--dc-fs-11);
+}
+
+.pii-lvl-tag.is-l1 {
+  color: var(--dc-ok-ink);
+}
+
+.pii-lvl-tag.is-l2 {
+  color: var(--dc-info-ink);
+}
+
+.pii-lvl-tag.is-l3 {
+  color: var(--dc-warn-ink);
+}
+
+.pii-lvl-tag.is-l4 {
+  color: var(--dc-danger-ink);
+}
+
+.pii-lvl-tag.is-u {
+  color: var(--dc-text-3);
+}
+
+.pii-level-track {
+  display: flex;
+  height: 7px;
+  border-radius: var(--dc-r-pill);
+  background: var(--dc-line-subtle);
+  overflow: hidden;
+}
+
+.pii-level-seg {
+  display: block;
+  height: 100%;
+}
+
+.pii-level-seg.is-l1 {
+  background: var(--dc-ok);
+}
+
+.pii-level-seg.is-l2 {
+  background: var(--dc-info);
+}
+
+.pii-level-seg.is-l3 {
+  background: var(--dc-warn);
+}
+
+.pii-level-seg.is-l4 {
+  background: var(--dc-danger);
+}
+
+.pii-level-seg.is-u {
+  background: var(--dc-line-strong);
+}
+
+.pii-cat-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.pii-cat-pill {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--dc-line);
+  border-radius: var(--dc-r-pill);
+  background: var(--dc-surface);
+  color: var(--dc-text-2);
+  font-size: var(--dc-fs-11);
+  cursor: pointer;
+}
+
+.pii-cat-pill.active {
+  border-color: var(--dc-brand);
+  background: var(--dc-brand-soft);
+  color: var(--dc-brand-ink);
+  font-weight: var(--dc-fw-semibold);
+}

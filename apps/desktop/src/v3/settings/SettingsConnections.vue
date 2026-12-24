@@ -26,9 +26,12 @@ import {
   type AgentEnvView,
   type PatrolView,
 } from "../api";
+import { CONNECTION_COLOR_SWATCH } from "../connUrl";
 import {
   AUTO_SCAN_INTERVALS,
   activeConnection,
+  connectionMeta,
+  connections,
   lineageEnabled,
   prefs,
   projectRoot,
@@ -87,6 +90,56 @@ const pendingRoot = ref<{ from: string; to: string; info: PathCheckView } | null
 const logView = ref<RunLogView | null>(null);
 const logBusy = ref(false);
 const logError = ref("");
+const connFilter = ref("");
+
+const filteredConnections = computed(() => {
+  const needle = connFilter.value.trim().toLowerCase();
+  if (!needle) return connections.value;
+  return connections.value.filter((item) => {
+    const hay = `${item.name} ${item.type_key} ${item.host ?? ""} ${item.database ?? ""} ${connectionMeta.value[item.id]?.group ?? ""}`.toLowerCase();
+    return hay.includes(needle);
+  });
+});
+
+function connColorKey(id: string): string {
+  return connectionMeta.value[id]?.color ?? "";
+}
+
+function connColorSwatch(id: string): string {
+  return CONNECTION_COLOR_SWATCH[connColorKey(id)] ?? "var(--dc-text-3)";
+}
+
+function connEndpoint(item: (typeof connections.value)[number]): string {
+  if (item.sqlite_path) {
+    const parts = item.sqlite_path.split(/[\\/]/);
+    return parts[parts.length - 1] || item.sqlite_path;
+  }
+  const hostPort = [item.host, item.port].filter(Boolean).join(":");
+  if (hostPort && item.database) return `${hostPort}/${item.database}`;
+  return hostPort || item.database || "—";
+}
+
+async function copySanitizedConnectionsMd(): Promise<void> {
+  const rows = filteredConnections.value.length ? filteredConnections.value : connections.value;
+  if (!rows.length) return;
+  const header = [
+    "| Name | Driver | Host | Port | Database | Color |",
+    "| --- | --- | --- | --- | --- | --- |",
+  ];
+  const body = rows.map((item) => {
+    const color = connColorKey(item.id) || "default";
+    const host = item.host || (item.sqlite_path ? "local-file" : "—");
+    const port = item.port || "—";
+    const db = item.database || "—";
+    return `| ${item.name} | ${item.type_key} | ${host} | ${port} | ${db} | ${color} |`;
+  });
+  try {
+    await copyText([...header, ...body].join("\n"));
+    toast(t("settingConnCopiedMarkdown"));
+  } catch (reason) {
+    toast(String(reason));
+  }
+}
 
 const SCAN_INTERVAL_ITEMS = computed<TabItem[]>(() =>
   AUTO_SCAN_INTERVALS.map((item) => ({
@@ -448,6 +501,49 @@ defineExpose({
 
 <template>
   <template v-if="section === 'data'">
+    <div v-if="connections.length" class="settings-group">
+      <div class="conn-summary-head">
+        <div>
+          <h3 class="settings-group-title">{{ t("settingConnSummaryTitle") }}</h3>
+          <div class="setting-help">{{ t("settingConnSummaryHint") }}</div>
+        </div>
+        <button type="button" class="btn btn-sm" @click="copySanitizedConnectionsMd()">
+          <Icon name="copy" :size="12" />
+          <span>{{ t("settingConnCopyMarkdown") }}</span>
+        </button>
+      </div>
+      <div v-if="connections.length >= 2" class="conn-summary-search-wrap">
+        <Icon name="search" :size="12" class="conn-summary-search-icon" />
+        <input
+          v-model="connFilter"
+          type="text"
+          class="input conn-summary-search-input"
+          :placeholder="t('settingConnSearchPlaceholder')"
+          :aria-label="t('settingConnSearchPlaceholder')"
+        />
+        <button
+          v-if="connFilter"
+          type="button"
+          class="conn-summary-search-clear"
+          :aria-label="t('treeClearSearch')"
+          @click="connFilter = ''"
+        >
+          <Icon name="close" :size="11" />
+        </button>
+      </div>
+      <div class="conn-summary-list">
+        <div v-for="item in filteredConnections" :key="item.id" class="conn-summary-row">
+          <div class="conn-summary-main">
+            <span class="conn-dot" :style="{ background: connColorSwatch(item.id) }"></span>
+            <span class="mono conn-summary-name">{{ item.name }}</span>
+            <span class="kind-mini">{{ item.type_key }}</span>
+          </div>
+          <span class="mono conn-summary-endpoint">{{ connEndpoint(item) }}</span>
+        </div>
+        <p v-if="!filteredConnections.length" class="section-note">{{ t("settingConnEmpty") }}</p>
+      </div>
+    </div>
+
     <div class="settings-group">
       <h3 class="settings-group-title">{{ t("settingsData") }}</h3>
       <div class="setting-row setting-row-path">

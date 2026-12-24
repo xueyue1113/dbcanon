@@ -2807,3 +2807,99 @@
   font-size: var(--dc-fs-11);
   font-weight: 600;
 }
+
+.semantic-drift-bar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: var(--dc-s3) 0 4px;
+}
+
+.semantic-drift-track {
+  display: flex;
+  height: 8px;
+  border-radius: var(--dc-r-pill);
+  background: var(--dc-inset);
+  overflow: hidden;
+}
+
+.semantic-drift-seg {
+  display: block;
+  height: 100%;
+}
+
+.semantic-drift-seg.is-ok {
+  background: var(--dc-ok);
+}
+
+.semantic-drift-seg.is-partial {
+  background: var(--dc-warn);
+}
+
+.semantic-drift-seg.is-mismatch {
+  background: var(--dc-danger);
+}
+
+.semantic-drift-seg.is-error {
+  background: var(--dc-text-3);
+}
+
+.semantic-drift-legend {
+  display: flex;
+  align-items: center;
+  gap: var(--dc-s4);
+  flex-wrap: wrap;
+  font-size: var(--dc-fs-11);
+}
+
+.semantic-drift-legend-item.is-ok {
+  color: var(--dc-ok-ink);
+}
+
+.semantic-drift-legend-item.is-partial {
+  color: var(--dc-warn-ink);
+}
+
+.semantic-drift-legend-item.is-mismatch {
+  color: var(--dc-danger-ink);
+}
+
+.semantic-drift-legend-item.is-error {
+  color: var(--dc-text-3);
+}
+
+.semantic-grouped-tables {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dc-s3);
+}
+
+.semantic-table-group {
+  border: 1px solid var(--dc-line-subtle);
+  border-radius: var(--dc-r-md);
+  background: var(--dc-surface);
+  overflow: hidden;
+}
+
+.semantic-table-group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--dc-s2);
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--dc-line-subtle);
+  background: var(--dc-inset);
+  color: var(--dc-text);
+  font-size: var(--dc-fs-12);
+  text-align: left;
+  cursor: pointer;
+}
+
+.semantic-table-group-head:hover {
+  background: var(--dc-hover);
+}
+
+.semantic-table-group-name {
+  font-weight: var(--dc-fw-semibold);
+}

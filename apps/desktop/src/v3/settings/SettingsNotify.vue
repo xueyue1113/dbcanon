@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, watch, type Ref } from "vue";
 import Icon from "../Icon.vue";
+import { copyText } from "../clipboard";
 import { useModal } from "../useModal";
 import {
   notifyConfigGet,
@@ -53,6 +54,65 @@ const smtpClearButton = ref<HTMLButtonElement | null>(null);
 const webhookForm = ref<WebhookRow[]>([]);
 const visibleWebhooks = computed(() => webhookForm.value.filter((item) => !item.remove));
 const WEBHOOK_KINDS = ["feishu", "dingtalk", "wecom", "slack", "generic"];
+const previewChannel = ref("feishu");
+
+const activePreviewChannel = computed(() => visibleWebhooks.value[0]?.kind ?? previewChannel.value);
+
+const samplePayloadJson = computed(() => {
+  const ch = activePreviewChannel.value;
+  const title = t("notifyCardAlertTitle");
+  const body = t("notifyCardAlertBody");
+  if (ch === "feishu") {
+    return JSON.stringify(
+      {
+        msg_type: "interactive",
+        card: {
+          header: { title: { tag: "plain_text", content: title }, template: "orange" },
+          elements: [{ tag: "markdown", content: body }],
+        },
+      },
+      null,
+      2,
+    );
+  }
+  if (ch === "dingtalk") {
+    return JSON.stringify({ msgtype: "markdown", markdown: { title, text: `### ${title}\n\n${body}` } }, null, 2);
+  }
+  if (ch === "wecom") {
+    return JSON.stringify({ msgtype: "markdown", markdown: { content: `### ${title}\n> ${body}` } }, null, 2);
+  }
+  if (ch === "slack") {
+    return JSON.stringify(
+      {
+        text: title,
+        blocks: [
+          { type: "header", text: { type: "plain_text", text: title } },
+          { type: "section", text: { type: "mrkdwn", text: body } },
+        ],
+      },
+      null,
+      2,
+    );
+  }
+  return JSON.stringify(
+    {
+      event: "dbcanon.patrol.alert",
+      severity: "warn",
+      readonly: true,
+      title,
+      summary: body,
+      changes: 3,
+      timestamp: new Date().toISOString(),
+    },
+    null,
+    2,
+  );
+});
+
+async function copySamplePayload(): Promise<void> {
+  await copyText(samplePayloadJson.value);
+  toast(t("notifyCardPayloadCopied"));
+}
 
 watch(
   notify,
@@ -403,6 +463,34 @@ defineExpose({
       </div>
     </div>
     <p v-if="!visibleWebhooks.length" class="section-note">{{ t("settingNotifyEmpty") }}</p>
+    <div class="notify-card-preview">
+      <div class="notify-card-preview-head">
+        <span class="notify-card-preview-label">{{ t("notifyCardPreviewTitle") }}</span>
+        <div class="notify-card-preview-actions">
+          <div class="notify-channel-pills" role="group">
+            <button
+              v-for="kind in WEBHOOK_KINDS"
+              :key="kind"
+              type="button"
+              class="notify-channel-pill mono"
+              :class="{ active: activePreviewChannel === kind }"
+              @click="previewChannel = kind"
+            >
+              {{ kind }}
+            </button>
+          </div>
+          <button type="button" class="btn btn-sm" @click="copySamplePayload()">
+            <Icon name="copy" :size="12" />
+            <span>{{ t("notifyCardCopyPayload") }}</span>
+          </button>
+        </div>
+      </div>
+      <div class="notify-alert-card" :class="`ch-${activePreviewChannel}`">
+        <div class="notify-alert-title">{{ t("notifyCardAlertTitle") }}</div>
+        <div class="notify-alert-body">{{ t("notifyCardAlertBody") }}</div>
+        <div class="notify-alert-meta mono">{{ t("notifyCardAlertMeta", activePreviewChannel) }}</div>
+      </div>
+    </div>
   </div>
 
   <div class="settings-group">

@@ -231,6 +231,15 @@ export const ZH_SEMANTIC = {
   semanticVerifyQuery: "去查询验证",
   semanticCopyReport: "复制 Markdown 报告",
   semanticReportCopied: "已复制语义巡检 Markdown 报告",
+  semanticDistLabel: "检查结果分布",
+  semanticDistOk: "正常",
+  semanticDistPartial: "部分异常",
+  semanticDistMismatch: "异常",
+  semanticDistError: "错误",
+  semanticGroupByTable: "按表分组",
+  semanticGroupCount: (n: unknown) => `${n} 个字段`,
+  semanticCopyYamlFix: "复制 YAML/陷阱修复",
+  semanticYamlFixCopied: (col: unknown) => `已复制 ${col} 的修复片段`,
 };
 
 export const EN_SEMANTIC = {
@@ -467,4 +476,13 @@ export const EN_SEMANTIC = {
   semanticVerifyQuery: "Verify in Query",
   semanticCopyReport: "Copy Markdown report",
   semanticReportCopied: "Semantic audit Markdown report copied",
+  semanticDistLabel: "Check distribution",
+  semanticDistOk: "OK",
+  semanticDistPartial: "Partial",
+  semanticDistMismatch: "Mismatch",
+  semanticDistError: "Error",
+  semanticGroupByTable: "Group by Table",
+  semanticGroupCount: (n: unknown) => `${n} cols`,
+  semanticCopyYamlFix: "Copy YAML/Trap Fix",
+  semanticYamlFixCopied: (col: unknown) => `Copied fix snippet for ${col}`,
 };

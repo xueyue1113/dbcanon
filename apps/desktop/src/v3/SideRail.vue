@@ -7,6 +7,7 @@ import { aiRequestsList } from "./api/ai";
 import { CONNECTION_COLOR_SWATCH } from "./connUrl";
 import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
 import { useModal } from "./useModal";
+import { useQueryPreset } from "./queryBus";
 import {
   activeConnection,
   activeConnectionId,
@@ -44,6 +45,32 @@ const PINNED_STORAGE_KEY = "dbcanon.v3.pinnedTables";
 const treeSearchInput = ref<HTMLInputElement | null>(null);
 const MAX_ITEMS = 200;
 
+const LAYER_OPTIONS = ["ALL", "ODS", "DWD", "DWS", "ADS"] as const;
+type LayerOption = (typeof LAYER_OPTIONS)[number];
+const layerFilter = ref<LayerOption>("ALL");
+
+function matchesLayer(table: { name: string; schema: string; prefix: string }, layer: LayerOption): boolean {
+  if (layer === "ALL") return true;
+  const tag = layer.toLowerCase();
+  const name = table.name.toLowerCase();
+  const schema = (table.schema || "").toLowerCase();
+  const prefix = (table.prefix || "").toLowerCase();
+  return name.startsWith(`${tag}_`) || schema === tag || schema.startsWith(`${tag}_`) || prefix === tag || prefix.startsWith(`${tag}_`);
+}
+
+function tableCoveragePct(table: { column_count: number; missing_count: number }): number {
+  if (!table.column_count) return 100;
+  const covered = Math.max(0, table.column_count - table.missing_count);
+  return Math.round((covered / table.column_count) * 100);
+}
+
+function coverageDotClass(table: { column_count: number; missing_count: number }): string {
+  const pct = tableCoveragePct(table);
+  if (pct >= 90) return "dot-cov-high";
+  if (pct >= 50) return "dot-cov-mid";
+  return "dot-cov-low";
+}
+
 function readPinnedMap(): Record<string, string[]> {
   try {
     const raw = localStorage.getItem(PINNED_STORAGE_KEY);
@@ -57,12 +84,39 @@ function readPinnedMap(): Record<string, string[]> {
 
 const pinnedMap = ref<Record<string, string[]>>(readPinnedMap());
 const pinnedScopeKey = computed(() => activeConnection.value?.id || "default");
+const pinnedSet = computed(() => new Set(pinnedMap.value[pinnedScopeKey.value] ?? []));
 const pinnedRows = computed(() => {
   const names = pinnedMap.value[pinnedScopeKey.value] ?? [];
   if (!names.length) return [];
   const byName = new Map((overview.value?.tables ?? []).map((row) => [row.name, row]));
   return names.map((name) => byName.get(name)).filter((row): row is NonNullable<typeof row> => Boolean(row));
 });
+
+function isPinned(name: string): boolean {
+  return pinnedSet.value.has(name);
+}
+
+function togglePin(name: string): void {
+  const scope = pinnedScopeKey.value;
+  const nextMap = { ...pinnedMap.value };
+  const current = [...(nextMap[scope] ?? [])];
+  const idx = current.indexOf(name);
+  if (idx >= 0) current.splice(idx, 1);
+  else current.unshift(name);
+  nextMap[scope] = current;
+  pinnedMap.value = nextMap;
+  try {
+    localStorage.setItem(PINNED_STORAGE_KEY, JSON.stringify(nextMap));
+  } catch {
+    return;
+  }
+  window.dispatchEvent(new CustomEvent("dbcanon:pinned-changed"));
+}
+
+function openInQuery(name: string): void {
+  useQueryPreset(`SELECT * FROM ${name} LIMIT 50;`, name);
+  go("query");
+}
 
 function onPinnedChanged(): void {
   pinnedMap.value = readPinnedMap();
@@ -177,16 +231,19 @@ const plan = computed<{ groups: PlanGroup[]; hidden: number }>(() => {
   const groups: PlanGroup[] = [];
   let budget = MAX_ITEMS;
   let hidden = 0;
+  const activeLayer = layerFilter.value;
   for (const group of sourceGroups()) {
-    const open = searching.value || expandedGroups[group.key] === true;
+    const layerItems = activeLayer === "ALL" ? group.items : group.items.filter((item) => matchesLayer(item, activeLayer));
+    if (activeLayer !== "ALL" && layerItems.length === 0) continue;
+    const open = searching.value || activeLayer !== "ALL" || expandedGroups[group.key] === true;
     let items: typeof filteredTables.value = [];
     if (open) {
-      const take = Math.max(0, Math.min(budget, group.items.length));
-      items = group.items.slice(0, take);
+      const take = Math.max(0, Math.min(budget, layerItems.length));
+      items = layerItems.slice(0, take);
       budget -= items.length;
-      hidden += group.items.length - items.length;
+      hidden += layerItems.length - items.length;
     }
-    groups.push({ key: group.key, label: group.label, mono: group.mono, total: group.items.length, open, items });
+    groups.push({ key: group.key, label: group.label, mono: group.mono, total: layerItems.length, open, items });
   }
   return { groups, hidden: hidden + Math.max(0, budget < 0 ? -budget : 0) };
 });
@@ -503,9 +560,20 @@ function iconFor(kind: string): string {
       </button>
     </div>
 
+    <div v-if="(overview?.tables?.length ?? 0) > 0" class="tree-layer-pills" role="group" :aria-label="t('treeFilterLabel')">
+      <button
+        v-for="layer in LAYER_OPTIONS"
+        :key="layer"
+        type="button"
+        class="tree-layer-pill"
+        :class="{ active: layerFilter === layer }"
+        @click="layerFilter = layer"
+      >{{ layer === 'ALL' ? t('treeLayerAll') : layer }}</button>
+    </div>
+
     <div class="tree-scroll" role="list">
       <div v-if="!plan.groups.length" class="tree-empty">{{ t("treeNoMatch") }}</div>
-      <template v-if="pinnedRows.length && !searching">
+      <template v-if="pinnedRows.length && !searching && layerFilter === 'ALL'">
         <button
           type="button"
           class="domain-group-btn"
@@ -519,22 +587,55 @@ function iconFor(kind: string): string {
           <span class="mono tree-group-count">{{ pinnedRows.length }}</span>
         </button>
         <template v-if="pinnedOpen">
-          <button
+          <div
             v-for="table in pinnedRows"
             :key="`pinned:${table.name}`"
-            class="tree-item"
+            class="tree-item-row"
             :class="{ active: state.surface === 'table' && state.table === table.name }"
             role="listitem"
-            @click="openTable(table.name)"
           >
-            <span class="tree-item-left">
-              <Icon :name="iconFor(table.kind)" :size="13" />
-              <span class="tree-name">{{ table.name }}</span>
+            <button
+              type="button"
+              class="tree-item"
+              :class="{ active: state.surface === 'table' && state.table === table.name }"
+              @click="openTable(table.name)"
+            >
+              <span class="tree-item-left">
+                <Icon :name="iconFor(table.kind)" :size="13" />
+                <span class="tree-name">{{ table.name }}</span>
+              </span>
+              <span class="tree-badges">
+                <span
+                  class="dot-indicator"
+                  :class="coverageDotClass(table)"
+                  :title="t('treeCoverageTip', tableCoveragePct(table))"
+                ></span>
+              </span>
+            </button>
+            <span class="tree-item-actions">
+              <button
+                type="button"
+                class="tree-quick-btn is-pinned"
+                :title="t('treeUnpinAction')"
+                :aria-label="t('treeUnpinAction')"
+                @click.stop="togglePin(table.name)"
+              >
+                <Icon name="check" :size="11" />
+              </button>
+              <button
+                type="button"
+                class="tree-quick-btn"
+                :title="t('treeOpenQueryAction')"
+                :aria-label="t('treeOpenQueryAction')"
+                @click.stop="openInQuery(table.name)"
+              >
+                <Icon name="query" :size="11" />
+              </button>
             </span>
-          </button>
+          </div>
         </template>
       </template>
-      <template v-if="recentRows.length && !searching">
+      <template v-if="recentRows.length && !searching && layerFilter === 'ALL'">
         <button
           type="button"
           class="domain-group-btn"
@@ -548,22 +649,53 @@ function iconFor(kind: string): string {
           <span class="mono tree-group-count">{{ recentRows.length }}</span>
         </button>
         <template v-if="recentOpen">
-          <button
+          <div
             v-for="table in recentRows"
             :key="`recent:${table.name}`"
-            class="tree-item"
+            class="tree-item-row"
             :class="{ active: state.surface === 'table' && state.table === table.name }"
             role="listitem"
-            @click="openTable(table.name)"
           >
-            <span class="tree-item-left">
-              <Icon :name="iconFor(table.kind)" :size="13" />
-              <span class="tree-name">{{ table.name }}</span>
+            <button
+              type="button"
+              class="tree-item"
+              :class="{ active: state.surface === 'table' && state.table === table.name }"
+              @click="openTable(table.name)"
+            >
+              <span class="tree-item-left">
+                <Icon :name="iconFor(table.kind)" :size="13" />
+                <span class="tree-name">{{ table.name }}</span>
+              </span>
+              <span class="tree-badges">
+                <span
+                  class="dot-indicator"
+                  :class="tableState(table) === 'issue' ? 'dot-issue' : coverageDotClass(table)"
+                  :title="t('treeCoverageTip', tableCoveragePct(table))"
+                ></span>
+              </span>
+            </button>
+            <span class="tree-item-actions">
+              <button
+                type="button"
+                class="tree-quick-btn"
+                :class="{ 'is-pinned': isPinned(table.name) }"
+                :title="isPinned(table.name) ? t('treeUnpinAction') : t('treePinAction')"
+                :aria-label="isPinned(table.name) ? t('treeUnpinAction') : t('treePinAction')"
+                @click.stop="togglePin(table.name)"
+              >
+                <Icon :name="isPinned(table.name) ? 'check' : 'plus'" :size="11" />
+              </button>
+              <button
+                type="button"
+                class="tree-quick-btn"
+                :title="t('treeOpenQueryAction')"
+                :aria-label="t('treeOpenQueryAction')"
+                @click.stop="openInQuery(table.name)"
+              >
+                <Icon name="query" :size="11" />
+              </button>
             </span>
-            <span class="tree-badges">
-              <span class="dot-indicator" :class="{ 'dot-issue': tableState(table) === 'issue', 'dot-warn': tableState(table) === 'missing' }"></span>
-            </span>
-          </button>
+          </div>
         </template>
       </template>
       <template v-for="group in plan.groups" :key="group.key">
@@ -575,23 +707,54 @@ function iconFor(kind: string): string {
           <span class="mono tree-group-count">{{ group.total }}</span>
         </button>
         <template v-if="group.open">
-          <button
+          <div
             v-for="table in group.items"
             :key="table.name"
-            class="tree-item"
+            class="tree-item-row"
             :class="{ active: state.surface === 'table' && state.table === table.name }"
             role="listitem"
-            @click="openTable(table.name)"
           >
-            <span class="tree-item-left">
-              <Icon :name="iconFor(table.kind)" :size="13" />
-              <span class="tree-name">{{ table.name }}</span>
+            <button
+              type="button"
+              class="tree-item"
+              :class="{ active: state.surface === 'table' && state.table === table.name }"
+              @click="openTable(table.name)"
+            >
+              <span class="tree-item-left">
+                <Icon :name="iconFor(table.kind)" :size="13" />
+                <span class="tree-name">{{ table.name }}</span>
+              </span>
+              <span class="tree-badges">
+                <span
+                  class="dot-indicator"
+                  :class="tableState(table) === 'issue' ? 'dot-issue' : coverageDotClass(table)"
+                  :title="t('treeCoverageTip', tableCoveragePct(table))"
+                ></span>
+                <span v-if="table.kind !== 'table'" class="kind-mini">{{ table.kind.toUpperCase() }}</span>
+              </span>
+            </button>
+            <span class="tree-item-actions">
+              <button
+                type="button"
+                class="tree-quick-btn"
+                :class="{ 'is-pinned': isPinned(table.name) }"
+                :title="isPinned(table.name) ? t('treeUnpinAction') : t('treePinAction')"
+                :aria-label="isPinned(table.name) ? t('treeUnpinAction') : t('treePinAction')"
+                @click.stop="togglePin(table.name)"
+              >
+                <Icon :name="isPinned(table.name) ? 'check' : 'plus'" :size="11" />
+              </button>
+              <button
+                type="button"
+                class="tree-quick-btn"
+                :title="t('treeOpenQueryAction')"
+                :aria-label="t('treeOpenQueryAction')"
+                @click.stop="openInQuery(table.name)"
+              >
+                <Icon name="query" :size="11" />
+              </button>
             </span>
-            <span class="tree-badges">
-              <span class="dot-indicator" :class="{ 'dot-issue': tableState(table) === 'issue', 'dot-warn': tableState(table) === 'missing' }"></span>
-              <span v-if="table.kind !== 'table'" class="kind-mini">{{ table.kind.toUpperCase() }}</span>
-            </span>
-          </button>
+          </div>
         </template>
       </template>
       <p v-if="plan.hidden > 0" class="tree-note">{{ t("treeTruncated", plan.hidden) }}</p>

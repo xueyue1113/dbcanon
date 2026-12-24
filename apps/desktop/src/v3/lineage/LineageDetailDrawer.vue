@@ -13,8 +13,9 @@ import {
   type LineageReviewAction,
   type LineageVerificationStatus,
 } from "../api";
+import { copyText } from "../clipboard";
 import type { Lang } from "../i18n";
-import { t } from "../state";
+import { t, toast } from "../state";
 import { formatStamp } from "../time";
 import type { CatalogMatchStatus, ColumnFormulaStep } from "./useLineageGraph";
 
@@ -60,6 +61,12 @@ const props = defineProps<{
     transitiveDown: number;
     maxUpDepth: number;
     maxDownDepth: number;
+  } | null;
+  nodeImpactDetails?: {
+    directUpNames: string[];
+    directDownNames: string[];
+    downstreamByHop: Array<{ depth: number; tables: Array<{ name: string; layer: string }> }>;
+    adsDwsAffected: Array<{ name: string; layer: string; depth: number }>;
   } | null;
 }>();
 
@@ -154,6 +161,70 @@ function impactNodeLocation(node: ColumnImpactNode): string {
 
 function impactLayerLabel(layer: string): string {
   return layer ? layer.toUpperCase() : "";
+}
+
+const blastBriefCopied = ref(false);
+let blastBriefTimer: number | null = null;
+
+async function copyBlastBrief(): Promise<void> {
+  const node = props.selectedNode;
+  const imp = props.nodeImpact;
+  if (!node || !imp) return;
+  const details = props.nodeImpactDetails;
+  const targetName = node.schema ? `${node.schema}.${node.name}` : node.name;
+  const lines: string[] = [
+    `# Change Impact Brief: \`${targetName}\``,
+    "",
+    `- **Object kind**: ${props.kindLabel(node.kind)}`,
+    `- **Direct upstream**: ${imp.directUp}${details?.directUpNames.length ? ` (${details.directUpNames.slice(0, 10).map((n) => `\`${n}\``).join(", ")}${details.directUpNames.length > 10 ? `, +${details.directUpNames.length - 10} more` : ""})` : ""}`,
+    `- **Direct downstream**: ${imp.directDown}${details?.directDownNames.length ? ` (${details.directDownNames.slice(0, 10).map((n) => `\`${n}\``).join(", ")}${details.directDownNames.length > 10 ? `, +${details.directDownNames.length - 10} more` : ""})` : ""}`,
+    `- **Total upstream blast radius**: ${imp.transitiveUp} tables (max ${imp.maxUpDepth} hops)`,
+    `- **Total downstream blast radius**: ${imp.transitiveDown} tables (max ${imp.maxDownDepth} hops)`,
+    "",
+    "## Affected ADS / DWS Tables (by hop depth)",
+  ];
+  const adsDws = details?.adsDwsAffected ?? [];
+  if (!adsDws.length) {
+    lines.push("- None detected in the loaded lineage graph.");
+  } else {
+    const byHop = new Map<number, Array<{ name: string; layer: string }>>();
+    for (const item of adsDws) {
+      let arr = byHop.get(item.depth);
+      if (!arr) { arr = []; byHop.set(item.depth, arr); }
+      arr.push({ name: item.name, layer: item.layer });
+    }
+    for (const depth of Array.from(byHop.keys()).sort((a, b) => a - b)) {
+      const list = byHop.get(depth)!;
+      lines.push(`- **Hop ${depth}**: ${list.map((x) => `\`${x.name}\` (${x.layer})`).join(", ")}`);
+    }
+  }
+  const hopGroups = details?.downstreamByHop ?? [];
+  if (hopGroups.length) {
+    lines.push("", "## Full Downstream Breakdown by Hop");
+    for (const group of hopGroups.slice(0, 6)) {
+      const sample = group.tables.slice(0, 15).map((x) => `\`${x.name}\``).join(", ");
+      const extra = group.tables.length > 15 ? ` (+${group.tables.length - 15} more)` : "";
+      lines.push(`- **Hop ${group.depth}** (${group.tables.length}): ${sample}${extra}`);
+    }
+  }
+  lines.push(
+    "",
+    "## PR / Feishu Review Checklist",
+    "- [ ] Verify backward compatibility for changed columns, types, and nullability",
+    "- [ ] Confirm downstream ETL/BI jobs handle the schema/logic change cleanly",
+    "- [ ] Re-verify sensitive field classification and masking policies on downstream tables",
+    "- [ ] Notify owners of affected `DWS` / `ADS` tables before production rollout",
+    "- [ ] Confirm backfill scope and rollback plan",
+  );
+  try {
+    await copyText(lines.join("\n"));
+    blastBriefCopied.value = true;
+    if (blastBriefTimer !== null) window.clearTimeout(blastBriefTimer);
+    blastBriefTimer = window.setTimeout(() => { blastBriefCopied.value = false; }, 1800);
+    toast(t("lineageBlastBriefCopied"));
+  } catch {
+    toast(t("lineageBlastBriefFailed"));
+  }
 }
 </script>
 
@@ -418,6 +489,14 @@ function impactLayerLabel(layer: string): string {
             <strong class="lineage-blast-num is-down tabular">{{ nodeImpact.transitiveDown }}</strong>
           </div>
         </div>
+        <button
+          type="button"
+          class="btn btn-sm lineage-blast-brief-btn"
+          @click="copyBlastBrief()"
+        >
+          <Icon :name="blastBriefCopied ? 'check' : 'copy'" :size="12" />
+          <span>{{ blastBriefCopied ? t("lineageBlastBriefCopied") : t("lineageBlastCopyBrief") }}</span>
+        </button>
       </section>
 
       <section v-if="selectedField" class="lineage-detail-block">

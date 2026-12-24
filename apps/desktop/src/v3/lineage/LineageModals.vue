@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, toRef } from "vue";
 import Icon from "../Icon.vue";
+import { copyText } from "../clipboard";
 import type { LineageFeedbackPlan, LineageIndexEntry, LineageReviewAction } from "../api";
-import { t } from "../state";
+import { t, toast } from "../state";
 import { useModal } from "../useModal";
 import { REVIEW_BODY_KEYS, REVIEW_CONFIRM_KEYS, REVIEW_TITLE_KEYS } from "./lineageHelpers";
 
@@ -55,6 +56,29 @@ const saveEl = ref<HTMLElement | null>(null);
 const deleteEl = ref<HTMLElement | null>(null);
 const reviewEl = ref<HTMLElement | null>(null);
 const feedbackEl = ref<HTMLElement | null>(null);
+const feedbackFilter = ref("");
+const copiedKey = ref("");
+let copiedTimer: number | null = null;
+
+async function copyIdentifier(value: string, key: string): Promise<void> {
+  if (!value) return;
+  try {
+    await copyText(value);
+    copiedKey.value = key;
+    if (copiedTimer !== null) window.clearTimeout(copiedTimer);
+    copiedTimer = window.setTimeout(() => { copiedKey.value = ""; }, 1400);
+    toast(t("lineageModalCopied"));
+  } catch {
+    toast(t("lineageTableCopyFailed"));
+  }
+}
+
+function onFeedbackKeydown(event: KeyboardEvent): void {
+  if (event.key === "Escape" && feedbackFilter.value.trim()) {
+    event.stopPropagation();
+    feedbackFilter.value = "";
+  }
+}
 
 const clearModal = useModal({
   open: toRef(props, "clearOpen"),
@@ -88,28 +112,42 @@ const feedbackModal = useModal({
   container: feedbackEl,
   busy: toRef(props, "feedbackBusy"),
   onClose: () => {
-    if (!props.feedbackBusy) emit("update:feedbackOpen", false);
+    if (!props.feedbackBusy) {
+      feedbackFilter.value = "";
+      emit("update:feedbackOpen", false);
+    }
   },
 });
 
-const previewComments = computed(() =>
-  (props.feedbackPlan?.comment_suggestions ?? []).slice(0, FEEDBACK_PREVIEW_CAP),
-);
-const previewSensitivities = computed(() =>
-  (props.feedbackPlan?.sensitivity_suggestions ?? []).slice(0, FEEDBACK_PREVIEW_CAP),
-);
-const previewProfiles = computed(() =>
-  (props.feedbackPlan?.table_profiles ?? []).slice(0, FEEDBACK_PREVIEW_CAP),
-);
-const extraComments = computed(() =>
-  Math.max(0, (props.feedbackPlan?.comment_suggestions.length ?? 0) - FEEDBACK_PREVIEW_CAP),
-);
-const extraSensitivities = computed(() =>
-  Math.max(0, (props.feedbackPlan?.sensitivity_suggestions.length ?? 0) - FEEDBACK_PREVIEW_CAP),
-);
-const extraProfiles = computed(() =>
-  Math.max(0, (props.feedbackPlan?.table_profiles.length ?? 0) - FEEDBACK_PREVIEW_CAP),
-);
+const filteredComments = computed(() => {
+  const list = props.feedbackPlan?.comment_suggestions ?? [];
+  const q = feedbackFilter.value.trim().toLowerCase();
+  if (!q) return list;
+  return list.filter((item) =>
+    `${item.target_table}.${item.target_column} ${item.suggested_meaning} ${item.path.join(" ")}`.toLowerCase().includes(q),
+  );
+});
+const filteredSensitivities = computed(() => {
+  const list = props.feedbackPlan?.sensitivity_suggestions ?? [];
+  const q = feedbackFilter.value.trim().toLowerCase();
+  if (!q) return list;
+  return list.filter((item) =>
+    `${item.target_table}.${item.target_column ?? ""} ${item.current_level} ${item.suggested_level} ${item.path.join(" ")}`.toLowerCase().includes(q),
+  );
+});
+const filteredProfiles = computed(() => {
+  const list = props.feedbackPlan?.table_profiles ?? [];
+  const q = feedbackFilter.value.trim().toLowerCase();
+  if (!q) return list;
+  return list.filter((item) => `${item.table} ${item.role} ${item.layer}`.toLowerCase().includes(q));
+});
+
+const previewComments = computed(() => filteredComments.value.slice(0, FEEDBACK_PREVIEW_CAP));
+const previewSensitivities = computed(() => filteredSensitivities.value.slice(0, FEEDBACK_PREVIEW_CAP));
+const previewProfiles = computed(() => filteredProfiles.value.slice(0, FEEDBACK_PREVIEW_CAP));
+const extraComments = computed(() => Math.max(0, filteredComments.value.length - FEEDBACK_PREVIEW_CAP));
+const extraSensitivities = computed(() => Math.max(0, filteredSensitivities.value.length - FEEDBACK_PREVIEW_CAP));
+const extraProfiles = computed(() => Math.max(0, filteredProfiles.value.length - FEEDBACK_PREVIEW_CAP));
 const canConfirmFeedback = computed(() =>
   !props.feedbackBusy &&
   !props.feedbackLoading &&
@@ -162,7 +200,18 @@ const canConfirmFeedback = computed(() =>
       <div class="modal-body lineage-modal-body">
         <p id="lineage-save-body">{{ t("lineageSaveBody", nodeCount, edgeCount) }}</p>
         <p class="section-note">{{ t("lineageSaveEvidence") }}</p>
-        <p class="section-note mono">{{ t("lineageSavePath", root) }}</p>
+        <div class="lineage-modal-id-row">
+          <p class="section-note mono lineage-modal-id-text">{{ t("lineageSavePath", root) }}</p>
+          <button
+            v-if="root"
+            type="button"
+            class="btn btn-sm btn-quiet lineage-modal-copy-btn"
+            :title="t('lineageModalCopy')"
+            @click="copyIdentifier(root, 'save-root')"
+          >
+            <Icon :name="copiedKey === 'save-root' ? 'check' : 'copy'" :size="12" />
+          </button>
+        </div>
         <label class="section-note lineage-actor-label" for="lineage-save-name">{{ t("lineageSaveName") }}</label>
         <input
           id="lineage-save-name"
@@ -170,6 +219,7 @@ const canConfirmFeedback = computed(() =>
           type="text"
           :value="saveName"
           @input="emit('update:saveName', ($event.target as HTMLInputElement).value)"
+          @keydown.enter="emit('confirmSave')"
         />
       </div>
       <div class="modal-foot">
@@ -195,7 +245,18 @@ const canConfirmFeedback = computed(() =>
         </button>
       </div>
       <div class="modal-body">
-        <p id="lineage-delete-body">{{ t("lineageDeleteBody", deleteTarget?.name ?? "") }}</p>
+        <div class="lineage-modal-id-row">
+          <p id="lineage-delete-body" class="lineage-modal-id-text">{{ t("lineageDeleteBody", deleteTarget?.name ?? "") }}</p>
+          <button
+            v-if="deleteTarget?.name"
+            type="button"
+            class="btn btn-sm btn-quiet lineage-modal-copy-btn"
+            :title="t('lineageModalCopy')"
+            @click="copyIdentifier(deleteTarget.name, 'delete-name')"
+          >
+            <Icon :name="copiedKey === 'delete-name' ? 'check' : 'copy'" :size="12" />
+          </button>
+        </div>
       </div>
       <div class="modal-foot">
         <button class="btn" @click="deleteModal.close()">{{ t("cancel") }}</button>
@@ -249,7 +310,7 @@ const canConfirmFeedback = computed(() =>
     </div>
   </div>
 
-  <div v-if="feedbackOpen" class="backdrop" @click.self="feedbackModal.closeFromOverlay()">
+  <div v-if="feedbackOpen" class="backdrop" @click.self="feedbackModal.closeFromOverlay()" @keydown="onFeedbackKeydown">
     <div
       ref="feedbackEl"
       class="modal-sheet feedback-sheet"
@@ -275,6 +336,15 @@ const canConfirmFeedback = computed(() =>
             <span class="badge feedback-stat">{{ t("lineageFeedbackProfilesCount", feedbackPlan.table_profiles.length) }}</span>
           </div>
           <p v-if="feedbackPlan.summary" class="feedback-summary">{{ feedbackPlan.summary }}</p>
+          <div class="lineage-table-search-wrap">
+            <Icon name="search" :size="12" />
+            <input
+              v-model="feedbackFilter"
+              type="search"
+              class="input lineage-table-search"
+              :placeholder="t('lineageModalFilterPlaceholder')"
+            />
+          </div>
           <div class="feedback-toggles">
             <label class="feedback-toggle">
               <input
@@ -298,12 +368,22 @@ const canConfirmFeedback = computed(() =>
 
           <section class="feedback-section">
             <div class="feedback-section-title">{{ t("lineageFeedbackCommentsTitle") }}</div>
-            <p v-if="!previewComments.length" class="section-note">{{ t("lineageFeedbackEmptyComments") }}</p>
+            <p v-if="!previewComments.length" class="section-note">{{ feedbackFilter.trim() ? t("lineageModalNoMatch") : t("lineageFeedbackEmptyComments") }}</p>
             <ul v-else class="feedback-list">
               <li v-for="(item, idx) in previewComments" :key="`c:${idx}:${item.target_table}:${item.target_column}`" class="feedback-item">
                 <div class="feedback-item-top">
                   <span class="mono feedback-target">{{ item.target_table }}.{{ item.target_column }}</span>
-                  <span class="badge feedback-chip">{{ item.confidence }}</span>
+                  <div class="feedback-badges">
+                    <span class="badge feedback-chip">{{ item.confidence }}</span>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-quiet lineage-modal-copy-btn"
+                      :title="t('lineageModalCopy')"
+                      @click="copyIdentifier(`${item.target_table}.${item.target_column}`, `c:${idx}`)"
+                    >
+                      <Icon :name="copiedKey === `c:${idx}` ? 'check' : 'copy'" :size="11" />
+                    </button>
+                  </div>
                 </div>
                 <div class="feedback-meaning">{{ item.suggested_meaning }}</div>
                 <div class="mono feedback-path">
@@ -316,7 +396,7 @@ const canConfirmFeedback = computed(() =>
 
           <section class="feedback-section">
             <div class="feedback-section-title">{{ t("lineageFeedbackSensitivityTitle") }}</div>
-            <p v-if="!previewSensitivities.length" class="section-note">{{ t("lineageFeedbackEmptySensitivity") }}</p>
+            <p v-if="!previewSensitivities.length" class="section-note">{{ feedbackFilter.trim() ? t("lineageModalNoMatch") : t("lineageFeedbackEmptySensitivity") }}</p>
             <ul v-else class="feedback-list">
               <li v-for="(item, idx) in previewSensitivities" :key="`s:${idx}:${item.target_table}:${item.target_column ?? ''}`" class="feedback-item">
                 <div class="feedback-item-top">
@@ -326,6 +406,14 @@ const canConfirmFeedback = computed(() =>
                   <div class="feedback-badges">
                     <span class="badge feedback-stat-warn mono">{{ item.current_level }} → {{ item.suggested_level }}</span>
                     <span v-if="item.propagate_pii" class="badge feedback-stat-danger">{{ t("lineageFeedbackPiiTag") }}</span>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-quiet lineage-modal-copy-btn"
+                      :title="t('lineageModalCopy')"
+                      @click="copyIdentifier(item.target_column ? `${item.target_table}.${item.target_column}` : item.target_table, `s:${idx}`)"
+                    >
+                      <Icon :name="copiedKey === `s:${idx}` ? 'check' : 'copy'" :size="11" />
+                    </button>
                   </div>
                 </div>
                 <div class="mono feedback-path">
@@ -342,7 +430,7 @@ const canConfirmFeedback = computed(() =>
 
           <section class="feedback-section">
             <div class="feedback-section-title">{{ t("lineageFeedbackProfilesTitle") }}</div>
-            <p v-if="!previewProfiles.length" class="section-note">{{ t("lineageFeedbackEmptyProfiles") }}</p>
+            <p v-if="!previewProfiles.length" class="section-note">{{ feedbackFilter.trim() ? t("lineageModalNoMatch") : t("lineageFeedbackEmptyProfiles") }}</p>
             <ul v-else class="feedback-list">
               <li v-for="(item, idx) in previewProfiles" :key="`p:${idx}:${item.table}`" class="feedback-item feedback-item-inline">
                 <span class="mono feedback-target">{{ item.table }}</span>
@@ -351,6 +439,14 @@ const canConfirmFeedback = computed(() =>
                   <span class="section-note tabular">
                     {{ t("lineageFeedbackProfileMeta", item.layer, item.upstream_count, item.downstream_count, item.dws_ads_downstream_count) }}
                   </span>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-quiet lineage-modal-copy-btn"
+                    :title="t('lineageModalCopy')"
+                    @click="copyIdentifier(item.table, `p:${idx}`)"
+                  >
+                    <Icon :name="copiedKey === `p:${idx}` ? 'check' : 'copy'" :size="11" />
+                  </button>
                 </div>
               </li>
             </ul>

@@ -188,7 +188,17 @@ function lineTokens(line: string, language: string): Token[] {
   return [{ text: line, kind: "plain" }];
 }
 
-const language = computed(() => detectLanguage(props.filename));
+const looksLikeDiff = computed(() => {
+  const text = String(props.text ?? "");
+  if (!text) return false;
+  return /^(diff --git |@@ -\d+|--- .+\n\+\+\+ )/m.test(text);
+});
+
+const language = computed(() => {
+  const detected = detectLanguage(props.filename);
+  if (detected !== "text") return detected;
+  return looksLikeDiff.value ? "diff" : "text";
+});
 const languageLabel = computed(() => (language.value === "text" ? "" : language.value));
 const rawLines = computed(() => {
   const text = String(props.text ?? "").replace(/\r\n?/g, "\n");
@@ -200,6 +210,15 @@ const rawLines = computed(() => {
 const totalLines = computed(() => rawLines.value.length);
 const truncated = computed(() => totalLines.value > MAX_LINES);
 const renderedLines = computed(() => rawLines.value.slice(0, MAX_LINES).map((line) => lineTokens(line, language.value)));
+const diffLineClasses = computed(() =>
+  rawLines.value.slice(0, MAX_LINES).map((line) => {
+    if (language.value !== "diff") return "";
+    if (/^(@@ |diff --git |index |\+\+\+ |--- )/.test(line)) return "is-diff-hunk";
+    if (line.startsWith("+")) return "is-diff-add";
+    if (line.startsWith("-")) return "is-diff-del";
+    return "";
+  }),
+);
 const activeLine = ref(1);
 const scrollEl = ref<HTMLElement | null>(null);
 
@@ -244,6 +263,16 @@ const findQuery = ref("");
 const findInputEl = ref<HTMLInputElement | null>(null);
 const findCursor = ref(0);
 const wordWrap = ref(false);
+const goToLineInput = ref("");
+
+function jumpToLineInput(): void {
+  const raw = goToLineInput.value.trim().replace(/^:/, "");
+  if (!/^\d+$/.test(raw)) return;
+  const num = Number(raw);
+  activeLine.value = clampLine(num);
+  goToLineInput.value = "";
+  void scrollActiveIntoView();
+}
 
 const matchLineNumbers = computed<number[]>(() => {
   const needle = findQuery.value.trim().toLowerCase();
@@ -391,6 +420,16 @@ watch(
         >
           <Icon name="chevronDown" :size="11" />
         </button>
+        <input
+          v-model="goToLineInput"
+          type="text"
+          class="vim-goto-input mono tabular"
+          :placeholder="t('vimGoToLinePlaceholder')"
+          :title="t('vimGoToLineTitle')"
+          :aria-label="t('vimGoToLineTitle')"
+          @keydown.enter.prevent="jumpToLineInput()"
+          @keydown.esc.stop="goToLineInput = ''"
+        />
         <button
           type="button"
           class="btn btn-sm btn-ghost vim-wrap-btn"
@@ -418,7 +457,7 @@ watch(
               v-for="(line, index) in renderedLines"
               :key="index"
               class="vim-line"
-              :class="{ active: index + 1 === activeLine, 'is-match': matchLineSet.has(index + 1) }"
+              :class="[diffLineClasses[index], { active: index + 1 === activeLine, 'is-match': matchLineSet.has(index + 1) }]"
               @click="activeLine = index + 1"
             >
               <template v-if="line.length">

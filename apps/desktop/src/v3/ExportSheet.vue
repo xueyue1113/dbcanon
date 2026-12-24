@@ -14,8 +14,11 @@ import {
   exportPrefixGroups,
   exportStandardContract,
   exportStatus,
+  tableDetail,
   type ArtifactInfo,
+  type CatalogColumn,
   type CatalogCounts,
+  type CatalogTable,
   type ExportAiKbResult,
   type ExportAudience,
   type ExportBundleResult,
@@ -26,7 +29,7 @@ import {
 } from "./api";
 import { gateStatus, type GateReportView } from "../api";
 import { exportWeeklyReport, type WeeklyReportExportResult } from "./api/ai";
-import { projectRoot, showToast, state, t, toast } from "./state";
+import { activeConnection, projectRoot, showToast, state, t, toast } from "./state";
 
 const sheetEl = ref<HTMLElement | null>(null);
 const confirmEl = ref<HTMLElement | null>(null);
@@ -52,8 +55,55 @@ const PRESET_CARDS: { id: ExportPreset; titleKey: string; hintKey: string }[] = 
   { id: "csv_bundle", titleKey: "exportPresetCsvTitle", hintKey: "exportPresetCsvHint" },
 ];
 
+type ExportProfileId = "cursor_minimal" | "full_audit" | "offline_dict";
+
+const activeProfile = ref<ExportProfileId | "">("");
+
+const EXPORT_PROFILES: { id: ExportProfileId; titleKey: string; hintKey: string; icon: string }[] = [
+  { id: "cursor_minimal", titleKey: "exportProfileCursor", hintKey: "exportProfileCursorHint", icon: "sparkles" },
+  { id: "full_audit", titleKey: "exportProfileAudit", hintKey: "exportProfileAuditHint", icon: "shield" },
+  { id: "offline_dict", titleKey: "exportProfileOffline", hintKey: "exportProfileOfflineHint", icon: "file" },
+];
+
+async function applyExportProfile(profileId: ExportProfileId): Promise<void> {
+  activeProfile.value = profileId;
+  if (profileId === "cursor_minimal") {
+    selectedPreset.value = "kb_rag";
+    selectedAudience.value = "full";
+    aiKbMaxLevel.value = "L2";
+    const sorted = [...groups.value].sort((a, b) => b.tables - a.tables).slice(0, 3);
+    if (sorted.length) selectedPrefixes.value = sorted.map((g) => g.prefix);
+  } else if (profileId === "full_audit") {
+    selectedPreset.value = "csv_bundle";
+    selectedAudience.value = "full";
+    aiKbMaxLevel.value = "L4";
+    selectedPrefixes.value = groups.value.map((g) => g.prefix);
+  } else {
+    selectedPreset.value = "html_portal";
+    selectedAudience.value = "business_safe";
+    aiKbMaxLevel.value = "L2";
+    selectedPrefixes.value = groups.value.map((g) => g.prefix);
+  }
+  selectedKey.value = "";
+  await refresh();
+}
+
+const estimatedFootprint = computed(() => {
+  const selectedGroups = groups.value.filter((g) => selectedPrefixes.value.includes(g.prefix));
+  const tables = selectedGroups.length
+    ? selectedGroups.reduce((acc, g) => acc + g.tables, 0)
+    : (readinessCounts.value?.tables ?? 0);
+  const fileCount = files.value.length || (selectedPreset.value === "html_portal" ? 1 : 4);
+  const estBytes = files.value.reduce((acc, f) => acc + (f.exists ? f.bytes : 0), 0) || tables * 1450;
+  const estKb = (estBytes / 1024).toFixed(1);
+  const estTok = Math.round(estBytes / 4);
+  const tokText = estTok >= 1000 ? `${(estTok / 1000).toFixed(1)}k` : String(estTok);
+  return t("exportFootprintLabel", fileCount, estKb, tokText);
+});
+
 async function selectPreset(preset: ExportPreset): Promise<void> {
   if (selectedPreset.value === preset) return;
+  activeProfile.value = "";
   selectedPreset.value = preset;
   selectedKey.value = "";
   await refresh();
@@ -493,6 +543,10 @@ async function loadReadiness(): Promise<void> {
     ]);
     readinessCounts.value = ov?.ready ? ov.counts : null;
     readinessGate.value = gate;
+    if (ov?.ready) {
+      studioTables.value = ov.tables ?? [];
+      studioDbType.value = ov.db_type || "sql";
+    }
   } catch (reason) {
     console.warn("export readiness load failed", reason);
   }
@@ -576,6 +630,242 @@ async function openLastWeeklyFile(): Promise<void> {
   }
 }
 
+type ExportSheetMode = "bundle" | "studio";
+type StudioPresetId = "cursor" | "claude" | "windsurf" | "analyst";
+
+const PINNED_STORAGE_KEY = "dbcanon.v3.pinnedTables";
+const sheetMode = ref<ExportSheetMode>("bundle");
+const studioTables = ref<CatalogTable[]>([]);
+const studioDbType = ref("sql");
+const studioQuery = ref("");
+const studioSelected = ref<string[]>([]);
+const studioPreset = ref<StudioPresetId>("cursor");
+const studioBlocks = ref({
+  schema: true,
+  comments: true,
+  safety: true,
+  dialect: true,
+});
+const studioBuilding = ref(false);
+const studioBuildDone = ref(0);
+const studioBuildTotal = ref(0);
+const studioOutput = ref("");
+const studioColumnCache = ref<Record<string, CatalogColumn[]>>({});
+
+const STUDIO_PRESETS: { id: StudioPresetId; titleKey: string; hintKey: string; filename: string }[] = [
+  { id: "cursor", titleKey: "studioPresetCursor", hintKey: "studioPresetCursorHint", filename: ".cursorrules" },
+  { id: "claude", titleKey: "studioPresetClaude", hintKey: "studioPresetClaudeHint", filename: "CLAUDE.md" },
+  { id: "windsurf", titleKey: "studioPresetWindsurf", hintKey: "studioPresetWindsurfHint", filename: ".windsurfrules" },
+  { id: "analyst", titleKey: "studioPresetAnalyst", hintKey: "studioPresetAnalystHint", filename: "dbcanon-analyst-context.md" },
+];
+
+const studioFilteredTables = computed(() => {
+  const needle = studioQuery.value.trim().toLowerCase();
+  if (!needle) return studioTables.value;
+  return studioTables.value.filter((tbl) =>
+    `${tbl.name} ${tbl.schema} ${tbl.comment ?? ""}`.toLowerCase().includes(needle),
+  );
+});
+
+const studioSelectedSet = computed(() => new Set(studioSelected.value));
+
+function studioCoverageOf(tbl: CatalogTable): number {
+  if (!tbl.column_count) return 0;
+  return Math.round(((tbl.column_count - tbl.missing_count) / tbl.column_count) * 1000) / 10;
+}
+
+function toggleStudioTable(name: string): void {
+  if (studioSelectedSet.value.has(name)) {
+    studioSelected.value = studioSelected.value.filter((item) => item !== name);
+  } else {
+    studioSelected.value = [...studioSelected.value, name];
+  }
+}
+
+function selectStudioPinned(): void {
+  const scope = activeConnection.value?.id || "default";
+  let pinned: string[] = [];
+  try {
+    const raw = localStorage.getItem(PINNED_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, string[]>;
+      pinned = Array.isArray(parsed?.[scope]) ? parsed[scope] : [];
+    }
+  } catch {
+    pinned = [];
+  }
+  const available = new Set(studioTables.value.map((tbl) => tbl.name));
+  const matched = pinned.filter((name) => available.has(name));
+  if (!matched.length) {
+    toast(t("studioNoPinned"));
+    return;
+  }
+  studioSelected.value = matched;
+}
+
+function selectStudioTop10(): void {
+  const sorted = [...studioTables.value]
+    .sort((a, b) => b.column_count - a.column_count || a.name.localeCompare(b.name))
+    .slice(0, 10);
+  studioSelected.value = sorted.map((tbl) => tbl.name);
+}
+
+function clearStudioSelection(): void {
+  studioSelected.value = [];
+}
+
+const studioTokenStats = computed(() => {
+  const text = studioOutput.value;
+  if (!text) return null;
+  const chars = text.length;
+  const tokens = Math.max(1, Math.round(chars / 4));
+  const tokenLabel = tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens);
+  return { chars, tokens, label: t("studioTokenEstimate", tokenLabel, chars) };
+});
+
+function studioFilename(): string {
+  return STUDIO_PRESETS.find((p) => p.id === studioPreset.value)?.filename ?? "dbcanon-context.md";
+}
+
+function formatStudioContext(pickedTables: CatalogTable[], cache: Record<string, CatalogColumn[]>): string {
+  const connName = activeConnection.value?.name || "database";
+  const dbType = studioDbType.value || "sql";
+  const stamp = new Date().toISOString().slice(0, 10);
+  const lines: string[] = [];
+  if (studioPreset.value === "cursor") {
+    lines.push(`# Cursor Database Rules — ${connName}`, "", `> Generated by dbcanon on ${stamp} · Dialect: \`${dbType}\` · Tables: ${pickedTables.length}`, "");
+  } else if (studioPreset.value === "claude") {
+    lines.push(`# CLAUDE.md — Database Context (${connName})`, "", `Generated by dbcanon on ${stamp} for read-only schema grounding (\`${dbType}\`, ${pickedTables.length} tables).`, "");
+  } else if (studioPreset.value === "windsurf") {
+    lines.push(`# Windsurf Rules — ${connName}`, "", `Dialect: \`${dbType}\` | Tables: ${pickedTables.length} | Updated: ${stamp}`, "");
+  } else {
+    lines.push(`# Data Analyst SQL Prompt Context — ${connName}`, "", `Use the following verified schema definitions (${dbType}, ${pickedTables.length} tables, as of ${stamp}) to answer analytics questions accurately.`, "");
+  }
+
+  if (studioBlocks.value.safety) {
+    lines.push(
+      "## Read-Only & Safety Rules",
+      "- Generate strictly read-only SQL (`SELECT` / `WITH` CTEs only).",
+      "- Never emit `INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`, or `TRUNCATE`.",
+      "- Always apply a reasonable `LIMIT` clause (e.g., `LIMIT 100`) on exploratory queries.",
+      "- Respect security levels (`L3`/`L4`) and masking policies on sensitive columns.",
+      "",
+    );
+  }
+
+  if (studioBlocks.value.dialect) {
+    const lower = dbType.toLowerCase();
+    const hints: string[] = [`- Target SQL dialect: \`${dbType}\`.`];
+    if (lower.includes("postgres")) {
+      hints.push("- Prefer `ILIKE`, `DATE_TRUNC(...)`, `COALESCE`, and double-quoted identifiers when needed.");
+    } else if (lower.includes("mysql") || lower.includes("maria")) {
+      hints.push("- Use backticks for reserved identifiers and `DATE_FORMAT` / `IFNULL` idioms.");
+    } else if (lower.includes("sqlite")) {
+      hints.push("- Avoid unsupported window/date functions; use `strftime` and standard ANSI SQL.");
+    } else if (lower.includes("duckdb")) {
+      hints.push("- Prefer standard ANSI SQL and DuckDB-friendly CTE pipelines.");
+    } else {
+      hints.push("- Prefer ANSI-compatible SQL with explicit column projections and `JOIN` conditions.");
+    }
+    lines.push("## SQL Dialect Hints", ...hints, "");
+  }
+
+  if (studioBlocks.value.schema || studioBlocks.value.comments) {
+    lines.push("## Schema Reference", "");
+    for (const tbl of pickedTables) {
+      lines.push(`### \`${tbl.name}\``);
+      const metaParts: string[] = [`schema: \`${tbl.schema}\``, `kind: \`${tbl.kind}\``, `columns: ${tbl.column_count}`];
+      if (tbl.security_level) metaParts.push(`security: \`${tbl.security_level}\``);
+      if (tbl.owner) metaParts.push(`owner: ${tbl.owner}`);
+      lines.push(`- ${metaParts.join(" · ")}`);
+      if (studioBlocks.value.comments && tbl.comment) {
+        lines.push(`- Table description: ${tbl.comment}`);
+      }
+      const cols = cache[tbl.name] ?? [];
+      if (cols.length > 0) {
+        lines.push("");
+        if (studioBlocks.value.schema && studioBlocks.value.comments) {
+          lines.push("| Column | Type | Keys | Nullable | Comment / Meaning |");
+          lines.push("| --- | --- | --- | --- | --- |");
+          for (const col of cols) {
+            const keys = col.primary_key ? "PK" : col.unique ? "UK" : "—";
+            const desc = (col.meaning || col.source_comment || "—").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+            lines.push(`| \`${col.name}\` | \`${col.data_type}\` | ${keys} | ${col.nullable ? "YES" : "NO"} | ${desc} |`);
+          }
+        } else if (studioBlocks.value.schema) {
+          lines.push("| Column | Type | Keys | Nullable |");
+          lines.push("| --- | --- | --- | --- |");
+          for (const col of cols) {
+            const keys = col.primary_key ? "PK" : col.unique ? "UK" : "—";
+            lines.push(`| \`${col.name}\` | \`${col.data_type}\` | ${keys} | ${col.nullable ? "YES" : "NO"} |`);
+          }
+        } else {
+          lines.push("| Column | Comment / Meaning |");
+          lines.push("| --- | --- |");
+          for (const col of cols) {
+            const desc = (col.meaning || col.source_comment || "—").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+            lines.push(`| \`${col.name}\` | ${desc} |`);
+          }
+        }
+      }
+      lines.push("");
+    }
+  }
+
+  return lines.join("\n").trim() + "\n";
+}
+
+async function buildStudioContext(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || !studioSelected.value.length || studioBuilding.value) return;
+  const picked = studioTables.value.filter((tbl) => studioSelectedSet.value.has(tbl.name));
+  if (!picked.length) return;
+  const cacheSnapshot = { ...studioColumnCache.value };
+  const missing = picked.filter((tbl) => !(tbl.name in cacheSnapshot));
+  studioBuildTotal.value = missing.length;
+  studioBuildDone.value = 0;
+  studioBuilding.value = true;
+  error.value = "";
+  try {
+    for (let i = 0; i < missing.length; i += 6) {
+      const batch = missing.slice(i, i + 6);
+      const settled = await Promise.allSettled(
+        batch.map((tbl) => tableDetail(root, tbl.name, false)),
+      );
+      for (let j = 0; j < batch.length; j += 1) {
+        const res = settled[j];
+        cacheSnapshot[batch[j].name] = res.status === "fulfilled" ? (res.value.columns ?? []) : [];
+      }
+      studioBuildDone.value = Math.min(missing.length, studioBuildDone.value + batch.length);
+    }
+    studioColumnCache.value = cacheSnapshot;
+    studioOutput.value = formatStudioContext(picked, cacheSnapshot);
+  } catch (reason) {
+    error.value = String(reason);
+  } finally {
+    studioBuilding.value = false;
+  }
+}
+
+async function copyStudioPrompt(): Promise<void> {
+  if (!studioOutput.value) return;
+  await copyText(studioOutput.value);
+  toast(t("studioCopied"));
+}
+
+function downloadStudioMd(): void {
+  if (!studioOutput.value) return;
+  const filename = studioFilename();
+  const blob = new Blob([studioOutput.value], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+  toast(t("studioDownloaded", filename));
+}
+
 onMounted(() => {
   void refresh();
   void loadGroups();
@@ -596,6 +886,55 @@ onMounted(() => {
         </button>
       </div>
       <div class="modal-body">
+        <div class="export-mode-tabs" role="tablist" :aria-label="t('exportTitle')">
+          <button
+            type="button"
+            role="tab"
+            class="export-mode-tab"
+            :class="{ active: sheetMode === 'bundle' }"
+            :aria-selected="sheetMode === 'bundle'"
+            @click="sheetMode = 'bundle'"
+          >
+            <Icon name="export" :size="13" />
+            <span>{{ t("exportModeBundle") }}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="export-mode-tab"
+            :class="{ active: sheetMode === 'studio' }"
+            :aria-selected="sheetMode === 'studio'"
+            @click="sheetMode = 'studio'"
+          >
+            <Icon name="sparkles" :size="13" />
+            <span>{{ t("exportModeStudio") }}</span>
+          </button>
+        </div>
+
+        <template v-if="sheetMode === 'bundle'">
+        <div class="export-profile-bar">
+          <div class="export-profile-head">
+            <span class="export-prefix-title">{{ t("exportProfileTitle") }}</span>
+            <span class="export-footprint-pill mono tabular">{{ estimatedFootprint }}</span>
+          </div>
+          <div class="export-profile-grid" role="group" :aria-label="t('exportProfileTitle')">
+            <button
+              v-for="prof in EXPORT_PROFILES"
+              :key="prof.id"
+              type="button"
+              class="export-profile-btn"
+              :class="{ active: activeProfile === prof.id }"
+              :aria-pressed="activeProfile === prof.id"
+              @click="applyExportProfile(prof.id)"
+            >
+              <Icon :name="prof.icon" :size="13" />
+              <span class="export-profile-copy">
+                <span class="export-profile-name">{{ t(prof.titleKey) }}</span>
+                <span class="export-profile-hint">{{ t(prof.hintKey) }}</span>
+              </span>
+            </button>
+          </div>
+        </div>
         <div class="export-preset-panel">
           <div class="export-preset-head">
             <span class="export-prefix-title">{{ t("exportPresetTitle") }}</span>
@@ -990,6 +1329,144 @@ onMounted(() => {
             />
           </div>
         </div>
+        </template>
+
+        <template v-else>
+          <div class="studio-shell">
+            <div class="studio-section">
+              <div class="studio-section-head">
+                <div>
+                  <div class="export-prefix-title">{{ t("studioTitle") }}</div>
+                  <div class="section-note">{{ t("studioDesc") }}</div>
+                </div>
+                <span class="export-footprint-pill mono tabular">
+                  {{ t("studioSelectedCount", studioSelected.length, studioTables.length) }}
+                </span>
+              </div>
+              <div class="studio-picker-toolbar">
+                <input
+                  v-model="studioQuery"
+                  class="input studio-search"
+                  type="search"
+                  :placeholder="t('studioSearchTables')"
+                  :aria-label="t('studioSearchTables')"
+                />
+                <button type="button" class="btn btn-sm" :disabled="!studioTables.length" @click="selectStudioPinned()">
+                  <Icon name="sparkle" :size="12" />
+                  <span>{{ t("studioSelectPinned") }}</span>
+                </button>
+                <button type="button" class="btn btn-sm" :disabled="!studioTables.length" @click="selectStudioTop10()">
+                  {{ t("studioSelectTop10") }}
+                </button>
+                <button type="button" class="btn btn-sm" :disabled="!studioSelected.length" @click="clearStudioSelection()">
+                  {{ t("studioClearSelection") }}
+                </button>
+              </div>
+              <div v-if="studioFilteredTables.length" class="studio-table-grid">
+                <button
+                  v-for="tbl in studioFilteredTables"
+                  :key="tbl.name"
+                  type="button"
+                  class="studio-table-chip"
+                  :class="{ active: studioSelectedSet.has(tbl.name) }"
+                  :aria-pressed="studioSelectedSet.has(tbl.name)"
+                  @click="toggleStudioTable(tbl.name)"
+                >
+                  <span class="mono studio-table-name">{{ tbl.name }}</span>
+                  <span class="studio-table-meta tabular">{{ tbl.column_count }}c · {{ studioCoverageOf(tbl).toFixed(0) }}%</span>
+                </button>
+              </div>
+              <p v-else class="section-note">{{ t("studioNoTables") }}</p>
+            </div>
+
+            <div class="studio-config-row">
+              <div class="studio-section studio-config-col">
+                <div class="export-prefix-title">{{ t("studioPresetTitle") }}</div>
+                <div class="studio-preset-grid" role="group" :aria-label="t('studioPresetTitle')">
+                  <button
+                    v-for="preset in STUDIO_PRESETS"
+                    :key="preset.id"
+                    type="button"
+                    class="studio-preset-card"
+                    :class="{ active: studioPreset === preset.id }"
+                    :aria-pressed="studioPreset === preset.id"
+                    @click="studioPreset = preset.id"
+                  >
+                    <span class="studio-preset-name">{{ t(preset.titleKey) }}</span>
+                    <span class="studio-preset-hint">{{ t(preset.hintKey) }}</span>
+                  </button>
+                </div>
+              </div>
+              <div class="studio-section studio-config-col">
+                <div class="export-prefix-title">{{ t("studioBlocksTitle") }}</div>
+                <div class="studio-blocks-grid">
+                  <label class="studio-toggle-item">
+                    <input v-model="studioBlocks.schema" type="checkbox" />
+                    <span>{{ t("studioBlockSchema") }}</span>
+                  </label>
+                  <label class="studio-toggle-item">
+                    <input v-model="studioBlocks.comments" type="checkbox" />
+                    <span>{{ t("studioBlockComments") }}</span>
+                  </label>
+                  <label class="studio-toggle-item">
+                    <input v-model="studioBlocks.safety" type="checkbox" />
+                    <span>{{ t("studioBlockSafety") }}</span>
+                  </label>
+                  <label class="studio-toggle-item">
+                    <input v-model="studioBlocks.dialect" type="checkbox" />
+                    <span>{{ t("studioBlockDialect") }}</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div class="studio-action-bar">
+              <button
+                type="button"
+                class="btn btn-sm btn-primary"
+                :disabled="!studioSelected.length || studioBuilding"
+                @click="buildStudioContext()"
+              >
+                <Icon name="sparkles" :size="12" />
+                <span>{{ studioBuilding ? t("studioBuilding", studioBuildDone, studioBuildTotal) : t("studioBuildBtn") }}</span>
+              </button>
+              <span v-if="studioTokenStats" class="export-footprint-pill mono tabular">{{ studioTokenStats.label }}</span>
+              <div class="studio-action-right">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  :disabled="!studioOutput"
+                  @click="copyStudioPrompt()"
+                >
+                  <Icon name="copy" :size="12" />
+                  <span>{{ t("studioCopyPrompt") }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  :disabled="!studioOutput"
+                  @click="downloadStudioMd()"
+                >
+                  <Icon name="download" :size="12" />
+                  <span>{{ t("studioDownloadMd") }}</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="code-well studio-preview-well">
+              <div class="code-well-head">
+                <span class="mono export-well-title">{{ studioFilename() }}</span>
+              </div>
+              <VimViewer
+                :text="studioOutput"
+                :filename="studioFilename()"
+                :placeholder="t('studioEmptyPreview')"
+                max-height="360px"
+                class="export-well-body"
+              />
+            </div>
+          </div>
+        </template>
 
         <ErrorBanner v-if="error" :summary="error" />
       </div>

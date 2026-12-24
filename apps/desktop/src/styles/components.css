@@ -3660,3 +3660,255 @@
 .vim-line.is-match {
   background: var(--dc-warn-soft);
 }
+
+.vim-goto-input {
+  width: 62px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--dc-line);
+  border-radius: var(--dc-r-xs);
+  background: var(--dc-surface);
+  color: var(--dc-text);
+  font-size: var(--dc-fs-xs);
+  outline: none;
+  flex-shrink: 0;
+}
+
+.vim-goto-input:focus {
+  border-color: var(--dc-line-focus);
+}
+
+.vim-line.is-diff-add {
+  background: var(--dc-ok-soft);
+  color: var(--dc-ok-ink);
+}
+
+.vim-line.is-diff-del {
+  background: var(--dc-danger-soft);
+  color: var(--dc-danger-ink);
+}
+
+.vim-line.is-diff-hunk {
+  background: var(--dc-info-soft);
+  color: var(--dc-info-ink);
+}
+
+.autoscan-hud {
+  position: fixed;
+  right: 18px;
+  bottom: 44px;
+  width: 280px;
+  max-width: calc(100vw - 32px);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border: 1px solid var(--dc-line-strong);
+  border-radius: var(--dc-r-md);
+  background: var(--dc-surface);
+  box-shadow: var(--dc-shadow-pop);
+  z-index: var(--dc-z-toast);
+}
+
+.autoscan-hud-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--dc-fs-xs);
+}
+
+.autoscan-hud-stage {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: var(--dc-fw-semibold);
+  color: var(--dc-text);
+}
+
+.autoscan-hud-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--dc-text-3);
+}
+
+.autoscan-hud-steps {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+}
+
+.autoscan-step-pill {
+  height: 4px;
+  border-radius: var(--dc-r-pill);
+  background: var(--dc-inset-2);
+}
+
+.autoscan-step-pill.done {
+  background: var(--dc-ok);
+}
+
+.autoscan-step-pill.active {
+  background: var(--dc-accent);
+}
+
+.autoscan-hud-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-text-3);
+}
+
+.autoscan-hud-summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-text);
+}
+
+.autoscan-hud-summary.ok {
+  color: var(--dc-ok-ink);
+}
+
+.autoscan-hud-summary.fail {
+  color: var(--dc-danger-ink);
+}
+
+.autoscan-hud-summary-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.autoscan-hud-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dc-r-xs);
+  background: transparent;
+  color: var(--dc-text-3);
+  cursor: pointer;
+}
+
+.autoscan-hud-close:hover {
+  background: var(--dc-hover);
+  color: var(--dc-text);
+}
+
+.cmdk-mode-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--dc-line-subtle);
+  background: var(--dc-inset);
+}
+
+.cmdk-mode-pill {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: var(--dc-r-pill);
+  border: 1px solid var(--dc-line);
+  background: var(--dc-surface);
+  color: var(--dc-text-2);
+  font-family: var(--dc-font-mono);
+  font-size: var(--dc-fs-11);
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.cmdk-mode-pill:hover {
+  border-color: var(--dc-line-strong);
+  color: var(--dc-text);
+}
+
+.cmdk-mode-pill.active {
+  border-color: var(--dc-accent-line);
+  background: var(--dc-accent-soft);
+  color: var(--dc-accent-ink);
+  font-weight: var(--dc-fw-semibold);
+}
+
+.error-diag-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.error-diag-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.error-diag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--dc-r-sm);
+  border: 1px solid var(--dc-line);
+  background: var(--dc-surface);
+  color: var(--dc-text);
+  font-size: var(--dc-fs-xs);
+}
+
+.error-diag-label {
+  color: var(--dc-text-3);
+}
+
+.shortcuts-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.shortcuts-search-icon {
+  position: absolute;
+  left: 10px;
+  color: var(--dc-text-3);
+  pointer-events: none;
+}
+
+.shortcuts-search-input {
+  width: 100%;
+  padding-left: 30px;
+  padding-right: 28px;
+}
+
+.shortcuts-search-clear {
+  position: absolute;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dc-r-pill);
+  background: var(--dc-inset-2);
+  color: var(--dc-text-2);
+  cursor: pointer;
+}
+
+.shortcuts-search-clear:hover {
+  color: var(--dc-text);
+}
+
+.shortcuts-empty {
+  padding: 16px 8px;
+  text-align: center;
+  color: var(--dc-text-3);
+  font-size: var(--dc-fs-12);
+}

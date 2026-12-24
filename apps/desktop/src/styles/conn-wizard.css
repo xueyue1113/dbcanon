@@ -1203,3 +1203,69 @@
   border-top: 1px solid var(--dc-line-subtle);
   margin-top: 2px;
 }
+
+.cw-env-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cw-env-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--dc-line);
+  border-radius: var(--dc-r-pill);
+  background: var(--dc-surface);
+  color: var(--dc-text-2);
+  font-size: var(--dc-fs-xs);
+  font-weight: var(--dc-fw-medium);
+  cursor: pointer;
+  transition: border-color var(--dc-dur-fast) var(--dc-ease), background var(--dc-dur-fast) var(--dc-ease), color var(--dc-dur-fast) var(--dc-ease);
+}
+
+.cw-env-chip:hover {
+  border-color: var(--dc-line-strong);
+  color: var(--dc-text);
+}
+
+.cw-env-chip.active {
+  border-color: var(--dc-accent-line);
+  background: var(--dc-accent-soft);
+  color: var(--dc-text);
+}
+
+.cw-env-chip.is-prod.active {
+  border-color: var(--dc-danger-line);
+  background: var(--dc-danger-soft);
+  color: var(--dc-danger-ink);
+}
+
+.cw-env-chip.is-staging.active {
+  border-color: var(--dc-warn-line);
+  background: var(--dc-warn-soft);
+  color: var(--dc-warn-ink);
+}
+
+.cw-env-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--dc-r-pill);
+  flex-shrink: 0;
+}
+
+.cw-prod-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 8px;
+  padding: 9px 12px;
+  border: 1px solid var(--dc-danger-line);
+  border-radius: var(--dc-r-sm);
+  background: var(--dc-danger-soft);
+  color: var(--dc-danger-ink);
+  font-size: var(--dc-fs-xs);
+  line-height: var(--dc-lh-snug);
+}

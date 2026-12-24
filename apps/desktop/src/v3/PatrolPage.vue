@@ -244,6 +244,251 @@ async function copyDiffText(): Promise<void> {
   toast(t("toastCopied"));
 }
 
+const compareRunsOpen = ref(false);
+const compareRunA = ref("");
+const compareRunB = ref("");
+
+const sparklineData = computed(() => {
+  const list = entries.value.slice(0, 20).reverse();
+  if (list.length < 2) return null;
+  const counts = list.map((e) => e.issue_count);
+  const maxVal = Math.max(...counts, 1);
+  const minVal = Math.min(...counts, 0);
+  const span = Math.max(1, maxVal - minVal);
+  const width = 280;
+  const height = 40;
+  const padX = 6;
+  const padY = 6;
+  const usableW = width - padX * 2;
+  const usableH = height - padY * 2;
+  const points = list.map((entry, idx) => {
+    const x = padX + (usableW * idx) / Math.max(1, list.length - 1);
+    const y = padY + usableH - ((entry.issue_count - minVal) / span) * usableH;
+    return { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, count: entry.issue_count, stamp: formatStamp(entry.created_at, state.lang) };
+  });
+  const polyline = points.map((p) => `${p.x},${p.y}`).join(" ");
+  const first = counts[0];
+  const last = counts[counts.length - 1];
+  const trend = last < first ? "down" : last > first ? "up" : "flat";
+  const area = `${points[0].x},${height - padY} ${polyline} ${points[points.length - 1].x},${height - padY}`;
+  return { width, height, points, polyline, area, trend, latest: last, first, minVal, maxVal };
+});
+
+const runDelta = computed(() => {
+  if (entries.value.length < 2) return null;
+  const idA = compareRunA.value || entries.value[1]?.id || "";
+  const idB = compareRunB.value || entries.value[0]?.id || "";
+  const a = entries.value.find((e) => e.id === idA);
+  const b = entries.value.find((e) => e.id === idB);
+  if (!a || !b) return null;
+  const issueDelta = b.issue_count - a.issue_count;
+  const changeDelta = b.change_total - a.change_total;
+  const setA = new Set(a.issue_ids ?? []);
+  const setB = new Set(b.issue_ids ?? []);
+  let added = 0;
+  let resolved = 0;
+  for (const id of setB) {
+    if (!setA.has(id)) added += 1;
+  }
+  for (const id of setA) {
+    if (!setB.has(id)) resolved += 1;
+  }
+  const fmt = (n: number) => (n > 0 ? `+${n}` : String(n));
+  return {
+    a,
+    b,
+    issueDelta,
+    issueDeltaText: fmt(issueDelta),
+    changeDelta,
+    changeDeltaText: fmt(changeDelta),
+    added,
+    resolved,
+  };
+});
+
+async function copyRunDeltaMarkdown(): Promise<void> {
+  const d = runDelta.value;
+  if (!d) return;
+  const lines = [
+    `# dbcanon Patrol Run Delta`,
+    "",
+    `- ${t("patrolCompareRunA")}: \`${shortId(d.a.id)}\` (${formatStamp(d.a.created_at, state.lang)}) — ${d.a.issue_count} issues, ${d.a.change_total} changes`,
+    `- ${t("patrolCompareRunB")}: \`${shortId(d.b.id)}\` (${formatStamp(d.b.created_at, state.lang)}) — ${d.b.issue_count} issues, ${d.b.change_total} changes`,
+    `- ${t("patrolDeltaIssues")}: **${d.issueDeltaText}** (${t("patrolDeltaNew")}: ${d.added}, ${t("patrolDeltaResolved")}: ${d.resolved})`,
+    `- ${t("patrolDeltaChanges")}: **${d.changeDeltaText}**`,
+  ];
+  await copyText(lines.join("\n"));
+  toast(t("patrolDeltaCopied"));
+}
+
+function buildExecutiveDigest(): string {
+  const s = latestSummary.value;
+  if (!s) return "";
+  const conn = activeConnection.value?.name || activeConnection.value?.database || projectRoot.value || "—";
+  const trendLabel = sparklineData.value
+    ? sparklineData.value.trend === "down"
+      ? state.lang === "zh" ? "改善（问题减少）" : "Improving (issues down)"
+      : sparklineData.value.trend === "up"
+        ? state.lang === "zh" ? "恶化（问题增加）" : "Regressing (issues up)"
+        : state.lang === "zh" ? "持平" : "Stable"
+    : state.lang === "zh" ? "样本不足（<2次）" : "Insufficient history (<2 runs)";
+  const lines: string[] = [
+    t("patrolExecHeading"),
+    "",
+    `- **${conn}** · ${formatStamp(s.latest.created_at, state.lang)} · \`${shortId(s.latest.id)}\``,
+    `- ${t("patrolKpiHealth")}: **${s.healthLabel}**`,
+    `- ${t("patrolKpiIssues")}: **${s.latest.issue_count}**${s.issueDeltaText ? ` (${t("patrolKpiDeltaPrev", s.issueDeltaText)})` : ""}`,
+    `- ${t("patrolKpiChanges")}: **${s.latest.change_total}** · ${t("patrolKpiScope", s.latest.table_count, s.latest.column_count)}`,
+    `- ${t("patrolKpiImpact")}: **${totalImpactedTables.value}** (ADS ${s.adsCount} / DWS ${s.dwsCount})`,
+    `- Trend: ${trendLabel}`,
+  ];
+  const impacts = (s.latest.downstream_impact ?? [])
+    .slice()
+    .sort((a, b) => (a.layer.toUpperCase() === "ADS" ? 0 : 1) - (b.layer.toUpperCase() === "ADS" ? 0 : 1) || a.hops - b.hops);
+  if (impacts.length) {
+    lines.push("", `## ${t("patrolImpactTitle")}`);
+    for (const item of impacts.slice(0, 10)) {
+      lines.push(`- [${item.layer}] \`${item.source_table}\` → \`${item.affected_table}\` (${item.hops} hops)`);
+    }
+  }
+  const actions: string[] = [];
+  if (s.adsCount > 0) actions.push(state.lang === "zh" ? `优先排查 ${s.adsCount} 张受影响的 ADS 报表表` : `Investigate ${s.adsCount} affected ADS table(s)`);
+  if (s.latest.issue_count > 0) actions.push(state.lang === "zh" ? `推进处理当前 ${s.latest.issue_count} 个未决治理问题` : `Triage ${s.latest.issue_count} open governance issue(s)`);
+  if (s.latest.change_total > 0) actions.push(state.lang === "zh" ? `复核 ${s.latest.change_total} 处表结构变更影响` : `Review ${s.latest.change_total} structural change(s)`);
+  if (!actions.length) actions.push(state.lang === "zh" ? "当前健康状态良好，维持定期只读巡查" : "Health is green; maintain scheduled read-only patrols");
+  lines.push("", `## ${state.lang === "zh" ? "建议行动项" : "Action Items"}`, ...actions.map((a) => `- [ ] ${a}`));
+  return lines.join("\n");
+}
+
+async function copyExecutiveDigest(): Promise<void> {
+  const md = buildExecutiveDigest();
+  if (!md) return;
+  await copyText(md);
+  toast(t("patrolExecDigestCopied"));
+}
+
+function escapeReportHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function exportPatrolHtmlReport(): void {
+  const s = latestSummary.value;
+  if (!s) return;
+  const latest = s.latest;
+  const conn = activeConnection.value?.name || activeConnection.value?.database || projectRoot.value || "dbcanon";
+  const stamp = new Date().toISOString().slice(0, 10);
+  const generatedAt = new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC";
+  const badgeColor = s.health === "fail" ? "#dc2626" : s.health === "warn" ? "#d97706" : "#16a34a";
+  const badgeBg = s.health === "fail" ? "#fef2f2" : s.health === "warn" ? "#fffbeb" : "#f0fdf4";
+  const sp = sparklineData.value;
+  let sparkSvg = "";
+  if (sp) {
+    const stroke = sp.trend === "up" ? "#dc2626" : sp.trend === "down" ? "#16a34a" : "#0d9488";
+    const fill = sp.trend === "up" ? "rgba(220,38,38,0.12)" : sp.trend === "down" ? "rgba(22,163,74,0.12)" : "rgba(13,148,136,0.12)";
+    const dots = sp.points.map((p) => `<circle cx="${p.x}" cy="${p.y}" r="2.6" fill="${stroke}"><title>${escapeReportHtml(p.stamp)}: ${p.count}</title></circle>`).join("");
+    sparkSvg = `<section class="card"><h2>${escapeReportHtml(t("patrolTrendTitle"))}</h2><svg viewBox="0 0 ${sp.width} ${sp.height}" width="100%" height="64" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg"><polygon points="${sp.area}" fill="${fill}"/><polyline points="${sp.polyline}" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>${dots}</svg><p class="muted">${escapeReportHtml(t("patrolTrendLatest", sp.latest))} · ${sp.minVal}–${sp.maxVal}</p></section>`;
+  }
+  const impacts = (latest.downstream_impact ?? [])
+    .slice()
+    .sort((a, b) => (a.layer.toUpperCase() === "ADS" ? 0 : 1) - (b.layer.toUpperCase() === "ADS" ? 0 : 1) || a.hops - b.hops);
+  const impactRows = impacts.length
+    ? impacts.map((item) => {
+        const lyr = item.layer.toUpperCase();
+        const lyrClass = lyr === "ADS" ? "lyr-ads" : lyr === "DWS" ? "lyr-dws" : "";
+        return `<tr><td><span class="pill ${lyrClass}">${escapeReportHtml(item.layer)}</span></td><td class="mono">${escapeReportHtml(item.source_table)}</td><td class="mono">${escapeReportHtml(item.affected_table)}</td><td>${item.hops}</td><td class="mono muted">${escapeReportHtml(item.path.join(" → "))}</td></tr>`;
+      }).join("")
+    : `<tr><td colspan="5" class="muted">${escapeReportHtml(t("patrolImpactNoMatch"))}</td></tr>`;
+  const issueIds = latest.issue_ids ?? [];
+  const issueRows = issueIds.length
+    ? issueIds.map((id) => `<li><code class="mono">${escapeReportHtml(id)}</code></li>`).join("")
+    : `<li class="muted">—</li>`;
+  const recentRows = entries.value.slice(0, 12).map((e) =>
+    `<tr><td class="mono">${escapeReportHtml(formatStamp(e.created_at, state.lang))}</td><td class="mono">${escapeReportHtml(shortId(e.id))}</td><td>${e.issue_count}</td><td>${e.change_total}</td><td class="mono">${e.table_count} / ${e.column_count}</td></tr>`,
+  ).join("");
+  const html = `<!DOCTYPE html>
+<html lang="${state.lang === "zh" ? "zh-CN" : "en"}">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>dbcanon Patrol Report — ${escapeReportHtml(conn)} (${stamp})</title>
+<style>
+body{margin:0;padding:28px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#f8fafc;color:#0f172a;line-height:1.5}
+.wrap{max-width:1040px;margin:0 auto;display:flex;flex-direction:column;gap:18px}
+header{display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:18px 22px}
+h1{margin:0;font-size:20px;font-weight:700}
+h2{margin:0 0 10px;font-size:14px;font-weight:600;color:#1e293b}
+.muted{color:#64748b;font-size:12px;margin:4px 0 0}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.health{display:inline-flex;align-items:center;padding:5px 12px;border-radius:999px;font-size:12px;font-weight:700;color:${badgeColor};background:${badgeBg};border:1px solid ${badgeColor}33}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.kpi{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px}
+.kpi-label{font-size:11px;color:#64748b}
+.kpi-val{font-size:24px;font-weight:700;margin:4px 0}
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:16px 20px}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #f1f5f9;vertical-align:top}
+th{font-weight:600;color:#475569;background:#f8fafc}
+.pill{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid #cbd5e1}
+.lyr-ads{color:#b91c1c;background:#fef2f2;border-color:#fecaca}
+.lyr-dws{color:#b45309;background:#fffbeb;border-color:#fde68a}
+ul.issues{margin:0;padding-left:18px;columns:2;gap:16px}
+ul.issues li{margin:2px 0;font-size:12px}
+@media print{body{background:#fff;padding:12px}.card,header,.kpi{break-inside:avoid}}
+@media(max-width:720px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}ul.issues{columns:1}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<div>
+<h1>dbcanon Patrol Governance Report</h1>
+<p class="muted">${escapeReportHtml(conn)} · ${escapeReportHtml(formatStamp(latest.created_at, state.lang))} · <span class="mono">${escapeReportHtml(shortId(latest.id))}</span></p>
+</div>
+<div style="text-align:right">
+<span class="health">${escapeReportHtml(s.healthLabel)}</span>
+<p class="muted">Generated ${escapeReportHtml(generatedAt)}</p>
+</div>
+</header>
+<div class="kpis">
+<div class="kpi"><div class="kpi-label">${escapeReportHtml(t("patrolKpiHealth"))}</div><div class="kpi-val" style="color:${badgeColor}">${escapeReportHtml(s.healthLabel)}</div><div class="muted">${escapeReportHtml(t("patrolEntryCount", entries.value.length))}</div></div>
+<div class="kpi"><div class="kpi-label">${escapeReportHtml(t("patrolKpiIssues"))}</div><div class="kpi-val">${latest.issue_count}</div><div class="muted">${s.issueDeltaText ? escapeReportHtml(t("patrolKpiDeltaPrev", s.issueDeltaText)) : "—"}</div></div>
+<div class="kpi"><div class="kpi-label">${escapeReportHtml(t("patrolKpiChanges"))}</div><div class="kpi-val">${latest.change_total}</div><div class="muted">${escapeReportHtml(t("patrolKpiScope", latest.table_count, latest.column_count))}</div></div>
+<div class="kpi"><div class="kpi-label">${escapeReportHtml(t("patrolKpiImpact"))}</div><div class="kpi-val">${totalImpactedTables.value}</div><div class="muted">ADS ${s.adsCount} · DWS ${s.dwsCount}</div></div>
+</div>
+${sparkSvg}
+<section class="card">
+<h2>${escapeReportHtml(t("patrolImpactTitle"))} (${impacts.length})</h2>
+<table><thead><tr><th>Layer</th><th>Source</th><th>Affected</th><th>Hops</th><th>Path</th></tr></thead><tbody>${impactRows}</tbody></table>
+</section>
+<section class="card">
+<h2>${escapeReportHtml(t("patrolIssues"))} (${issueIds.length})</h2>
+<ul class="issues">${issueRows}</ul>
+</section>
+<section class="card">
+<h2>${escapeReportHtml(t("patrolTimeline"))}</h2>
+<table><thead><tr><th>Time</th><th>ID</th><th>${escapeReportHtml(t("patrolIssues"))}</th><th>${escapeReportHtml(t("patrolStructural"))}</th><th>Tables / Cols</th></tr></thead><tbody>${recentRows}</tbody></table>
+</section>
+</div>
+</body>
+</html>`;
+  const filename = `dbcanon-patrol-report-${stamp}.html`;
+  const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast(t("patrolHtmlReportExported", filename));
+}
+
 const intervalValid = computed(() => {
   const value = Number(form.value.interval_hours);
   return Number.isInteger(value) && value >= 1 && value <= 720;
@@ -296,6 +541,8 @@ async function load(): Promise<void> {
     history.value = await patrolHistoryList(root);
     if (!diffFrom.value) diffFrom.value = history.value.entries[1]?.id ?? "";
     if (!diffTo.value) diffTo.value = history.value.entries[0]?.id ?? "";
+    if (!compareRunA.value) compareRunA.value = history.value.entries[1]?.id ?? "";
+    if (!compareRunB.value) compareRunB.value = history.value.entries[0]?.id ?? "";
   } catch (reason) {
     error.value = String(reason);
   }
@@ -465,6 +712,10 @@ onMounted(() => {
           <Icon name="copy" :size="12" />
           <span>{{ t("patrolCopyDigest") }}</span>
         </button>
+        <button class="btn btn-sm" :disabled="!entries.length" @click="exportPatrolHtmlReport()">
+          <Icon name="export" :size="12" />
+          <span>{{ t("patrolExportHtmlReport") }}</span>
+        </button>
         <button class="btn btn-sm" :disabled="!projectRoot" @click="planOpen = true">{{ t("patrolPlan") }}</button>
         <button class="btn btn-sm" :disabled="!projectRoot" @click="loadPreview()">{{ t("settingNotifyPreview") }}</button>
         <button class="btn btn-sm btn-primary" :disabled="busy || !projectRoot" @click="runNow()">
@@ -527,6 +778,77 @@ onMounted(() => {
             <strong class="patrol-kpi-num tabular">{{ totalImpactedTables }}</strong>
           </div>
           <span class="section-note mono tabular">ADS {{ latestSummary.adsCount }} · DWS {{ latestSummary.dwsCount }}</span>
+        </div>
+      </div>
+
+      <div v-if="sparklineData" class="patrol-sparkline-strip">
+        <div class="patrol-sparkline-meta">
+          <span class="patrol-sparkline-title">{{ t("patrolTrendTitle") }}</span>
+          <span class="section-note tabular">{{ t("patrolTrendLatest", sparklineData.latest) }}</span>
+        </div>
+        <svg
+          class="patrol-sparkline-svg"
+          :class="`is-${sparklineData.trend}`"
+          :viewBox="`0 0 ${sparklineData.width} ${sparklineData.height}`"
+          preserveAspectRatio="none"
+          role="img"
+          :aria-label="t('patrolTrendTitle')"
+        >
+          <polygon class="patrol-sparkline-area" :points="sparklineData.area" />
+          <polyline class="patrol-sparkline-line" :points="sparklineData.polyline" fill="none" />
+          <circle
+            v-for="(pt, idx) in sparklineData.points"
+            :key="idx"
+            class="patrol-sparkline-dot"
+            :cx="pt.x"
+            :cy="pt.y"
+            r="2.4"
+          >
+            <title>{{ pt.stamp }}: {{ pt.count }}</title>
+          </circle>
+        </svg>
+        <button
+          type="button"
+          class="btn btn-sm"
+          :class="{ 'btn-primary': compareRunsOpen }"
+          @click="compareRunsOpen = !compareRunsOpen"
+        >
+          <Icon name="barChart" :size="12" />
+          <span>{{ t("patrolCompareRunsToggle") }}</span>
+        </button>
+      </div>
+
+      <div v-if="compareRunsOpen && runDelta" class="well patrol-well-tight patrol-delta-panel">
+        <div class="patrol-delta-head">
+          <select v-model="compareRunA" class="select patrol-diff-select" :aria-label="t('patrolCompareRunA')">
+            <option v-for="entry in entries" :key="'a-' + entry.id" :value="entry.id">
+              {{ formatStamp(entry.created_at, state.lang) }} · {{ shortId(entry.id) }}
+            </option>
+          </select>
+          <span class="section-note">→</span>
+          <select v-model="compareRunB" class="select patrol-diff-select" :aria-label="t('patrolCompareRunB')">
+            <option v-for="entry in entries" :key="'b-' + entry.id" :value="entry.id">
+              {{ formatStamp(entry.created_at, state.lang) }} · {{ shortId(entry.id) }}
+            </option>
+          </select>
+          <button type="button" class="btn btn-sm" @click="copyRunDeltaMarkdown()">
+            <Icon name="copy" :size="12" />
+            <span>{{ t("patrolCopyDeltaMd") }}</span>
+          </button>
+        </div>
+        <div class="patrol-delta-metrics tabular">
+          <span class="patrol-delta-pill" :class="runDelta.issueDelta > 0 ? 'is-up' : runDelta.issueDelta < 0 ? 'is-down' : ''">
+            {{ t("patrolDeltaIssues") }}: <strong>{{ runDelta.issueDeltaText }}</strong>
+          </span>
+          <span class="patrol-delta-pill is-up">
+            {{ t("patrolDeltaNew") }}: <strong>+{{ runDelta.added }}</strong>
+          </span>
+          <span class="patrol-delta-pill is-down">
+            {{ t("patrolDeltaResolved") }}: <strong>-{{ runDelta.resolved }}</strong>
+          </span>
+          <span class="patrol-delta-pill">
+            {{ t("patrolDeltaChanges") }}: <strong>{{ runDelta.changeDeltaText }}</strong>
+          </span>
         </div>
       </div>
 

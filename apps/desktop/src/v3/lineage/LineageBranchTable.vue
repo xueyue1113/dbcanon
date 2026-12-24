@@ -2,7 +2,8 @@
 import { computed, ref } from "vue";
 import Icon from "../Icon.vue";
 import type { LineageEdge, LineageVerificationStatus } from "../api";
-import { t } from "../state";
+import { copyText } from "../clipboard";
+import { t, toast } from "../state";
 import type { CatalogMatchStatus, LineageTableRow } from "./useLineageGraph";
 
 const props = defineProps<{
@@ -37,6 +38,10 @@ const emit = defineEmits<{
 
 const prioritizeProblems = ref(false);
 const expandedEdgeIds = ref<Set<string>>(new Set());
+const tableSearch = ref("");
+const layerFilter = ref("all");
+const copyState = ref<"" | "md" | "csv">("");
+let copyTimer: number | null = null;
 
 function rowPriority(row: LineageTableRow): number {
   if (row.problems.length > 0) return 2;
@@ -44,10 +49,95 @@ function rowPriority(row: LineageTableRow): number {
   return 0;
 }
 
-const displayRows = computed(() => {
-  if (!prioritizeProblems.value) return props.rows;
-  return [...props.rows].sort((a, b) => rowPriority(b) - rowPriority(a));
+const availableLayers = computed(() => {
+  const set = new Set<string>();
+  for (const row of props.rows) {
+    if (row.sourceLayer) set.add(row.sourceLayer.toUpperCase());
+    if (row.targetLayer) set.add(row.targetLayer.toUpperCase());
+  }
+  return Array.from(set).sort();
 });
+
+const filteredRows = computed(() => {
+  const q = tableSearch.value.trim().toLowerCase();
+  const lf = layerFilter.value;
+  return props.rows.filter((row) => {
+    if (lf !== "all") {
+      const s = row.sourceLayer.toUpperCase();
+      const d = row.targetLayer.toUpperCase();
+      if (s !== lf && d !== lf) return false;
+    }
+    if (q) {
+      const hay = `${row.branchLabel} ${row.sourceName} ${row.targetName} ${row.scriptLabel} ${row.edge.relation_type} ${row.edge.expression ?? ""} ${row.problems.join(" ")}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+});
+
+const displayRows = computed(() => {
+  if (!prioritizeProblems.value) return filteredRows.value;
+  return [...filteredRows.value].sort((a, b) => rowPriority(b) - rowPriority(a));
+});
+
+function csvCell(value: string): string {
+  const escaped = value.replace(/"/g, '""');
+  return `"${escaped}"`;
+}
+
+function setCopied(kind: "md" | "csv", count: number): void {
+  copyState.value = kind;
+  if (copyTimer !== null) window.clearTimeout(copyTimer);
+  copyTimer = window.setTimeout(() => { copyState.value = ""; }, 1600);
+  toast(t("lineageTableCopied", kind === "md" ? "Markdown" : "CSV", count));
+}
+
+async function copyRowsMarkdown(): Promise<void> {
+  const list = displayRows.value;
+  if (!list.length) return;
+  const header = "| Branch | Source | Layer | Target | Layer | Relation | Script | Status | Problems |";
+  const sep = "| --- | --- | --- | --- | --- | --- | --- | --- | --- |";
+  const body = list.map((r) => [
+    r.branchLabel,
+    r.sourceName,
+    r.sourceLayer,
+    r.targetName,
+    r.targetLayer,
+    r.edge.relation_type,
+    r.scriptLabel,
+    props.statusLabel(r.edge.verification_status),
+    r.problems.join("; ") || "—",
+  ].map((c) => String(c).replace(/\|/g, "\\|")).join(" | ")).map((line) => `| ${line} |`);
+  try {
+    await copyText([header, sep, ...body].join("\n"));
+    setCopied("md", list.length);
+  } catch {
+    toast(t("lineageTableCopyFailed"));
+  }
+}
+
+async function copyRowsCsv(): Promise<void> {
+  const list = displayRows.value;
+  if (!list.length) return;
+  const header = ["branch", "source", "source_layer", "target", "target_layer", "relation", "script", "status", "problems"].join(",");
+  const body = list.map((r) => [
+    r.branchLabel,
+    r.sourceName,
+    r.sourceLayer,
+    r.targetName,
+    r.targetLayer,
+    r.edge.relation_type,
+    r.scriptLabel,
+    props.statusLabel(r.edge.verification_status),
+    r.problems.join("; "),
+  ].map((c) => csvCell(String(c))).join(","));
+  try {
+    await copyText([header, ...body].join("\n"));
+    setCopied("csv", list.length);
+  } catch {
+    toast(t("lineageTableCopyFailed"));
+  }
+}
 
 function matchOf(nodeId: string): CatalogMatchStatus | null {
   if (!props.hasCatalog) return null;
@@ -95,6 +185,24 @@ function isExpanded(edgeId: string): boolean {
         <button
           type="button"
           class="btn btn-sm"
+          :disabled="!displayRows.length"
+          @click="copyRowsMarkdown()"
+        >
+          <Icon :name="copyState === 'md' ? 'check' : 'copy'" :size="12" />
+          <span>{{ t("lineageTableCopyMd") }}</span>
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm"
+          :disabled="!displayRows.length"
+          @click="copyRowsCsv()"
+        >
+          <Icon :name="copyState === 'csv' ? 'check' : 'copy'" :size="12" />
+          <span>{{ t("lineageTableCopyCsv") }}</span>
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm"
           :disabled="!totalRows"
           @click="emit('exportCsv')"
         >
@@ -103,8 +211,42 @@ function isExpanded(edgeId: string): boolean {
         </button>
       </div>
     </div>
+    <div v-if="totalRows" class="lineage-table-filterbar">
+      <div class="lineage-table-search-wrap">
+        <Icon name="search" :size="12" />
+        <input
+          v-model="tableSearch"
+          type="search"
+          class="input lineage-table-search"
+          :placeholder="t('lineageTableSearchPlaceholder')"
+        />
+      </div>
+      <div v-if="availableLayers.length > 1" class="lineage-table-layer-pills">
+        <button
+          type="button"
+          class="lineage-history-chip"
+          :class="{ active: layerFilter === 'all' }"
+          @click="layerFilter = 'all'"
+        >
+          {{ t("lineageTableFilterAll") }}
+        </button>
+        <button
+          v-for="layer in availableLayers"
+          :key="layer"
+          type="button"
+          class="lineage-history-chip mono"
+          :class="{ active: layerFilter === layer }"
+          @click="layerFilter = layerFilter === layer ? 'all' : layer"
+        >
+          {{ layer }}
+        </button>
+      </div>
+    </div>
     <div v-if="!totalRows" class="lineage-empty">
       <p class="section-note">{{ t("lineageTableEmpty") }}</p>
+    </div>
+    <div v-else-if="!displayRows.length" class="lineage-empty">
+      <p class="section-note">{{ t("lineageTableNoMatch") }}</p>
     </div>
     <div v-else class="lineage-table-scroll">
       <table class="data-table lineage-branch-table">

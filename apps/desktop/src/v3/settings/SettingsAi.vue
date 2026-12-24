@@ -14,7 +14,7 @@ import {
   type AiModelsView,
   type AiProbeView,
 } from "../api";
-import { aiConfig, go, state, t, toast } from "../state";
+import { aiConfig, go, overview, state, t, toast } from "../state";
 
 const props = defineProps<{
   initialView?: AiConfigView | null;
@@ -130,6 +130,18 @@ const aiBaseUrlInsecure = computed(() => {
   const draft = aiForm.base_url.trim();
   const url = draft || aiView.value?.base_url || AI_BASE_DEFAULTS[aiForm.kind] || "";
   return aiInsecureHttp(url);
+});
+
+const aiTableCount = computed(() => overview.value?.counts?.tables ?? 0);
+const aiEstimatedTokensText = computed(() => {
+  const tables = aiTableCount.value;
+  const est = tables > 0 ? Math.round(tables * 180 + 450) : 0;
+  return est >= 1000 ? `${(est / 1000).toFixed(1)}k` : String(est);
+});
+const aiProviderSummary = computed(() => {
+  if (aiForm.kind === "disabled") return t("aiBudgetNoProvider");
+  const model = aiForm.model.trim() || aiModelPlaceholder.value;
+  return `${aiFormatLabel(aiForm.kind)} · ${model}`;
 });
 
 function aiFailureText(reason: unknown): string {
@@ -503,6 +515,23 @@ defineExpose({
       <button class="btn btn-sm btn-teal" :disabled="aiBusy" @click="probeAi()">{{ t("settingAiTest") }}</button>
     </div>
     <p class="section-note">{{ t("settingAiPrivacy") }}</p>
+    <div class="ai-budget-card" role="region" :aria-label="t('aiBudgetTitle')">
+      <div class="ai-budget-head">
+        <span class="ai-budget-title">
+          <Icon name="sparkles" :size="13" />
+          <span>{{ t("aiBudgetTitle") }}</span>
+        </span>
+        <span class="ai-budget-pills mono tabular">
+          <span class="ai-budget-pill">{{ t("aiBudgetTables", aiTableCount) }}</span>
+          <span class="ai-budget-pill accent">{{ t("aiBudgetEstTokens", aiEstimatedTokensText) }}</span>
+        </span>
+      </div>
+      <div class="ai-budget-model mono">{{ aiProviderSummary }}</div>
+      <div class="ai-budget-guard">
+        <Icon name="shield" :size="12" />
+        <span>{{ t("aiBudgetGuardrails") }}</span>
+      </div>
+    </div>
     <div
       v-if="aiKeyOrphanPrompt"
       class="ai-orphan"

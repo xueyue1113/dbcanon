@@ -14,6 +14,7 @@ import {
   loadTable,
   openLineageForTable,
   openTable,
+  overview,
   prefs,
   projectRoot,
   savePrefs,
@@ -24,7 +25,7 @@ import {
 } from "./state";
 import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
 import { issueKindKey, objectKindKey } from "./i18n";
-import { annotationSave, governanceSaveColumn, governanceSaveTable, lineageEgoGraph, tableQualityProbePlan, tableQualityProbeRun, type CatalogColumn, type CatalogTable, type ColumnQualityMetric, type EgoLineageResult, type TableProbeSqlPlan, type TableQualityProbeReport } from "./api";
+import { annotationSave, governanceSaveColumn, governanceSaveTable, lineageEgoGraph, tableDetail, tableQualityProbePlan, tableQualityProbeRun, type CatalogColumn, type CatalogTable, type ColumnQualityMetric, type EgoLineageResult, type TableProbeSqlPlan, type TableQualityProbeReport } from "./api";
 import { useQueryPreset } from "./queryBus";
 import { useModal } from "./useModal";
 
@@ -214,8 +215,17 @@ watch(
 
 const columns = computed(() => detail.value?.columns ?? []);
 const fieldFilterMode = ref<"all" | "missing" | "pii" | "recent7d">("all");
+const typeFamilyFilter = ref<"all" | "number" | "text" | "datetime" | "other">("all");
 const columnQuery = ref("");
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
+function classifyTypeFamily(dataType: string): "number" | "text" | "datetime" | "other" {
+  const t = (dataType || "").toLowerCase();
+  if (/(int|bigint|smallint|tinyint|decimal|numeric|float|double|real|number|money|bit|bool)/.test(t)) return "number";
+  if (/(char|varchar|text|clob|string|uuid|enum|set|blob|binary)/.test(t)) return "text";
+  if (/(date|time|timestamp|datetime|year|interval)/.test(t)) return "datetime";
+  return "other";
+}
 
 function parseUpdatedAt(value?: string | null): number | null {
   if (!value) return null;
@@ -241,12 +251,21 @@ const missingColCount = computed(() => columns.value.filter(isMissingColumn).len
 const piiColCount = computed(() => columns.value.filter(isPiiColumn).length);
 const recent7dCount = computed(() => columns.value.filter(isUpdatedWithin7d).length);
 
+const typeFamilyCounts = computed(() => {
+  const counts = { number: 0, text: 0, datetime: 0, other: 0 };
+  for (const row of columns.value) {
+    counts[classifyTypeFamily(row.data_type)] += 1;
+  }
+  return counts;
+});
+
 const filteredColumns = computed(() => {
   const needle = columnQuery.value.trim().toLowerCase();
   return columns.value.filter((row) => {
     if (fieldFilterMode.value === "missing" && !isMissingColumn(row)) return false;
     if (fieldFilterMode.value === "pii" && !isPiiColumn(row)) return false;
     if (fieldFilterMode.value === "recent7d" && !isUpdatedWithin7d(row)) return false;
+    if (typeFamilyFilter.value !== "all" && classifyTypeFamily(row.data_type) !== typeFamilyFilter.value) return false;
     if (!needle) return true;
     const hay = `${row.name} ${row.data_type} ${row.source_comment ?? ""} ${row.meaning ?? ""}`.toLowerCase();
     return hay.includes(needle);
@@ -261,7 +280,7 @@ const pagedColumns = computed(() => {
   return filteredColumns.value.slice(start, start + FIELD_PAGE);
 });
 
-watch([fieldFilterMode, columnQuery], () => {
+watch([fieldFilterMode, typeFamilyFilter, columnQuery], () => {
   fieldPage.value = 0;
 });
 
@@ -269,6 +288,7 @@ watch(
   () => detail.value?.table?.name ?? "",
   () => {
     fieldFilterMode.value = "all";
+    typeFamilyFilter.value = "all";
     columnQuery.value = "";
     fieldPage.value = 0;
   },
@@ -747,6 +767,408 @@ async function copyDdl(): Promise<void> {
   }, 1800);
 }
 
+type DiffStatus = "added" | "removed" | "type_changed" | "comment_changed" | "same";
+const compareOpen = ref(false);
+const compareEl = ref<HTMLElement | null>(null);
+const compareTargetName = ref("");
+const compareLoading = ref(false);
+const compareError = ref("");
+const compareColumns = ref<CatalogColumn[]>([]);
+const compareFilter = ref<"all" | DiffStatus>("all");
+const compareView = ref<"diff" | "ddl">("diff");
+const compareDdlDialect = ref<DdlDialect>("mysql");
+const compareDdlCopied = ref(false);
+let compareSeq = 0;
+
+const compareModal = useModal({
+  open: compareOpen,
+  container: compareEl,
+  onClose: () => {
+    compareOpen.value = false;
+  },
+});
+
+const compareOptions = computed(() =>
+  (overview.value?.tables ?? []).filter((item) => item.name !== table.value?.name),
+);
+
+function openCompareDrawer(): void {
+  compareView.value = "diff";
+  compareDdlDialect.value = inferDialect();
+  compareDdlCopied.value = false;
+  compareOpen.value = true;
+  if (!compareTargetName.value && compareOptions.value.length) {
+    compareTargetName.value = compareOptions.value[0].name;
+    void loadCompareTarget();
+  }
+}
+
+async function loadCompareTarget(): Promise<void> {
+  const root = projectRoot.value;
+  const targetName = compareTargetName.value;
+  if (!root || !targetName) {
+    compareColumns.value = [];
+    return;
+  }
+  const seq = ++compareSeq;
+  compareLoading.value = true;
+  compareError.value = "";
+  try {
+    const res = await tableDetail(root, targetName, false);
+    if (seq === compareSeq) {
+      compareColumns.value = Array.isArray(res?.columns) ? res.columns : [];
+    }
+  } catch (err) {
+    if (seq === compareSeq) {
+      compareError.value = t("tableCompareFailed", err instanceof Error ? err.message : String(err));
+      compareColumns.value = [];
+    }
+  } finally {
+    if (seq === compareSeq) compareLoading.value = false;
+  }
+}
+
+interface DiffRow {
+  name: string;
+  status: DiffStatus;
+  curType: string;
+  curComment: string;
+  tgtType: string;
+  tgtComment: string;
+}
+
+const schemaDiffRows = computed<DiffRow[]>(() => {
+  if (!compareTargetName.value || compareLoading.value) return [];
+  const curMap = new Map(columns.value.map((col) => [col.name.toLowerCase(), col]));
+  const tgtMap = new Map(compareColumns.value.map((col) => [col.name.toLowerCase(), col]));
+  const names = new Set<string>([...curMap.keys(), ...tgtMap.keys()]);
+  const out: DiffRow[] = [];
+  for (const key of names) {
+    const cur = curMap.get(key);
+    const tgt = tgtMap.get(key);
+    if (cur && !tgt) {
+      out.push({
+        name: cur.name,
+        status: "added",
+        curType: cur.data_type || "",
+        curComment: (businessOf(cur) || commentOf(cur)).trim(),
+        tgtType: "",
+        tgtComment: "",
+      });
+    } else if (!cur && tgt) {
+      out.push({
+        name: tgt.name,
+        status: "removed",
+        curType: "",
+        curComment: "",
+        tgtType: tgt.data_type || "",
+        tgtComment: (businessOf(tgt) || commentOf(tgt)).trim(),
+      });
+    } else if (cur && tgt) {
+      const curType = cur.data_type || "";
+      const tgtType = tgt.data_type || "";
+      const curComment = (businessOf(cur) || commentOf(cur)).trim();
+      const tgtComment = (businessOf(tgt) || commentOf(tgt)).trim();
+      let status: DiffStatus = "same";
+      if (curType.toLowerCase() !== tgtType.toLowerCase()) status = "type_changed";
+      else if (curComment !== tgtComment) status = "comment_changed";
+      out.push({ name: cur.name, status, curType, curComment, tgtType, tgtComment });
+    }
+  }
+  const order: Record<DiffStatus, number> = {
+    added: 0,
+    removed: 1,
+    type_changed: 2,
+    comment_changed: 3,
+    same: 4,
+  };
+  return out.sort((a, b) => order[a.status] - order[b.status] || a.name.localeCompare(b.name));
+});
+
+const schemaDiffCounts = computed(() => {
+  const counts = { added: 0, removed: 0, type_changed: 0, comment_changed: 0, same: 0 };
+  for (const row of schemaDiffRows.value) counts[row.status] += 1;
+  return counts;
+});
+
+const filteredDiffRows = computed(() =>
+  compareFilter.value === "all"
+    ? schemaDiffRows.value
+    : schemaDiffRows.value.filter((row) => row.status === compareFilter.value),
+);
+
+function diffStatusLabel(status: DiffStatus): string {
+  if (status === "added") return t("tableCompareFilterAdded");
+  if (status === "removed") return t("tableCompareFilterRemoved");
+  if (status === "type_changed") return t("tableCompareFilterType");
+  if (status === "comment_changed") return t("tableCompareFilterComment");
+  return t("tableCompareFilterSame");
+}
+
+async function copySchemaDiffMarkdown(): Promise<void> {
+  const curName = table.value?.name ?? "";
+  const tgtName = compareTargetName.value;
+  if (!curName || !tgtName || !schemaDiffRows.value.length) return;
+  const lines = [
+    `## Schema Diff: \`${curName}\` vs \`${tgtName}\``,
+    "",
+    "| Column | Status | Current | Target |",
+    "| --- | --- | --- | --- |",
+    ...schemaDiffRows.value.map((row) => {
+      const curDesc = row.curType ? `${row.curType}${row.curComment ? ` (${row.curComment})` : ""}` : "—";
+      const tgtDesc = row.tgtType ? `${row.tgtType}${row.tgtComment ? ` (${row.tgtComment})` : ""}` : "—";
+      return `| \`${row.name}\` | ${diffStatusLabel(row.status)} | ${curDesc} | ${tgtDesc} |`;
+    }),
+  ];
+  await copyText(lines.join("\n"));
+  toast(t("tableCompareCopied"));
+}
+
+const generatedMigrationDdl = computed(() => {
+  const curName = table.value?.name ?? "";
+  const tgtRaw = compareTargetName.value;
+  if (!curName || !tgtRaw || !schemaDiffRows.value.length) return "";
+  const d = compareDdlDialect.value;
+  const tgtOpt = compareOptions.value.find((item) => item.name === tgtRaw);
+  const tgtSchema = tgtOpt?.schema ?? "";
+  const tgtBareName = tgtSchema && tgtRaw.startsWith(`${tgtSchema}.`) ? tgtRaw.slice(tgtSchema.length + 1) : tgtRaw.includes(".") ? tgtRaw.slice(tgtRaw.lastIndexOf(".") + 1) : tgtRaw;
+  const tblRef =
+    d === "sqlite" || !tgtSchema
+      ? quoteIdent(tgtBareName, d)
+      : `${quoteIdent(tgtSchema, d)}.${quoteIdent(tgtBareName, d)}`;
+  const curMap = new Map(columns.value.map((col) => [col.name.toLowerCase(), col]));
+  const stmts: string[] = [];
+  for (const row of schemaDiffRows.value) {
+    if (row.status === "same") continue;
+    const qCol = quoteIdent(row.name, d);
+    const curCol = curMap.get(row.name.toLowerCase());
+    const colType = row.curType || curCol?.data_type || "TEXT";
+    const nullClause = curCol?.nullable === false ? "NOT NULL" : "NULL";
+    const desc = (row.curComment || "").trim();
+    if (row.status === "added") {
+      if (d === "mysql" || d === "doris") {
+        const commentPart = desc ? ` COMMENT '${escSqlStr(desc)}'` : "";
+        stmts.push(`ALTER TABLE ${tblRef} ADD COLUMN ${qCol} ${colType} ${nullClause}${commentPart};`);
+      } else if (d === "postgres") {
+        stmts.push(`ALTER TABLE ${tblRef} ADD COLUMN ${qCol} ${colType} ${nullClause};`);
+        if (desc) stmts.push(`COMMENT ON COLUMN ${tblRef}.${qCol} IS '${escSqlStr(desc)}';`);
+      } else if (d === "sqlite") {
+        const sqliteNull = curCol?.nullable === false ? " NOT NULL" : "";
+        stmts.push(`ALTER TABLE ${tblRef} ADD COLUMN ${qCol} ${colType}${sqliteNull};`);
+      } else {
+        stmts.push(`ALTER TABLE ${tblRef} ADD ${qCol} ${colType} ${nullClause};`);
+        if (desc) {
+          stmts.push(`EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'${escSqlStr(desc)}', @level0type = N'SCHEMA', @level0name = N'${escSqlStr(tgtSchema || "dbo")}', @level1type = N'TABLE', @level1name = N'${escSqlStr(tgtBareName)}', @level2type = N'COLUMN', @level2name = N'${escSqlStr(row.name)}';`);
+        }
+      }
+    } else if (row.status === "type_changed") {
+      if (d === "mysql" || d === "doris") {
+        const commentPart = desc ? ` COMMENT '${escSqlStr(desc)}'` : "";
+        stmts.push(`ALTER TABLE ${tblRef} MODIFY COLUMN ${qCol} ${colType} ${nullClause}${commentPart};`);
+      } else if (d === "postgres") {
+        stmts.push(`ALTER TABLE ${tblRef} ALTER COLUMN ${qCol} TYPE ${colType};`);
+        if (desc && desc !== row.tgtComment) stmts.push(`COMMENT ON COLUMN ${tblRef}.${qCol} IS '${escSqlStr(desc)}';`);
+      } else if (d === "sqlite") {
+        stmts.push(`-- Review only: SQLite does not support ALTER COLUMN TYPE for ${row.name} (${row.tgtType || "unknown"} -> ${colType}); recreate table to migrate.`);
+      } else {
+        stmts.push(`ALTER TABLE ${tblRef} ALTER COLUMN ${qCol} ${colType} ${nullClause};`);
+      }
+    } else if (row.status === "comment_changed") {
+      if (d === "mysql" || d === "doris") {
+        stmts.push(`ALTER TABLE ${tblRef} MODIFY COLUMN ${qCol} ${colType} ${nullClause} COMMENT '${escSqlStr(desc)}';`);
+      } else if (d === "postgres") {
+        stmts.push(`COMMENT ON COLUMN ${tblRef}.${qCol} IS '${escSqlStr(desc)}';`);
+      } else if (d === "sqlite") {
+        stmts.push(`-- Review only: SQLite does not support column comments for ${row.name}: ${desc.replace(/\r?\n/g, " ")}`);
+      } else {
+        stmts.push(`EXEC sp_updateextendedproperty @name = N'MS_Description', @value = N'${escSqlStr(desc)}', @level0type = N'SCHEMA', @level0name = N'${escSqlStr(tgtSchema || "dbo")}', @level1type = N'TABLE', @level1name = N'${escSqlStr(tgtBareName)}', @level2type = N'COLUMN', @level2name = N'${escSqlStr(row.name)}';`);
+      }
+    } else if (row.status === "removed") {
+      stmts.push(`-- Review only (not dropped automatically): column ${row.name} (${row.tgtType || "unknown"}) exists only in target table`);
+    }
+  }
+  return stmts.join("\n");
+});
+
+async function copyMigrationDdl(): Promise<void> {
+  if (!generatedMigrationDdl.value) return;
+  await copyText(generatedMigrationDdl.value);
+  compareDdlCopied.value = true;
+  toast(t("tableCompareDdlCopied"));
+  window.setTimeout(() => {
+    compareDdlCopied.value = false;
+  }, 1800);
+}
+
+type CodegenLang = "ts" | "go" | "rust" | "python";
+const codegenOpen = ref(false);
+const codegenEl = ref<HTMLElement | null>(null);
+const codegenLang = ref<CodegenLang>("ts");
+const codegenCopied = ref(false);
+
+const codegenModal = useModal({
+  open: codegenOpen,
+  container: codegenEl,
+  onClose: () => {
+    codegenOpen.value = false;
+  },
+});
+
+function openCodegenModal(): void {
+  codegenCopied.value = false;
+  codegenOpen.value = true;
+}
+
+function toPascalCase(raw: string): string {
+  const cleaned = raw.replace(/[^A-Za-z0-9]+/g, " ").trim();
+  if (!cleaned) return "Entity";
+  return cleaned
+    .split(" ")
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join("");
+}
+
+function toSnakeCase(raw: string): string {
+  return raw.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[^A-Za-z0-9]+/g, "_").toLowerCase();
+}
+
+function mapSqlType(dataType: string, lang: CodegenLang): string {
+  const t = (dataType || "").toLowerCase();
+  if (/(bool|bit\(1\))/.test(t)) {
+    if (lang === "ts") return "boolean";
+    if (lang === "go") return "bool";
+    if (lang === "rust") return "bool";
+    return "bool";
+  }
+  if (/(bigint|int8|bigserial)/.test(t)) {
+    if (lang === "ts") return "number";
+    if (lang === "go") return "int64";
+    if (lang === "rust") return "i64";
+    return "int";
+  }
+  if (/(int|serial)/.test(t)) {
+    if (lang === "ts") return "number";
+    if (lang === "go") return "int32";
+    if (lang === "rust") return "i32";
+    return "int";
+  }
+  if (/(decimal|numeric|float|double|real|number|money)/.test(t)) {
+    if (lang === "ts") return "number";
+    if (lang === "go") return "float64";
+    if (lang === "rust") return "f64";
+    return "float";
+  }
+  if (/(json|jsonb)/.test(t)) {
+    if (lang === "ts") return "Record<string, unknown>";
+    if (lang === "go") return "map[string]any";
+    if (lang === "rust") return "serde_json::Value";
+    return "dict[str, Any]";
+  }
+  if (/(date|time|timestamp|datetime)/.test(t)) {
+    if (lang === "ts") return "string";
+    if (lang === "go") return "time.Time";
+    if (lang === "rust") return "String";
+    return "datetime";
+  }
+  if (/(blob|binary|bytea)/.test(t)) {
+    if (lang === "ts") return "Uint8Array";
+    if (lang === "go") return "[]byte";
+    if (lang === "rust") return "Vec<u8>";
+    return "bytes";
+  }
+  if (lang === "ts") return "string";
+  if (lang === "go") return "string";
+  if (lang === "rust") return "String";
+  return "str";
+}
+
+const generatedEntityCode = computed(() => {
+  const current = table.value;
+  if (!current) return "";
+  const structName = toPascalCase(current.name);
+  const lang = codegenLang.value;
+  const cols = columns.value;
+  const tblComment = (current.comment ?? "").trim();
+
+  if (lang === "ts") {
+    const lines: string[] = [];
+    if (tblComment) lines.push(`/** ${tblComment} */`);
+    lines.push(`export interface ${structName} {`);
+    for (const col of cols) {
+      const desc = (businessOf(col) || commentOf(col)).trim();
+      if (desc) lines.push(`  /** ${desc} */`);
+      const typeStr = mapSqlType(col.data_type, "ts");
+      const nullPart = col.nullable ? " | null" : "";
+      lines.push(`  ${col.name}: ${typeStr}${nullPart};`);
+    }
+    lines.push("}");
+    return lines.join("\n");
+  }
+
+  if (lang === "go") {
+    const lines: string[] = [];
+    const needsTime = cols.some((col) => mapSqlType(col.data_type, "go") === "time.Time");
+    if (needsTime) lines.push('import "time"', "");
+    if (tblComment) lines.push(`// ${structName} ${tblComment}`);
+    lines.push(`type ${structName} struct {`);
+    for (const col of cols) {
+      const desc = (businessOf(col) || commentOf(col)).trim();
+      const baseType = mapSqlType(col.data_type, "go");
+      const goType = col.nullable && baseType !== "map[string]any" && baseType !== "[]byte" ? `*${baseType}` : baseType;
+      const comment = desc ? ` // ${desc}` : "";
+      lines.push(`\t${toPascalCase(col.name)} ${goType} \`json:"${col.name}" db:"${col.name}"\`${comment}`);
+    }
+    lines.push("}");
+    return lines.join("\n");
+  }
+
+  if (lang === "rust") {
+    const lines: string[] = [];
+    if (tblComment) lines.push(`/// ${tblComment}`);
+    lines.push("#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]");
+    lines.push(`pub struct ${structName} {`);
+    for (const col of cols) {
+      const desc = (businessOf(col) || commentOf(col)).trim();
+      if (desc) lines.push(`    /// ${desc}`);
+      const baseType = mapSqlType(col.data_type, "rust");
+      const rsType = col.nullable ? `Option<${baseType}>` : baseType;
+      lines.push(`    pub ${toSnakeCase(col.name)}: ${rsType},`);
+    }
+    lines.push("}");
+    return lines.join("\n");
+  }
+
+  const lines: string[] = ["from __future__ import annotations", ""];
+  const needsAny = cols.some((col) => mapSqlType(col.data_type, "python") === "dict[str, Any]");
+  const needsDt = cols.some((col) => mapSqlType(col.data_type, "python") === "datetime");
+  if (needsDt) lines.push("from datetime import datetime");
+  if (needsAny) lines.push("from typing import Any");
+  lines.push("from pydantic import BaseModel, Field", "");
+  lines.push(`class ${structName}(BaseModel):`);
+  if (tblComment) lines.push(`    """${tblComment}"""`);
+  if (!cols.length) lines.push("    pass");
+  for (const col of cols) {
+    const desc = (businessOf(col) || commentOf(col)).trim().replace(/"/g, '\\"');
+    const baseType = mapSqlType(col.data_type, "python");
+    const pyType = col.nullable ? `${baseType} | None` : baseType;
+    const defaultPart = col.nullable ? "None" : "...";
+    if (desc) lines.push(`    ${col.name}: ${pyType} = Field(${defaultPart}, description="${desc}")`);
+    else if (col.nullable) lines.push(`    ${col.name}: ${pyType} = None`);
+    else lines.push(`    ${col.name}: ${pyType}`);
+  }
+  return lines.join("\n");
+});
+
+async function copyGeneratedCode(): Promise<void> {
+  if (!generatedEntityCode.value) return;
+  await copyText(generatedEntityCode.value);
+  codegenCopied.value = true;
+  toast(t("tableCodegenCopied"));
+  window.setTimeout(() => {
+    codegenCopied.value = false;
+  }, 1800);
+}
+
 function verifySql(): void {
   const current = table.value;
   if (!current) return;
@@ -1003,6 +1425,275 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
     colGovSaving.value = false;
   }
 }
+
+function isSnakeCaseName(name: string): boolean {
+  return /^[a-z][a-z0-9_]*$/.test(name);
+}
+
+const tableQualityScore = computed(() => {
+  const list = columns.value;
+  if (!list.length) return { total: 0, cov: 0, pk: 0, naming: 0, tone: "danger" as const };
+  const covered = list.filter((row) => (row.meaning ?? "").trim() !== "" || (row.source_comment ?? "").trim() !== "").length;
+  const hasPk = list.some((row) => row.primary_key);
+  const snakeCount = list.filter((row) => isSnakeCaseName(row.name)).length;
+  const cov = Math.round((covered / list.length) * 60);
+  const pk = hasPk ? 20 : 0;
+  const naming = Math.round((snakeCount / list.length) * 20);
+  const total = Math.min(100, cov + pk + naming);
+  const tone = total >= 80 ? "ok" : total >= 50 ? "warn" : "danger";
+  return { total, cov, pk, naming, tone };
+});
+
+const cookbookOpen = ref(false);
+const cookbookRef = ref<HTMLElement | null>(null);
+
+function onCookbookDocClick(event: MouseEvent): void {
+  if (!cookbookOpen.value) return;
+  const target = event.target as Node | null;
+  if (cookbookRef.value && target && !cookbookRef.value.contains(target)) {
+    cookbookOpen.value = false;
+  }
+}
+
+function onCookbookKey(event: KeyboardEvent): void {
+  if (cookbookOpen.value && event.key === "Escape") {
+    cookbookOpen.value = false;
+  }
+}
+
+onMounted(() => {
+  window.addEventListener("click", onCookbookDocClick);
+  window.addEventListener("keydown", onCookbookKey);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("click", onCookbookDocClick);
+  window.removeEventListener("keydown", onCookbookKey);
+});
+
+function buildCookbookSql(kind: "null_rate" | "dup_pk" | "top20" | "trend7d"): string {
+  const current = table.value;
+  if (!current) return "";
+  const driver = (activeConnection.value?.type_key ?? "").toLowerCase();
+  const target = current.schema
+    ? `${quoteIdent(current.schema, driver)}.${quoteIdent(current.name, driver)}`
+    : quoteIdent(current.name, driver);
+  const cols = columns.value;
+  if (kind === "null_rate") {
+    const picked = cols.slice(0, 12);
+    if (!picked.length) return `SELECT COUNT(*) AS total_rows FROM ${target};`;
+    const exprs = [
+      "  COUNT(*) AS total_rows",
+      ...picked.map((col) => {
+        const q = quoteIdent(col.name, driver);
+        const alias = quoteIdent(`${col.name}_null_pct`, driver);
+        return `  ROUND(SUM(CASE WHEN ${q} IS NULL THEN 1 ELSE 0 END) * 100.0 / NULLIF(COUNT(*), 0), 2) AS ${alias}`;
+      }),
+    ];
+    return `SELECT\n${exprs.join(",\n")}\nFROM ${target};`;
+  }
+  if (kind === "dup_pk") {
+    const pkCols = cols.filter((col) => col.primary_key);
+    const idCol = pkCols.length
+      ? pkCols.map((col) => col.name)
+      : [(cols.find((col) => col.name.toLowerCase() === "id" || col.name.toLowerCase().endsWith("_id")) ?? cols[0])?.name || "id"];
+    const qList = idCol.map((n) => quoteIdent(n, driver)).join(", ");
+    if (driver === "sqlserver" || driver === "mssql") {
+      return `SELECT TOP 50 ${qList}, COUNT(*) AS dup_count\nFROM ${target}\nGROUP BY ${qList}\nHAVING COUNT(*) > 1\nORDER BY dup_count DESC;`;
+    }
+    if (driver === "oracle") {
+      return `SELECT ${qList}, COUNT(*) AS dup_count\nFROM ${target}\nGROUP BY ${qList}\nHAVING COUNT(*) > 1\nORDER BY dup_count DESC\nFETCH FIRST 50 ROWS ONLY;`;
+    }
+    return `SELECT ${qList}, COUNT(*) AS dup_count\nFROM ${target}\nGROUP BY ${qList}\nHAVING COUNT(*) > 1\nORDER BY dup_count DESC\nLIMIT 50;`;
+  }
+  if (kind === "top20") {
+    const candidate =
+      cols.find((col) => /(status|type|kind|category|state|level|code)/i.test(col.name)) ??
+      cols.find((col) => classifyTypeFamily(col.data_type) === "text") ??
+      cols[0];
+    const qCol = quoteIdent(candidate?.name || "id", driver);
+    if (driver === "sqlserver" || driver === "mssql") {
+      return `SELECT TOP 20 ${qCol}, COUNT(*) AS row_count\nFROM ${target}\nGROUP BY ${qCol}\nORDER BY row_count DESC;`;
+    }
+    if (driver === "oracle") {
+      return `SELECT ${qCol}, COUNT(*) AS row_count\nFROM ${target}\nGROUP BY ${qCol}\nORDER BY row_count DESC\nFETCH FIRST 20 ROWS ONLY;`;
+    }
+    return `SELECT ${qCol}, COUNT(*) AS row_count\nFROM ${target}\nGROUP BY ${qCol}\nORDER BY row_count DESC\nLIMIT 20;`;
+  }
+  const dateCol =
+    cols.find((col) => classifyTypeFamily(col.data_type) === "datetime") ??
+    cols.find((col) => /(created_at|updated_at|_date|_time|^dt$)/i.test(col.name)) ??
+    cols[0];
+  const qDate = quoteIdent(dateCol?.name || "created_at", driver);
+  const bucket =
+    driver === "sqlite"
+      ? `DATE(${qDate})`
+      : driver === "sqlserver" || driver === "mssql"
+        ? `CAST(${qDate} AS DATE)`
+        : `DATE(${qDate})`;
+  return `SELECT ${bucket} AS day_bucket, COUNT(*) AS row_count\nFROM ${target}\nGROUP BY ${bucket}\nORDER BY day_bucket DESC\nLIMIT 7;`;
+}
+
+function launchCookbookSql(kind: "null_rate" | "dup_pk" | "top20" | "trend7d"): void {
+  const sql = buildCookbookSql(kind);
+  if (!sql) return;
+  cookbookOpen.value = false;
+  useQueryPreset(sql);
+  go("query");
+}
+
+const erOpen = ref(false);
+const erEl = ref<HTMLElement | null>(null);
+const erCopied = ref(false);
+
+const erModal = useModal({
+  open: erOpen,
+  container: erEl,
+  onClose: () => {
+    erOpen.value = false;
+  },
+});
+
+function openErModal(): void {
+  erCopied.value = false;
+  erOpen.value = true;
+}
+
+interface ErNeighbor {
+  name: string;
+  schema: string;
+  shortName: string;
+  columnCount: number;
+  relation: "fk" | "lineage" | "schema";
+  label: string;
+  viaCol: string;
+}
+
+const erNeighbors = computed<ErNeighbor[]>(() => {
+  const current = table.value;
+  if (!current) return [];
+  const all = overview.value?.tables ?? [];
+  const curNameLower = current.name.toLowerCase();
+  const byBare = new Map<string, CatalogTable>();
+  for (const tbl of all) {
+    if (tbl.name.toLowerCase() === curNameLower) continue;
+    const bare = tbl.name.includes(".") ? tbl.name.slice(tbl.name.lastIndexOf(".") + 1) : tbl.name;
+    if (!byBare.has(bare.toLowerCase())) byBare.set(bare.toLowerCase(), tbl);
+  }
+  const results: ErNeighbor[] = [];
+  const seen = new Set<string>();
+  const add = (tbl: CatalogTable, relation: ErNeighbor["relation"], label: string, viaCol: string) => {
+    const key = tbl.name.toLowerCase();
+    if (key === curNameLower || seen.has(key) || results.length >= 6) return;
+    seen.add(key);
+    const shortName = tbl.name.includes(".") ? tbl.name.slice(tbl.name.lastIndexOf(".") + 1) : tbl.name;
+    results.push({
+      name: tbl.name,
+      schema: tbl.schema,
+      shortName,
+      columnCount: tbl.column_count,
+      relation,
+      label,
+      viaCol,
+    });
+  };
+  for (const col of columns.value) {
+    const lower = col.name.toLowerCase();
+    if (!lower.endsWith("_id") || lower === "id") continue;
+    const stem = lower.slice(0, -3);
+    const hit = byBare.get(stem) ?? byBare.get(`${stem}s`) ?? byBare.get(`${stem}es`);
+    if (hit) add(hit, "fk", t("tableErRelFk"), col.name);
+  }
+  for (const name of [...directUpstreamTables.value, ...directDownstreamTables.value]) {
+    const bare = (name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : name).toLowerCase();
+    const hit = all.find((tbl) => tbl.name.toLowerCase() === name.toLowerCase()) ?? byBare.get(bare);
+    if (hit) add(hit, "lineage", t("tableErRelLineage"), "");
+  }
+  for (const tbl of all) {
+    if (results.length >= 6) break;
+    if (current.schema && tbl.schema === current.schema) {
+      add(tbl, "schema", t("tableErRelSchema"), "");
+    }
+  }
+  return results;
+});
+
+function isFkColumn(col: CatalogColumn): boolean {
+  const lower = col.name.toLowerCase();
+  return !col.primary_key && lower.endsWith("_id") && lower !== "id";
+}
+
+const erSvgLayout = computed(() => {
+  const left = erNeighbors.value.filter((_, idx) => idx % 2 === 0);
+  const right = erNeighbors.value.filter((_, idx) => idx % 2 === 1);
+  const center = { x: 280, y: 40, w: 260, h: Math.min(340, 56 + Math.min(10, columns.value.length) * 24) };
+  const makeSide = (list: ErNeighbor[], isLeft: boolean) => {
+    const count = list.length;
+    const cardW = 196;
+    const cardH = 66;
+    const gap = count > 1 ? Math.min(34, Math.max(16, (340 - count * cardH) / (count - 1))) : 0;
+    const totalH = count * cardH + Math.max(0, count - 1) * gap;
+    const startY = Math.max(30, center.y + (center.h - totalH) / 2);
+    return list.map((nb, idx) => {
+      const x = isLeft ? 24 : 600;
+      const y = startY + idx * (cardH + gap);
+      const sx = isLeft ? x + cardW : x;
+      const sy = y + cardH / 2;
+      const tx = isLeft ? center.x : center.x + center.w;
+      const ty = center.y + 38 + (idx + 0.5) * ((center.h - 54) / Math.max(1, count));
+      const midX = (sx + tx) / 2;
+      const path = `M ${sx} ${sy} C ${midX} ${sy}, ${midX} ${ty}, ${tx} ${ty}`;
+      return { nb, x, y, w: cardW, h: cardH, path, lx: midX, ly: (sy + ty) / 2 - 4 };
+    });
+  };
+  return {
+    center,
+    displayCols: columns.value.slice(0, 10),
+    leftNodes: makeSide(left, true),
+    rightNodes: makeSide(right, false),
+  };
+});
+
+function sanitizeMermaidIdent(name: string): string {
+  return name.replace(/[^A-Za-z0-9_]/g, "_");
+}
+
+function buildMermaidEr(): string {
+  const current = table.value;
+  if (!current) return "";
+  const curId = sanitizeMermaidIdent(current.name);
+  const lines = ["erDiagram"];
+  for (const nb of erNeighbors.value) {
+    const nbId = sanitizeMermaidIdent(nb.shortName);
+    const rel = nb.viaCol || nb.relation;
+    lines.push(`  ${curId} }o--|| ${nbId} : "${rel}"`);
+  }
+  lines.push(`  ${curId} {`);
+  for (const col of columns.value.slice(0, 24)) {
+    const tName = sanitizeMermaidIdent((col.data_type || "string").split("(")[0]);
+    const cName = sanitizeMermaidIdent(col.name);
+    const tag = col.primary_key ? " PK" : isFkColumn(col) ? " FK" : "";
+    lines.push(`    ${tName} ${cName}${tag}`);
+  }
+  lines.push("  }");
+  return lines.join("\n");
+}
+
+async function copyMermaidEr(): Promise<void> {
+  const text = buildMermaidEr();
+  if (!text) return;
+  await copyText(text);
+  erCopied.value = true;
+  toast(t("tableErCopied"));
+  window.setTimeout(() => {
+    erCopied.value = false;
+  }, 1800);
+}
+
+function jumpToErNeighbor(name: string): void {
+  erOpen.value = false;
+  openTable(name);
+}
 </script>
 
 <template>
@@ -1021,10 +1712,36 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
               <h1 class="page-h1 mono">{{ table.schema }}.{{ table.name }}</h1>
               <span class="dc-badge table-kind-badge">{{ t(objectKindKey(table.kind)) }}</span>
               <span class="section-note tabular">{{ table.column_count }} {{ t("tablePart") }}</span>
+              <span
+                v-if="columns.length"
+                class="table-quality-pill tabular"
+                :class="`is-${tableQualityScore.tone}`"
+                :title="t('tableQualityScoreTitle', tableQualityScore.total, tableQualityScore.cov, tableQualityScore.pk, tableQualityScore.naming)"
+              >
+                <Icon name="shield" :size="11" />
+                <span>{{ t("tableQualityScoreLabel") }} {{ tableQualityScore.total }}</span>
+              </span>
             </div>
             <p class="page-subtitle">{{ table.comment || t("tableMissing") }}</p>
           </div>
           <div class="title-actions">
+            <button type="button" class="dc-btn" @click="openErModal()">
+              <Icon name="lineage" :size="13" />
+              <span>{{ t("tableErBtn") }}</span>
+            </button>
+            <div ref="cookbookRef" class="recipe-menu-wrap">
+              <button type="button" class="dc-btn" :aria-expanded="cookbookOpen" @click.stop="cookbookOpen = !cookbookOpen">
+                <Icon name="barChart" :size="13" />
+                <span>{{ t("tableCookbookBtn") }}</span>
+                <Icon name="chevronDown" :size="11" />
+              </button>
+              <div v-if="cookbookOpen" class="recipe-menu-pop" role="menu">
+                <button type="button" class="recipe-menu-item" role="menuitem" @click="launchCookbookSql('null_rate')">{{ t("tableCookbookNullRate") }}</button>
+                <button type="button" class="recipe-menu-item" role="menuitem" @click="launchCookbookSql('dup_pk')">{{ t("tableCookbookDupPk") }}</button>
+                <button type="button" class="recipe-menu-item" role="menuitem" @click="launchCookbookSql('top20')">{{ t("tableCookbookTop20") }}</button>
+                <button type="button" class="recipe-menu-item" role="menuitem" @click="launchCookbookSql('trend7d')">{{ t("tableCookbookTrend7d") }}</button>
+              </div>
+            </div>
             <button type="button" class="dc-btn" :disabled="probeLoading" @click="toggleProbePlan()">
               <Icon name="terminal" :size="13" />
               <span>{{ t("tableProbeBtn") }}</span>
@@ -1032,6 +1749,14 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
             <button type="button" class="dc-btn" @click="openDdlModal()">
               <Icon name="schema" :size="13" />
               <span>{{ t("tableDdlBtn") }}</span>
+            </button>
+            <button type="button" class="dc-btn" @click="openCompareDrawer()">
+              <Icon name="layers" :size="13" />
+              <span>{{ t("tableCompareBtn") }}</span>
+            </button>
+            <button type="button" class="dc-btn" @click="openCodegenModal()">
+              <Icon name="file" :size="13" />
+              <span>{{ t("tableCodegenBtn") }}</span>
             </button>
             <button type="button" class="dc-btn" @click="copySelectTemplate()">
               <Icon name="query" :size="13" />
@@ -1394,15 +2119,49 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
             @click="fieldFilterMode = 'recent7d'"
           >{{ t("tableFilterRecent7d") }} ({{ recent7dCount }})</button>
         </div>
-        <div class="dc-search table-col-search">
-          <span class="dc-search__icon"><Icon name="search" :size="12" /></span>
-          <input
-            v-model="columnQuery"
-            class="dc-input dc-input--sm"
-            type="text"
-            :placeholder="t('tableColSearchPlaceholder')"
-            :aria-label="t('tableColSearchPlaceholder')"
-          />
+        <div class="table-col-toolbar-row">
+          <div class="gov-meta-chips">
+            <button
+              type="button"
+              class="dc-btn dc-btn--sm"
+              :class="{ 'dc-btn--primary': typeFamilyFilter === 'all' }"
+              @click="typeFamilyFilter = 'all'"
+            >{{ t("tableTypeAll") }}</button>
+            <button
+              type="button"
+              class="dc-btn dc-btn--sm"
+              :class="{ 'dc-btn--primary': typeFamilyFilter === 'number' }"
+              @click="typeFamilyFilter = 'number'"
+            >{{ t("tableTypeNumber") }} ({{ typeFamilyCounts.number }})</button>
+            <button
+              type="button"
+              class="dc-btn dc-btn--sm"
+              :class="{ 'dc-btn--primary': typeFamilyFilter === 'text' }"
+              @click="typeFamilyFilter = 'text'"
+            >{{ t("tableTypeText") }} ({{ typeFamilyCounts.text }})</button>
+            <button
+              type="button"
+              class="dc-btn dc-btn--sm"
+              :class="{ 'dc-btn--primary': typeFamilyFilter === 'datetime' }"
+              @click="typeFamilyFilter = 'datetime'"
+            >{{ t("tableTypeDatetime") }} ({{ typeFamilyCounts.datetime }})</button>
+            <button
+              type="button"
+              class="dc-btn dc-btn--sm"
+              :class="{ 'dc-btn--primary': typeFamilyFilter === 'other' }"
+              @click="typeFamilyFilter = 'other'"
+            >{{ t("tableTypeOther") }} ({{ typeFamilyCounts.other }})</button>
+          </div>
+          <div class="dc-search table-col-search">
+            <span class="dc-search__icon"><Icon name="search" :size="12" /></span>
+            <input
+              v-model="columnQuery"
+              class="dc-input dc-input--sm"
+              type="text"
+              :placeholder="t('tableColSearchPlaceholder')"
+              :aria-label="t('tableColSearchPlaceholder')"
+            />
+          </div>
         </div>
       </div>
 
@@ -1449,6 +2208,16 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
                       class="gov-pii-pill"
                       :class="`is-${row.pii_state}`"
                     >{{ piiLabel(row.pii_state) }}</span>
+                    <span
+                      v-if="isMissingColumn(row)"
+                      class="col-lint-dot is-warn"
+                      :title="t('tableLintMissingComment')"
+                    ></span>
+                    <span
+                      v-if="!isSnakeCaseName(row.name)"
+                      class="col-lint-dot is-naming"
+                      :title="t('tableLintNonSnake')"
+                    ></span>
                   </div>
                 </div>
               </td>
@@ -1497,7 +2266,7 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
                 <button
                   type="button"
                   class="dc-btn dc-btn--sm"
-                  @click="fieldFilterMode = 'all'; columnQuery = ''"
+                  @click="fieldFilterMode = 'all'; typeFamilyFilter = 'all'; columnQuery = ''"
                 >
                   {{ t("tableColFilterReset") }}
                 </button>
@@ -1737,6 +2506,289 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
         </div>
         <pre class="ddl-pre"><code>{{ generatedDdl }}</code></pre>
         <p class="section-note">{{ t("tableDdlHint") }}</p>
+      </div>
+    </div>
+  </div>
+
+  <div v-if="compareOpen && table" class="backdrop drawer-backdrop" @click.self="compareModal.closeFromOverlay()">
+    <aside ref="compareEl" class="drawer-sheet table-compare-drawer" role="dialog" aria-modal="true" :aria-label="t('tableCompareTitle')">
+      <div class="modal-head">
+        <div>
+          <div class="modal-title">{{ t("tableCompareTitle") }}</div>
+          <div class="section-note mono">{{ table.schema }}.{{ table.name }}</div>
+        </div>
+        <button type="button" class="dc-btn dc-btn--icon dc-btn--sm" :aria-label="t('close')" @click="compareModal.close()">
+          <Icon name="close" :size="14" />
+        </button>
+      </div>
+      <div class="modal-body table-compare-body">
+        <div class="table-compare-controls">
+          <label class="table-compare-select-label">
+            <span class="section-note">{{ t("tableCompareSelectLabel") }}</span>
+            <select v-model="compareTargetName" class="dc-select dc-select--sm mono" @change="loadCompareTarget()">
+              <option value="" disabled>{{ t("tableComparePlaceholder") }}</option>
+              <option v-for="opt in compareOptions" :key="opt.name" :value="opt.name">
+                {{ opt.schema ? `${opt.schema}.${opt.name}` : opt.name }}
+              </option>
+            </select>
+          </label>
+          <button
+            type="button"
+            class="dc-btn dc-btn--sm dc-btn--primary"
+            :disabled="!schemaDiffRows.length"
+            @click="copySchemaDiffMarkdown()"
+          >
+            <Icon name="copy" :size="12" />
+            <span>{{ t("tableCompareCopyMd") }}</span>
+          </button>
+        </div>
+
+        <div v-if="schemaDiffRows.length" class="table-compare-view-tabs" role="tablist">
+          <button
+            type="button"
+            class="dc-btn dc-btn--sm"
+            :class="{ 'dc-btn--primary': compareView === 'diff' }"
+            :aria-selected="compareView === 'diff'"
+            role="tab"
+            @click="compareView = 'diff'"
+          >
+            <Icon name="table" :size="12" />
+            <span>{{ t("tableCompareViewDiff") }}</span>
+          </button>
+          <button
+            type="button"
+            class="dc-btn dc-btn--sm"
+            :class="{ 'dc-btn--primary': compareView === 'ddl' }"
+            :aria-selected="compareView === 'ddl'"
+            role="tab"
+            @click="compareView = 'ddl'"
+          >
+            <Icon name="terminal" :size="12" />
+            <span>{{ t("tableCompareViewDdl") }}</span>
+          </button>
+        </div>
+
+        <div v-if="schemaDiffRows.length && compareView === 'diff'" class="table-compare-filters">
+          <button type="button" class="dc-btn dc-btn--sm" :class="{ 'dc-btn--primary': compareFilter === 'all' }" @click="compareFilter = 'all'">
+            {{ t("tableCompareFilterAll") }} ({{ schemaDiffRows.length }})
+          </button>
+          <button type="button" class="dc-btn dc-btn--sm" :class="{ 'dc-btn--primary': compareFilter === 'added' }" @click="compareFilter = 'added'">
+            {{ t("tableCompareFilterAdded") }} ({{ schemaDiffCounts.added }})
+          </button>
+          <button type="button" class="dc-btn dc-btn--sm" :class="{ 'dc-btn--primary': compareFilter === 'removed' }" @click="compareFilter = 'removed'">
+            {{ t("tableCompareFilterRemoved") }} ({{ schemaDiffCounts.removed }})
+          </button>
+          <button type="button" class="dc-btn dc-btn--sm" :class="{ 'dc-btn--primary': compareFilter === 'type_changed' }" @click="compareFilter = 'type_changed'">
+            {{ t("tableCompareFilterType") }} ({{ schemaDiffCounts.type_changed }})
+          </button>
+          <button type="button" class="dc-btn dc-btn--sm" :class="{ 'dc-btn--primary': compareFilter === 'comment_changed' }" @click="compareFilter = 'comment_changed'">
+            {{ t("tableCompareFilterComment") }} ({{ schemaDiffCounts.comment_changed }})
+          </button>
+          <button type="button" class="dc-btn dc-btn--sm" :class="{ 'dc-btn--primary': compareFilter === 'same' }" @click="compareFilter = 'same'">
+            {{ t("tableCompareFilterSame") }} ({{ schemaDiffCounts.same }})
+          </button>
+        </div>
+
+        <div v-if="compareLoading" class="section-note">{{ t("tableCompareLoading") }}</div>
+        <div v-else-if="compareError" class="probe-error" role="alert">{{ compareError }}</div>
+        <div v-else-if="!compareTargetName" class="section-note">{{ t("tableCompareEmpty") }}</div>
+        <div v-else-if="compareView === 'ddl'" class="table-compare-ddl-panel">
+          <div class="ddl-toolbar">
+            <span class="section-note">{{ t("tableCompareDdlDialect") }}</span>
+            <div class="ddl-dialect-group">
+              <button
+                v-for="d in (['mysql', 'doris', 'postgres', 'sqlite', 'sqlserver'] as const)"
+                :key="d"
+                type="button"
+                class="dc-btn dc-btn--sm"
+                :class="{ 'dc-btn--primary': compareDdlDialect === d }"
+                @click="compareDdlDialect = d"
+              >
+                {{ d }}
+              </button>
+            </div>
+            <button
+              type="button"
+              class="dc-btn dc-btn--sm dc-btn--primary ddl-copy-btn"
+              :disabled="!generatedMigrationDdl"
+              @click="copyMigrationDdl()"
+            >
+              <Icon :name="compareDdlCopied ? 'check' : 'copy'" :size="12" />
+              <span>{{ compareDdlCopied ? t("tableCompareDdlCopied") : t("tableCompareDdlCopy") }}</span>
+            </button>
+          </div>
+          <p class="section-note table-compare-ddl-hint">{{ t("tableCompareDdlHint") }}</p>
+          <pre v-if="generatedMigrationDdl" class="ddl-pre table-compare-ddl-pre"><code>{{ generatedMigrationDdl }}</code></pre>
+          <div v-else class="section-note">{{ t("tableCompareDdlEmpty") }}</div>
+        </div>
+        <div v-else-if="!filteredDiffRows.length" class="section-note">{{ t("tableCompareNoMatch") }}</div>
+        <div v-else class="table-wrap table-compare-wrap">
+          <table class="precision-table table-compare-table">
+            <thead>
+              <tr>
+                <th>{{ t("tableCompareCol") }}</th>
+                <th>{{ t("tableCompareStatus") }}</th>
+                <th>{{ t("tableCompareCurrent") }}</th>
+                <th>{{ t("tableCompareTarget") }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in filteredDiffRows" :key="row.name" :class="`diff-row--${row.status}`">
+                <td class="mono">{{ row.name }}</td>
+                <td>
+                  <span class="table-diff-pill" :class="`is-${row.status}`">{{ diffStatusLabel(row.status) }}</span>
+                </td>
+                <td>
+                  <div class="mono">{{ row.curType || "—" }}</div>
+                  <div v-if="row.curComment" class="section-note">{{ row.curComment }}</div>
+                </td>
+                <td>
+                  <div class="mono">{{ row.tgtType || "—" }}</div>
+                  <div v-if="row.tgtComment" class="section-note">{{ row.tgtComment }}</div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <div v-if="codegenOpen && table" class="backdrop" @click.self="codegenModal.closeFromOverlay()">
+    <div ref="codegenEl" class="modal-sheet ddl-modal-sheet" role="dialog" aria-modal="true" :aria-label="t('tableCodegenTitle')">
+      <div class="modal-head">
+        <div>
+          <div class="modal-title">{{ t("tableCodegenTitle") }}</div>
+          <div class="section-note mono">{{ table.schema }}.{{ table.name }}</div>
+        </div>
+        <button type="button" class="dc-btn dc-btn--icon dc-btn--sm" :aria-label="t('tableCodegenClose')" @click="codegenModal.close()">
+          <Icon name="close" :size="14" />
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="ddl-toolbar">
+          <div class="ddl-dialect-group">
+            <button type="button" class="dc-btn dc-btn--sm" :class="{ 'dc-btn--primary': codegenLang === 'ts' }" @click="codegenLang = 'ts'">TypeScript</button>
+            <button type="button" class="dc-btn dc-btn--sm" :class="{ 'dc-btn--primary': codegenLang === 'go' }" @click="codegenLang = 'go'">Go</button>
+            <button type="button" class="dc-btn dc-btn--sm" :class="{ 'dc-btn--primary': codegenLang === 'rust' }" @click="codegenLang = 'rust'">Rust</button>
+            <button type="button" class="dc-btn dc-btn--sm" :class="{ 'dc-btn--primary': codegenLang === 'python' }" @click="codegenLang = 'python'">Python Pydantic</button>
+          </div>
+          <button type="button" class="dc-btn dc-btn--sm dc-btn--primary ddl-copy-btn" @click="copyGeneratedCode()">
+            <Icon :name="codegenCopied ? 'check' : 'copy'" :size="12" />
+            <span>{{ codegenCopied ? t("tableCodegenCopied") : t("tableCodegenCopy") }}</span>
+          </button>
+        </div>
+        <pre class="ddl-pre"><code>{{ generatedEntityCode }}</code></pre>
+        <p class="section-note">{{ t("tableCodegenHint") }}</p>
+      </div>
+    </div>
+  </div>
+  <div v-if="erOpen && table" class="backdrop" @click.self="erModal.closeFromOverlay()">
+    <div ref="erEl" class="modal-sheet er-modal-sheet" role="dialog" aria-modal="true" :aria-label="t('tableErTitle')">
+      <div class="modal-head">
+        <div>
+          <div class="modal-title">{{ t("tableErTitle") }}</div>
+          <div class="section-note mono">{{ table.schema }}.{{ table.name }}</div>
+        </div>
+        <div class="er-head-actions">
+          <button type="button" class="dc-btn dc-btn--sm dc-btn--primary" @click="copyMermaidEr()">
+            <Icon :name="erCopied ? 'check' : 'copy'" :size="12" />
+            <span>{{ erCopied ? t("tableErCopied") : t("tableErCopyMermaid") }}</span>
+          </button>
+          <button type="button" class="dc-btn dc-btn--icon dc-btn--sm" :aria-label="t('tableErClose')" @click="erModal.close()">
+            <Icon name="close" :size="14" />
+          </button>
+        </div>
+      </div>
+      <div class="modal-body er-modal-body">
+        <div class="er-canvas">
+          <svg class="er-svg" viewBox="0 0 820 420" role="img" :aria-label="t('tableErTitle')">
+            <g v-for="node in erSvgLayout.leftNodes" :key="`el-${node.nb.name}`">
+              <path :d="node.path" class="er-edge" />
+              <text :x="node.lx" :y="node.ly" text-anchor="middle" class="er-edge-label">
+                {{ node.nb.viaCol || node.nb.label }}
+              </text>
+            </g>
+            <g v-for="node in erSvgLayout.rightNodes" :key="`er-${node.nb.name}`">
+              <path :d="node.path" class="er-edge" />
+              <text :x="node.lx" :y="node.ly" text-anchor="middle" class="er-edge-label">
+                {{ node.nb.viaCol || node.nb.label }}
+              </text>
+            </g>
+
+            <g class="er-card-center">
+              <rect
+                :x="erSvgLayout.center.x"
+                :y="erSvgLayout.center.y"
+                :width="erSvgLayout.center.w"
+                :height="erSvgLayout.center.h"
+                rx="10"
+                class="er-card-bg er-card-bg--center"
+              />
+              <rect
+                :x="erSvgLayout.center.x"
+                :y="erSvgLayout.center.y"
+                :width="erSvgLayout.center.w"
+                height="34"
+                rx="10"
+                class="er-card-head"
+              />
+              <text :x="erSvgLayout.center.x + 12" :y="erSvgLayout.center.y + 21" class="er-card-title">
+                {{ table.name.length > 26 ? `${table.name.slice(0, 25)}…` : table.name }}
+              </text>
+              <g v-for="(col, ci) in erSvgLayout.displayCols" :key="`ec-${col.name}`">
+                <text :x="erSvgLayout.center.x + 12" :y="erSvgLayout.center.y + 54 + ci * 24" class="er-col-name">
+                  {{ col.primary_key ? "PK " : isFkColumn(col) ? "FK " : "" }}{{ col.name.length > 16 ? `${col.name.slice(0, 15)}…` : col.name }}
+                </text>
+                <text
+                  :x="erSvgLayout.center.x + erSvgLayout.center.w - 12"
+                  :y="erSvgLayout.center.y + 54 + ci * 24"
+                  text-anchor="end"
+                  class="er-col-type"
+                >
+                  {{ (col.data_type || "").split("(")[0] }}{{ col.nullable ? "" : " !" }}
+                </text>
+              </g>
+            </g>
+
+            <g
+              v-for="node in erSvgLayout.leftNodes"
+              :key="`nl-${node.nb.name}`"
+              class="er-card-neighbor"
+              role="button"
+              tabindex="0"
+              @click="jumpToErNeighbor(node.nb.name)"
+              @keydown.enter.prevent="jumpToErNeighbor(node.nb.name)"
+            >
+              <rect :x="node.x" :y="node.y" :width="node.w" :height="node.h" rx="8" class="er-card-bg" />
+              <text :x="node.x + 12" :y="node.y + 26" class="er-nb-title">
+                {{ node.nb.shortName.length > 20 ? `${node.nb.shortName.slice(0, 19)}…` : node.nb.shortName }}
+              </text>
+              <text :x="node.x + 12" :y="node.y + 47" class="er-nb-meta">
+                {{ node.nb.label }} · {{ node.nb.columnCount }} cols
+              </text>
+            </g>
+
+            <g
+              v-for="node in erSvgLayout.rightNodes"
+              :key="`nr-${node.nb.name}`"
+              class="er-card-neighbor"
+              role="button"
+              tabindex="0"
+              @click="jumpToErNeighbor(node.nb.name)"
+              @keydown.enter.prevent="jumpToErNeighbor(node.nb.name)"
+            >
+              <rect :x="node.x" :y="node.y" :width="node.w" :height="node.h" rx="8" class="er-card-bg" />
+              <text :x="node.x + 12" :y="node.y + 26" class="er-nb-title">
+                {{ node.nb.shortName.length > 20 ? `${node.nb.shortName.slice(0, 19)}…` : node.nb.shortName }}
+              </text>
+              <text :x="node.x + 12" :y="node.y + 47" class="er-nb-meta">
+                {{ node.nb.label }} · {{ node.nb.columnCount }} cols
+              </text>
+            </g>
+          </svg>
+        </div>
+        <p class="section-note">{{ erNeighbors.length ? t("tableErHint") : t("tableErNoNeighbors") }}</p>
       </div>
     </div>
   </div>

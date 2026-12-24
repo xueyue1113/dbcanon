@@ -824,3 +824,114 @@ box-shadow: var(--dc-shadow-sm);
   background: var(--dc-warn-soft);
   color: var(--dc-warn-ink);
 }
+
+.patrol-page .patrol-sparkline-strip {
+  display: flex;
+  align-items: center;
+  gap: var(--dc-s4);
+  flex-wrap: wrap;
+  padding: var(--dc-s3) var(--dc-s4);
+  border: 1px solid var(--dc-line-subtle);
+  border-radius: var(--dc-r-md);
+  background: var(--dc-surface);
+}
+
+.patrol-page .patrol-sparkline-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 160px;
+}
+
+.patrol-page .patrol-sparkline-title {
+  font-size: var(--dc-fs-12);
+  font-weight: var(--dc-fw-semibold);
+  color: var(--dc-text);
+}
+
+.patrol-page .patrol-sparkline-svg {
+  flex: 1 1 220px;
+  max-width: 420px;
+  height: 40px;
+}
+
+.patrol-page .patrol-sparkline-line {
+  stroke: var(--dc-brand);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.patrol-page .patrol-sparkline-area {
+  fill: var(--dc-brand-soft);
+}
+
+.patrol-page .patrol-sparkline-dot {
+  fill: var(--dc-brand);
+}
+
+.patrol-page .patrol-sparkline-svg.is-up .patrol-sparkline-line {
+  stroke: var(--dc-danger);
+}
+
+.patrol-page .patrol-sparkline-svg.is-up .patrol-sparkline-area {
+  fill: var(--dc-danger-soft);
+}
+
+.patrol-page .patrol-sparkline-svg.is-up .patrol-sparkline-dot {
+  fill: var(--dc-danger);
+}
+
+.patrol-page .patrol-sparkline-svg.is-down .patrol-sparkline-line {
+  stroke: var(--dc-ok);
+}
+
+.patrol-page .patrol-sparkline-svg.is-down .patrol-sparkline-area {
+  fill: var(--dc-ok-soft);
+}
+
+.patrol-page .patrol-sparkline-svg.is-down .patrol-sparkline-dot {
+  fill: var(--dc-ok);
+}
+
+.patrol-page .patrol-delta-panel {
+  gap: var(--dc-s3);
+}
+
+.patrol-page .patrol-delta-head {
+  display: flex;
+  align-items: center;
+  gap: var(--dc-s2);
+  flex-wrap: wrap;
+}
+
+.patrol-page .patrol-delta-metrics {
+  display: flex;
+  align-items: center;
+  gap: var(--dc-s2);
+  flex-wrap: wrap;
+}
+
+.patrol-page .patrol-delta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: var(--dc-r-pill);
+  border: 1px solid var(--dc-line);
+  background: var(--dc-inset);
+  color: var(--dc-text-2);
+  font-size: var(--dc-fs-11);
+}
+
+.patrol-page .patrol-delta-pill.is-up {
+  border-color: var(--dc-danger-line);
+  background: var(--dc-danger-soft);
+  color: var(--dc-danger-ink);
+}
+
+.patrol-page .patrol-delta-pill.is-down {
+  border-color: var(--dc-ok-line);
+  background: var(--dc-ok-soft);
+  color: var(--dc-ok-ink);
+}

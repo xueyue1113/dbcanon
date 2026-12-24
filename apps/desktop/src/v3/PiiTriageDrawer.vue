@@ -148,10 +148,46 @@ const staleTotal = computed(
   () => props.audit.stale_tables.length + props.audit.stale_columns.length,
 );
 
+const categoryFilter = ref<string>("all");
+
+const categoryPills = computed(() => {
+  const counts = new Map<string, number>();
+  for (const item of props.audit.unconfirmed_pii) {
+    const cat = (item.category || "other").trim().toLowerCase();
+    counts.set(cat, (counts.get(cat) ?? 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([key, count]) => ({ key, count }));
+});
+
+const levelDist = computed(() => {
+  const sl = props.audit.security_levels;
+  const total = sl.l1 + sl.l2 + sl.l3 + sl.l4 + sl.unclassified;
+  if (total <= 0) return null;
+  const pct = (n: number) => `${Math.round((n / total) * 1000) / 10}%`;
+  return {
+    total,
+    l1: sl.l1,
+    l2: sl.l2,
+    l3: sl.l3,
+    l4: sl.l4,
+    unclassified: sl.unclassified,
+    l1Pct: pct(sl.l1),
+    l2Pct: pct(sl.l2),
+    l3Pct: pct(sl.l3),
+    l4Pct: pct(sl.l4),
+    uPct: pct(sl.unclassified),
+  };
+});
+
 const filteredPii = computed(() => {
   const q = filterQuery.value.trim().toLowerCase();
-  if (!q) return props.audit.unconfirmed_pii;
+  const cat = categoryFilter.value;
   return props.audit.unconfirmed_pii.filter((item) => {
+    const itemCat = (item.category || "other").trim().toLowerCase();
+    if (cat !== "all" && itemCat !== cat) return false;
+    if (!q) return true;
     const key = `${item.table}.${item.column} ${item.category ?? ""}`.toLowerCase();
     return key.includes(q);
   });
@@ -370,6 +406,26 @@ async function runPruneStale(): Promise<void> {
       <div v-if="notice" class="pii-drawer-banner is-ok">{{ notice }}</div>
       <div v-if="errorText" class="pii-drawer-banner is-err">{{ errorText }}</div>
 
+      <div v-if="levelDist" class="pii-level-bar-wrap">
+        <div class="pii-level-bar-head">
+          <span class="pii-level-bar-title">{{ t("piiDrawerLevelDist") }}</span>
+          <span class="pii-level-bar-legend tabular">
+            <span class="pii-lvl-tag is-l1">L1 {{ levelDist.l1 }}</span>
+            <span class="pii-lvl-tag is-l2">L2 {{ levelDist.l2 }}</span>
+            <span class="pii-lvl-tag is-l3">L3 {{ levelDist.l3 }}</span>
+            <span class="pii-lvl-tag is-l4">L4 {{ levelDist.l4 }}</span>
+            <span class="pii-lvl-tag is-u">{{ t("piiDrawerLevelUnclassified") }} {{ levelDist.unclassified }}</span>
+          </span>
+        </div>
+        <div class="pii-level-track">
+          <span v-if="levelDist.l1 > 0" class="pii-level-seg is-l1" :style="{ width: levelDist.l1Pct }" />
+          <span v-if="levelDist.l2 > 0" class="pii-level-seg is-l2" :style="{ width: levelDist.l2Pct }" />
+          <span v-if="levelDist.l3 > 0" class="pii-level-seg is-l3" :style="{ width: levelDist.l3Pct }" />
+          <span v-if="levelDist.l4 > 0" class="pii-level-seg is-l4" :style="{ width: levelDist.l4Pct }" />
+          <span v-if="levelDist.unclassified > 0" class="pii-level-seg is-u" :style="{ width: levelDist.uPct }" />
+        </div>
+      </div>
+
       <div v-if="activeTab === 'pii' || activeTab === 'owners'" class="pii-drawer-filter">
         <input
           v-model="filterQuery"
@@ -377,6 +433,26 @@ async function runPruneStale(): Promise<void> {
           class="pii-drawer-input"
           :placeholder="t('piiDrawerSearch')"
         />
+        <div v-if="activeTab === 'pii' && categoryPills.length" class="pii-cat-pills">
+          <button
+            type="button"
+            class="pii-cat-pill"
+            :class="{ active: categoryFilter === 'all' }"
+            @click="categoryFilter = 'all'"
+          >
+            {{ t("piiDrawerCatAll") }} ({{ audit.unconfirmed_pii.length }})
+          </button>
+          <button
+            v-for="cp in categoryPills"
+            :key="cp.key"
+            type="button"
+            class="pii-cat-pill"
+            :class="{ active: categoryFilter === cp.key }"
+            @click="categoryFilter = cp.key"
+          >
+            {{ cp.key }} ({{ cp.count }})
+          </button>
+        </div>
       </div>
 
       <section v-if="activeTab === 'pii'" class="pii-drawer-body">

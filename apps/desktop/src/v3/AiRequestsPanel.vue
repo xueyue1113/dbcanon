@@ -16,22 +16,53 @@ import { projectRoot, state, t, toast } from "./state";
 import { formatStamp } from "./time";
 
 type StatusFilter = AiRequestStatus | "all";
+type PriorityFilter = AiRequestPriority | "all";
 
 const emit = defineEmits<{
   "counts-updated": [counts: AiRequestCounts];
 }>();
 
 const statusFilter = ref<StatusFilter>("open");
+const priorityFilter = ref<PriorityFilter>("all");
 const requestQuery = ref("");
 const items = ref<AiGovernanceRequest[]>([]);
 
+const priorityPills = computed<{ value: PriorityFilter; label: string; count: number }[]>(() => {
+  const all = items.value;
+  return [
+    { value: "all", label: t("aiReqPrioAll"), count: all.length },
+    { value: "high", label: t("aiReqPrio_high"), count: all.filter((i) => i.priority === "high").length },
+    { value: "medium", label: t("aiReqPrio_medium"), count: all.filter((i) => i.priority === "medium").length },
+    { value: "low", label: t("aiReqPrio_low"), count: all.filter((i) => i.priority === "low").length },
+  ];
+});
+
 const visibleItems = computed(() => {
   const needle = requestQuery.value.trim().toLowerCase();
-  if (!needle) return items.value;
-  return items.value.filter((item) =>
-    `${item.table ?? ""} ${item.column ?? ""} ${item.question ?? ""} ${item.id}`.toLowerCase().includes(needle),
-  );
+  const prio = priorityFilter.value;
+  return items.value.filter((item) => {
+    if (prio !== "all" && item.priority !== prio) return false;
+    if (!needle) return true;
+    return `${item.table ?? ""} ${item.column ?? ""} ${item.question ?? ""} ${item.id}`.toLowerCase().includes(needle);
+  });
 });
+
+async function copyOpenDigest(): Promise<void> {
+  const list = visibleItems.value.filter((i) => i.status === "open");
+  const target = list.length ? list : visibleItems.value;
+  if (!target.length) return;
+  const stamp = new Date().toISOString().slice(0, 16).replace("T", " ");
+  const lines = [
+    `# dbcanon AI Governance Requests (${stamp})`,
+    "",
+    ...target.slice(0, 60).map((item) => {
+      const targetName = item.column ? `${item.table}.${item.column}` : item.table || item.id;
+      return `- [ ] **[${item.priority.toUpperCase()}]** \`${targetName}\` (${kindLabel(item.kind)}) — ${item.question}`;
+    }),
+  ];
+  await copyText(lines.join("\n"));
+  toast(t("aiReqOpenDigestCopied", target.length));
+}
 
 async function copySelectedRequest(): Promise<void> {
   const cur = selected.value;
@@ -235,6 +266,10 @@ onMounted(() => {
           :placeholder="t('aiReqSearchPlaceholder')"
           :aria-label="t('aiReqSearchPlaceholder')"
         />
+        <button v-if="visibleItems.length" type="button" class="btn btn-sm" @click="copyOpenDigest()">
+          <Icon name="export" :size="12" />
+          <span>{{ t("aiReqCopyOpenDigest") }}</span>
+        </button>
         <button v-if="selected" type="button" class="btn btn-sm" @click="copySelectedRequest()">
           <Icon name="copy" :size="12" />
           <span>{{ t("aiReqCopyContext") }}</span>
@@ -243,6 +278,21 @@ onMounted(() => {
           {{ t("aiReqRefresh") }}
         </button>
       </div>
+    </div>
+
+    <div v-if="items.length" class="ai-req-prio-bar" role="group">
+      <button
+        v-for="pp in priorityPills"
+        :key="pp.value"
+        type="button"
+        class="ai-req-pill"
+        :class="{ active: priorityFilter === pp.value }"
+        @click="priorityFilter = pp.value"
+      >
+        <span v-if="pp.value !== 'all'" class="ai-req-prio-dot" :class="`prio-${pp.value}`" />
+        <span>{{ pp.label }}</span>
+        <span class="ai-req-pill-count dc-num">{{ pp.count }}</span>
+      </button>
     </div>
 
     <ErrorBanner v-if="errorText" :summary="errorText" />

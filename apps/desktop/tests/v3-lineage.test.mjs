@@ -648,7 +648,7 @@ test("lineage workbench saves, reviews and lists saved lineage", { timeout: 4000
     await waitFor(() => invoke.count("lineage_review") === 2);
     assert.equal(invoke.last("lineage_review").input.action, "reject");
 
-    setInput(ui.window, ui.host.querySelector('input[type="search"]'), "etl");
+    setInput(ui.window, ui.host.querySelector('input[type="search"][placeholder="搜索血缘、表或字段…"]'), "etl");
     await waitFor(() => invoke.count("lineage_search") === 1);
     assert.equal(invoke.last("lineage_search").input.query, "etl");
     await waitFor(() => ui.text().includes("etl.sql"));

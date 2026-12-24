@@ -5,6 +5,7 @@ import ErrorBanner from "./ErrorBanner.vue";
 import VimViewer from "./VimViewer.vue";
 import SegmentedTabs, { type SegmentedTabItem } from "./SegmentedTabs.vue";
 import { useModal } from "./useModal";
+import { copyText } from "./clipboard";
 import {
   activeConnection,
   fieldPage,
@@ -29,6 +30,7 @@ import {
   exportStatus,
   governanceAudit,
   governancePruneStale,
+  tableDetail,
   type ArtifactInfo,
   type CatalogColumn,
   type GovernanceAuditReport,
@@ -394,10 +396,120 @@ const healthCounts = computed(() => {
   return { missing, issues, masking, unowned };
 });
 
+type LayerKey = "ODS" | "DWD" | "DWS" | "ADS" | "OTHER";
+const LAYER_ORDER: LayerKey[] = ["ODS", "DWD", "DWS", "ADS", "OTHER"];
+const layerFilter = ref<"all" | LayerKey>("all");
+
+function layerKeyOf(name: string): LayerKey {
+  const short = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : name;
+  const match = /^(ods|dwd|dws|ads)_/i.exec(short);
+  if (match) return match[1].toUpperCase() as LayerKey;
+  return "OTHER";
+}
+
+function layerDisplayLabel(key: LayerKey): string {
+  return key === "OTHER" ? t("ovLayerOther") : key;
+}
+
+const layerStats = computed(() => {
+  const buckets = new Map<LayerKey, { count: number; covSum: number }>();
+  for (const key of LAYER_ORDER) buckets.set(key, { count: 0, covSum: 0 });
+  for (const tbl of tables.value) {
+    const key = layerKeyOf(tbl.name);
+    const entry = buckets.get(key);
+    if (!entry) continue;
+    entry.count += 1;
+    entry.covSum += tableCoverage(tbl);
+  }
+  return LAYER_ORDER.map((key) => {
+    const entry = buckets.get(key) ?? { count: 0, covSum: 0 };
+    const avgCov = entry.count > 0 ? Math.round((entry.covSum / entry.count) * 10) / 10 : 0;
+    return {
+      key,
+      label: layerDisplayLabel(key),
+      count: entry.count,
+      avgCov,
+    };
+  });
+});
+
+function toggleLayerFilter(key: LayerKey): void {
+  layerFilter.value = layerFilter.value === key ? "all" : key;
+}
+
+interface ParsedTableSearch {
+  layers: string[];
+  schemas: string[];
+  covFilters: { op: "<" | "<=" | ">" | ">=" | "="; value: number }[];
+  pinned: boolean | null;
+  textTokens: string[];
+}
+
+const parsedTableSearch = computed<ParsedTableSearch>(() => {
+  const raw = tableQuery.value.trim();
+  const result: ParsedTableSearch = {
+    layers: [],
+    schemas: [],
+    covFilters: [],
+    pinned: null,
+    textTokens: [],
+  };
+  if (!raw) return result;
+  for (const part of raw.split(/\s+/)) {
+    const lower = part.toLowerCase();
+    const layerMatch = /^layer:([a-z0-9_]+)$/.exec(lower);
+    if (layerMatch) {
+      result.layers.push(layerMatch[1]);
+      continue;
+    }
+    const schemaMatch = /^schema:([a-z0-9_.-]+)$/.exec(lower);
+    if (schemaMatch) {
+      result.schemas.push(schemaMatch[1]);
+      continue;
+    }
+    const covMatch = /^cov(<=|>=|<|>|=)(\d+(?:\.\d+)?)$/.exec(lower);
+    if (covMatch) {
+      result.covFilters.push({
+        op: covMatch[1] as "<" | "<=" | ">" | ">=" | "=",
+        value: Number(covMatch[2]),
+      });
+      continue;
+    }
+    const pinnedMatch = /^pinned:(true|false|1|0)$/.exec(lower);
+    if (pinnedMatch) {
+      result.pinned = pinnedMatch[1] === "true" || pinnedMatch[1] === "1";
+      continue;
+    }
+    result.textTokens.push(lower);
+  }
+  return result;
+});
+
+const SEARCH_SYNTAX_CHIPS = [
+  "layer:ads",
+  "schema:public",
+  "cov<50",
+  "cov>=90",
+  "pinned:true",
+];
+
+function applySyntaxChip(token: string): void {
+  const current = tableQuery.value.trim();
+  if (!current) {
+    tableQuery.value = token;
+    return;
+  }
+  const parts = current.split(/\s+/);
+  if (parts.some((p) => p.toLowerCase() === token.toLowerCase())) return;
+  tableQuery.value = `${current} ${token}`;
+}
+
 const filteredTables = computed(() => {
-  const needle = tableQuery.value.trim().toLowerCase();
+  const parsed = parsedTableSearch.value;
   const pinned = pinnedSet.value;
   const matched = tables.value.filter((table) => {
+    const tableLayerKey = layerKeyOf(table.name);
+    if (layerFilter.value !== "all" && tableLayerKey !== layerFilter.value) return false;
     if (prefixFilter.value !== "all" && table.prefix !== prefixFilter.value) return false;
     if (healthFilter.value === "pinned" && !pinned.has(table.name)) return false;
     if (healthFilter.value === "missing" && table.missing_count === 0) return false;
@@ -412,14 +524,33 @@ const filteredTables = computed(() => {
     if (healthFilter.value === "unowned" && Boolean(table.owner)) return false;
     if (ownerFilter.value === "unowned" && Boolean(table.owner)) return false;
     if (ownerFilter.value !== "all" && ownerFilter.value !== "unowned" && (table.owner ?? "").trim() !== ownerFilter.value) return false;
+    const pct = tableCoverage(table);
     if (coverageTier.value !== "all") {
-      const pct = tableCoverage(table);
       if (coverageTier.value === "low" && pct >= 50) return false;
       if (coverageTier.value === "mid" && (pct < 50 || pct >= 90)) return false;
       if (coverageTier.value === "high" && pct < 90) return false;
     }
-    if (!needle) return true;
-    return `${table.name} ${table.schema} ${table.comment ?? ""}`.toLowerCase().includes(needle);
+    if (parsed.layers.length > 0) {
+      const layerLower = tableLayerKey.toLowerCase();
+      if (!parsed.layers.includes(layerLower)) return false;
+    }
+    if (parsed.schemas.length > 0) {
+      const schemaLower = (table.schema || "").toLowerCase();
+      if (!parsed.schemas.some((s) => schemaLower.includes(s))) return false;
+    }
+    for (const cf of parsed.covFilters) {
+      if (cf.op === "<" && !(pct < cf.value)) return false;
+      if (cf.op === "<=" && !(pct <= cf.value)) return false;
+      if (cf.op === ">" && !(pct > cf.value)) return false;
+      if (cf.op === ">=" && !(pct >= cf.value)) return false;
+      if (cf.op === "=" && Math.round(pct) !== Math.round(cf.value)) return false;
+    }
+    if (parsed.pinned !== null && pinned.has(table.name) !== parsed.pinned) return false;
+    if (parsed.textTokens.length > 0) {
+      const hay = `${table.name} ${table.schema} ${table.comment ?? ""}`.toLowerCase();
+      if (!parsed.textTokens.every((tok) => hay.includes(tok))) return false;
+    }
+    return true;
   });
   return [...matched].sort((left, right) => {
     const lp = pinned.has(left.name) ? 0 : 1;
@@ -428,7 +559,7 @@ const filteredTables = computed(() => {
   });
 });
 
-watch([tableQuery, prefixFilter, healthFilter, ownerFilter, coverageTier], () => {
+watch([tableQuery, prefixFilter, healthFilter, ownerFilter, coverageTier, layerFilter], () => {
   objectPage.value = 0;
 });
 
@@ -692,6 +823,620 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
   if (!table.column_count) return 0;
   return Math.round(((table.column_count - table.missing_count) / table.column_count) * 1000) / 10;
 }
+
+type GroupMode = "flat" | "schema" | "layer" | "coverage";
+const groupMode = ref<GroupMode>("flat");
+const collapsedGroups = ref<Record<string, boolean>>({});
+const selectedTableNames = ref<Set<string>>(new Set());
+
+function inferTableLayer(name: string): string {
+  const short = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : name;
+  const match = /^(ods|dwd|dws|ads)_/i.exec(short);
+  if (match) return match[1].toUpperCase();
+  return t("ovLayerOther");
+}
+
+function groupKeyOf(table: { name: string; schema: string; column_count: number; missing_count: number }): string {
+  if (groupMode.value === "schema") return table.schema || "default";
+  if (groupMode.value === "layer") return inferTableLayer(table.name);
+  if (groupMode.value === "coverage") {
+    const pct = tableCoverage(table);
+    if (pct >= 90) return t("ovTierHigh");
+    if (pct >= 50) return t("ovTierMid");
+    return t("ovTierLow");
+  }
+  return "";
+}
+
+const groupedTableList = computed(() => {
+  const source = groupMode.value === "flat" ? pagedTables.value : filteredTables.value;
+  if (groupMode.value === "flat") {
+    return [{ key: "__flat__", label: "", items: source }];
+  }
+  const map = new Map<string, typeof source>();
+  for (const tbl of source) {
+    const key = groupKeyOf(tbl);
+    const list = map.get(key) ?? [];
+    list.push(tbl);
+    map.set(key, list);
+  }
+  return Array.from(map.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([key, items]) => ({ key, label: key, items }));
+});
+
+function toggleGroupCollapse(key: string): void {
+  collapsedGroups.value = {
+    ...collapsedGroups.value,
+    [key]: !collapsedGroups.value[key],
+  };
+}
+
+function isTableSelected(name: string): boolean {
+  return selectedTableNames.value.has(name);
+}
+
+function toggleTableSelect(name: string): void {
+  const next = new Set(selectedTableNames.value);
+  if (next.has(name)) next.delete(name);
+  else next.add(name);
+  selectedTableNames.value = next;
+}
+
+const allVisibleSelected = computed(() => {
+  const list = groupMode.value === "flat" ? pagedTables.value : filteredTables.value;
+  if (!list.length) return false;
+  return list.every((tbl) => selectedTableNames.value.has(tbl.name));
+});
+
+function toggleSelectAllVisible(): void {
+  const list = groupMode.value === "flat" ? pagedTables.value : filteredTables.value;
+  const next = new Set(selectedTableNames.value);
+  if (allVisibleSelected.value) {
+    for (const tbl of list) next.delete(tbl.name);
+  } else {
+    for (const tbl of list) next.add(tbl.name);
+  }
+  selectedTableNames.value = next;
+}
+
+function clearSelection(): void {
+  selectedTableNames.value = new Set();
+}
+
+function batchPin(pin: boolean): void {
+  const names = Array.from(selectedTableNames.value);
+  if (!names.length) return;
+  const scope = pinnedScopeKey.value;
+  const current = new Set(pinnedMap.value[scope] ?? []);
+  for (const name of names) {
+    if (pin) current.add(name);
+    else current.delete(name);
+  }
+  pinnedMap.value = { ...pinnedMap.value, [scope]: Array.from(current) };
+  try {
+    localStorage.setItem(PINNED_STORAGE_KEY, JSON.stringify(pinnedMap.value));
+  } catch {
+    undefined;
+  }
+  window.dispatchEvent(new CustomEvent("dbcanon:pinned-changed", { detail: { scope } }));
+  toast(pin ? t("ovBatchPinnedDone", names.length) : t("ovBatchUnpinnedDone", names.length));
+}
+
+async function copySelectedTablesAiContext(): Promise<void> {
+  const names = selectedTableNames.value;
+  const picked = tables.value.filter((tbl) => names.has(tbl.name));
+  if (!picked.length) return;
+  const lines = [
+    `# Selected Tables Context (${picked.length})`,
+    "",
+    "| Table | Schema | Kind | Columns | Missing | Coverage | Security | Owner | Comment |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ...picked.map(
+      (tbl) =>
+        `| \`${tbl.name}\` | ${tbl.schema} | ${tbl.kind} | ${tbl.column_count} | ${tbl.missing_count} | ${tableCoverage(tbl).toFixed(1)}% | ${tbl.security_level ?? "—"} | ${tbl.owner ?? "—"} | ${(tbl.comment ?? "—").replace(/\|/g, "\\|")} |`,
+    ),
+  ];
+  await copyText(lines.join("\n"));
+  toast(t("ovBatchAiCopied", picked.length));
+}
+
+const maturityHighCovPct = computed(() => {
+  const total = tables.value.length;
+  if (!total) return 0;
+  return Math.round((tierCounts.value.high / total) * 1000) / 10;
+});
+
+const maturityGovernedPct = computed(() => {
+  const total = tables.value.length;
+  if (!total) return 0;
+  const governed = tables.value.filter(
+    (tbl) => Boolean(tbl.security_level || tbl.owner || (tbl.comment && tbl.comment.trim())),
+  ).length;
+  return Math.round((governed / total) * 1000) / 10;
+});
+
+const COL_FINDER_BATCH = 6;
+const COL_FINDER_CAP = 120;
+const COL_FINDER_MAX_ROWS = 200;
+
+interface IndexedColumnEntry {
+  table: string;
+  schema: string;
+  name: string;
+  nameLower: string;
+  dataType: string;
+  normType: string;
+  comment: string;
+  meaning: string;
+  primaryKey: boolean;
+  unique: boolean;
+}
+
+interface TypeConflictGroup {
+  name: string;
+  totalTables: number;
+  distinctTypes: number;
+  variants: { dataType: string; normType: string; tables: string[] }[];
+}
+
+const colFinderOpen = ref(false);
+const colFinderEl = ref<HTMLElement | null>(null);
+const colFinderTab = ref<string>("search");
+const colFinderQuery = ref("");
+const colFinderIndexing = ref(false);
+const colFinderIndexedCount = ref(0);
+const colFinderTargetCount = ref(0);
+const colFinderCache = ref<Record<string, CatalogColumn[]>>({});
+let colFinderRunId = 0;
+
+const colFinderTabItems = computed<SegmentedTabItem[]>(() => [
+  { value: "search", label: t("ovColFinderTabSearch") },
+  {
+    value: "conflicts",
+    label:
+      typeConflictGroups.value.length > 0
+        ? `${t("ovColFinderTabConflicts")} (${typeConflictGroups.value.length})`
+        : t("ovColFinderTabConflicts"),
+  },
+]);
+
+const colFinderModal = useModal({
+  open: colFinderOpen,
+  container: colFinderEl,
+  onClose: () => {
+    cancelColFinderScan();
+    colFinderOpen.value = false;
+  },
+});
+
+const indexedColumns = computed<IndexedColumnEntry[]>(() => {
+  const cache = colFinderCache.value;
+  const rows: IndexedColumnEntry[] = [];
+  for (const [tableName, cols] of Object.entries(cache)) {
+    for (const col of cols) {
+      const dataType = (col.data_type || "").trim();
+      const normType = dataType.toLowerCase().replace(/\s+/g, " ");
+      const comment = (col.source_comment ?? "").trim();
+      const meaning = (col.meaning || "").trim();
+      rows.push({
+        table: col.table || tableName,
+        schema: col.schema || "",
+        name: col.name,
+        nameLower: col.name.toLowerCase(),
+        dataType,
+        normType,
+        comment,
+        meaning,
+        primaryKey: Boolean(col.primary_key),
+        unique: Boolean(col.unique),
+      });
+    }
+  }
+  return rows;
+});
+
+const colFinderMatches = computed(() => {
+  const needle = colFinderQuery.value.trim().toLowerCase();
+  if (!needle) return indexedColumns.value;
+  return indexedColumns.value.filter(
+    (entry) =>
+      entry.nameLower.includes(needle) ||
+      entry.normType.includes(needle) ||
+      entry.comment.toLowerCase().includes(needle) ||
+      entry.meaning.toLowerCase().includes(needle) ||
+      entry.table.toLowerCase().includes(needle),
+  );
+});
+
+const colFinderDisplayRows = computed(() => colFinderMatches.value.slice(0, COL_FINDER_MAX_ROWS));
+
+const colFinderCapped = computed(
+  () => tables.value.length > COL_FINDER_CAP && colFinderIndexedCount.value < tables.value.length,
+);
+
+const colFinderProgressPct = computed(() => {
+  if (!colFinderTargetCount.value) return 0;
+  return Math.min(100, Math.round((colFinderIndexedCount.value / colFinderTargetCount.value) * 100));
+});
+
+const typeConflictGroups = computed<TypeConflictGroup[]>(() => {
+  const byName = new Map<string, Map<string, { dataType: string; tables: Set<string> }>>();
+  for (const col of indexedColumns.value) {
+    if (!col.normType) continue;
+    let typeMap = byName.get(col.nameLower);
+    if (!typeMap) {
+      typeMap = new Map();
+      byName.set(col.nameLower, typeMap);
+    }
+    let variant = typeMap.get(col.normType);
+    if (!variant) {
+      variant = { dataType: col.dataType, tables: new Set() };
+      typeMap.set(col.normType, variant);
+    }
+    variant.tables.add(col.table);
+  }
+  const conflicts: TypeConflictGroup[] = [];
+  for (const [name, typeMap] of byName.entries()) {
+    if (typeMap.size < 2) continue;
+    const allTables = new Set<string>();
+    const variants = Array.from(typeMap.entries())
+      .map(([normType, entry]) => {
+        const sortedTables = Array.from(entry.tables).sort((a, b) => a.localeCompare(b));
+        for (const tbl of sortedTables) allTables.add(tbl);
+        return { dataType: entry.dataType, normType, tables: sortedTables };
+      })
+      .sort((a, b) => b.tables.length - a.tables.length || a.dataType.localeCompare(b.dataType));
+    if (allTables.size < 2) continue;
+    conflicts.push({
+      name,
+      totalTables: allTables.size,
+      distinctTypes: variants.length,
+      variants,
+    });
+  }
+  return conflicts.sort(
+    (a, b) =>
+      b.distinctTypes - a.distinctTypes ||
+      b.totalTables - a.totalTables ||
+      a.name.localeCompare(b.name),
+  );
+});
+
+const typeConflictTotalDefs = computed(() =>
+  typeConflictGroups.value.reduce((acc, g) => acc + g.variants.reduce((sum, v) => sum + v.tables.length, 0), 0),
+);
+
+function cancelColFinderScan(): void {
+  colFinderRunId += 1;
+  colFinderIndexing.value = false;
+}
+
+async function indexColumnsForFinder(scanAll = false, resetCache = false): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || !tables.value.length) return;
+  const runId = (colFinderRunId += 1);
+  if (resetCache) {
+    colFinderCache.value = {};
+  }
+  const targetList = scanAll ? tables.value : tables.value.slice(0, COL_FINDER_CAP);
+  colFinderTargetCount.value = targetList.length;
+  const cacheSnapshot = resetCache ? {} : { ...colFinderCache.value };
+  const missing = targetList.filter((tbl) => !(tbl.name in cacheSnapshot));
+  colFinderIndexedCount.value = targetList.length - missing.length;
+  if (!missing.length) {
+    colFinderIndexing.value = false;
+    return;
+  }
+  colFinderIndexing.value = true;
+  try {
+    for (let i = 0; i < missing.length; i += COL_FINDER_BATCH) {
+      if (runId !== colFinderRunId) return;
+      const batch = missing.slice(i, i + COL_FINDER_BATCH);
+      const settled = await Promise.allSettled(
+        batch.map((tbl) => tableDetail(root, tbl.name, false)),
+      );
+      if (runId !== colFinderRunId) return;
+      for (let j = 0; j < batch.length; j += 1) {
+        const res = settled[j];
+        if (res.status === "fulfilled") {
+          cacheSnapshot[batch[j].name] = res.value.columns ?? [];
+        } else {
+          cacheSnapshot[batch[j].name] = [];
+        }
+      }
+      colFinderCache.value = { ...cacheSnapshot };
+      colFinderIndexedCount.value = Math.min(targetList.length, colFinderIndexedCount.value + batch.length);
+    }
+  } finally {
+    if (runId === colFinderRunId) {
+      colFinderIndexing.value = false;
+    }
+  }
+}
+
+function openColFinder(): void {
+  if (!overview.value?.ready || !tables.value.length) return;
+  colFinderOpen.value = true;
+  if (Object.keys(colFinderCache.value).length === 0) {
+    void indexColumnsForFinder(false, false);
+  }
+}
+
+function jumpToTableFromFinder(tableName: string): void {
+  cancelColFinderScan();
+  colFinderOpen.value = false;
+  void openTable(tableName);
+}
+
+async function copyTypeConflictReport(): Promise<void> {
+  const conflicts = typeConflictGroups.value;
+  if (!conflicts.length) return;
+  const stamp = new Date().toISOString().slice(0, 10);
+  const connLabel = activeConnection.value?.name || "default";
+  const lines = [
+    `# Cross-Table Type Conflict Audit (${connLabel}, ${stamp})`,
+    "",
+    `- Indexed tables: ${colFinderIndexedCount.value} / ${tables.value.length}`,
+    `- Conflict groups: ${conflicts.length}`,
+    "",
+    "| Column | Distinct Types | Tables | Breakdown |",
+    "| --- | --- | --- | --- |",
+    ...conflicts.map((group) => {
+      const breakdown = group.variants
+        .map((v) => `\`${v.dataType}\` (${v.tables.length}: ${v.tables.slice(0, 5).join(", ")}${v.tables.length > 5 ? ", …" : ""})`)
+        .join("; ");
+      return `| \`${group.name}\` | ${group.distinctTypes} | ${group.totalTables} | ${breakdown} |`;
+    }),
+  ];
+  await copyText(lines.join("\n"));
+  toast(t("ovColFinderConflictReportCopied"));
+}
+
+watch(projectRoot, () => {
+  cancelColFinderScan();
+  colFinderCache.value = {};
+  colFinderIndexedCount.value = 0;
+  colFinderTargetCount.value = 0;
+  colFinderQuery.value = "";
+});
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function slugFileToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "") || "db";
+}
+
+function exportExecutiveHtmlReport(): void {
+  if (!overview.value?.ready) return;
+  const zh = state.lang === "zh";
+  const stamp = new Date().toISOString().slice(0, 10);
+  const connName = activeConnection.value?.name || "dbcanon";
+  const dbType = overview.value.db_type || "database";
+  const fileName = `dbcanon-governance-report-${slugFileToken(connName)}-${stamp}.html`;
+  const allTables = tables.value;
+  const totalTables = counts.value?.tables ?? allTables.length;
+  const totalViews = counts.value?.views ?? 0;
+  const avgCov = coveragePct.value.toFixed(1);
+  const highCovCount = tierCounts.value.high;
+  const govPct = maturityGovernedPct.value.toFixed(1);
+  const openIssues = counts.value?.issues ?? 0;
+  const layers = layerStats.value;
+  const maxLayerCount = Math.max(1, ...layers.map((item) => item.count));
+  const svgBars = layers
+    .map((item, index) => {
+      const y = 18 + index * 40;
+      const barW = Math.round((item.count / maxLayerCount) * 340);
+      const fill = item.avgCov >= 80 ? "#10b981" : item.avgCov >= 50 ? "#f59e0b" : "#ef4444";
+      return `<g transform="translate(0,${y})">` +
+        `<text x="0" y="16" class="svg-lbl">${escapeHtml(item.label)}</text>` +
+        `<rect x="86" y="2" width="340" height="20" rx="10" class="svg-track" />` +
+        `<rect x="86" y="2" width="${barW}" height="20" rx="10" fill="${fill}" />` +
+        `<text x="438" y="16" class="svg-val">${item.count} · ${item.avgCov.toFixed(1)}%</text>` +
+        `</g>`;
+    })
+    .join("");
+  const topUnderDoc = [...allTables]
+    .filter((tbl) => tbl.missing_count > 0)
+    .sort((a, b) => b.missing_count - a.missing_count || tableCoverage(a) - tableCoverage(b))
+    .slice(0, 15);
+  const underDocRows = topUnderDoc
+    .map((tbl) => {
+      const cov = tableCoverage(tbl);
+      const cls = cov >= 80 ? "ok" : cov >= 50 ? "warn" : "bad";
+      return `<tr><td class="mono">${escapeHtml(tbl.name)}</td><td>${escapeHtml(tbl.schema)}</td><td>${tbl.column_count}</td><td class="bad">${tbl.missing_count}</td><td><span class="pill ${cls}">${cov.toFixed(1)}%</span></td><td>${escapeHtml(tbl.owner ?? "—")}</td></tr>`;
+    })
+    .join("");
+  const inventoryRows = allTables
+    .map((tbl) => {
+      const cov = tableCoverage(tbl);
+      const layer = layerKeyOf(tbl.name);
+      const cls = cov >= 80 ? "ok" : cov >= 50 ? "warn" : "bad";
+      return `<tr data-layer="${layer}" data-search="${escapeHtml(`${tbl.name} ${tbl.schema} ${tbl.owner ?? ""} ${tbl.comment ?? ""}`.toLowerCase())}">` +
+        `<td class="mono">${escapeHtml(tbl.name)}</td>` +
+        `<td>${escapeHtml(layer === "OTHER" ? (zh ? "其他" : "Other") : layer)}</td>` +
+        `<td>${escapeHtml(tbl.schema)}</td>` +
+        `<td>${tbl.column_count}</td>` +
+        `<td>${tbl.missing_count}</td>` +
+        `<td><span class="pill ${cls}">${cov.toFixed(1)}%</span></td>` +
+        `<td>${escapeHtml(tbl.security_level ?? "—")}</td>` +
+        `<td>${escapeHtml(tbl.owner ?? "—")}</td>` +
+        `<td>${escapeHtml(tbl.comment ?? "—")}</td>` +
+        `</tr>`;
+    })
+    .join("");
+
+  const labels = {
+    title: zh ? "dbcanon 数据治理执行报告" : "dbcanon Executive Governance Report",
+    meta: zh ? `数据源：${connName} (${dbType}) · 生成日期：${stamp}` : `Connection: ${connName} (${dbType}) · Generated: ${stamp}`,
+    kpiTables: zh ? "表总数" : "Total Tables",
+    kpiViews: zh ? `含 ${totalViews} 个视图` : `${totalViews} views included`,
+    kpiCov: zh ? "平均注释覆盖率" : "Avg Comment Coverage",
+    kpiHigh: zh ? "高覆盖表 (≥90%)" : "High-Coverage (≥90%)",
+    kpiGov: zh ? "已治理表占比" : "Governed Ratio",
+    kpiIssues: zh ? `待处理问题 ${openIssues}` : `${openIssues} open issues`,
+    layerTitle: zh ? "数仓分层分布 (ODS / DWD / DWS / ADS / 其他)" : "Warehouse Layer Distribution",
+    layerSub: zh ? "表数量与平均注释覆盖率（绿色 ≥80%，琥珀 ≥50%，红色 <50%）" : "Table count and avg comment coverage (green ≥80%, amber ≥50%, red <50%)",
+    underTitle: zh ? "Top 15 急需补全注释表" : "Top 15 Under-Documented Priority Tables",
+    underEmpty: zh ? "所有表字段注释均已完整！" : "All tables are fully documented!",
+    invTitle: zh ? "全量数据表清单" : "Full Table Inventory",
+    searchPh: zh ? "搜索表名、Schema、负责人或注释…" : "Search table, schema, owner, or comment…",
+    allLayers: zh ? "全部" : "All",
+    otherLayer: zh ? "其他" : "Other",
+    colTable: zh ? "表名" : "Table",
+    colLayer: zh ? "层级" : "Layer",
+    colSchema: "Schema",
+    colCols: zh ? "字段" : "Cols",
+    colMiss: zh ? "缺注释" : "Missing",
+    colCov: zh ? "覆盖率" : "Coverage",
+    colSec: zh ? "密级" : "Level",
+    colOwner: zh ? "负责人" : "Owner",
+    colComment: zh ? "表说明" : "Comment",
+    footer: zh ? "由 dbcanon 离线生成 · 零外部依赖" : "Generated offline by dbcanon · Zero external dependencies",
+  };
+
+  const html = `<!DOCTYPE html>
+<html lang="${zh ? "zh-CN" : "en"}">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${escapeHtml(labels.title)} - ${escapeHtml(connName)}</title>
+<style>
+:root{color-scheme:light dark;--bg:#f5f5f7;--card:rgba(255,255,255,0.82);--text:#1d1d1f;--muted:#6e6e73;--line:rgba(0,0,0,0.08);--accent:#0071e3;--ok:#047857;--ok-bg:#d1fae5;--warn:#b45309;--warn-bg:#fef3c7;--bad:#b91c1c;--bad-bg:#fee2e2;--track:#e5e7eb}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1115;--card:rgba(28,31,38,0.86);--text:#f5f5f7;--muted:#a1a1aa;--line:rgba(255,255,255,0.12);--accent:#3b82f6;--ok:#6ee7b7;--ok-bg:rgba(16,185,129,0.18);--warn:#fcd34d;--warn-bg:rgba(245,158,11,0.18);--bad:#fca5a5;--bad-bg:rgba(239,68,68,0.18);--track:#27272a}}
+*{box-sizing:border-box}
+body{margin:0;padding:28px 20px 48px;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);line-height:1.45}
+.wrap{max-width:1180px;margin:0 auto;display:flex;flex-direction:column;gap:20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px 22px;backdrop-filter:blur(16px)}
+h1{margin:0;font-size:24px;letter-spacing:-0.02em}
+h2{margin:0 0 12px;font-size:16px;letter-spacing:-0.01em}
+.sub{margin:4px 0 0;font-size:13px;color:var(--muted)}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.kpi-lbl{font-size:12px;color:var(--muted)}
+.kpi-val{font-size:28px;font-weight:700;margin-top:6px;font-variant-numeric:tabular-nums}
+.kpi-note{font-size:12px;color:var(--muted);margin-top:4px}
+.svg-wrap{width:100%;overflow-x:auto}
+.svg-lbl{fill:var(--text);font-size:12px;font-weight:600;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.svg-track{fill:var(--track)}
+.svg-val{fill:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
+input[type=search]{flex:1 1 240px;padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--text);font-size:13px}
+.chip{padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:transparent;color:var(--text);font-size:12px;cursor:pointer}
+.chip.active{background:var(--accent);border-color:var(--accent);color:#fff}
+.twrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:9px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+th{font-size:12px;color:var(--muted);font-weight:600;white-space:nowrap}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;font-variant-numeric:tabular-nums}
+.pill.ok{background:var(--ok-bg);color:var(--ok)}
+.pill.warn{background:var(--warn-bg);color:var(--warn)}
+.pill.bad{background:var(--bad-bg);color:var(--bad)}
+td.bad{color:var(--bad);font-weight:600}
+footer{text-align:center;font-size:12px;color:var(--muted);margin-top:8px}
+@media(max-width:860px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+</head>
+<body>
+<main class="wrap">
+<header class="card">
+<h1>${escapeHtml(labels.title)}</h1>
+<p class="sub">${escapeHtml(labels.meta)}</p>
+</header>
+<section class="kpis">
+<div class="card"><div class="kpi-lbl">${escapeHtml(labels.kpiTables)}</div><div class="kpi-val">${totalTables}</div><div class="kpi-note">${escapeHtml(labels.kpiViews)}</div></div>
+<div class="card"><div class="kpi-lbl">${escapeHtml(labels.kpiCov)}</div><div class="kpi-val">${avgCov}%</div><div class="kpi-note">${escapeHtml(labels.kpiIssues)}</div></div>
+<div class="card"><div class="kpi-lbl">${escapeHtml(labels.kpiHigh)}</div><div class="kpi-val">${highCovCount}</div><div class="kpi-note">${allTables.length ? ((highCovCount / allTables.length) * 100).toFixed(1) : "0.0"}%</div></div>
+<div class="card"><div class="kpi-lbl">${escapeHtml(labels.kpiGov)}</div><div class="kpi-val">${govPct}%</div><div class="kpi-note">${escapeHtml(connName)}</div></div>
+</section>
+<section class="card">
+<h2>${escapeHtml(labels.layerTitle)}</h2>
+<p class="sub" style="margin-bottom:10px">${escapeHtml(labels.layerSub)}</p>
+<div class="svg-wrap">
+<svg viewBox="0 0 560 ${Math.max(120, layers.length * 40 + 24)}" width="100%" height="${Math.max(120, layers.length * 40 + 24)}" role="img" aria-label="${escapeHtml(labels.layerTitle)}">
+${svgBars}
+</svg>
+</div>
+</section>
+<section class="card">
+<h2>${escapeHtml(labels.underTitle)}</h2>
+${topUnderDoc.length ? `<div class="twrap"><table><thead><tr><th>${escapeHtml(labels.colTable)}</th><th>${escapeHtml(labels.colSchema)}</th><th>${escapeHtml(labels.colCols)}</th><th>${escapeHtml(labels.colMiss)}</th><th>${escapeHtml(labels.colCov)}</th><th>${escapeHtml(labels.colOwner)}</th></tr></thead><tbody>${underDocRows}</tbody></table></div>` : `<p class="sub">${escapeHtml(labels.underEmpty)}</p>`}
+</section>
+<section class="card">
+<h2>${escapeHtml(labels.invTitle)} (<span id="inv-count">${allTables.length}</span>)</h2>
+<div class="toolbar">
+<input id="inv-search" type="search" placeholder="${escapeHtml(labels.searchPh)}" />
+<button type="button" class="chip active" data-layer="ALL">${escapeHtml(labels.allLayers)}</button>
+<button type="button" class="chip" data-layer="ODS">ODS</button>
+<button type="button" class="chip" data-layer="DWD">DWD</button>
+<button type="button" class="chip" data-layer="DWS">DWS</button>
+<button type="button" class="chip" data-layer="ADS">ADS</button>
+<button type="button" class="chip" data-layer="OTHER">${escapeHtml(labels.otherLayer)}</button>
+</div>
+<div class="twrap">
+<table>
+<thead><tr><th>${escapeHtml(labels.colTable)}</th><th>${escapeHtml(labels.colLayer)}</th><th>${escapeHtml(labels.colSchema)}</th><th>${escapeHtml(labels.colCols)}</th><th>${escapeHtml(labels.colMiss)}</th><th>${escapeHtml(labels.colCov)}</th><th>${escapeHtml(labels.colSec)}</th><th>${escapeHtml(labels.colOwner)}</th><th>${escapeHtml(labels.colComment)}</th></tr></thead>
+<tbody id="inv-body">${inventoryRows}</tbody>
+</table>
+</div>
+</section>
+<footer>${escapeHtml(labels.footer)}</footer>
+</main>
+<${"script"}>
+(function(){
+var q=document.getElementById("inv-search");
+var body=document.getElementById("inv-body");
+var count=document.getElementById("inv-count");
+var chips=Array.prototype.slice.call(document.querySelectorAll(".chip"));
+var activeLayer="ALL";
+function apply(){
+var needle=(q.value||"").trim().toLowerCase();
+var rows=body.querySelectorAll("tr");
+var shown=0;
+for(var i=0;i<rows.length;i++){
+var r=rows[i];
+var okL=activeLayer==="ALL"||r.getAttribute("data-layer")===activeLayer;
+var okQ=!needle||(r.getAttribute("data-search")||"").indexOf(needle)!==-1;
+var show=okL&&okQ;
+r.style.display=show?"":"none";
+if(show)shown++;
+}
+count.textContent=String(shown);
+}
+q.addEventListener("input",apply);
+for(var c=0;c<chips.length;c++){
+chips[c].addEventListener("click",function(){
+activeLayer=this.getAttribute("data-layer")||"ALL";
+for(var k=0;k<chips.length;k++)chips[k].classList.remove("active");
+this.classList.add("active");
+apply();
+});
+}
+})();
+<\/script>
+</body>
+</html>`;
+
+  const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  link.click();
+  URL.revokeObjectURL(url);
+  toast(t("ovExportHtmlDone", fileName));
+}
 </script>
 
 <template>
@@ -700,6 +1445,16 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
       <div class="page-title-main">
         <h1 class="page-h1">{{ t("dossierTitle") }}</h1>
         <p class="page-subtitle">{{ t("dossierDesc") }}</p>
+      </div>
+      <div v-if="overview && overview.ready && tables.length > 0" class="ov-header-actions">
+        <button type="button" class="dc-btn dc-btn--sm" @click="openColFinder()">
+          <Icon name="search" :size="13" />
+          <span>{{ t("ovColFinderBtn") }}</span>
+        </button>
+        <button type="button" class="dc-btn dc-btn--sm dc-btn--primary" @click="exportExecutiveHtmlReport()">
+          <Icon name="export" :size="13" />
+          <span>{{ t("ovExportHtmlBtn") }}</span>
+        </button>
       </div>
     </div>
 
@@ -877,6 +1632,37 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
             </button>
           </div>
         </div>
+
+        <div class="ov-four-axis-strip" role="region" :aria-label="t('ovStripTitle')">
+          <div class="ov-axis-item">
+            <div class="ov-axis-head">
+              <span class="ov-axis-label">{{ t("ovStripCommentCov") }}</span>
+              <strong class="ov-axis-val tabular">{{ coveragePct.toFixed(1) }}%</strong>
+            </div>
+            <span class="dc-bar"><span class="dc-bar__fill dc-bar__fill--ok" :style="{ width: `${Math.min(100, coveragePct)}%` }"></span></span>
+          </div>
+          <div class="ov-axis-item">
+            <div class="ov-axis-head">
+              <span class="ov-axis-label">{{ t("ovStripHighCov") }}</span>
+              <strong class="ov-axis-val tabular">{{ maturityHighCovPct.toFixed(1) }}%</strong>
+            </div>
+            <span class="dc-bar"><span class="dc-bar__fill dc-bar__fill--ok" :style="{ width: `${Math.min(100, maturityHighCovPct)}%` }"></span></span>
+          </div>
+          <div class="ov-axis-item">
+            <div class="ov-axis-head">
+              <span class="ov-axis-label">{{ t("ovStripGoverned") }}</span>
+              <strong class="ov-axis-val tabular">{{ maturityGovernedPct.toFixed(1) }}%</strong>
+            </div>
+            <span class="dc-bar"><span class="dc-bar__fill dc-bar__fill--warn" :style="{ width: `${Math.min(100, maturityGovernedPct)}%` }"></span></span>
+          </div>
+          <div class="ov-axis-item">
+            <div class="ov-axis-head">
+              <span class="ov-axis-label">{{ t("ovStripPinnedCore") }}</span>
+              <strong class="ov-axis-val tabular">{{ pinnedCount }} / {{ tables.length }}</strong>
+            </div>
+            <span class="dc-bar"><span class="dc-bar__fill ov-axis-fill-brand" :style="{ width: `${tables.length ? Math.min(100, (pinnedCount / tables.length) * 100) : 0}%` }"></span></span>
+          </div>
+        </div>
       </section>
 
       <section v-if="postureAudit" class="ov-posture-card">
@@ -954,6 +1740,45 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
       <SegmentedTabs v-model="tab" :items="tabItems" :aria-label="t('dossierTitle')" />
 
       <template v-if="tab === 'overview'">
+        <section class="ov-layer-map" :aria-label="t('ovLayerMapTitle')">
+          <div class="ov-layer-map-head">
+            <span class="ov-label">{{ t("ovLayerMapTitle") }}</span>
+            <button
+              v-if="layerFilter !== 'all'"
+              type="button"
+              class="dc-btn dc-btn--sm dc-btn--ghost"
+              @click="layerFilter = 'all'"
+            >
+              {{ t("ovLayerMapReset") }}
+            </button>
+          </div>
+          <div class="ov-layer-map-track" role="group" :aria-label="t('ovLayerMapTitle')">
+            <template v-for="(item, idx) in layerStats" :key="item.key">
+              <button
+                type="button"
+                class="ov-layer-card"
+                :class="{ active: layerFilter === item.key }"
+                :aria-pressed="layerFilter === item.key"
+                @click="toggleLayerFilter(item.key)"
+              >
+                <div class="ov-layer-card-top">
+                  <span class="ov-layer-card-name">{{ item.label }}</span>
+                  <span class="ov-layer-card-count tabular">{{ t("ovLayerMapTables", item.count) }}</span>
+                </div>
+                <span class="ov-layer-card-meta tabular">{{ t("ovLayerMapAvgCov", item.avgCov.toFixed(1)) }}</span>
+                <span class="dc-bar">
+                  <span
+                    class="dc-bar__fill"
+                    :class="item.avgCov >= 80 ? 'dc-bar__fill--ok' : item.avgCov >= 50 ? 'dc-bar__fill--warn' : 'dc-bar__fill--danger'"
+                    :style="{ width: `${Math.min(100, item.avgCov)}%` }"
+                  ></span>
+                </span>
+              </button>
+              <span v-if="idx < layerStats.length - 1" class="ov-layer-arrow" aria-hidden="true">→</span>
+            </template>
+          </div>
+        </section>
+
         <div class="ov-workspace-grid">
         <section class="dc-card ov-issues-card">
           <div class="dc-card__head">
@@ -998,11 +1823,29 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
             <div class="dc-card__actions">
               <div class="dc-search ov-table-search">
                 <span class="dc-search__icon"><Icon name="search" :size="12" /></span>
-                <input v-model="tableQuery" class="dc-input dc-input--sm" type="text" :placeholder="t('searchTables')" />
+                <input
+                  v-model="tableQuery"
+                  class="dc-input dc-input--sm"
+                  type="text"
+                  :placeholder="t('searchTables')"
+                  :title="t('ovSearchSyntaxHint')"
+                />
               </div>
             </div>
           </div>
           <div class="dc-card__body dc-card__body--flush">
+            <div class="ov-syntax-row" role="group" :aria-label="t('ovSearchSyntaxLabel')">
+              <span class="ov-syntax-label">{{ t("ovSearchSyntaxLabel") }}</span>
+              <button
+                v-for="chip in SEARCH_SYNTAX_CHIPS"
+                :key="chip"
+                type="button"
+                class="ov-syntax-chip"
+                @click="applySyntaxChip(chip)"
+              >
+                {{ chip }}
+              </button>
+            </div>
             <div class="filter-row ov-health-row">
               <button class="filter-pill" :class="{ active: healthFilter === 'all' }" @click="healthFilter = 'all'">
                 {{ t("ovFilterAllStatus") }}
@@ -1052,10 +1895,10 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
                 {{ t("ovTierHigh") }} <span class="tabular">{{ tierCounts.high }}</span>
               </button>
               <button
-                v-if="healthFilter !== 'all' || ownerFilter !== 'all' || prefixFilter !== 'all' || coverageTier !== 'all' || tableQuery.trim()"
+                v-if="healthFilter !== 'all' || ownerFilter !== 'all' || prefixFilter !== 'all' || coverageTier !== 'all' || layerFilter !== 'all' || tableQuery.trim()"
                 type="button"
                 class="filter-pill"
-                @click="healthFilter = 'all'; ownerFilter = 'all'; prefixFilter = 'all'; coverageTier = 'all'; tableQuery = ''"
+                @click="healthFilter = 'all'; ownerFilter = 'all'; prefixFilter = 'all'; coverageTier = 'all'; layerFilter = 'all'; tableQuery = ''"
               >
                 {{ t("ovResetFilters") }}
               </button>
@@ -1080,11 +1923,44 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
               >
                 {{ prefix }}*
               </button>
+              <div class="ov-group-toggle" role="group" :aria-label="t('ovGroupLabel')">
+                <span class="ov-group-toggle-label">{{ t("ovGroupLabel") }}</span>
+                <button type="button" class="filter-pill" :class="{ active: groupMode === 'flat' }" @click="groupMode = 'flat'">{{ t("ovGroupFlat") }}</button>
+                <button type="button" class="filter-pill" :class="{ active: groupMode === 'schema' }" @click="groupMode = 'schema'">{{ t("ovGroupSchema") }}</button>
+                <button type="button" class="filter-pill" :class="{ active: groupMode === 'layer' }" @click="groupMode = 'layer'">{{ t("ovGroupLayer") }}</button>
+                <button type="button" class="filter-pill" :class="{ active: groupMode === 'coverage' }" @click="groupMode = 'coverage'">{{ t("ovGroupCoverage") }}</button>
+              </div>
+            </div>
+            <div v-if="selectedTableNames.size > 0" class="ov-batch-bar" role="region" :aria-label="t('ovBatchSelected', selectedTableNames.size)">
+              <strong class="tabular">{{ t("ovBatchSelected", selectedTableNames.size) }}</strong>
+              <button type="button" class="dc-btn dc-btn--sm" @click="batchPin(true)">
+                <Icon name="sparkle" :size="12" />
+                <span>{{ t("ovBatchPin") }}</span>
+              </button>
+              <button type="button" class="dc-btn dc-btn--sm" @click="batchPin(false)">
+                <Icon name="minus" :size="12" />
+                <span>{{ t("ovBatchUnpin") }}</span>
+              </button>
+              <button type="button" class="dc-btn dc-btn--sm dc-btn--primary" @click="copySelectedTablesAiContext()">
+                <Icon name="copy" :size="12" />
+                <span>{{ t("ovBatchCopyAi") }}</span>
+              </button>
+              <button type="button" class="dc-btn dc-btn--sm dc-btn--ghost ov-batch-clear" @click="clearSelection()">
+                {{ t("ovBatchClear") }}
+              </button>
             </div>
             <div class="table-wrap ov-table-wrap">
               <table class="precision-table">
                 <thead>
                   <tr>
+                    <th class="ov-check-col">
+                      <input
+                        type="checkbox"
+                        :checked="allVisibleSelected"
+                        :aria-label="t('ovSelectAllPage')"
+                        @change="toggleSelectAllVisible()"
+                      />
+                    </th>
                     <th>{{ t("objectCol") }}</th>
                     <th>{{ t("schemaCol") }}</th>
                     <th>{{ t("rowsCol") }}</th>
@@ -1093,69 +1969,94 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
                   </tr>
                 </thead>
                 <tbody>
-                  <template v-for="table in pagedTables" :key="table.name">
-                    <tr class="clickable-row" @click="openTable(table.name)">
-                      <td>
-                        <div class="overview-object-name">
-                          <button
-                            class="dc-btn dc-btn--sm dc-btn--ghost overview-expand-btn"
-                            :aria-expanded="Boolean(expanded[table.name])"
-                            :aria-label="table.name"
-                            @click.stop="expanded[table.name] = !expanded[table.name]"
-                          >
-                            {{ expanded[table.name] ? '▾' : '▸' }}
-                          </button>
-                          <button
-                            type="button"
-                            class="dc-btn dc-btn--sm dc-btn--ghost ov-pin-btn"
-                            :class="{ 'is-pinned': isPinned(table.name) }"
-                            :title="isPinned(table.name) ? t('ovUnpinTable') : t('ovPinTable')"
-                            :aria-label="isPinned(table.name) ? t('ovUnpinTable') : t('ovPinTable')"
-                            :aria-pressed="isPinned(table.name)"
-                            @click.stop="togglePin(table.name)"
-                          >
-                            <Icon :name="isPinned(table.name) ? 'sparkle' : 'dot'" :size="12" />
-                          </button>
-                          <span class="col-ident">{{ table.name }}</span>
+                  <template v-for="grp in groupedTableList" :key="grp.key">
+                    <tr
+                      v-if="groupMode !== 'flat'"
+                      class="ov-group-header-row"
+                      @click="toggleGroupCollapse(grp.key)"
+                    >
+                      <td colspan="6">
+                        <div class="ov-group-header-inner">
+                          <Icon :name="collapsedGroups[grp.key] ? 'chevronRight' : 'chevronDown'" :size="12" />
+                          <strong class="mono">{{ grp.label }}</strong>
+                          <span class="ov-group-count tabular">{{ grp.items.length }}</span>
                         </div>
                       </td>
-                      <td class="kind-text">
-                        <span class="mono">{{ table.schema }}</span>
-                        <span class="summary-sep">·</span>
-                        <span>{{ table.kind }}</span>
-                      </td>
-                      <td class="mono tabular overview-cell-muted">{{ table.column_count }}</td>
-                      <td>
-                        <span class="dc-bar-row ov-table-bar">
-                          <span class="dc-bar">
-                            <span
-                              class="dc-bar__fill"
-                              :class="tableCoverage(table) >= 80 ? 'dc-bar__fill--ok' : tableCoverage(table) >= 50 ? 'dc-bar__fill--warn' : 'dc-bar__fill--danger'"
-                              :style="{ width: `${tableCoverage(table)}%` }"
-                            ></span>
-                          </span>
-                          <span class="dc-bar-row__value tabular">{{ tableCoverage(table).toFixed(1) }}%</span>
-                        </span>
-                      </td>
-                      <td class="overview-cell-comment">{{ table.comment ?? "—" }}</td>
                     </tr>
-                    <tr v-if="expanded[table.name]" class="dossier-expand-row">
-                      <td colspan="5" class="overview-expand-cell">
-                        <div class="overview-expand-meta">
-                          {{ table.column_count }} {{ t("tablePart") }} · {{ table.missing_count }} {{ t("tableMissing") }} ·
-                          {{ table.confirmed_count }} {{ t("statusConfirmed") }}
-                        </div>
-                        <button class="dc-btn dc-btn--sm overview-expand-open" @click.stop="openTable(table.name)">
-                          {{ t("openTable") }}
-                        </button>
-                      </td>
-                    </tr>
+                    <template v-if="groupMode === 'flat' || !collapsedGroups[grp.key]">
+                      <template v-for="table in grp.items" :key="table.name">
+                        <tr class="clickable-row" :class="{ 'is-selected': isTableSelected(table.name) }" @click="openTable(table.name)">
+                          <td class="ov-check-col" @click.stop>
+                            <input
+                              type="checkbox"
+                              :checked="isTableSelected(table.name)"
+                              :aria-label="`${t('ovSelectTable')} ${table.name}`"
+                              @change="toggleTableSelect(table.name)"
+                            />
+                          </td>
+                          <td>
+                            <div class="overview-object-name">
+                              <button
+                                class="dc-btn dc-btn--sm dc-btn--ghost overview-expand-btn"
+                                :aria-expanded="Boolean(expanded[table.name])"
+                                :aria-label="table.name"
+                                @click.stop="expanded[table.name] = !expanded[table.name]"
+                              >
+                                {{ expanded[table.name] ? '▾' : '▸' }}
+                              </button>
+                              <button
+                                type="button"
+                                class="dc-btn dc-btn--sm dc-btn--ghost ov-pin-btn"
+                                :class="{ 'is-pinned': isPinned(table.name) }"
+                                :title="isPinned(table.name) ? t('ovUnpinTable') : t('ovPinTable')"
+                                :aria-label="isPinned(table.name) ? t('ovUnpinTable') : t('ovPinTable')"
+                                :aria-pressed="isPinned(table.name)"
+                                @click.stop="togglePin(table.name)"
+                              >
+                                <Icon :name="isPinned(table.name) ? 'sparkle' : 'dot'" :size="12" />
+                              </button>
+                              <span class="col-ident">{{ table.name }}</span>
+                            </div>
+                          </td>
+                          <td class="kind-text">
+                            <span class="mono">{{ table.schema }}</span>
+                            <span class="summary-sep">·</span>
+                            <span>{{ table.kind }}</span>
+                          </td>
+                          <td class="mono tabular overview-cell-muted">{{ table.column_count }}</td>
+                          <td>
+                            <span class="dc-bar-row ov-table-bar">
+                              <span class="dc-bar">
+                                <span
+                                  class="dc-bar__fill"
+                                  :class="tableCoverage(table) >= 80 ? 'dc-bar__fill--ok' : tableCoverage(table) >= 50 ? 'dc-bar__fill--warn' : 'dc-bar__fill--danger'"
+                                  :style="{ width: `${tableCoverage(table)}%` }"
+                                ></span>
+                              </span>
+                              <span class="dc-bar-row__value tabular">{{ tableCoverage(table).toFixed(1) }}%</span>
+                            </span>
+                          </td>
+                          <td class="overview-cell-comment">{{ table.comment ?? "—" }}</td>
+                        </tr>
+                        <tr v-if="expanded[table.name]" class="dossier-expand-row">
+                          <td colspan="6" class="overview-expand-cell">
+                            <div class="overview-expand-meta">
+                              {{ table.column_count }} {{ t("tablePart") }} · {{ table.missing_count }} {{ t("tableMissing") }} ·
+                              {{ table.confirmed_count }} {{ t("statusConfirmed") }}
+                            </div>
+                            <button class="dc-btn dc-btn--sm overview-expand-open" @click.stop="openTable(table.name)">
+                              {{ t("openTable") }}
+                            </button>
+                          </td>
+                        </tr>
+                      </template>
+                    </template>
                   </template>
                 </tbody>
               </table>
             </div>
           </div>
-          <div v-if="objectPages > 1" class="pager-row ov-pager">
+          <div v-if="groupMode === 'flat' && objectPages > 1" class="pager-row ov-pager">
             <button class="dc-btn dc-btn--sm" :disabled="objectPage === 0" @click="objectPage -= 1">
               {{ t("pagePrev") }}
             </button>
@@ -1319,7 +2220,176 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
         </div>
       </div>
     </div>
+
+    <div v-if="colFinderOpen" class="backdrop ov-col-finder-backdrop" @click.self="colFinderModal.closeFromOverlay()">
+      <div
+        ref="colFinderEl"
+        class="modal-sheet ov-col-finder-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="ov-col-finder-title"
+      >
+        <div class="modal-head">
+          <div class="modal-head-main">
+            <h2 id="ov-col-finder-title" class="modal-title">{{ t("ovColFinderTitle") }}</h2>
+            <p class="section-note">{{ t("ovColFinderDesc") }}</p>
+          </div>
+          <button
+            type="button"
+            class="dc-btn dc-btn--sm dc-btn--icon modal-close"
+            :aria-label="t('cancel')"
+            @click="colFinderModal.close()"
+          >
+            <Icon name="close" :size="15" />
+          </button>
+        </div>
+
+        <div class="ov-col-finder-status">
+          <div class="ov-col-finder-progress-info">
+            <span class="mono tabular ov-col-finder-progress-label">
+              {{ t("ovColFinderProgress", colFinderIndexedCount, colFinderTargetCount || Math.min(tables.length, COL_FINDER_CAP)) }}
+            </span>
+            <div class="ov-col-finder-progress-track">
+              <div class="ov-col-finder-progress-fill" :style="{ width: `${colFinderProgressPct}%` }"></div>
+            </div>
+            <span v-if="colFinderIndexing" class="section-note">{{ t("ovColFinderIndexing") }}</span>
+          </div>
+          <div class="ov-col-finder-controls">
+            <button
+              v-if="colFinderIndexing"
+              type="button"
+              class="dc-btn dc-btn--sm"
+              @click="cancelColFinderScan()"
+            >
+              <Icon name="close" :size="12" />
+              <span>{{ t("ovColFinderCancel") }}</span>
+            </button>
+            <button
+              v-if="!colFinderIndexing && colFinderCapped"
+              type="button"
+              class="dc-btn dc-btn--sm dc-btn--primary"
+              @click="indexColumnsForFinder(true, false)"
+            >
+              <Icon name="scan" :size="12" />
+              <span>{{ t("ovColFinderScanAll") }}</span>
+            </button>
+            <button
+              v-if="!colFinderIndexing"
+              type="button"
+              class="dc-btn dc-btn--sm dc-btn--ghost"
+              @click="indexColumnsForFinder(colFinderTargetCount > COL_FINDER_CAP, true)"
+            >
+              {{ t("ovColFinderReindex") }}
+            </button>
+          </div>
+        </div>
+
+        <p v-if="!colFinderIndexing && colFinderCapped" class="section-note ov-col-finder-cap-note">
+          {{ t("ovColFinderCappedNote", colFinderIndexedCount, tables.length) }}
+        </p>
+
+        <div class="ov-col-finder-tabs-row">
+          <SegmentedTabs v-model="colFinderTab" :items="colFinderTabItems" :aria-label="t('ovColFinderTitle')" />
+          <div v-if="colFinderTab === 'search'" class="dc-search ov-col-finder-search">
+            <span class="dc-search__icon"><Icon name="search" :size="12" /></span>
+            <input
+              v-model="colFinderQuery"
+              class="dc-input dc-input--sm"
+              type="text"
+              :placeholder="t('ovColFinderSearchPlaceholder')"
+            />
+          </div>
+          <button
+            v-else-if="typeConflictGroups.length > 0"
+            type="button"
+            class="dc-btn dc-btn--sm dc-btn--primary"
+            @click="copyTypeConflictReport()"
+          >
+            <Icon name="copy" :size="12" />
+            <span>{{ t("ovColFinderCopyConflictReport") }}</span>
+          </button>
+        </div>
+
+        <div class="modal-body ov-col-finder-body">
+          <template v-if="colFinderTab === 'search'">
+            <div class="ov-col-finder-meta tabular">
+              <span class="section-note">{{ t("ovColFinderMatches", colFinderMatches.length, indexedColumns.length) }}</span>
+              <span v-if="colFinderMatches.length > COL_FINDER_MAX_ROWS" class="section-note">
+                {{ t("ovColFinderTruncated", COL_FINDER_MAX_ROWS, colFinderMatches.length) }}
+              </span>
+            </div>
+            <div v-if="colFinderDisplayRows.length" class="table-wrap ov-col-finder-table-wrap">
+              <table class="precision-table">
+                <thead>
+                  <tr>
+                    <th>{{ t("ovColFinderColName") }}</th>
+                    <th>{{ t("ovColFinderColType") }}</th>
+                    <th>{{ t("ovColFinderColTable") }}</th>
+                    <th>{{ t("ovColFinderColComment") }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="row in colFinderDisplayRows"
+                    :key="`${row.table}.${row.name}`"
+                    class="clickable-row"
+                    :title="t('ovColFinderJumpHint')"
+                    @click="jumpToTableFromFinder(row.table)"
+                  >
+                    <td class="mono">
+                      <span>{{ row.name }}</span>
+                      <span v-if="row.primaryKey" class="key-tag pk">PK</span>
+                      <span v-else-if="row.unique" class="key-tag">UK</span>
+                    </td>
+                    <td><span class="ov-col-type-pill mono">{{ row.dataType || "—" }}</span></td>
+                    <td class="mono ov-col-table-link">{{ row.table }}</td>
+                    <td class="overview-cell-comment">{{ row.meaning || row.comment || "—" }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div v-else class="dc-empty">
+              <span class="dc-empty__title">{{ colFinderIndexing ? t("ovColFinderIndexing") : t("ovColFinderEmpty") }}</span>
+            </div>
+          </template>
+
+          <template v-else>
+            <div v-if="typeConflictGroups.length" class="ov-conflict-summary section-note tabular">
+              {{ t("ovColFinderConflictsSummary", typeConflictGroups.length, typeConflictTotalDefs) }}
+            </div>
+            <div v-if="typeConflictGroups.length" class="ov-conflict-list">
+              <article v-for="group in typeConflictGroups" :key="group.name" class="ov-conflict-card">
+                <div class="ov-conflict-head">
+                  <strong class="mono ov-conflict-name">{{ group.name }}</strong>
+                  <span class="ov-conflict-badge is-types tabular">{{ t("ovColFinderDistinctTypes", group.distinctTypes) }}</span>
+                  <span class="ov-conflict-badge tabular">{{ t("ovColFinderTablesCount", group.totalTables) }}</span>
+                </div>
+                <div class="ov-conflict-variants">
+                  <div v-for="variant in group.variants" :key="variant.normType" class="ov-conflict-variant">
+                    <span class="ov-col-type-pill mono">{{ variant.dataType }}</span>
+                    <span class="ov-conflict-var-count tabular">{{ variant.tables.length }}</span>
+                    <div class="ov-conflict-table-chips">
+                      <button
+                        v-for="tblName in variant.tables"
+                        :key="tblName"
+                        type="button"
+                        class="ov-conflict-table-chip mono"
+                        :title="t('ovColFinderJumpHint')"
+                        @click="jumpToTableFromFinder(tblName)"
+                      >
+                        {{ tblName }}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </article>
+            </div>
+            <div v-else class="dc-empty">
+              <span class="dc-empty__title">{{ colFinderIndexing ? t("ovColFinderIndexing") : t("ovColFinderNoConflicts") }}</span>
+            </div>
+          </template>
+        </div>
+      </div>
+    </div>
   </div>
-
-
 </template>

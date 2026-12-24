@@ -68,6 +68,32 @@ async function copyStandardsReport(): Promise<void> {
   toast(t("fsReportCopied", list.length));
 }
 
+const topRuleBars = computed(() => {
+  const list = ruleKeys.value.slice(0, 6);
+  const max = Math.max(...list.map((r) => r.count), 1);
+  return list.map((r) => ({
+    code: r.code,
+    label: ruleLabel(r.code),
+    count: r.count,
+    pct: `${Math.max(4, Math.round((r.count / max) * 100))}%`,
+  }));
+});
+
+async function copyAiFixPrompt(): Promise<void> {
+  const list = visibleFindings.value;
+  if (!list.length) return;
+  const lines = [
+    "Please review the following dbcanon field-standard violations and propose concrete SQL/DDL or annotations.yaml fixes:",
+    "",
+    ...list.slice(0, 50).map((item) => {
+      const sug = item.suggestion ? ` -> suggested: \`${item.suggestion}\`` : "";
+      return `- [${item.severity}] \`${item.table}.${item.column}\` (${item.data_type}) · ${ruleLabel(item.rule_code)}: ${item.message ?? ""}${sug}`;
+    }),
+  ];
+  await copyText(lines.join("\n"));
+  toast(t("fsAiPromptCopied", list.length));
+}
+
 function ruleLabel(code: string): string {
   const key = `fsRule_${code}`;
   const value = t(key);
@@ -192,9 +218,33 @@ onMounted(() => {
         <span class="dc-search__icon"><Icon name="search" :size="12" /></span>
         <input v-model="findingQuery" class="input" type="text" :placeholder="t('fsSearchPlaceholder')" />
       </div>
-      <button type="button" class="btn btn-sm" :disabled="!visibleFindings.length" @click="copyStandardsReport()">
-        <Icon name="copy" :size="12" />
-        <span>{{ t("fsCopyReport") }}</span>
+      <div class="fs-search-actions">
+        <button type="button" class="btn btn-sm" :disabled="!visibleFindings.length" @click="copyAiFixPrompt()">
+          <Icon name="sparkle" :size="12" />
+          <span>{{ t("fsCopyAiPrompt") }}</span>
+        </button>
+        <button type="button" class="btn btn-sm" :disabled="!visibleFindings.length" @click="copyStandardsReport()">
+          <Icon name="copy" :size="12" />
+          <span>{{ t("fsCopyReport") }}</span>
+        </button>
+      </div>
+    </div>
+
+    <div v-if="topRuleBars.length" class="fs-top-bars" :aria-label="t('fsTopRulesTitle')">
+      <div class="fs-top-bars-title">{{ t("fsTopRulesTitle") }}</div>
+      <button
+        v-for="bar in topRuleBars"
+        :key="bar.code"
+        type="button"
+        class="fs-top-bar-row"
+        :class="{ active: selectedRule === bar.code }"
+        @click="selectedRule = selectedRule === bar.code ? 'all' : bar.code"
+      >
+        <span class="fs-top-bar-label">{{ bar.label }}</span>
+        <span class="fs-top-bar-track">
+          <span class="fs-top-bar-fill" :style="{ width: bar.pct }" />
+        </span>
+        <span class="fs-top-bar-count dc-num">{{ bar.count }}</span>
       </button>
     </div>
 
