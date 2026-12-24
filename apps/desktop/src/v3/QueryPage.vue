@@ -139,6 +139,7 @@ tabStore.activeId = activeId.value;
 <script setup lang="ts">
 import { computed, nextTick, onMounted, watch } from "vue";
 import Icon from "./Icon.vue";
+import ErrorBanner from "./ErrorBanner.vue";
 import { copyText } from "./clipboard";
 import { tauriQueryBackend } from "../api/query-backend";
 import { validateSql } from "../ipc";
@@ -1037,9 +1038,11 @@ onMounted(() => {
       </div>
 
       <div v-if="error" class="query-error query-error-box" role="alert">
-        <p class="query-error-title">{{ errorTitle }}</p>
-        <p v-if="!errorIsLimitInSubquery" class="query-error-message">{{ error.message }}</p>
-        <p v-if="errorHint" class="query-error-hint">{{ errorHint }}</p>
+        <ErrorBanner
+          :title="errorTitle"
+          :summary="errorHint || error.message"
+          :detail="!errorIsLimitInSubquery && errorHint ? error.message : undefined"
+        />
         <pre v-if="errorSuggestion" class="query-error-suggestion"><code>{{ errorSuggestion }}</code></pre>
       </div>
 

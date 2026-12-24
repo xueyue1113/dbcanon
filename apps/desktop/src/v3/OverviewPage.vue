@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import Icon from "./Icon.vue";
+import ErrorBanner from "./ErrorBanner.vue";
 import VimViewer from "./VimViewer.vue";
 import PiiTriageDrawer from "./PiiTriageDrawer.vue";
 import SegmentedTabs, { type SegmentedTabItem } from "./SegmentedTabs.vue";
@@ -1054,9 +1055,7 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
               </tr>
             </tbody>
           </table>
-          <p v-if="dictError" class="section-note dict-state issue-error-text" role="alert">
-            {{ t("dictError", dictError) }}
-          </p>
+          <ErrorBanner v-if="dictError" :summary="t('dictError', dictError)" />
           <p v-else-if="dictBusy" class="section-note dict-state">{{ t("loading") }}</p>
           <p v-else-if="!dictRows.length" class="section-note dict-state">{{ t("dictEmpty") }}</p>
         </div>

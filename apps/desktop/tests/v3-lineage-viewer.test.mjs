@@ -480,6 +480,8 @@ test("the workbench mounts a real lineage-viewer element with status part tokens
     buttonByText(ui, "开始分析").click();
     await waitFor(() => invoke.count("lineage_analyze") === 1);
     await waitFor(() => ui.host.querySelector(".lineage-unified-toolbar") !== null);
+    ui.host.querySelector(".lineage-more-wrap > button").click();
+    await waitFor(() => buttonByText(ui, "画布视图") !== undefined);
     buttonByText(ui, "画布视图").click();
 
     await waitFor(() => ui.host.querySelector("lineage-viewer") !== null);
@@ -491,7 +493,8 @@ test("the workbench mounts a real lineage-viewer element with status part tokens
     assert.ok(shadow.includes("data-edge-key"));
     assert.equal(ui.host.querySelector(".lineage-edge-fallback"), null);
     assert.equal(viewer.getAttribute("class"), "lineage-canvas");
-    assert.ok(ui.text().includes("1 file parsed"));
+    assert.ok(ui.host.querySelector(".lineage-health-pill"));
+    assert.ok(ui.text().includes("已解析 1"));
 
     viewer.dispatchEvent(
       new ui.window.CustomEvent("lineage-edge-click", {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
+import ErrorBanner from "./ErrorBanner.vue";
 import {
   lineageAiRepairScript,
   lineageFeedbackApply,
@@ -40,9 +41,12 @@ const graph = ref<LineageGraph | null>(null);
 const selectedEdgeId = ref("");
 const selectedNodeId = ref("");
 const selectedFieldId = ref("");
-const issuesOpen = ref(false);
+const qualityOpen = ref(false);
+const moreOpen = ref(false);
+const emptyDragOver = ref(false);
 const sideTab = ref<"sources" | "saved" | "catalog">("sources");
 const canvasMode = ref<"table" | "viewer" | "flow" | "swimlane">("flow");
+const lastGraphLayout = ref<"flow" | "swimlane">("flow");
 const zoomLevel = ref(1);
 const legendOpen = ref(false);
 const hoveredNodeId = ref<string | null>(null);
@@ -64,6 +68,7 @@ const applyComments = ref(true);
 const applySensitivity = ref(true);
 
 async function openFeedbackPreview(): Promise<void> {
+  moreOpen.value = false;
   if (!root.value) {
     showToast(t("lineageFeedbackNoRoot"), { tone: "warn" });
     return;
@@ -175,8 +180,10 @@ function rejectRepair(candidate: LineageAiRepairCandidate): void {
   );
   toast(t("lineageRepairRejected"));
 }
+
 const viewerFailed = ref(false);
 const canvasRef = ref<InstanceType<typeof LineageGraphCanvas> | null>(null);
+const searchInputRef = ref<HTMLInputElement | null>(null);
 
 let viewerHandle: LineageViewerHandle | null = null;
 let viewerMounting = false;
@@ -184,7 +191,6 @@ let viewerClosed = false;
 
 const quality = computed(() => graph.value?.quality ?? null);
 const edges = computed(() => graph.value?.edges ?? []);
-const issues = computed(() => graph.value?.issues ?? []);
 const catalogTables = computed(() => overview.value?.tables ?? []);
 const fileNameById = computed(() => new Map((graph.value?.files ?? []).map((f) => [f.file_id, f.name])));
 const nodeNames = computed(() => new Map((graph.value?.nodes ?? []).map((n) => [n.id, n.name])));
@@ -193,7 +199,7 @@ const lg = useLineageGraph({
   graph, catalogTables, fileNameById, t,
   onFocusNodeSelected: (nodeId, switchToFlow) => {
     selectedNodeId.value = nodeId; selectedEdgeId.value = "";
-    if (switchToFlow && canvasMode.value === "table") canvasMode.value = "flow";
+    if (switchToFlow && canvasMode.value === "table") canvasMode.value = lastGraphLayout.value;
   },
   onFocusStepBack: (nodeId) => { selectedNodeId.value = nodeId; selectedEdgeId.value = ""; },
 });
@@ -236,6 +242,7 @@ const wb = useLineageWorkbench({
   graph, displayGraph, filteredTableRows, batchConfirmableEdges, selectedEdge,
   selectedEdgeId, selectedNodeId, selectedFieldId, focusNodeId, workingNodeMap,
   nodeMetaMap: computed(() => nodeMetaMap.value), canvasMode, applyGraph,
+  onAnalyzed: () => { sideCollapsed.value = true; },
 });
 
 const nodeMetaMap = computed(() => {
@@ -251,10 +258,20 @@ const swimlane = computed(() => {
   const focusName = focusNodeId.value ? (workingNodeMap.value.get(focusNodeId.value)?.name ?? "") : (wb.activeEgo.value?.focus_table ?? "");
   return computeLineageLayout(displayGraph.value, canvasMode.value === "swimlane" ? "swimlane" : "flow", nodeMetaMap.value, focusName);
 });
-const hoverChain = computed(() => displayGraph.value && hoveredNodeId.value ? traceConnectedChainFromAdj(buildLineageAdjacency(displayGraph.value), hoveredNodeId.value) : null);
-const riskFilterMatchedCount = computed(() => (swimlane.value?.nodes ?? []).filter((n) =>
-  nodeRiskFilter.value === "pii" ? (n.hasPii || n.isFocus) : nodeRiskFilter.value === "risk" ? (n.hasPii || Boolean(n.riskTier) || n.isFocus) : true,
-).length);
+const graphAdjacency = computed(() => displayGraph.value ? buildLineageAdjacency(displayGraph.value) : null);
+const activeChain = computed(() => {
+  const anchor = hoveredNodeId.value || selectedNodeId.value;
+  if (!graphAdjacency.value || !anchor) return null;
+  return traceConnectedChainFromAdj(graphAdjacency.value, anchor);
+});
+const isGraphView = computed(() => canvasMode.value === "flow" || canvasMode.value === "swimlane");
+const focusBreadcrumbs = computed(() => {
+  if (!focusNodeId.value) return [];
+  return [...focusHistory.value, focusNodeId.value].map((id) => ({
+    id,
+    name: workingNodeMap.value.get(id)?.name ?? id,
+  }));
+});
 
 const {
   files, csvMappings, busy, error, useAi, currentId, saveName, saved, staleInfo, savedQuery,
@@ -264,16 +281,16 @@ const {
   reviewOpen, reviewAction, reviewNote, reviewBusy, batchReviewBusy, root, providerReady,
   canReview, currentStale, visibleSaved, runHint, aiNotice, egoTableOptions, filteredHubTables,
   aiPromptText, copyMermaid, copyAiPrompt, copyEgoBrief, downloadSvg, downloadTableCsv,
-  updateCsvMapping, onPick, addPasted, analyze, refreshSaved, refreshStale,
-  refreshCatalogOverview, runSearch, requestSave, confirmSave, openSaved, confirmDelete,
-  requestReview, confirmReview, batchConfirmCleanEdges, openEgoGraph,
+  updateCsvMapping, onPick, addDroppedFiles, addPasted, analyze, refreshSaved, autoLoadLatestSaved,
+  refreshStale, refreshCatalogOverview, runSearch, requestSave, confirmSave, openSaved,
+  confirmDelete, requestReview, quickReviewEdge, confirmReview, batchConfirmCleanEdges, openEgoGraph,
 } = wb;
 
-function zoomIn(): void { zoomLevel.value = Math.min(2, Math.round((zoomLevel.value + 0.15) * 100) / 100); }
-function zoomOut(): void { zoomLevel.value = Math.max(0.45, Math.round((zoomLevel.value - 0.15) * 100) / 100); }
+function zoomIn(): void { zoomLevel.value = Math.min(2.2, Math.round((zoomLevel.value + 0.15) * 100) / 100); }
+function zoomOut(): void { zoomLevel.value = Math.max(0.35, Math.round((zoomLevel.value - 0.15) * 100) / 100); }
 function zoomFit(): void {
   const host = canvasRef.value?.swimlaneWrap; const lay = swimlane.value;
-  zoomLevel.value = (!host || !lay || lay.width <= 0) ? 1 : Math.max(0.45, Math.round(Math.min(1, Math.max(320, host.clientWidth - 20) / lay.width) * 100) / 100);
+  zoomLevel.value = (!host || !lay || lay.width <= 0) ? 1 : Math.max(0.35, Math.round(Math.min(1, Math.max(320, host.clientWidth - 20) / lay.width) * 100) / 100);
 }
 function destroyViewer(): void { if (viewerHandle) { viewerHandle.destroy(); viewerHandle = null; } viewerFailed.value = false; }
 async function syncViewer(forceRemount = false): Promise<void> {
@@ -305,13 +322,100 @@ function applyGraph(next: LineageGraph): void {
   if (next.nodes.length > GRAPH_NODE_CAP && !wb.activeEgo.value) canvasMode.value = "table";
   void syncViewer(true);
 }
+function selectNode(nodeId: string): void {
+  selectedNodeId.value = nodeId;
+  selectedEdgeId.value = "";
+  selectedFieldId.value = "";
+}
+function clearSelection(): void {
+  selectedNodeId.value = "";
+  selectedEdgeId.value = "";
+  selectedFieldId.value = "";
+}
 function selectEdge(id: string): void { selectedEdgeId.value = id; selectedNodeId.value = ""; selectedFieldId.value = ""; }
+function jumpBreadcrumb(idx: number): void {
+  const crumbs = focusBreadcrumbs.value;
+  if (idx < 0 || idx >= crumbs.length) return;
+  const target = crumbs[idx].id;
+  focusHistory.value = crumbs.slice(0, idx).map((c) => c.id);
+  focusNodeId.value = target;
+  selectedNodeId.value = target;
+  selectedEdgeId.value = "";
+}
+function onSwitchSavedGraph(event: Event): void {
+  const id = (event.target as HTMLSelectElement).value;
+  if (!id) return;
+  const entry = saved.value.find((s) => s.id === id);
+  if (entry) void openSaved(entry);
+}
+async function onDropOnEmpty(event: DragEvent): Promise<void> {
+  emptyDragOver.value = false;
+  const list = event.dataTransfer?.files;
+  if (!list || !list.length) return;
+  const count = await addDroppedFiles(list);
+  if (count <= 0) return;
+  const hasCsv = files.value.some((f) => isCsvLikeFile(f.name));
+  if (!hasCsv) {
+    await analyze();
+  } else {
+    sideTab.value = "sources";
+    sideCollapsed.value = false;
+  }
+}
+async function onDropFilesFromSide(list: FileList): Promise<void> {
+  await addDroppedFiles(list);
+}
 async function consumeFocusRequest(): Promise<void> {
   const target = lineageFocusTable.value.trim(); if (!target || !root.value) return;
-  lineageFocusTable.value = ""; sideTab.value = "catalog"; canvasMode.value = "flow"; await openEgoGraph(target);
+  lineageFocusTable.value = ""; sideTab.value = "catalog"; canvasMode.value = lastGraphLayout.value; await openEgoGraph(target);
+}
+async function initProjectLineage(): Promise<void> {
+  await refreshSaved();
+  void refreshStale();
+  void refreshCatalogOverview();
+  if (lineageFocusTable.value.trim()) {
+    await consumeFocusRequest();
+  } else {
+    await autoLoadLatestSaved();
+  }
+}
+function onDocClick(): void {
+  if (moreOpen.value) moreOpen.value = false;
+}
+
+function isEditableEl(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el || typeof el.tagName !== "string") return false;
+  const tag = el.tagName.toLowerCase();
+  return tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable === true;
+}
+
+function onLineageKey(event: KeyboardEvent): void {
+  const meta = event.ctrlKey || event.metaKey;
+  if (meta && event.key.toLowerCase() === "f" && graph.value) {
+    event.preventDefault();
+    searchInputRef.value?.focus();
+    searchInputRef.value?.select();
+    return;
+  }
+  if (event.key === "Escape") {
+    if (moreOpen.value) { moreOpen.value = false; return; }
+    if (aiPanelOpen.value) { aiPanelOpen.value = false; return; }
+    if (qualityOpen.value) { qualityOpen.value = false; return; }
+    if (focusNodeId.value) { stepBackFocus(); return; }
+    if (!detailCollapsed.value) { detailCollapsed.value = true; return; }
+    return;
+  }
+  if (meta || event.altKey || isEditableEl(event.target) || !isGraphView.value || !graph.value) return;
+  if (event.key === "=" || event.key === "+") { event.preventDefault(); zoomIn(); }
+  else if (event.key === "-") { event.preventDefault(); zoomOut(); }
+  else if (event.key === "0") { event.preventDefault(); zoomFit(); }
 }
 
 watch([selectedNodeId, selectedEdgeId, selectedFieldId], ([n, e, f]) => { if (n || e || f) detailCollapsed.value = false; });
+watch(canvasMode, (mode) => {
+  if (mode === "flow" || mode === "swimlane") lastGraphLayout.value = mode;
+});
 watch([canvasMode, () => displayGraph.value?.nodes.length], () => {
   if (canvasMode.value === "flow" || canvasMode.value === "swimlane") void nextTick(() => zoomFit());
   else if (canvasMode.value === "viewer") void syncViewer(true);
@@ -324,40 +428,145 @@ watch(files, (list) => {
     }
   }
 }, { deep: true });
-watch(root, () => { void refreshSaved(); void refreshStale(); void refreshCatalogOverview(); void consumeFocusRequest(); });
+watch(root, () => { void initProjectLineage(); });
 watch(lineageFocusTable, () => { void consumeFocusRequest(); });
-onMounted(() => { void refreshSaved(); void refreshStale(); void refreshCatalogOverview(); void consumeFocusRequest(); });
-onBeforeUnmount(() => { viewerClosed = true; destroyViewer(); });
+onMounted(() => {
+  window.addEventListener("click", onDocClick);
+  window.addEventListener("keydown", onLineageKey);
+  void initProjectLineage();
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("click", onDocClick);
+  window.removeEventListener("keydown", onLineageKey);
+  viewerClosed = true;
+  destroyViewer();
+});
 </script>
 
 <template>
   <div class="canvas-container fluid-wide lineage-page">
-    <div class="page-title-row">
-      <div class="page-title-main">
-        <h1 class="page-h1">{{ t("lineageTitle") }}</h1>
-        <p class="page-subtitle">{{ t("lineageDescEvidence") }}</p>
-      </div>
-      <div v-if="lineageEnabled" class="lineage-head-actions">
-        <button class="btn btn-sm" type="button" :disabled="feedbackLoading" @click="openFeedbackPreview">
-          <Icon name="sparkles" :size="12" /><span>{{ t("lineageFeedbackBtn") }}</span>
-        </button>
-        <button class="btn btn-sm btn-quiet" type="button" :aria-pressed="!sideCollapsed" @click="sideCollapsed = !sideCollapsed">
-          <Icon name="file" :size="12" /><span>{{ sideCollapsed ? t("lineageToggleSideShow") : t("lineageToggleSideHide") }}</span>
-        </button>
-        <button class="btn btn-sm btn-quiet" type="button" :aria-pressed="!detailCollapsed" @click="detailCollapsed = !detailCollapsed">
-          <Icon name="search" :size="12" /><span>{{ detailCollapsed ? t("lineageToggleDetailShow") : t("lineageToggleDetailHide") }}</span>
-        </button>
-      </div>
-    </div>
-
     <section v-if="!lineageEnabled" class="lineage-notice">
       <div><strong>{{ t("lineageDisabledTitle") }}</strong><p class="section-note">{{ t("lineageDisabledDesc") }}</p></div>
       <button class="btn btn-sm" type="button" @click="state.settingsOpen = true">{{ t("lineageOpenSettings") }}</button>
     </section>
 
     <template v-else>
-      <section v-if="quality" class="lineage-report">
-        <p class="lineage-report-note">{{ quality.coverage_note }}</p>
+      <header class="lineage-topbar">
+        <div class="lineage-topbar-left">
+          <button
+            class="btn btn-sm"
+            :class="{ active: !sideCollapsed }"
+            type="button"
+            :aria-pressed="!sideCollapsed"
+            @click="sideCollapsed = !sideCollapsed"
+          >
+            <Icon name="file" :size="13" />
+            <span>{{ t("lineageImportBtn") }}</span>
+          </button>
+          <select
+            v-if="saved.length"
+            class="select lineage-graph-switcher"
+            :value="currentId"
+            :aria-label="t('lineageSwitchGraph')"
+            @change="onSwitchSavedGraph"
+          >
+            <option v-if="!currentId" value="">{{ graph ? graph.name : t("lineageSwitchGraph") }}</option>
+            <option v-for="item in saved" :key="item.id" :value="item.id">
+              {{ item.name }} ({{ item.node_count }} / {{ item.edge_count }})
+            </option>
+          </select>
+          <span v-else class="lineage-topbar-title">{{ graph ? graph.name : t("lineageTitle") }}</span>
+          <span v-if="graph" class="section-note tabular lineage-topbar-meta">
+            {{ t("lineageGraphMeta", graph.nodes.length, graph.edges.length) }}
+          </span>
+        </div>
+
+        <div v-if="graph" class="lineage-mode-pills">
+          <button
+            type="button"
+            class="export-aikb-pill"
+            :class="{ active: isGraphView }"
+            @click="canvasMode = lastGraphLayout"
+          >
+            <Icon name="lineage" :size="12" />
+            <span>{{ t("lineageModeGraph") }}</span>
+          </button>
+          <button
+            type="button"
+            class="export-aikb-pill"
+            :class="{ active: canvasMode === 'table' }"
+            @click="canvasMode = 'table'"
+          >
+            <Icon name="table" :size="12" />
+            <span>{{ t("lineageModeTable") }}</span>
+          </button>
+        </div>
+
+        <div class="lineage-topbar-right">
+          <button
+            v-if="quality"
+            type="button"
+            class="lineage-health-pill tabular"
+            :class="{ active: qualityOpen, 'has-warn': quality.issues_count > 0 || quality.conflicts > 0 }"
+            @click="qualityOpen = !qualityOpen"
+          >
+            <Icon :name="quality.issues_count > 0 ? 'alert' : 'check'" :size="12" />
+            <span>{{ t("lineageQualitySummary", quality.edges_parsed, quality.edges_review_required) }}</span>
+          </button>
+          <button class="btn btn-sm btn-primary" type="button" :disabled="!graph || busy" @click="requestSave">
+            <Icon name="download" :size="12" />
+            <span>{{ t("lineageSave") }}</span>
+          </button>
+          <button
+            class="btn btn-sm btn-quiet"
+            type="button"
+            :aria-pressed="!detailCollapsed"
+            @click="detailCollapsed = !detailCollapsed"
+          >
+            <Icon name="search" :size="12" />
+            <span>{{ t("lineageDetailToggleShort") }}</span>
+          </button>
+          <div class="lineage-more-wrap" @click.stop>
+            <button class="btn btn-sm btn-quiet" type="button" :aria-expanded="moreOpen" @click="moreOpen = !moreOpen">
+              <span>{{ t("lineageMoreActions") }} ⋯</span>
+            </button>
+            <div v-if="moreOpen" class="lineage-more-menu">
+              <button
+                v-if="isGraphView"
+                type="button"
+                class="lineage-more-item"
+                :disabled="!graph || !graph.id || !batchConfirmableEdges.length || batchReviewBusy"
+                @click="moreOpen = false; batchConfirmCleanEdges()"
+              >
+                <Icon name="check" :size="13" />
+                <span>{{ t("lineageBatchConfirmBtn", batchConfirmableEdges.length) }}</span>
+              </button>
+              <button type="button" class="lineage-more-item" :disabled="feedbackLoading" @click="openFeedbackPreview">
+                <Icon name="sparkles" :size="13" />
+                <span>{{ t("lineageFeedbackBtn") }}</span>
+              </button>
+              <button type="button" class="lineage-more-item" :disabled="!graph" @click="moreOpen = false; copyMermaid()">
+                <Icon name="copy" :size="13" />
+                <span>{{ mermaidCopied ? t("lineageExportCopied") : t("lineageExportMermaid") }}</span>
+              </button>
+              <button type="button" class="lineage-more-item" :disabled="!graph" @click="moreOpen = false; downloadSvg()">
+                <Icon name="download" :size="13" />
+                <span>{{ t("lineageExportSvg") }}</span>
+              </button>
+              <button type="button" class="lineage-more-item" :disabled="!graph" @click="moreOpen = false; aiPanelOpen = !aiPanelOpen">
+                <Icon name="sparkles" :size="13" />
+                <span>{{ t("lineageAiOpen") }}</span>
+              </button>
+              <button type="button" class="lineage-more-item" :disabled="!graph" @click="moreOpen = false; canvasMode = 'viewer'">
+                <Icon name="grid" :size="13" />
+                <span>{{ t("lineageModeViewer") }}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <section v-if="quality && qualityOpen" class="lineage-report lineage-report-compact">
         <div class="lineage-report-chips">
           <span class="badge lineage-chip"><Icon name="file" :size="12" /><span>{{ t("lineageQualityFiles", quality.files_parsed, quality.files_total) }}</span></span>
           <span v-if="quality.files_unparsed > 0" class="badge lineage-chip lineage-chip-warn"><Icon name="alert" :size="12" /><span>{{ t("lineageQualityUnparsed", quality.files_unparsed) }}</span></span>
@@ -371,19 +580,17 @@ onBeforeUnmount(() => { viewerClosed = true; destroyViewer(); });
         <p v-if="aiNotice" class="lineage-ai-notice" role="status"><Icon name="alert" :size="12" /><span>{{ aiNotice }}</span></p>
       </section>
 
+      <ErrorBanner v-if="error" :summary="error" />
+
       <section v-if="currentStale" class="lineage-stale" role="status">
         <div class="lineage-stale-main">
           <strong class="lineage-stale-title"><Icon name="alert" :size="13" /><span>{{ t("lineageStaleTitle") }}</span></strong>
           <p class="section-note">{{ t("lineageStaleBody", currentStale.changed_files.length) }}</p>
-          <ul class="lineage-stale-list">
-            <li v-for="change in currentStale.changed_files" :key="change.name" class="lineage-stale-item">
-              <span class="mono">{{ change.name }}</span>
-              <span class="badge lineage-chip lineage-chip-warn"><span>{{ change.change === "missing" ? t("lineageStaleMissing") : t("lineageStaleChanged") }}</span></span>
-            </li>
-          </ul>
-          <p class="section-note">{{ t("lineageStaleHint") }}</p>
         </div>
-        <button class="btn btn-sm" type="button" :disabled="busy || !files.length" @click="analyze(currentId)"><Icon name="scan" :size="12" /><span>{{ t("lineageStaleReanalyze") }}</span></button>
+        <button class="btn btn-sm" type="button" :disabled="busy || !files.length" @click="analyze(currentId)">
+          <Icon name="scan" :size="12" />
+          <span>{{ t("lineageStaleReanalyze") }}</span>
+        </button>
       </section>
 
       <div class="lineage-work" :class="{ 'side-collapsed': sideCollapsed, 'detail-collapsed': detailCollapsed }">
@@ -397,35 +604,36 @@ onBeforeUnmount(() => { viewerClosed = true; destroyViewer(); });
           :run-hint="runHint" :saved="saved" :visible-saved="visibleSaved" :current-id="currentId" :stale-info="staleInfo"
           :catalog-overview="catalogOverview" :catalog-busy="catalogBusy" :ego-table-options="egoTableOptions"
           :ego-history="egoHistory" :active-ego="activeEgo" :filtered-hub-tables="filteredHubTables" :lang="state.lang"
-          @pick-files="onPick" @clear-files="files.length && (clearOpen = true)" @remove-file="files = files.filter((f) => f.id !== $event)"
+          @pick-files="onPick" @drop-files="onDropFilesFromSide" @clear-files="files.length && (clearOpen = true)"
+          @remove-file="files = files.filter((f) => f.id !== $event)"
           @add-pasted="addPasted" @analyze="analyze()" @search-saved="runSearch" @open-saved="openSaved"
           @delete-saved="(entry) => { deleteTarget = entry; deleteOpen = true; }" @refresh-catalog="refreshCatalogOverview"
           @open-ego="openEgoGraph" @update-csv-mapping="updateCsvMapping"
         />
 
         <section class="lineage-main">
-          <div class="lineage-main-head">
-            <div class="lineage-main-title">
-              <h2 class="section-title">{{ graph ? graph.name : t("lineageGraphTitle") }}</h2>
-              <p class="section-note">{{ graph ? t("lineageGraphMeta", graph.nodes.length, graph.edges.length) : t("lineageGraphIdle") }}</p>
-            </div>
-            <div class="lineage-head-actions">
-              <div class="lineage-mode-pills">
-                <button v-for="m in (['table', 'flow', 'swimlane', 'viewer'] as const)" :key="m" type="button" class="export-aikb-pill" :class="{ active: canvasMode === m }" @click="canvasMode = m">
-                  {{ t(m === 'table' ? 'lineageModeTable' : m === 'flow' ? 'lineageModeFlow' : m === 'swimlane' ? 'lineageModeSwimlane' : 'lineageModeViewer') }}
-                </button>
-              </div>
-              <button class="btn btn-sm" type="button" :disabled="!graph || !graph.id || !batchConfirmableEdges.length || batchReviewBusy" @click="batchConfirmCleanEdges">
-                <Icon name="check" :size="12" /><span>{{ t("lineageBatchConfirmBtn", batchConfirmableEdges.length) }}</span>
+          <div
+            v-if="!graph"
+            class="lineage-empty lineage-empty-dropzone"
+            :class="{ 'is-drag-over': emptyDragOver }"
+            @dragover.prevent="emptyDragOver = true"
+            @dragleave.self="emptyDragOver = false"
+            @drop.prevent="onDropOnEmpty"
+          >
+            <Icon name="link" :size="24" />
+            <strong>{{ emptyDragOver ? t("lineageDropActive") : t("lineageEmptyTitle") }}</strong>
+            <p class="section-note">{{ t("lineageDropTitle") }}</p>
+            <div class="lineage-empty-actions">
+              <button v-if="files.length" type="button" class="btn btn-sm btn-primary" :disabled="busy" @click="analyze()">
+                <Icon name="play" :size="12" />
+                <span>{{ busy ? t("loading") : t("lineageAnalyze") }} ({{ files.length }})</span>
               </button>
-              <button class="btn btn-sm" type="button" :disabled="!graph" @click="copyMermaid"><span>{{ mermaidCopied ? t("lineageExportCopied") : t("lineageExportMermaid") }}</span></button>
-              <button class="btn btn-sm" type="button" :disabled="!graph" @click="downloadSvg"><span>{{ t("lineageExportSvg") }}</span></button>
-              <button class="btn btn-sm" :class="{ 'btn-primary': aiPanelOpen }" type="button" :disabled="!graph" @click="aiPanelOpen = !aiPanelOpen"><span>{{ t("lineageAiOpen") }}</span></button>
-              <button class="btn btn-sm" type="button" :disabled="!graph || busy" @click="requestSave"><Icon name="download" :size="12" /><span>{{ t("lineageSave") }}</span></button>
+              <button type="button" class="btn btn-sm" :class="{ 'btn-primary': !files.length }" @click="sideCollapsed = false; sideTab = 'sources'">
+                <Icon name="file" :size="12" />
+                <span>{{ t("lineagePickFiles") }}</span>
+              </button>
             </div>
           </div>
-
-          <div v-if="!graph" class="lineage-empty"><Icon name="link" :size="22" /><strong>{{ t("lineageEmptyTitle") }}</strong><p class="section-note">{{ t("lineageEmptyDescEvidence") }}</p></div>
 
           <template v-else>
             <div v-if="activeEgo" class="lineage-ego-banner tabular" role="status">
@@ -438,15 +646,14 @@ onBeforeUnmount(() => { viewerClosed = true; destroyViewer(); });
               </div>
               <button v-if="activeEgo.impact_brief_markdown" type="button" class="btn btn-sm" @click="copyEgoBrief()"><Icon name="copy" :size="12" /><span>{{ briefCopied ? t("lineageEgoBriefCopied") : t("lineageEgoCopyBrief") }}</span></button>
             </div>
-            <div v-if="activeEgo?.pii_alerts?.length" class="lineage-pii-strip mono">
-              <span v-for="(pa, pi) in activeEgo.pii_alerts.slice(0, 4)" :key="pi" class="badge lineage-chip lineage-chip-warn">{{ pa.source_tables.join(", ") }} → {{ pa.target_table }} ({{ pa.inherited_level }})</span>
-            </div>
+
             <div v-if="aiPanelOpen" class="lineage-ai-panel">
               <div class="lineage-ai-head">
                 <strong>{{ t("lineageAiTitle") }}</strong>
                 <div class="lineage-head-actions">
                   <button v-if="activeEgo?.focus_table" class="btn btn-sm" type="button" @click="openTable(activeEgo.focus_table)">{{ t("lineageOpenFocusTable") }}</button>
                   <button class="btn btn-sm btn-primary" type="button" @click="copyAiPrompt"><span>{{ aiPromptCopied ? t("lineageAiCopied") : t("lineageAiCopy") }}</span></button>
+                  <button class="btn btn-sm btn-quiet" type="button" @click="aiPanelOpen = false"><Icon name="close" :size="12" /></button>
                 </div>
               </div>
               <div v-if="activeEgo" class="lineage-ai-scope mono">{{ t("lineageAiScopeSummary", activeEgo.focus_table, activeEgo.graph.nodes.length, activeEgo.graph.edges.length, egoDepth, activeEgo.pii_alerts?.length ?? 0) }}</div>
@@ -459,9 +666,21 @@ onBeforeUnmount(() => { viewerClosed = true; destroyViewer(); });
 
             <div v-if="focusedStats" class="lineage-focus-bar">
               <div class="lineage-focus-bar-left">
-                <button type="button" class="btn btn-sm btn-primary" @click="stepBackFocus">← {{ focusHistory.length ? t("lineageBackPrev") : t("lineageBackAll") }}</button>
-                <button v-if="focusHistory.length" type="button" class="btn btn-sm" @click="clearLocalFocus">{{ t("lineageBackAll") }}</button>
-                <span class="mono lineage-focus-name">{{ focusedStats.name }}</span>
+                <button type="button" class="btn btn-sm" @click="stepBackFocus">←</button>
+                <nav class="lineage-breadcrumbs" aria-label="Lineage focus path">
+                  <button type="button" class="lineage-crumb" @click="clearLocalFocus">{{ t("lineageBreadcrumbAll") }}</button>
+                  <template v-for="(crumb, idx) in focusBreadcrumbs" :key="`${crumb.id}-${idx}`">
+                    <span class="lineage-crumb-sep">›</span>
+                    <button
+                      type="button"
+                      class="lineage-crumb mono"
+                      :class="{ active: idx === focusBreadcrumbs.length - 1 }"
+                      @click="jumpBreadcrumb(idx)"
+                    >
+                      {{ crumb.name }}
+                    </button>
+                  </template>
+                </nav>
               </div>
               <span class="section-note tabular">{{ t("lineageFocusFullMeta", focusedStats.upstreamCount, focusedStats.downstreamCount, focusedStats.graph.edges.length) }}</span>
             </div>
@@ -470,10 +689,11 @@ onBeforeUnmount(() => { viewerClosed = true; destroyViewer(); });
               <div class="lineage-filter-group">
                 <button type="button" class="lineage-history-chip" :class="{ active: issueFilter === 'all' }" @click="issueFilter = 'all'">{{ t("lineageIssueFilterAll", filterCounts.all) }}</button>
                 <button type="button" class="lineage-history-chip" :class="{ active: issueFilter === 'problems', 'is-problem-chip': filterCounts.problems > 0 }" @click="issueFilter = 'problems'">{{ t("lineageIssueFilterProblems", filterCounts.problems) }}</button>
-                <label class="lineage-history-chip lineage-info-toggle" :class="{ active: includeInfoIssues }"><input v-model="includeInfoIssues" type="checkbox" class="lineage-info-checkbox" /><span>{{ t("lineageFilterIncludeInfo") }}</span></label>
+                <label v-if="issueFilter === 'problems'" class="lineage-history-chip lineage-info-toggle" :class="{ active: includeInfoIssues }"><input v-model="includeInfoIssues" type="checkbox" class="lineage-info-checkbox" /><span>{{ t("lineageFilterIncludeInfo") }}</span></label>
                 <button type="button" class="lineage-history-chip" :class="{ active: issueFilter === 'review' }" @click="issueFilter = 'review'">{{ t("lineageIssueFilterReview", filterCounts.review) }}</button>
                 <button type="button" class="lineage-history-chip" :class="{ active: issueFilter === 'verified' }" @click="issueFilter = 'verified'">{{ t("lineageIssueFilterVerified", filterCounts.verified) }}</button>
                 <button v-if="hasCatalog" type="button" class="lineage-history-chip" :class="{ active: issueFilter === 'unmatched', 'is-ghost-chip': filterCounts.unmatched > 0 }" @click="issueFilter = 'unmatched'">{{ t("lineageFilterUnmatched", filterCounts.unmatched) }}</button>
+                <button v-if="isGraphView" type="button" class="lineage-history-chip" :class="{ active: nodeRiskFilter === 'risk' }" @click="nodeRiskFilter = nodeRiskFilter === 'risk' ? 'all' : 'risk'">{{ t("lineageQuickFilterRisk") }}</button>
                 <button v-if="hasScriptNodes" type="button" class="lineage-history-chip" :class="{ active: hideScriptNodes }" @click="hideScriptNodes = !hideScriptNodes">{{ t("lineageHideScriptNodes") }}</button>
               </div>
               <div class="lineage-search-group">
@@ -481,8 +701,7 @@ onBeforeUnmount(() => { viewerClosed = true; destroyViewer(); });
                   <option value="all">{{ t("lineageBranchAll", branchCatalog.branches.length) }}</option>
                   <option v-for="b in branchCatalog.branches" :key="b.key" :value="b.key">{{ b.label }} ({{ b.edgeCount }}{{ b.problemCount ? ` · ⚠${b.problemCount}` : "" }})</option>
                 </select>
-                <input v-model="graphSearch" type="text" class="input lineage-graph-search" :placeholder="t('lineageGraphSearchPlaceholder')" />
-                <button v-if="focusNodeId" type="button" class="lineage-history-chip active" @click="clearLocalFocus">{{ t("lineageClearFocus", workingNodeMap.get(focusNodeId)?.name ?? focusNodeId) }} ×</button>
+                <input ref="searchInputRef" v-model="graphSearch" type="text" class="input lineage-graph-search" :placeholder="t('lineageGraphSearchPlaceholder')" />
               </div>
             </div>
 
@@ -490,8 +709,8 @@ onBeforeUnmount(() => { viewerClosed = true; destroyViewer(); });
               <div class="lineage-issues-strip-head"><Icon name="alert" :size="13" /><span>{{ t("lineageIssuesStripTitle", visibleIssues.length) }}</span></div>
               <div class="lineage-issues-strip-list">
                 <div v-for="iss in visibleIssues.slice(0, 12)" :key="iss.id" class="lineage-issue-pill-row">
-                  <span class="badge" :class="iss.severity === 'error' ? 'is-danger' : iss.severity === 'warning' ? 'is-warn' : 'is-muted'">{{ iss.code }}</span>
-                  <span class="mono">{{ iss.file_id ? (fileNameById.get(iss.file_id) ?? iss.file_id) : "" }}{{ iss.line ? `:${iss.line}` : "" }}</span>
+                  <span class="badge" :class="iss.severity === 'error' ? 'is-danger' : iss.severity === 'warning' ? 'is-warn' : 'is-muted'">{{ severityLabel(iss.severity) }} · {{ iss.code }}</span>
+                  <span v-if="issueWhere(iss.file_id, iss.line)" class="mono">{{ issueWhere(iss.file_id, iss.line) }}</span>
                   <span>{{ iss.message }}</span>
                 </div>
               </div>
@@ -509,37 +728,40 @@ onBeforeUnmount(() => { viewerClosed = true; destroyViewer(); });
               v-if="canvasMode === 'table'" v-model:table-page="tablePage"
               :rows="pagedTableRows" :total-rows="filteredTableRows.length" :branch-count="branchCatalog.branches.length"
               :problem-edge-count="filterCounts.problemEdges" :selected-edge-id="selectedEdgeId" :selected-branch-key="selectedBranchKey"
-              :total-table-pages="totalTablePages" :can-batch-confirm="Boolean(graph.id)" :batch-confirm-count="batchConfirmableEdges.length"
+              :total-table-pages="totalTablePages" :can-batch-confirm="Boolean(graph.id)" :can-review="canReview" :review-busy="reviewBusy"
+              :batch-confirm-count="batchConfirmableEdges.length"
               :batch-review-busy="batchReviewBusy" :has-catalog="hasCatalog" :match-by-node-id="catalogMatchMap" :status-label="statusLabel"
               @batch-confirm="batchConfirmCleanEdges" @export-csv="downloadTableCsv" @select-edge="selectEdge"
+              @quick-review="quickReviewEdge"
               @toggle-branch="selectedBranchKey = $event" @focus-node="focusNodeInGraph($event, true)" @open-table="openTable"
             />
 
             <LineageGraphCanvas
               ref="canvasRef"
-              v-model:node-risk-filter="nodeRiskFilter" v-model:legend-open="legendOpen"
-              v-model:zoom-level="zoomLevel" v-model:hovered-node-id="hoveredNodeId"
-              :canvas-mode="canvasMode" :swimlane="swimlane" :risk-filter-matched-count="riskFilterMatchedCount"
-              :hover-chain="hoverChain" :has-catalog="hasCatalog" :match-by-node-id="catalogMatchMap"
-              :viewer-failed="viewerFailed" :fallback-edges="fallbackEdges" :selected-edge-id="selectedEdgeId"
-              :edge-end-label="edgeEndLabel" :status-icon="statusIcon" :status-label="statusLabel"
-              @zoom-out="zoomOut" @zoom-in="zoomIn" @zoom-fit="zoomFit" @focus-node="focusNodeInGraph($event, false)" @select-edge="selectEdge"
+              v-model:canvas-mode="canvasMode"
+              v-model:legend-open="legendOpen"
+              v-model:zoom-level="zoomLevel"
+              v-model:hovered-node-id="hoveredNodeId"
+              :swimlane="swimlane"
+              :node-risk-filter="nodeRiskFilter"
+              :selected-node-id="selectedNodeId"
+              :active-chain="activeChain"
+              :has-catalog="hasCatalog"
+              :match-by-node-id="catalogMatchMap"
+              :viewer-failed="viewerFailed"
+              :fallback-edges="fallbackEdges"
+              :selected-edge-id="selectedEdgeId"
+              :edge-end-label="edgeEndLabel"
+              :status-icon="statusIcon"
+              :status-label="statusLabel"
+              @zoom-out="zoomOut"
+              @zoom-in="zoomIn"
+              @zoom-fit="zoomFit"
+              @select-node="selectNode"
+              @focus-node="focusNodeInGraph($event, false)"
+              @select-edge="selectEdge"
+              @clear-selection="clearSelection"
             />
-
-            <section v-if="issues.length" class="lineage-issues">
-              <button class="lineage-issues-toggle" :class="{ open: issuesOpen }" type="button" :aria-expanded="issuesOpen" @click="issuesOpen = !issuesOpen">
-                <Icon name="chevron" :size="13" /><span>{{ t("lineageIssuesTitle", issues.length) }}</span>
-              </button>
-              <ul v-if="issuesOpen" class="lineage-issues-list">
-                <li v-for="issue in issues" :key="issue.id" class="lineage-issue">
-                  <span class="badge lineage-chip" :class="`lineage-severity-${issue.severity}`"><Icon :name="issue.severity === 'error' ? 'alert' : 'issue'" :size="12" /><span>{{ severityLabel(issue.severity) }}</span></span>
-                  <div class="lineage-issue-main">
-                    <p class="lineage-issue-message">{{ issue.message }}</p>
-                    <p class="section-note lineage-issue-meta"><span class="mono">{{ issue.code }}</span><span v-if="issueWhere(issue.file_id, issue.line)"> · {{ issueWhere(issue.file_id, issue.line) }}</span></p>
-                  </div>
-                </li>
-              </ul>
-            </section>
           </template>
         </section>
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import Icon from "./Icon.vue";
+import ErrorBanner from "./ErrorBanner.vue";
 import { copyText } from "./clipboard";
 import {
   activeConnection,
@@ -727,7 +728,7 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
   <div class="canvas-container fluid-wide table-page">
     <div v-if="detailLoading" class="section-note table-loading">{{ t("loading") }}</div>
     <div v-else-if="detailError" class="well table-error-well" role="alert">
-      <p class="section-note">{{ detailError }}</p>
+      <ErrorBanner :summary="detailError" />
       <button class="dc-btn" :disabled="!state.table" @click="retryTable()">{{ t("retry") }}</button>
       <button class="dc-btn dc-btn--ghost" @click="go('overview')">{{ t("tableBackToOverview") }}</button>
     </div>

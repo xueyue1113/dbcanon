@@ -30,6 +30,7 @@ import {
   resumeToast,
   runToastAction,
   state,
+  toggleRailCollapsed,
   loadAiConfig,
   loadOverview,
   type ToastTone,
@@ -75,6 +76,11 @@ function onKey(event: KeyboardEvent): void {
     else if (state.settingsOpen) state.settingsOpen = false;
     return;
   }
+  if (meta && event.key.toLowerCase() === "b" && !isEditableTarget(event.target)) {
+    event.preventDefault();
+    toggleRailCollapsed();
+    return;
+  }
   if (meta && event.key.toLowerCase() === "k") {
     event.preventDefault();
     state.cmdkOpen = !state.cmdkOpen;
@@ -113,7 +119,7 @@ watch(resolvedTheme, () => applyDocumentAttrs());
 
 <template>
   <div class="app-shell dc-liquid-shell">
-    <div class="app-body">
+    <div class="app-body" :class="{ 'rail-collapsed': state.railCollapsed }">
       <SideRail />
       <div class="workspace-frame">
         <div class="workspace-sheet">

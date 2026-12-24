@@ -3459,8 +3459,10 @@
 }
 
 .dc-liquid-shell .btn-primary,
+.dc-liquid-shell .btn-teal,
 .dc-liquid-shell .dc-btn--primary,
 :root[data-theme="dark"] .dc-liquid-shell .btn-primary,
+:root[data-theme="dark"] .dc-liquid-shell .btn-teal,
 :root[data-theme="dark"] .dc-liquid-shell .dc-btn--primary {
   background: var(--dc-accent);
   border-color: var(--dc-accent);
@@ -3470,21 +3472,62 @@
 }
 
 .dc-liquid-shell .btn-primary:hover:not(:disabled),
+.dc-liquid-shell .btn-teal:hover:not(:disabled),
 .dc-liquid-shell .dc-btn--primary:hover:not(:disabled),
 :root[data-theme="dark"] .dc-liquid-shell .btn-primary:hover:not(:disabled),
+:root[data-theme="dark"] .dc-liquid-shell .btn-teal:hover:not(:disabled),
 :root[data-theme="dark"] .dc-liquid-shell .dc-btn--primary:hover:not(:disabled) {
   background: var(--dc-accent-hover);
   border-color: var(--dc-accent-hover);
   color: var(--dc-text-on-accent);
 }
 
+:root[data-theme="dark"] .dc-liquid-shell .btn-primary:disabled,
+:root[data-theme="dark"] .dc-liquid-shell .btn-teal:disabled,
+:root[data-theme="dark"] .dc-liquid-shell .dc-btn--primary:disabled {
+  background: var(--dc-inset);
+  border-color: var(--dc-line);
+  color: var(--dc-text-3);
+  opacity: 0.9;
+}
+
+.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--dc-text-2);
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: var(--dc-hover);
+  border-color: var(--dc-line-subtle);
+  color: var(--dc-text);
+}
+
+.input-sm {
+  height: var(--dc-ctrl-h-sm);
+  padding: 0 var(--dc-s3);
+  font-size: var(--dc-fs-12);
+}
+
+.select-sm,
+.dc-select--sm {
+  height: var(--dc-ctrl-h-sm);
+  padding: 0 24px 0 var(--dc-s3);
+  font-size: var(--dc-fs-12);
+}
+
+.dc-btn--xs {
+  height: 24px;
+  padding: 0 var(--dc-s2);
+  font-size: var(--dc-fs-11);
+  border-radius: var(--dc-r-sm);
+}
+
 .dc-focus-sheet,
 .dc-liquid-shell .gate-strip,
-.dc-liquid-shell .overview-summary,
 .dc-liquid-shell .kpi-card,
 .dc-liquid-shell .card,
 .dc-liquid-shell .ledger-card,
-.dc-liquid-shell .semantic-config-card,
 .dc-liquid-shell .table-sheet,
 .dc-liquid-shell .triage-list,
 .dc-liquid-shell .triage-detail {
@@ -3496,11 +3539,9 @@
 
 :root[data-theme="dark"] .dc-focus-sheet,
 :root[data-theme="dark"] .dc-liquid-shell .gate-strip,
-:root[data-theme="dark"] .dc-liquid-shell .overview-summary,
 :root[data-theme="dark"] .dc-liquid-shell .kpi-card,
 :root[data-theme="dark"] .dc-liquid-shell .card,
 :root[data-theme="dark"] .dc-liquid-shell .ledger-card,
-:root[data-theme="dark"] .dc-liquid-shell .semantic-config-card,
 :root[data-theme="dark"] .dc-liquid-shell .table-sheet,
 :root[data-theme="dark"] .dc-liquid-shell .triage-list,
 :root[data-theme="dark"] .dc-liquid-shell .triage-detail {

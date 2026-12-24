@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import Icon from "./Icon.vue";
+import ErrorBanner from "./ErrorBanner.vue";
 import VimViewer from "./VimViewer.vue";
 import GovSwitch from "./GovSwitch.vue";
 import { copyText } from "./clipboard";
@@ -322,7 +323,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="canvas-container reading-narrow patrol-page">
+  <div class="canvas-container fluid-wide patrol-page">
     <div class="page-title-row">
       <div class="page-title-main">
         <h1 class="page-h1">{{ t("patrolTitle") }}</h1>
@@ -360,10 +361,7 @@ onMounted(() => {
       </div>
       <p v-if="plan?.enabled" class="section-note patrol-note">{{ t("patrolInAppHint") }}</p>
       <p v-if="lastRun" class="mono section-note patrol-note" role="status">{{ lastRun }}</p>
-      <p v-if="error" class="section-note setting-inline-error" role="alert">
-        <Icon name="alert" :size="13" />
-        <span>{{ error }}</span>
-      </p>
+      <ErrorBanner v-if="error" :summary="error" />
 
       <div v-if="impactGroups.length" class="well patrol-well patrol-impact-card" role="alert">
         <div class="section-head">

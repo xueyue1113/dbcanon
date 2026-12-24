@@ -289,7 +289,7 @@ test("query page shows localized limit-in-subquery explanation and code suggesti
     await new Promise((resolve) => setTimeout(resolve, 40));
     await ui.clickLabel("执行");
     await waitFor(ui, "database is locked");
-    assert.ok(ui.host.querySelector(".query-error-message"));
+    assert.ok(ui.host.querySelector(".error-banner-copy"));
     assert.equal(ui.host.querySelector(".query-error-suggestion"), null);
   } finally {
     await ui.cleanup();

@@ -191,6 +191,7 @@ export const ZH_COMMON = {
   querySemanticBarLabel: "资产语义上下文",
   navAiPending: (n: unknown) => `${n} 条 AI 待裁决`,
   navAiBadge: (n: unknown) => `AI ${n}`,
+  railCollapse: "折叠/展开侧边栏 (Ctrl+B)",
 };
 
 export const EN_COMMON = {
@@ -378,4 +379,5 @@ export const EN_COMMON = {
   querySemanticBarLabel: "Asset semantic context",
   navAiPending: (n: unknown) => `${n} AI decisions pending`,
   navAiBadge: (n: unknown) => `AI ${n}`,
+  railCollapse: "Toggle sidebar (Ctrl+B)",
 };

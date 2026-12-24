@@ -52,6 +52,7 @@ export interface UseLineageWorkbenchOptions {
   nodeMetaMap: { value: Map<string, LineageNodeMeta> };
   canvasMode: ReturnType<typeof ref<"table" | "viewer" | "flow" | "swimlane">>;
   applyGraph: (next: LineageGraph) => void;
+  onAnalyzed?: () => void;
 }
 
 export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
@@ -69,6 +70,7 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     nodeMetaMap,
     canvasMode,
     applyGraph,
+    onAnalyzed,
   } = options;
 
   const files = ref<LineageInputFile[]>([]);
@@ -220,13 +222,29 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     if (prev) csvMappings.value = { ...csvMappings.value, [fileId]: { ...prev, ...patch } };
   }
 
+  function lastGraphKey(): string {
+    return root.value ? `dbcanon.v3.lastLineageId:${root.value}` : "";
+  }
+
+  function rememberGraphId(id: string): void {
+    const key = lastGraphKey();
+    if (key && id) localStorage.setItem(key, id);
+  }
+
+  async function addDroppedFiles(fileList: FileList | File[]): Promise<number> {
+    const picked = [...fileList];
+    if (!picked.length) return 0;
+    const { added, errorMessage } = await readPickedFiles(picked, files.value.length, t);
+    for (const item of added) files.value.push({ id: nextId++, ...item });
+    error.value = errorMessage;
+    return added.length;
+  }
+
   async function onPick(event: Event): Promise<void> {
     const input = event.target as HTMLInputElement;
     const picked = [...(input.files ?? [])];
     input.value = "";
-    const { added, errorMessage } = await readPickedFiles(picked, files.value.length, t);
-    for (const item of added) files.value.push({ id: nextId++, ...item });
-    error.value = errorMessage;
+    await addDroppedFiles(picked);
   }
 
   function addPasted(): void {
@@ -262,6 +280,7 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
       currentId.value = next.id;
       saveName.value = next.name || files.value[0]?.name || t("lineageDefaultName");
       applyGraph(next);
+      onAnalyzed?.();
       showToast(t("lineageDone", next.edges.length), { tone: "success" });
     } catch (reason) {
       error.value = describe(reason);
@@ -273,6 +292,25 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
 
   async function refreshSaved(): Promise<void> {
     saved.value = root.value ? await lineageList({ project_root: root.value }).catch(() => []) : [];
+  }
+
+  async function autoLoadLatestSaved(): Promise<void> {
+    if (!root.value || graph.value || !saved.value.length) return;
+    const key = lastGraphKey();
+    const preferredId = key ? localStorage.getItem(key) ?? "" : "";
+    const target = saved.value.find((item) => item.id === preferredId) ?? saved.value[0];
+    if (!target) return;
+    try {
+      const loaded = await lineageGet({ project_root: root.value, id: target.id });
+      currentId.value = loaded.id;
+      saveName.value = loaded.name;
+      aiUsed.value = false;
+      aiError.value = "";
+      applyGraph(loaded);
+      onAnalyzed?.();
+    } catch {
+      return;
+    }
   }
 
   async function refreshStale(): Promise<void> {
@@ -316,6 +354,7 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     try {
       const entry = await lineageSave({ project_root: root.value, name: saveName.value.trim(), graph: graph.value });
       currentId.value = entry.id;
+      rememberGraphId(entry.id);
       graph.value = { ...graph.value, id: entry.id, name: entry.name, status: "saved" };
       saveOpen.value = false;
       showToast(t("lineageSaved", entry.name), { tone: "success" });
@@ -340,7 +379,9 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
       selectedEdgeId.value = "";
       selectedNodeId.value = "";
       selectedFieldId.value = "";
+      rememberGraphId(loaded.id);
       applyGraph(loaded);
+      onAnalyzed?.();
       await refreshStale();
       showToast(t("lineageOpened", loaded.name), { tone: "success" });
     } catch (reason) {
@@ -371,6 +412,31 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     reviewAction.value = action;
     reviewNote.value = "";
     reviewOpen.value = true;
+  }
+
+  async function quickReviewEdge(edge: LineageEdge, action: "accept" | "reject"): Promise<void> {
+    const cur = graph.value;
+    if (!cur || !cur.id || !root.value || reviewBusy.value) return;
+    reviewBusy.value = true;
+    const name = actor.value.trim();
+    try {
+      const next = await lineageReview({
+        project_root: root.value,
+        id: cur.id,
+        edge_id: edge.id,
+        action,
+        actor: name || t("lineageReviewActorDefault"),
+        note: null,
+      });
+      if (name) localStorage.setItem("dbcanon.v3.actor", name);
+      graph.value = next;
+      await refreshSaved();
+      showToast(t(action === "accept" ? "lineageQuickReviewDone" : "lineageQuickRejectDone"), { tone: "success" });
+    } catch (reason) {
+      error.value = describe(reason);
+    } finally {
+      reviewBusy.value = false;
+    }
   }
 
   async function confirmReview(): Promise<void> {
@@ -520,9 +586,11 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     downloadTableCsv,
     updateCsvMapping,
     onPick,
+    addDroppedFiles,
     addPasted,
     analyze,
     refreshSaved,
+    autoLoadLatestSaved,
     refreshStale,
     refreshCatalogOverview,
     runSearch,
@@ -531,6 +599,7 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     openSaved,
     confirmDelete,
     requestReview,
+    quickReviewEdge,
     confirmReview,
     batchConfirmCleanEdges,
     openEgoGraph,

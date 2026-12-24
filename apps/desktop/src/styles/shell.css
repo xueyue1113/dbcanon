@@ -1298,3 +1298,115 @@ box-shadow:
     max-width: 132px;
   }
 }
+
+
+.app-body.rail-collapsed .rail {
+  width: 58px;
+  min-width: 58px;
+  max-width: 58px;
+  padding-left: 6px;
+  padding-right: 6px;
+  align-items: center;
+  overflow: visible;
+}
+
+.app-body.rail-collapsed .brand-lockup > span:last-child,
+.app-body.rail-collapsed .conn-name,
+.app-body.rail-collapsed .conn-btn > svg,
+.app-body.rail-collapsed .cmdk-trigger-left > span,
+.app-body.rail-collapsed .cmdk-trigger .kbd,
+.app-body.rail-collapsed .rail-group-label,
+.app-body.rail-collapsed .nav-item-left > span,
+.app-body.rail-collapsed .nav-badges,
+.app-body.rail-collapsed .rail-divider,
+.app-body.rail-collapsed .tree-header,
+.app-body.rail-collapsed .tree-filter,
+.app-body.rail-collapsed .tree-list,
+.app-body.rail-collapsed .footer-action > span,
+.app-body.rail-collapsed .rail-resizer {
+  display: none;
+}
+
+.app-body.rail-collapsed .rail-brand-row,
+.app-body.rail-collapsed .conn-wrap,
+.app-body.rail-collapsed .rail-nav,
+.app-body.rail-collapsed .rail-group,
+.app-body.rail-collapsed .rail-footer {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.app-body.rail-collapsed .conn-wrap {
+  position: relative;
+}
+
+.app-body.rail-collapsed .conn-menu {
+  left: 52px;
+  top: 0;
+  min-width: 240px;
+}
+
+.app-body.rail-collapsed .conn-btn,
+.app-body.rail-collapsed .cmdk-trigger,
+.app-body.rail-collapsed .nav-item,
+.app-body.rail-collapsed .footer-action {
+  position: relative;
+  width: 40px;
+  height: 36px;
+  padding: 0;
+  justify-content: center;
+}
+
+.app-body.rail-collapsed .conn-btn-left {
+  justify-content: center;
+}
+
+.app-body.rail-collapsed .conn-dot {
+  width: 10px;
+  height: 10px;
+}
+
+.app-body.rail-collapsed [data-tip]:hover::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: calc(100% + 10px);
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 4px 9px;
+  border-radius: var(--dc-r-sm);
+  border: 1px solid var(--dc-line);
+  background: var(--dc-surface);
+  color: var(--dc-text);
+  font-size: var(--dc-fs-11);
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  box-shadow: var(--dc-shadow-md);
+  pointer-events: none;
+  z-index: 40;
+}
+
+.topbar-scan-btn {
+  min-width: 82px;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-body.rail-collapsed .nav-item-left,
+.app-body.rail-collapsed .cmdk-trigger-left {
+  justify-content: center;
+}
+
+.desktop-rail-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@media (max-width: 900px) {
+  .desktop-rail-toggle {
+    display: none;
+  }
+}

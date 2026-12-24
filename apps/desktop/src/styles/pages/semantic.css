@@ -2639,12 +2639,28 @@
 }
 
 .semantic-page .semantic-scan-notice,
-.semantic-page .semantic-config-card,
+.semantic-page .semantic-pane-left,
+.semantic-page .semantic-pane-right,
 .semantic-page .semantic-batch-bar {
   border-radius: 16px;
   background: var(--dc-surface-1);
   border: 1px solid var(--dc-border);
-box-shadow: var(--dc-shadow-sm);
+  box-shadow: var(--dc-shadow-sm);
+}
+
+.semantic-page .semantic-pane-left .semantic-config-card {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.semantic-page .semantic-run-bar {
+  background: var(--dc-surface-1);
+  padding: var(--dc-s4) 0 0;
+  margin-top: var(--dc-s2);
 }
 
 .semantic-page .semantic-split {
@@ -2704,4 +2720,17 @@ box-shadow: var(--dc-shadow-sm);
   .semantic-page .semantic-split-resizer {
     display: none;
   }
+}
+
+.semantic-collapsed-summary {
+  display: inline-flex;
+  align-items: center;
+  height: var(--dc-ctrl-h-sm);
+  padding: 0 var(--dc-s3);
+  border-radius: var(--dc-r-pill);
+  border: 1px solid var(--dc-line-subtle);
+  background: var(--dc-inset);
+  color: var(--dc-text-2);
+  font-size: var(--dc-fs-11);
+  white-space: nowrap;
 }

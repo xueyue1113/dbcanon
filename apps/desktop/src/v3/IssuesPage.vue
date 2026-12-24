@@ -1366,7 +1366,7 @@ onBeforeUnmount(() => {
               <input v-model="search" class="input" type="text" :placeholder="t('searchShortcut')" />
             </div>
             <GovSwitch v-model="caseSensitive" :label="t('queueCaseToggle')" />
-          </div>
+            </div>
         </div>
         <div class="triage-toolbar-row">
           <div class="triage-toolbar-group">

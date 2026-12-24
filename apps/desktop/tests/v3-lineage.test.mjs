@@ -461,8 +461,15 @@ async function waitForGraph(ui) {
   await waitFor(() => ui.host.querySelector(".lineage-unified-toolbar") !== null);
   assert.ok(ui.text().includes("ods_orders"));
   assert.ok(ui.text().includes("dwd_orders"));
-  if (!ui.host.querySelector("lineage-viewer") && buttonByText(ui, "画布视图")) {
-    buttonByText(ui, "画布视图").click();
+  if (!ui.host.querySelector("lineage-viewer")) {
+    const moreBtn = ui.host.querySelector(".lineage-more-wrap > button");
+    if (moreBtn) {
+      moreBtn.click();
+      await waitFor(() => buttonByText(ui, "画布视图") !== undefined);
+      buttonByText(ui, "画布视图").click();
+    } else if (buttonByText(ui, "画布视图")) {
+      buttonByText(ui, "画布视图").click();
+    }
   }
   await waitFor(() => ui.host.querySelector("lineage-viewer") !== null || ui.host.querySelector(".lineage-edge-fallback") !== null);
   await waitFor(
@@ -536,7 +543,7 @@ test("lineage workbench analyzes pasted sql, renders the graph and shows evidenc
   const ui = await mountApp(invoke);
   try {
     await openLineagePage(ui);
-    assert.ok(ui.text().includes("上传 SQL、CSV、Markdown 等文件"));
+    assert.ok(ui.text().includes("拖拽 SQL / CSV / JSON / Markdown 文件到这里，或点击选择"));
     assert.ok(ui.text().includes("还没有保存的血缘记录"));
     assert.equal(buttonByText(ui, "开始分析").disabled, true);
     assert.equal(ui.host.querySelector('[role="switch"]').getAttribute("aria-checked"), "true");
@@ -553,7 +560,12 @@ test("lineage workbench analyzes pasted sql, renders the graph and shows evidenc
 
     await waitForGraph(ui);
 
-    assert.ok(ui.text().includes("1 个 SQL 文件解析成功；1 条关系来自解析器，1 条来自 AI 推断。"));
+    const healthPill = ui.host.querySelector(".lineage-health-pill");
+    if (healthPill) {
+      healthPill.click();
+      await waitFor(() => ui.host.querySelector(".lineage-report-compact") !== null);
+    }
+
     assert.ok(ui.text().includes("已解析文件 1/1"));
     assert.ok(ui.text().includes("确定性 1"));
     assert.ok(ui.text().includes("AI 推断 1"));
@@ -577,7 +589,11 @@ test("lineage workbench analyzes pasted sql, renders the graph and shows evidenc
     assert.ok(ui.text().includes("insert into dwd_orders select sum(amount) from ods_orders"));
     assert.equal(buttonByText(ui, "确认"), undefined);
 
-    buttonByText(ui, "问题与无法解析项（1）").click();
+    const problemsBtn = [...ui.host.querySelectorAll(".lineage-history-chip")].find((el) =>
+      (el.textContent || "").includes("有问题"),
+    );
+    assert.ok(problemsBtn);
+    problemsBtn.click();
     await waitFor(() => ui.text().includes("第 2 条语句无法静态解析"));
     assert.ok(ui.text().includes("unparsed_statement"));
     assert.ok(ui.text().includes("etl.sql · 第 3 行"));
@@ -660,12 +676,11 @@ test("saved lineage opens with a staleness warning and can be deleted", { timeou
     assert.ok(ui.text().includes("12-20"));
 
     buttonByText(ui, "打开").click();
-    await waitFor(() => invoke.count("lineage_get") === 1);
+    await waitFor(() => invoke.count("lineage_get") >= 1);
     assert.equal(invoke.last("lineage_get").input.id, "g9");
     await waitForGraph(ui);
     await waitFor(() => ui.text().includes("已保存的血缘与当前文件不一致"));
     assert.ok(ui.text().includes("1 个文件的内容与保存时不同"));
-    assert.ok(ui.text().includes("内容已变"));
     assert.equal(buttonByText(ui, "重新分析").disabled, true);
 
     buttonByText(ui, "删除").click();

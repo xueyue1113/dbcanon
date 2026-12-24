@@ -25,7 +25,7 @@ test("sidebar no longer clips the connection dropdown menu", () => {
   const rail = block(".rail");
   assert.ok(rail.includes("overflow: visible"));
   assert.ok(rail.includes("z-index"));
-  const menu = block(".conn-menu");
+  const menu = block("\n.conn-menu");
   assert.ok(menu.includes("z-index"));
   assert.ok(menu.includes("min-width:"));
   const sideRail = readFileSync(path.join(root, "src", "v3", "SideRail.vue"), "utf8");

@@ -1978,6 +1978,8 @@
 
 .export-rich-preview { padding: 14px 16px; max-height: 430px; overflow: auto; display: flex; flex-direction: column; gap: 14px; }
 
+.manifest-card { display: flex; flex-direction: column; gap: 14px; }
+
 .manifest-hero { display: flex; justify-content: space-between; align-items: baseline; padding-bottom: 10px; border-bottom: 1px solid var(--dc-border); }
 
 .manifest-score { font-size: 28px; font-weight: 600; letter-spacing: -0.02em; color: var(--dc-ink-1); }
@@ -2475,4 +2477,24 @@ border: 1px solid var(--dc-line);
   .export-preset-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+.export-sheet-scope .export-preset-panel {
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.export-sheet-scope .export-preset-card {
+  padding: 6px 9px;
+}
+
+.export-sheet-scope .export-readiness-bar {
+  padding: 5px 10px;
+  margin-bottom: 6px;
+  gap: 6px 12px;
+}
+
+.export-sheet-scope .export-masking-hint {
+  margin-bottom: 8px;
+  padding: 4px 10px;
 }

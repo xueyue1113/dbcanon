@@ -2627,3 +2627,20 @@ box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.08);
     grid-template-columns: 1fr;
   }
 }
+
+
+.triage-kbd-hint {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--dc-inset);
+  border: 1px solid var(--dc-line-subtle);
+  color: var(--dc-text-3);
+  white-space: nowrap;
+}
+
+@media (max-width: 1180px) {
+  .triage-kbd-hint {
+    display: none;
+  }
+}

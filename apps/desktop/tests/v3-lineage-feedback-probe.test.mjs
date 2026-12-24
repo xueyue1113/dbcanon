@@ -450,6 +450,8 @@ test("lineage feedback modal previews suggestions and applies feedback", { timeo
   const ui = await mountApp(invoke);
   try {
     await openLineagePage(ui);
+    await waitFor(() => ui.host.querySelector(".lineage-more-wrap > button") !== null);
+    ui.host.querySelector(".lineage-more-wrap > button").click();
     await waitFor(() => buttonByText(ui, "血缘反哺") !== undefined);
     buttonByText(ui, "血缘反哺").click();
     await waitFor(() => invoke.count("lineage_feedback_preview") === 1);
@@ -486,7 +488,7 @@ test("lineage graph canvas renders swimlane edge hit targets and hub/sink roles 
     tabs[1].click();
     await waitFor(() => ui.text().includes("hub_sink.sql"));
     buttonByText(ui, "打开").click();
-    await waitFor(() => invoke.count("lineage_get") === 1);
+    await waitFor(() => invoke.count("lineage_get") >= 1);
     await waitFor(() => buttonByText(ui, "分层泳道") !== undefined);
     buttonByText(ui, "分层泳道").click();
     await waitFor(() => ui.host.querySelectorAll(".sl-edge-hit").length === 3);

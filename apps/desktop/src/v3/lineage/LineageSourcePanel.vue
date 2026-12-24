@@ -62,6 +62,7 @@ const emit = defineEmits<{
   "update:egoMaxNodes": [value: 40 | 60 | 100];
   "update:activeDomainFilter": [value: string];
   pickFiles: [event: Event];
+  dropFiles: [files: FileList];
   clearFiles: [];
   removeFile: [id: number];
   addPasted: [];
@@ -75,6 +76,14 @@ const emit = defineEmits<{
 }>();
 
 const picker = ref<HTMLInputElement | null>(null);
+const dragOver = ref(false);
+
+function onDropFiles(event: DragEvent): void {
+  dragOver.value = false;
+  if (props.busy) return;
+  const list = event.dataTransfer?.files;
+  if (list && list.length) emit("dropFiles", list);
+}
 
 function staleOf(id: string): LineageStaleInfo | null {
   return props.staleInfo.find((item) => item.id === id && item.stale) ?? null;
@@ -155,7 +164,13 @@ function onCsvColChange(fileId: number, field: "nameCol" | "sqlCol", event: Even
     </div>
 
     <div v-show="sideTab === 'sources'" class="lineage-side-pane">
-      <section class="lineage-card">
+      <section
+        class="lineage-card lineage-drop-card"
+        :class="{ 'is-drag-over': dragOver }"
+        @dragover.prevent="dragOver = true"
+        @dragleave.self="dragOver = false"
+        @drop.prevent="onDropFiles"
+      >
         <div class="lineage-card-head">
           <div>
             <h2 class="section-title">{{ t("lineageSourceFilesTitle") }}</h2>
@@ -185,6 +200,17 @@ function onCsvColChange(fileId: number, field: "nameCol" | "sqlCol", event: Even
             </button>
           </div>
         </div>
+        <button
+          v-if="!files.length"
+          type="button"
+          class="lineage-dropzone"
+          :class="{ 'is-drag-over': dragOver }"
+          :disabled="busy"
+          @click="picker?.click()"
+        >
+          <Icon name="download" :size="18" />
+          <span>{{ dragOver ? t("lineageDropActive") : t("lineageDropTitle") }}</span>
+        </button>
         <div v-if="files.length" class="lineage-file-list">
           <div v-for="file in files" :key="file.id" class="lineage-file-item">
             <div class="lineage-file-chip">
@@ -285,10 +311,7 @@ function onCsvColChange(fileId: number, field: "nameCol" | "sqlCol", event: Even
           @update:model-value="emit('update:useAi', $event)"
         />
         <p class="section-note">{{ providerReady ? t("lineageAiOnHint") : t("lineageAiNoProviderHint") }}</p>
-        <p v-if="error" class="section-note lineage-error" role="alert">
-          <Icon name="alert" :size="13" />
-          <span>{{ error }}</span>
-        </p>
+
         <div class="lineage-run-bar">
           <span class="lineage-run-hint">{{ runHint }}</span>
           <button class="btn btn-primary" type="button" :disabled="busy || !files.length" @click="emit('analyze')">

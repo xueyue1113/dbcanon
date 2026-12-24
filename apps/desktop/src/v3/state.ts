@@ -47,6 +47,7 @@ export interface ShellState {
   systemDark: boolean;
   density: "comfort" | "compact";
   railOpen: boolean;
+  railCollapsed: boolean;
   settingsOpen: boolean;
   exportOpen: boolean;
   connOpen: boolean;
@@ -262,6 +263,7 @@ export const state = reactive<ShellState>({
   systemDark: Boolean(window.matchMedia?.("(prefers-color-scheme: dark)").matches),
   density: saved.density ?? "comfort",
   railOpen: false,
+  railCollapsed: typeof localStorage !== "undefined" && localStorage.getItem("dbcanon.v3.railCollapsed") === "1",
   settingsOpen: false,
   exportOpen: false,
   connOpen: false,
@@ -878,4 +880,11 @@ export function tableState(table: { issue_count: number; missing_count: number }
   if (table.issue_count > 0) return "issue";
   if (table.missing_count > 0) return "missing";
   return "complete";
+}
+
+export function toggleRailCollapsed(): void {
+  state.railCollapsed = !state.railCollapsed;
+  if (typeof localStorage !== "undefined") {
+    localStorage.setItem("dbcanon.v3.railCollapsed", state.railCollapsed ? "1" : "0");
+  }
 }

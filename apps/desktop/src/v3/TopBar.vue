@@ -13,6 +13,7 @@ import {
   scanProgress,
   setTheme,
   state,
+  toggleRailCollapsed,
   t,
   toast,
 } from "./state";
@@ -86,6 +87,15 @@ const scanPercent = computed(() => scanProgress.value?.percent ?? 0);
       <button class="mobile-menu-btn" :aria-label="t('railToggle')" @click="state.railOpen = !state.railOpen">
         <Icon name="menu" :size="15" />
       </button>
+      <button
+        class="history-btn desktop-rail-toggle"
+        :title="t('railCollapse')"
+        :aria-label="t('railCollapse')"
+        :aria-pressed="state.railCollapsed"
+        @click="toggleRailCollapsed()"
+      >
+        <Icon name="menu" :size="14" />
+      </button>
       <div class="history-nav" role="group">
         <button
           class="history-btn"
@@ -138,7 +148,7 @@ const scanPercent = computed(() => scanProgress.value?.percent ?? 0);
         <Icon :name="resolvedTheme === 'dark' ? 'sun' : 'moon'" :size="14" />
       </button>
       <button
-        class="btn"
+        class="btn topbar-scan-btn"
         :disabled="state.busy !== ''"
         :title="t('scan')"
         :aria-label="t('scan')"

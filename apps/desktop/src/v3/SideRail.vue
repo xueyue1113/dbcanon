@@ -281,9 +281,15 @@ function iconFor(kind: string): string {
     </div>
 
     <div class="conn-wrap">
-      <button class="conn-btn" :aria-expanded="connMenuOpen" @click="connMenuOpen = !connMenuOpen">
+      <button
+        class="conn-btn"
+        :data-tip="activeConnection?.name ?? t('connNew')"
+        :title="activeConnection?.name ?? t('connNew')"
+        :aria-expanded="connMenuOpen"
+        @click="connMenuOpen = !connMenuOpen"
+      >
         <span class="conn-btn-left">
-          <span class="conn-dot"></span>
+          <span class="conn-dot" :style="activeConnectionId ? { background: metaColor(activeConnectionId) } : undefined"></span>
           <span class="conn-name">{{ activeConnection?.name ?? t("connNew") }}</span>
         </span>
         <Icon name="chevron" :size="13" />
@@ -331,7 +337,7 @@ function iconFor(kind: string): string {
       </div>
     </div>
 
-    <button class="cmdk-trigger" @click="state.cmdkOpen = true">
+    <button class="cmdk-trigger" :data-tip="t('searchShortcut')" :title="t('searchShortcut')" @click="state.cmdkOpen = true">
       <span class="cmdk-trigger-left">
         <Icon name="search" :size="13" />
         <span>{{ t("searchShortcut") }}</span>
@@ -342,10 +348,10 @@ function iconFor(kind: string): string {
     <nav class="rail-nav" aria-label="Primary">
       <div class="rail-group">
         <span class="rail-group-label">{{ t("navGroupGovern") }}</span>
-        <button class="nav-item" :class="{ active: state.surface === 'overview' }" @click="go('overview')">
+        <button class="nav-item" :class="{ active: state.surface === 'overview' }" :data-tip="t('navOverview')" :title="t('navOverview')" @click="go('overview')">
           <span class="nav-item-left"><Icon name="overview" :size="15" /><span>{{ t("navOverview") }}</span></span>
         </button>
-        <button class="nav-item" :class="{ active: state.surface === 'issues' }" @click="go('issues')">
+        <button class="nav-item" :class="{ active: state.surface === 'issues' }" :data-tip="t('navIssues')" :title="t('navIssues')" @click="go('issues')">
           <span class="nav-item-left"><Icon name="issues" :size="15" /><span>{{ t("navIssues") }}</span></span>
           <span v-if="issueCount > 0 || pendingAiCount > 0" class="nav-badges">
             <span
@@ -357,19 +363,19 @@ function iconFor(kind: string): string {
             <span v-if="issueCount > 0" class="nav-pill issue">{{ issueCount }}</span>
           </span>
         </button>
-        <button class="nav-item" :class="{ active: state.surface === 'semantic' }" @click="go('semantic')">
+        <button class="nav-item" :class="{ active: state.surface === 'semantic' }" :data-tip="t('navSemantic')" :title="t('navSemantic')" @click="go('semantic')">
           <span class="nav-item-left"><Icon name="semantic" :size="15" /><span>{{ t("navSemantic") }}</span></span>
         </button>
       </div>
       <div class="rail-group">
         <span class="rail-group-label">{{ t("navGroupBrowse") }}</span>
-        <button class="nav-item" :class="{ active: state.surface === 'query' }" @click="go('query')">
+        <button class="nav-item" :class="{ active: state.surface === 'query' }" :data-tip="t('navQuery')" :title="t('navQuery')" @click="go('query')">
           <span class="nav-item-left"><Icon name="query" :size="15" /><span>{{ t("navQuery") }}</span></span>
         </button>
-        <button v-if="lineageEnabled" class="nav-item" :class="{ active: state.surface === 'lineage' }" @click="go('lineage')">
+        <button v-if="lineageEnabled" class="nav-item" :class="{ active: state.surface === 'lineage' }" :data-tip="t('navLineage')" :title="t('navLineage')" @click="go('lineage')">
           <span class="nav-item-left"><Icon name="lineage" :size="15" /><span>{{ t("navLineage") }}</span></span>
         </button>
-        <button class="nav-item" :class="{ active: state.surface === 'patrol' }" @click="go('patrol')">
+        <button class="nav-item" :class="{ active: state.surface === 'patrol' }" :data-tip="t('navPatrol')" :title="t('navPatrol')" @click="go('patrol')">
           <span class="nav-item-left"><Icon name="patrol" :size="15" /><span>{{ t("navPatrol") }}</span></span>
         </button>
       </div>
@@ -507,7 +513,7 @@ function iconFor(kind: string): string {
     </div>
 
     <div class="rail-footer">
-      <button class="footer-action" :title="t('settings')" :aria-label="t('settings')" @click="state.settingsOpen = true">
+      <button class="footer-action" :data-tip="t('settings')" :title="t('settings')" :aria-label="t('settings')" @click="state.settingsOpen = true">
         <Icon name="settings" :size="13" />
         <span>{{ t("settings") }}</span>
       </button>

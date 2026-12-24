@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import Icon from "./Icon.vue";
+import ErrorBanner from "./ErrorBanner.vue";
 import VimViewer from "./VimViewer.vue";
 import { copyText } from "./clipboard";
 import { openPath } from "../api";
@@ -939,19 +940,16 @@ onMounted(() => {
           </div>
         </div>
 
-        <p v-if="error" class="section-note export-error" role="alert">
-          <Icon name="alert" :size="13" />
-          <span>{{ error }}</span>
-        </p>
+        <ErrorBanner v-if="error" :summary="error" />
+      </div>
 
-        <div class="export-foot">
-          <span class="mono section-note">{{ outputDirectory() }}</span>
-          <div class="export-foot-actions">
-            <button class="btn" :disabled="busy" @click="refresh()">{{ t("exportRefresh") }}</button>
-            <button class="btn btn-primary" :disabled="busy || noneSelected" @click="requestExportAll()">
-              {{ t("exportAll") }}
-            </button>
-          </div>
+      <div class="modal-foot export-foot">
+        <span class="mono section-note">{{ outputDirectory() }}</span>
+        <div class="export-foot-actions">
+          <button class="btn" :disabled="busy" @click="refresh()">{{ t("exportRefresh") }}</button>
+          <button class="btn btn-primary" :disabled="busy || noneSelected" @click="requestExportAll()">
+            {{ t("exportAll") }}
+          </button>
         </div>
       </div>
     </div>
@@ -1024,5 +1022,23 @@ onMounted(() => {
 .export-weekly-path {
   color: var(--dc-text-3);
   word-break: break-all;
+}
+
+.export-sheet-scope > .modal-sheet {
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.export-sheet-scope > .modal-sheet > .modal-body {
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.export-sheet-scope > .modal-sheet > .modal-foot {
+  flex-shrink: 0;
+  border-top: 1px solid var(--dc-line);
+  background: var(--dc-raised);
 }
 </style>

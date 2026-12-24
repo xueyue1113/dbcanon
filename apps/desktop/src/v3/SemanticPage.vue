@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
+import ErrorBanner from "./ErrorBanner.vue";
 import { copyText } from "./clipboard";
 import { formatStamp } from "./time";
 import {
@@ -1011,6 +1012,7 @@ async function run(): Promise<void> {
     const next = await semanticAudit(form, connection.id, options);
     checklistCache.value = null;
     result.value = next;
+    configCollapsed.value = true;
     filter.value = "all";
     visibleCount.value = PAGE_SIZE;
     saveScope();
@@ -1634,6 +1636,9 @@ onMounted(() => {
         <p class="page-subtitle">{{ t("semanticDesc") }}</p>
       </div>
       <div class="title-actions">
+        <span v-if="configCollapsed && estimateLabel" class="semantic-collapsed-summary tabular">
+          {{ estimateLabel }}
+        </span>
         <button
           class="btn btn-sm btn-quiet"
           type="button"
@@ -2100,7 +2105,7 @@ onMounted(() => {
       <p v-if="cancelNotice" class="section-note semantic-info-note" role="status">
         {{ cancelNotice }}
       </p>
-      <p v-if="error" class="section-note semantic-error">{{ error }}</p>
+      <ErrorBanner v-if="error" :summary="error" />
     </section>
       </div>
       <div
