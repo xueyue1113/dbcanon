@@ -517,6 +517,34 @@ export interface TableProbeSqlPlan {
   sql: string;
 }
 
+export interface ColumnQualityMetric {
+  column: string;
+  null_count: number;
+  null_rate: number;
+  distinct_count: number;
+  distinct_ratio: number;
+  health: "healthy" | "warning" | "critical";
+}
+
+export interface TableQualityProbeReport {
+  table: string;
+  sampled_rows: number;
+  freshness_column: string | null;
+  latest_freshness: string | null;
+  pk_duplicate_count: number | null;
+  columns: ColumnQualityMetric[];
+  health: "healthy" | "warning" | "critical";
+  warnings: string[];
+}
+
+export interface TableQualityProbeRunInput {
+  project_root: string;
+  connection_id: string;
+  table: string;
+  sample_limit?: number;
+  max_columns?: number;
+}
+
 export function lineageFeedbackPreview(
   input: LineageFeedbackPreviewInput,
 ): Promise<LineageFeedbackPlan> {
@@ -533,4 +561,10 @@ export function tableQualityProbePlan(
   input: TableQualityProbePlanInput,
 ): Promise<TableProbeSqlPlan> {
   return invoke<TableProbeSqlPlan>("table_quality_probe_plan", { input });
+}
+
+export function tableQualityProbeRun(
+  input: TableQualityProbeRunInput,
+): Promise<TableQualityProbeReport> {
+  return invoke<TableQualityProbeReport>("table_quality_probe_run", { input });
 }

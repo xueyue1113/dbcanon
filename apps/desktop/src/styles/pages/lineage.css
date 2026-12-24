@@ -2181,12 +2181,12 @@ html[data-theme="dark"] .lineage-canvas {
 }
 
 .lineage-swimlane-wrap {
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--bg);
+  border: 1px solid var(--dc-line);
+  border-radius: var(--dc-r-lg);
+  background: var(--dc-surface);
   overflow: auto;
-  min-height: 360px;
-  padding: 8px;
+  min-height: clamp(420px, calc(100vh - 300px), 680px);
+  padding: var(--dc-s3);
   cursor: grab;
 }
 
@@ -2415,28 +2415,40 @@ html[data-theme="dark"] .lineage-canvas {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px 12px;
-  padding: 10px 14px;
+  gap: var(--dc-s3) var(--dc-s4);
+  padding: var(--dc-s3) var(--dc-s4);
   border-bottom: 1px solid var(--dc-line-subtle);
+}
+
+.lineage-unified-toolbar .lineage-filter-group {
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: var(--dc-s2);
 }
 
 .lineage-search-group {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  flex: 0 1 auto;
+  min-width: 0;
+  gap: var(--dc-s2);
 }
 
 .lineage-branch-select {
   max-width: 220px;
+  height: 28px;
   min-height: 28px;
-  font-size: 12px;
+  font-size: var(--dc-fs-sm);
+  border-radius: var(--dc-r-md);
 }
 
 .lineage-graph-search {
   width: 210px;
+  height: 28px;
   min-height: 28px;
-  font-size: 12px;
+  font-size: var(--dc-fs-sm);
+  border-radius: var(--dc-r-md);
 }
 
 .lineage-history-chip.is-problem-chip {
@@ -2521,9 +2533,10 @@ html[data-theme="dark"] .lineage-canvas {
 
 .lineage-table-scroll {
   overflow: auto;
-  max-height: clamp(360px, 56vh, 680px);
-  border: 1px solid var(--dc-line-subtle);
+  max-height: clamp(400px, calc(100vh - 300px), 740px);
+  border: 1px solid var(--dc-line);
   border-radius: var(--dc-r-md);
+  background: var(--dc-surface);
 }
 
 .lineage-branch-table {
@@ -2840,8 +2853,15 @@ html[data-theme="dark"] .lineage-canvas {
 .lineage-head-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: var(--dc-s2);
   flex-shrink: 0;
+}
+
+.lineage-head-actions .btn {
+  height: 28px;
+  border-radius: var(--dc-r-md);
+  white-space: nowrap;
 }
 
 .lineage-report {
@@ -3107,6 +3127,21 @@ box-shadow: var(--dc-shadow-sm);
   }
   .lineage-page .lineage-work.detail-collapsed {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .lineage-unified-toolbar {
+    align-items: flex-start;
+  }
+  .lineage-search-group {
+    flex: 1 1 100%;
+    justify-content: flex-start;
+  }
+  .lineage-branch-select {
+    flex: 0 1 220px;
+  }
+  .lineage-graph-search {
+    flex: 1 1 220px;
+    width: auto;
+    max-width: 340px;
   }
 }
 

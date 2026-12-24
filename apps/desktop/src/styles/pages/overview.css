@@ -992,14 +992,14 @@ box-shadow: var(--dc-shadow-sm);
 
 .ov-cockpit {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-  gap: 14px;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: var(--dc-s4);
   align-items: stretch;
 }
 
-@media (max-width: 980px) {
+@media (max-width: 1360px) {
   .ov-cockpit {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -1007,11 +1007,12 @@ box-shadow: var(--dc-shadow-sm);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 12px;
-  padding: 16px 18px;
-  border-radius: 12px;
+  gap: var(--dc-s4);
+  padding: var(--dc-s5);
+  border-radius: var(--dc-r-lg);
   background: var(--dc-surface);
   border: 1px solid var(--dc-line);
+  box-shadow: var(--dc-shadow-xs);
   min-width: 0;
 }
 
@@ -1070,13 +1071,13 @@ box-shadow: var(--dc-shadow-sm);
 .ov-maturity-pills {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  gap: var(--dc-s3);
   min-width: 0;
 }
 
-@media (max-width: 1280px) {
+@media (max-width: 980px) {
   .ov-maturity-pills {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -1131,12 +1132,19 @@ box-shadow: var(--dc-shadow-sm);
 .ov-kpi-stack {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  gap: var(--dc-s3);
+  min-width: 0;
+}
+
+@media (max-width: 1360px) {
+  .ov-kpi-stack {
+    gap: var(--dc-s4);
+  }
 }
 
 @media (max-width: 980px) {
   .ov-kpi-stack {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -1144,56 +1152,67 @@ box-shadow: var(--dc-shadow-sm);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 6px;
-  padding: 14px 15px;
-  border-radius: 12px;
+  gap: var(--dc-s2);
+  min-width: 0;
+  padding: var(--dc-s4) var(--dc-s5);
+  border-radius: var(--dc-r-lg);
   background: var(--dc-surface);
   border: 1px solid var(--dc-line);
+  box-shadow: var(--dc-shadow-xs);
   text-align: left;
+  overflow-wrap: anywhere;
 }
 
 .ov-kpi-tile--interactive {
   cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
+  transition: border-color var(--dc-dur-fast) var(--dc-ease), background var(--dc-dur-fast) var(--dc-ease), box-shadow var(--dc-dur-fast) var(--dc-ease);
 }
 
 .ov-kpi-tile--interactive:hover {
   border-color: var(--dc-brand-line);
   background: var(--dc-hover);
-  transform: translateY(-1px);
+  box-shadow: var(--dc-shadow-sm);
 }
 
 .ov-kpi-tile-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 4px 8px;
   color: var(--dc-text-3);
+}
+
+.ov-kpi-tile-head > :first-child {
+  white-space: nowrap;
 }
 
 .ov-trend-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--dc-s3);
 }
 
 .ov-maturity-explain {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  margin-top: 4px;
-  font-size: 11px;
-  color: var(--ink-muted, #64748b);
+  gap: var(--dc-s1) var(--dc-s3);
+  margin-top: var(--dc-s1);
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-text-2);
 }
 
 .ov-maturity-delta {
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: rgba(59, 130, 246, 0.1);
-  color: var(--accent, #2563eb);
-  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px var(--dc-s3);
+  border-radius: var(--dc-r-pill);
+  background: var(--dc-brand-soft);
+  border: 1px solid var(--dc-brand-line);
+  color: var(--dc-brand-ink);
+  font-weight: 600;
 }
 
 .ov-health-row {
@@ -1235,11 +1254,19 @@ box-shadow: var(--dc-shadow-sm);
   border-color: var(--dc-brand-line);
 }
 
+.ov-page .title-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--dc-s2);
+  flex-shrink: 0;
+}
+
 .ov-page .kpi-grid,
 .ov-page .overview-figures {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--dc-gap);
+  gap: var(--dc-s4);
 }
 
 .ov-page .overview-summary {
@@ -1249,9 +1276,17 @@ box-shadow: var(--dc-shadow-sm);
   padding: 0;
 }
 
+@media (max-width: 1280px) {
+  .ov-page .kpi-grid,
+  .ov-page .overview-figures {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 980px) {
   .ov-page .kpi-grid,
   .ov-page .overview-figures {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--dc-s3);
   }
 }

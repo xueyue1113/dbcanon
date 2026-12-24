@@ -460,6 +460,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: var(--dc-s3);
       padding: 0 var(--dc-s5);
       border-bottom: 1px solid var(--dc-line);
       background: var(--dc-surface);
@@ -468,8 +469,10 @@
 .header-left {
       display: flex;
       align-items: center;
-      gap: var(--dc-s4);
+      gap: var(--dc-s3);
+      flex: 1 1 auto;
       min-width: 0;
+      overflow: hidden;
     }
 
 .history-nav {
@@ -515,6 +518,8 @@
       display: flex;
       align-items: center;
       gap: var(--dc-s2);
+      flex: 0 1 auto;
+      min-width: 0;
       font-size: var(--dc-fs-13);
       color: var(--dc-text-2);
       white-space: nowrap;
@@ -570,8 +575,21 @@
 .header-actions {
       display: flex;
       align-items: center;
+      flex-wrap: nowrap;
       gap: var(--dc-s2);
       flex-shrink: 0;
+    }
+
+.header-actions .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: var(--dc-s1);
+      height: 30px;
+      padding: 0 var(--dc-s3);
+      border-radius: var(--dc-r-md);
+      line-height: 1;
+      white-space: nowrap;
     }
 
 .cmdk-input-wrap {
@@ -1226,9 +1244,15 @@ box-shadow:
 
 .dc-liquid-shell .top-header {
   height: var(--dc-topbar-h);
+  gap: var(--dc-s3);
+  padding: 0 var(--dc-s5);
   background: var(--dc-glass-bar);
   backdrop-filter: var(--dc-glass-blur);
   border-bottom: 1px solid var(--dc-line-subtle);
+}
+
+.dc-liquid-shell .main-scroll {
+  padding: var(--dc-s6) var(--dc-s7) var(--dc-s8);
 }
 
 .dc-liquid-shell .desktop-statusbar {
@@ -1239,6 +1263,8 @@ box-shadow:
 }
 
 .scan-chip {
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1246,6 +1272,29 @@ box-shadow:
 }
 
 .scan-chip > span:nth-child(2) {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+@media (max-width: 1280px) {
+  .dc-liquid-shell .main-scroll {
+    padding: var(--dc-s5) var(--dc-s5) var(--dc-s7);
+  }
+  .scan-chip {
+    max-width: 180px;
+  }
+}
+
+@media (max-width: 980px) {
+  .dc-liquid-shell .top-header {
+    padding: 0 var(--dc-s4);
+    gap: var(--dc-s2);
+  }
+  .dc-liquid-shell .main-scroll {
+    padding: var(--dc-s4) var(--dc-s4) var(--dc-s6);
+  }
+  .scan-chip {
+    max-width: 132px;
+  }
 }

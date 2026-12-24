@@ -1,5 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use dbcanon_core::lineage::feedback::{
     apply_comment_feedback, apply_sensitivity_feedback, compute_lineage_feedback,
@@ -18,12 +19,22 @@ use dbcanon_core::lineage::{
 };
 use dbcanon_core::project::ProjectPaths;
 use dbcanon_core::quality_probe::{
-    generate_table_probe_sql, ProbeDialect, ProbeOptions, TableProbeSqlPlan,
+    evaluate_probe_metrics, generate_table_probe_sql, ProbeDialect, ProbeOptions,
+    TableProbeSqlPlan, TableQualityProbeReport,
 };
+use dbcanon_query::{
+    CellValue, ConnectionTarget as QueryConnectionTarget, QueryExecuteInput, QueryService,
+    QuerySource, QueryStatus,
+};
+use dbcanon_types::connection::ConnectionProfile;
 use dbcanon_types::governance::{GovernanceDocument, PiiState, SecurityLevel};
+use dbcanon_types::{QueryLimits, QueryResultView, TableMeta};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::command_result;
+use crate::connections::{app_data_dir, ConnectionStore};
+use crate::query::KeyringQueryExecutor;
 
 #[cfg(feature = "ai")]
 const LINEAGE_DEADLINE_SECS: u64 = 120;
@@ -99,6 +110,17 @@ pub struct TableQualityProbeInput {
     pub table: String,
     #[serde(default)]
     pub dialect: Option<String>,
+    #[serde(default)]
+    pub sample_limit: Option<u64>,
+    #[serde(default)]
+    pub max_columns: Option<usize>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TableQualityProbeRunInput {
+    pub project_root: String,
+    pub connection_id: String,
+    pub table: String,
     #[serde(default)]
     pub sample_limit: Option<u64>,
     #[serde(default)]
@@ -1120,6 +1142,275 @@ pub async fn table_quality_probe_plan(
         .map_err(|error| format!("table_quality_probe_plan task failed: {error}"))?
 }
 
+fn push_unique_probe_column(target: &mut Vec<String>, candidate: &str) {
+    if !target
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(candidate))
+    {
+        target.push(candidate.to_string());
+    }
+}
+
+fn select_probe_columns(
+    table: &TableMeta,
+    plan: &TableProbeSqlPlan,
+    max_columns: usize,
+) -> Vec<String> {
+    let opts = ProbeOptions {
+        sample_limit: plan.sample_limit,
+        max_columns,
+    }
+    .normalized();
+    let mut selected_columns: Vec<String> = Vec::new();
+    for pk in &plan.pk_columns {
+        if selected_columns.len() >= opts.max_columns {
+            break;
+        }
+        push_unique_probe_column(&mut selected_columns, pk);
+    }
+    if let Some(ref fresh) = plan.freshness_column {
+        if selected_columns.len() < opts.max_columns {
+            push_unique_probe_column(&mut selected_columns, fresh);
+        }
+    }
+    for col in &table.columns {
+        if selected_columns.len() >= opts.max_columns {
+            break;
+        }
+        push_unique_probe_column(&mut selected_columns, &col.name);
+    }
+    selected_columns
+}
+
+fn profile_to_query_target(profile: &ConnectionProfile) -> QueryConnectionTarget {
+    QueryConnectionTarget {
+        db_type: profile.type_key.clone(),
+        connection_name: profile.name.clone(),
+        connection_id: Some(profile.id.clone()),
+        database: profile.database.clone(),
+        sqlite_path: profile.sqlite_path.clone(),
+        host: profile.host.clone(),
+        port: profile.port,
+        username: profile.username.clone(),
+    }
+}
+
+fn parse_u64_cell(cell: &CellValue, column: &str) -> Result<u64, String> {
+    match cell {
+        CellValue::Null => Ok(0),
+        CellValue::Number { value } | CellValue::Text { value } => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                return Ok(0);
+            }
+            if let Ok(parsed) = trimmed.parse::<u64>() {
+                return Ok(parsed);
+            }
+            if let Ok(parsed) = trimmed.parse::<i64>() {
+                return Ok(parsed.max(0) as u64);
+            }
+            if let Ok(parsed) = trimmed.parse::<f64>() {
+                if parsed.is_finite() && parsed >= 0.0 {
+                    return Ok(parsed.round() as u64);
+                }
+            }
+            Err(format!("探查列 {column} 的值无法解析为非负整数：{value}"))
+        }
+        CellValue::Boolean { value } => Ok(u64::from(*value)),
+        CellValue::Binary { .. } => Err(format!("探查列 {column} 返回了不支持的二进制值")),
+    }
+}
+
+fn parse_optional_text_cell(cell: &CellValue) -> Option<String> {
+    match cell {
+        CellValue::Null => None,
+        other => {
+            let text = other.to_plain_text();
+            if text.is_empty() {
+                None
+            } else {
+                Some(text)
+            }
+        }
+    }
+}
+
+fn parse_probe_result_view(
+    view: &QueryResultView,
+    plan: &TableProbeSqlPlan,
+    selected_columns: &[String],
+) -> Result<TableQualityProbeReport, String> {
+    let row = view
+        .rows
+        .first()
+        .ok_or_else(|| "质量探查查询未返回聚合行".to_string())?;
+    let mut index: BTreeMap<String, usize> = BTreeMap::new();
+    for (idx, col) in view.columns.iter().enumerate() {
+        index.insert(col.name.trim().to_ascii_lowercase(), idx);
+    }
+    let cell_at = |alias: &str| -> Option<&CellValue> {
+        index
+            .get(&alias.to_ascii_lowercase())
+            .and_then(|&idx| row.get(idx))
+    };
+
+    let sampled_rows = match cell_at("_sampled_rows") {
+        Some(cell) => parse_u64_cell(cell, "_sampled_rows")?,
+        None => return Err("质量探查结果缺少 _sampled_rows 列".to_string()),
+    };
+    let latest_freshness = if plan.freshness_column.is_some() {
+        cell_at("_latest_freshness").and_then(parse_optional_text_cell)
+    } else {
+        None
+    };
+    let pk_duplicate_count = if !plan.pk_columns.is_empty() {
+        match cell_at("_pk_dup_count") {
+            Some(cell) => Some(parse_u64_cell(cell, "_pk_dup_count")?),
+            None => return Err("质量探查结果缺少 _pk_dup_count 列".to_string()),
+        }
+    } else {
+        None
+    };
+
+    let mut raw_columns = Vec::with_capacity(selected_columns.len());
+    for (idx, col_name) in selected_columns.iter().enumerate() {
+        let null_alias = format!("_null_{idx}");
+        let distinct_alias = format!("_distinct_{idx}");
+        let null_count = match cell_at(&null_alias) {
+            Some(cell) => parse_u64_cell(cell, &null_alias)?,
+            None => return Err(format!("质量探查结果缺少 {null_alias} 列")),
+        };
+        let distinct_count = match cell_at(&distinct_alias) {
+            Some(cell) => parse_u64_cell(cell, &distinct_alias)?,
+            None => return Err(format!("质量探查结果缺少 {distinct_alias} 列")),
+        };
+        raw_columns.push((col_name.clone(), null_count, distinct_count));
+    }
+
+    Ok(evaluate_probe_metrics(
+        &plan.table,
+        sampled_rows,
+        plan.freshness_column.clone(),
+        latest_freshness,
+        pk_duplicate_count,
+        raw_columns,
+    ))
+}
+
+pub(crate) async fn run_table_probe_on_target(
+    table_meta: &TableMeta,
+    dialect: ProbeDialect,
+    target: QueryConnectionTarget,
+    sample_limit: Option<u64>,
+    max_columns: Option<usize>,
+) -> Result<TableQualityProbeReport, String> {
+    let defaults = ProbeOptions::default();
+    let opts = ProbeOptions {
+        sample_limit: sample_limit.unwrap_or(defaults.sample_limit),
+        max_columns: max_columns.unwrap_or(defaults.max_columns),
+    }
+    .normalized();
+    let plan = generate_table_probe_sql(dialect, table_meta, opts);
+    let selected_columns = select_probe_columns(table_meta, &plan, opts.max_columns);
+
+    let service = QueryService::new(Arc::new(KeyringQueryExecutor::new(
+        crate::registered_driver_factories(),
+    )));
+    let outcome = service
+        .execute(QueryExecuteInput {
+            execution_id: format!("quality-probe-{}", Uuid::new_v4()),
+            target,
+            sql: plan.sql.clone(),
+            limits: QueryLimits {
+                max_rows: 1,
+                timeout_seconds: 10,
+                ..QueryLimits::default()
+            },
+            source: QuerySource::Adhoc,
+            project_root: None,
+            sql_file: None,
+        })
+        .await;
+
+    if outcome.status != QueryStatus::Succeeded {
+        let message = outcome
+            .error
+            .map(|error| error.message)
+            .unwrap_or_else(|| "质量探查查询执行失败".to_string());
+        return Err(message);
+    }
+
+    let result = outcome
+        .result
+        .ok_or_else(|| "质量探查查询未返回结果集".to_string())?;
+    parse_probe_result_view(&result, &plan, &selected_columns)
+}
+
+#[tauri::command]
+pub async fn table_quality_probe_run(
+    input: TableQualityProbeRunInput,
+) -> Result<TableQualityProbeReport, String> {
+    let target_table = input.table.trim().to_string();
+    if target_table.is_empty() {
+        return Err("表名不能为空".to_string());
+    }
+    let connection_id = input.connection_id.trim().to_string();
+    if connection_id.is_empty() {
+        return Err("连接 ID 不能为空".to_string());
+    }
+    let project_root = input.project_root.trim().to_string();
+
+    let (table_meta, dialect, query_target) =
+        tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+            command_result(|| {
+                let paths = ProjectPaths::new(&project_root);
+                let snapshot = paths.load_snapshot()?;
+                let table_meta = snapshot
+                    .catalog
+                    .tables
+                    .iter()
+                    .find(|table| table.name.trim().eq_ignore_ascii_case(&target_table))
+                    .or_else(|| {
+                        snapshot
+                            .catalog
+                            .tables
+                            .iter()
+                            .find(|table| matches_table_name(&table.name, &target_table))
+                    })
+                    .cloned()
+                    .ok_or_else(|| {
+                        dbcanon_types::DbCanonError::InvalidInput(format!(
+                            "未在快照中找到表：{target_table}"
+                        ))
+                    })?;
+                let store = ConnectionStore::open_for_read(&app_data_dir())?;
+                let profile = store.get(&connection_id)?.ok_or_else(|| {
+                    dbcanon_types::DbCanonError::InvalidInput(format!(
+                        "未找到连接配置：{connection_id}"
+                    ))
+                })?;
+                let dialect = ProbeDialect::parse(&profile.type_key).ok_or_else(|| {
+                    dbcanon_types::DbCanonError::InvalidInput(format!(
+                        "不支持的数据库方言：{}",
+                        profile.type_key
+                    ))
+                })?;
+                Ok((table_meta, dialect, profile_to_query_target(&profile)))
+            })
+        })
+        .await
+        .map_err(|error| format!("table_quality_probe_run task failed: {error}"))??;
+
+    run_table_probe_on_target(
+        &table_meta,
+        dialect,
+        query_target,
+        input.sample_limit,
+        input.max_columns,
+    )
+    .await
+}
+
 #[tauri::command]
 pub fn lineage_export_file(input: LineageExportFileInput) -> Result<String, String> {
     command_result(|| {
@@ -1922,5 +2213,135 @@ mod tests {
             max_columns: None,
         });
         assert!(missing.is_err());
+    }
+
+    #[tokio::test]
+    async fn run_table_probe_on_sqlite_evaluates_metrics_end_to_end() {
+        use dbcanon_core::quality_probe::QualityHealthBadge;
+
+        let root = temp_root("quality-probe-run");
+        let db_path = root.join("probe.db");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE orders (id INTEGER, updated_at TEXT, amount REAL, note TEXT);
+             INSERT INTO orders VALUES (1, '2026-01-01 00:00:00', 100.0, 'a');
+             INSERT INTO orders VALUES (2, '2026-01-02 00:00:00', 100.0, 'a');
+             INSERT INTO orders VALUES (2, '2026-01-03 00:00:00', NULL,  'b');
+             INSERT INTO orders VALUES (3, '2026-01-04 00:00:00', NULL,  NULL);",
+        )
+        .unwrap();
+        drop(conn);
+
+        let table_meta = dbcanon_types::TableMeta {
+            name: "orders".to_string(),
+            kind: "table".to_string(),
+            comment: None,
+            columns: vec![
+                dbcanon_types::ColumnMeta {
+                    name: "id".to_string(),
+                    data_type: "INTEGER".to_string(),
+                    nullable: false,
+                    comment: None,
+                    primary_key: true,
+                    unique: true,
+                    comment_source: None,
+                },
+                dbcanon_types::ColumnMeta {
+                    name: "updated_at".to_string(),
+                    data_type: "TEXT".to_string(),
+                    nullable: false,
+                    comment: None,
+                    primary_key: false,
+                    unique: false,
+                    comment_source: None,
+                },
+                dbcanon_types::ColumnMeta {
+                    name: "amount".to_string(),
+                    data_type: "REAL".to_string(),
+                    nullable: true,
+                    comment: None,
+                    primary_key: false,
+                    unique: false,
+                    comment_source: None,
+                },
+                dbcanon_types::ColumnMeta {
+                    name: "note".to_string(),
+                    data_type: "TEXT".to_string(),
+                    nullable: true,
+                    comment: None,
+                    primary_key: false,
+                    unique: false,
+                    comment_source: None,
+                },
+            ],
+        };
+
+        let target = QueryConnectionTarget {
+            db_type: "sqlite".to_string(),
+            connection_name: "probe-sqlite".to_string(),
+            connection_id: None,
+            database: None,
+            sqlite_path: Some(db_path.to_string_lossy().into_owned()),
+            host: None,
+            port: None,
+            username: None,
+        };
+
+        let report = run_table_probe_on_target(
+            &table_meta,
+            ProbeDialect::Sqlite,
+            target,
+            Some(100),
+            Some(12),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.table, "orders");
+        assert_eq!(report.sampled_rows, 4);
+        assert_eq!(report.freshness_column.as_deref(), Some("updated_at"));
+        assert_eq!(
+            report.latest_freshness.as_deref(),
+            Some("2026-01-04 00:00:00")
+        );
+        assert_eq!(report.pk_duplicate_count, Some(1));
+        assert_eq!(report.health, QualityHealthBadge::Critical);
+        assert_eq!(report.columns.len(), 4);
+
+        let id_col = report.columns.iter().find(|c| c.column == "id").unwrap();
+        assert_eq!(id_col.null_count, 0);
+        assert!((id_col.null_rate - 0.0).abs() < f64::EPSILON);
+        assert_eq!(id_col.distinct_count, 3);
+        assert!((id_col.distinct_ratio - 0.75).abs() < f64::EPSILON);
+        assert_eq!(id_col.health, QualityHealthBadge::Healthy);
+
+        let fresh_col = report
+            .columns
+            .iter()
+            .find(|c| c.column == "updated_at")
+            .unwrap();
+        assert_eq!(fresh_col.null_count, 0);
+        assert!((fresh_col.null_rate - 0.0).abs() < f64::EPSILON);
+        assert_eq!(fresh_col.distinct_count, 4);
+        assert!((fresh_col.distinct_ratio - 1.0).abs() < f64::EPSILON);
+        assert_eq!(fresh_col.health, QualityHealthBadge::Healthy);
+
+        let amount_col = report
+            .columns
+            .iter()
+            .find(|c| c.column == "amount")
+            .unwrap();
+        assert_eq!(amount_col.null_count, 2);
+        assert!((amount_col.null_rate - 0.5).abs() < f64::EPSILON);
+        assert_eq!(amount_col.distinct_count, 1);
+        assert!((amount_col.distinct_ratio - 0.25).abs() < f64::EPSILON);
+        assert_eq!(amount_col.health, QualityHealthBadge::Warning);
+
+        let note_col = report.columns.iter().find(|c| c.column == "note").unwrap();
+        assert_eq!(note_col.null_count, 1);
+        assert!((note_col.null_rate - 0.25).abs() < f64::EPSILON);
+        assert_eq!(note_col.distinct_count, 2);
+        assert!((note_col.distinct_ratio - 0.5).abs() < f64::EPSILON);
+        assert_eq!(note_col.health, QualityHealthBadge::Healthy);
     }
 }

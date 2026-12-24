@@ -22,7 +22,7 @@ import {
 } from "./state";
 import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
 import { issueKindKey, objectKindKey } from "./i18n";
-import { annotationSave, governanceSaveColumn, governanceSaveTable, lineageEgoGraph, tableQualityProbePlan, type CatalogColumn, type CatalogTable, type EgoLineageResult, type TableProbeSqlPlan } from "./api";
+import { annotationSave, governanceSaveColumn, governanceSaveTable, lineageEgoGraph, tableQualityProbePlan, tableQualityProbeRun, type CatalogColumn, type CatalogTable, type ColumnQualityMetric, type EgoLineageResult, type TableProbeSqlPlan, type TableQualityProbeReport } from "./api";
 import { useQueryPreset } from "./queryBus";
 import { useModal } from "./useModal";
 
@@ -95,11 +95,16 @@ const probePlan = ref<TableProbeSqlPlan | null>(null);
 const probeError = ref("");
 const probeCopied = ref(false);
 let probeSeq = 0;
+const probeRunLoading = ref(false);
+const probeReport = ref<TableQualityProbeReport | null>(null);
+const probeRunError = ref("");
+let probeRunSeq = 0;
 
 const fullTableName = computed(() => {
   if (!table.value) return "";
   return table.value.schema ? `${table.value.schema}.${table.value.name}` : table.value.name;
 });
+const canRunProbe = computed(() => Boolean(activeConnection.value?.id && projectRoot.value && fullTableName.value));
 
 const directUpstreamTables = computed(() => {
   const result = egoLineage.value;
@@ -166,6 +171,10 @@ watch(
     probePlan.value = null;
     probeError.value = "";
     probeCopied.value = false;
+    probeRunSeq += 1;
+    probeRunLoading.value = false;
+    probeReport.value = null;
+    probeRunError.value = "";
     const seq = ++egoLineageSeq;
     egoLineage.value = null;
     if (!root || !name) {
@@ -518,6 +527,54 @@ async function copyProbeSql(): Promise<void> {
   }
 }
 
+function probeHealthLabel(health: ColumnQualityMetric["health"]): string {
+  if (health === "critical") return t("tableProbeHealthCritical");
+  if (health === "warning") return t("tableProbeHealthWarning");
+  return t("tableProbeHealthHealthy");
+}
+
+function formatProbePct(ratio: number): string {
+  if (!Number.isFinite(ratio)) return t("tableProbeNotAvailable");
+  return `${(ratio * 100).toFixed(1)}%`;
+}
+
+async function runQualityProbe(): Promise<void> {
+  if (!projectRoot.value) {
+    showToast(t("tableProbeNoRoot"), { tone: "warn" });
+    return;
+  }
+  const connectionId = activeConnection.value?.id;
+  if (!connectionId) {
+    showToast(t("tableProbeRunNeedConn"), { tone: "warn" });
+    return;
+  }
+  if (!fullTableName.value) return;
+  const seq = ++probeRunSeq;
+  probeOpen.value = true;
+  probeRunLoading.value = true;
+  probeRunError.value = "";
+  try {
+    const report = await tableQualityProbeRun({
+      project_root: projectRoot.value,
+      connection_id: connectionId,
+      table: fullTableName.value,
+    });
+    if (seq === probeRunSeq) {
+      probeReport.value = report;
+    }
+  } catch (err) {
+    if (seq === probeRunSeq) {
+      const msg = err instanceof Error ? err.message : String(err);
+      probeRunError.value = t("tableProbeRunFailed", msg);
+      showToast(probeRunError.value, { tone: "error" });
+    }
+  } finally {
+    if (seq === probeRunSeq) {
+      probeRunLoading.value = false;
+    }
+  }
+}
+
 const SECURITY_LEVELS = ["L1", "L2", "L3", "L4"] as const;
 const PII_CATEGORIES = ["phone", "email", "id_card", "bank_card", "secret", "name", "address", "ip", "custom"] as const;
 const MASK_POLICIES = ["auto", "partial", "redact", "none"] as const;
@@ -801,6 +858,16 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
           </div>
           <div class="probe-actions">
             <button
+              type="button"
+              class="dc-btn dc-btn--sm"
+              :disabled="probeRunLoading || !canRunProbe"
+              :title="!activeConnection?.id ? t('tableProbeRunNeedConn') : undefined"
+              @click="runQualityProbe()"
+            >
+              <Icon name="play" :size="12" />
+              <span>{{ probeRunLoading ? t("tableProbeRunning") : t("tableProbeRunBtn") }}</span>
+            </button>
+            <button
               v-if="probePlan?.sql"
               type="button"
               class="dc-btn dc-btn--sm dc-btn--primary"
@@ -829,6 +896,70 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
           </div>
           <pre class="probe-sql mono">{{ probePlan.sql }}</pre>
         </template>
+        <div v-if="probeRunLoading" class="section-note">{{ t("tableProbeRunning") }}</div>
+        <div v-else-if="probeRunError" class="probe-error" role="alert">{{ probeRunError }}</div>
+        <div v-else-if="probeReport" class="probe-report">
+          <div class="probe-report-summary">
+            <div class="probe-summary-item">
+              <span class="probe-health-badge" :class="`is-${probeReport.health}`">
+                {{ probeHealthLabel(probeReport.health) }}
+              </span>
+            </div>
+            <div class="probe-summary-item">
+              <span class="probe-summary-label">{{ t("tableProbeSampledRows") }}</span>
+              <strong class="probe-summary-value tabular">{{ probeReport.sampled_rows }}</strong>
+            </div>
+            <div class="probe-summary-item">
+              <span class="probe-summary-label">{{ t("tableProbeLatestFreshness") }}</span>
+              <strong class="probe-summary-value mono">
+                {{ probeReport.latest_freshness ?? t("tableProbeNotAvailable") }}
+              </strong>
+              <span v-if="probeReport.freshness_column" class="probe-summary-sub mono">
+                {{ probeReport.freshness_column }}
+              </span>
+            </div>
+            <div
+              class="probe-summary-item"
+              :class="{ 'is-danger': (probeReport.pk_duplicate_count ?? 0) > 0 }"
+            >
+              <span class="probe-summary-label">{{ t("tableProbePkDuplicates") }}</span>
+              <strong class="probe-summary-value tabular">
+                {{ probeReport.pk_duplicate_count ?? t("tableProbeNotAvailable") }}
+              </strong>
+            </div>
+          </div>
+          <div v-if="probeReport.warnings.length" class="probe-warnings" role="status">
+            <div class="probe-warnings-title">{{ t("tableProbeWarningsTitle") }}</div>
+            <ul class="probe-warnings-list">
+              <li v-for="(warn, idx) in probeReport.warnings" :key="`pw:${idx}`">{{ warn }}</li>
+            </ul>
+          </div>
+          <p v-if="!probeReport.columns.length" class="section-note">{{ t("tableProbeEmptyColumns") }}</p>
+          <div v-else class="probe-table-wrap">
+            <table class="probe-table">
+              <thead>
+                <tr>
+                  <th>{{ t("tableProbeColName") }}</th>
+                  <th class="is-num">{{ t("tableProbeColNullRate") }}</th>
+                  <th class="is-num">{{ t("tableProbeColDistinctRatio") }}</th>
+                  <th>{{ t("tableProbeColHealth") }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="col in probeReport.columns" :key="col.column">
+                  <td class="mono">{{ col.column }}</td>
+                  <td class="is-num tabular">{{ formatProbePct(col.null_rate) }}</td>
+                  <td class="is-num tabular">{{ formatProbePct(col.distinct_ratio) }}</td>
+                  <td>
+                    <span class="probe-health-badge is-sm" :class="`is-${col.health}`">
+                      {{ probeHealthLabel(col.health) }}
+                    </span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </section>
 
       <div v-if="issues.length" class="issue-callout">
@@ -1250,5 +1381,151 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
   line-height: 1.5;
   overflow-x: auto;
   white-space: pre;
+}
+
+.probe-report {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--dc-line-subtle);
+}
+
+.probe-report-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.probe-summary-item {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-width: 112px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--dc-line);
+  background: var(--dc-surface);
+}
+
+.probe-summary-item.is-danger {
+  border-color: var(--dc-danger-line);
+  background: var(--dc-danger-soft);
+  color: var(--dc-danger-ink);
+}
+
+.probe-summary-label {
+  font-size: 11.5px;
+  color: var(--dc-text-3);
+}
+
+.probe-summary-item.is-danger .probe-summary-label {
+  color: var(--dc-danger-ink);
+}
+
+.probe-summary-value {
+  font-size: 13px;
+  color: var(--dc-text);
+}
+
+.probe-summary-item.is-danger .probe-summary-value {
+  color: var(--dc-danger-ink);
+}
+
+.probe-summary-sub {
+  font-size: 11px;
+  color: var(--dc-text-2);
+}
+
+.probe-health-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--dc-line);
+  background: var(--dc-surface);
+  color: var(--dc-text-2);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.probe-health-badge.is-sm {
+  padding: 2px 7px;
+  font-size: 11px;
+}
+
+.probe-health-badge.is-healthy {
+  border-color: var(--dc-ok-line);
+  background: var(--dc-ok-soft);
+  color: var(--dc-ok-ink);
+}
+
+.probe-health-badge.is-warning {
+  border-color: var(--dc-warn-line);
+  background: var(--dc-warn-soft);
+  color: var(--dc-warn-ink);
+}
+
+.probe-health-badge.is-critical {
+  border-color: var(--dc-danger-line);
+  background: var(--dc-danger-soft);
+  color: var(--dc-danger-ink);
+}
+
+.probe-warnings {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--dc-warn-line);
+  background: var(--dc-warn-soft);
+  color: var(--dc-warn-ink);
+  font-size: 12px;
+}
+
+.probe-warnings-title {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.probe-warnings-list {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.probe-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--dc-line);
+  border-radius: 8px;
+  background: var(--dc-surface);
+}
+
+.probe-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.probe-table th,
+.probe-table td {
+  padding: 6px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--dc-line-subtle);
+}
+
+.probe-table th {
+  font-weight: 600;
+  color: var(--dc-text-2);
+  background: var(--dc-surface);
+}
+
+.probe-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.probe-table .is-num {
+  text-align: right;
 }
 </style>
