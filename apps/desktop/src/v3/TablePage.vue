@@ -324,12 +324,14 @@ const drawerModal = useModal({
   open: drawerOpen,
   container: drawerEl,
   onClose: () => {
+    stashBusinessDraft();
     drawer.value = null;
   },
 });
 
 const businessDraft = ref("");
 const businessSaving = ref(false);
+const draftByCol = new Map<string, string>();
 
 function formatRelativeTime(value?: string | null): string {
   const ms = parseUpdatedAt(value);
@@ -383,6 +385,7 @@ async function saveBusinessNote(): Promise<void> {
       note: cleaned || null,
     });
     await loadTable(current.name, true);
+    draftByCol.delete(col.name);
     const refreshed = columns.value.find((item) => item.name === col.name);
     if (refreshed) {
       drawer.value = refreshed;
@@ -397,9 +400,20 @@ async function saveBusinessNote(): Promise<void> {
   }
 }
 
+function stashBusinessDraft(): void {
+  const prev = drawer.value;
+  if (!prev) return;
+  if (businessDirty.value) {
+    draftByCol.set(prev.name, businessDraft.value);
+  } else {
+    draftByCol.delete(prev.name);
+  }
+}
+
 function openDrawer(row: CatalogColumn): void {
+  stashBusinessDraft();
   drawer.value = row;
-  businessDraft.value = businessOf(row);
+  businessDraft.value = draftByCol.has(row.name) ? (draftByCol.get(row.name) ?? "") : businessOf(row);
 }
 
 function closeDrawer(): void {
@@ -426,7 +440,7 @@ async function focusRequestedColumn(tableName: string): Promise<void> {
   if (index < 0) return;
   fieldPage.value = Math.floor(index / FIELD_PAGE);
   highlightColumn.value = column;
-  drawer.value = columns.value[index];
+  openDrawer(columns.value[index]);
   await nextTick();
   const row = document.querySelector(".precision-table tbody tr.is-focused");
   row?.scrollIntoView({ block: "nearest" });
@@ -435,6 +449,7 @@ async function focusRequestedColumn(tableName: string): Promise<void> {
 watch(
   () => state.table,
   async (value) => {
+    draftByCol.clear();
     drawer.value = null;
     fieldPage.value = 0;
     issueExpanded.value = false;
@@ -1446,12 +1461,16 @@ const tableQualityScore = computed(() => {
 
 const cookbookOpen = ref(false);
 const cookbookRef = ref<HTMLElement | null>(null);
+const toolsMenuOpen = ref(false);
+const toolsMenuRef = ref<HTMLElement | null>(null);
 
 function onCookbookDocClick(event: MouseEvent): void {
-  if (!cookbookOpen.value) return;
   const target = event.target as Node | null;
-  if (cookbookRef.value && target && !cookbookRef.value.contains(target)) {
+  if (cookbookOpen.value && cookbookRef.value && target && !cookbookRef.value.contains(target)) {
     cookbookOpen.value = false;
+  }
+  if (toolsMenuOpen.value && toolsMenuRef.value && target && !toolsMenuRef.value.contains(target)) {
+    toolsMenuOpen.value = false;
   }
 }
 
@@ -1462,6 +1481,21 @@ registerDismissable({
     cookbookOpen.value = false;
   },
 });
+
+registerDismissable({
+  active: () => toolsMenuOpen.value,
+  priority: 40,
+  onDismiss: () => {
+    toolsMenuOpen.value = false;
+  },
+});
+
+function openInQueryPreview(): void {
+  const current = table.value;
+  if (!current) return;
+  useQueryPreset(`SELECT * FROM ${current.name} LIMIT 100;`, current.name);
+  go("query");
+}
 
 onMounted(() => {
   window.addEventListener("click", onCookbookDocClick);
@@ -1725,9 +1759,9 @@ function jumpToErNeighbor(name: string): void {
             <p class="page-subtitle">{{ table.comment || t("tableMissing") }}</p>
           </div>
           <div class="title-actions">
-            <button type="button" class="dc-btn" @click="openErModal()">
-              <Icon name="lineage" :size="13" />
-              <span>{{ t("tableErBtn") }}</span>
+            <button type="button" class="dc-btn dc-btn--primary" @click="openInQueryPreview()">
+              <Icon name="query" :size="13" />
+              <span>{{ t("treeOpenQueryAction") }}</span>
             </button>
             <div ref="cookbookRef" class="recipe-menu-wrap">
               <button type="button" class="dc-btn" :aria-expanded="cookbookOpen" @click.stop="cookbookOpen = !cookbookOpen">
@@ -1742,25 +1776,23 @@ function jumpToErNeighbor(name: string): void {
                 <button type="button" class="recipe-menu-item" role="menuitem" @click="launchCookbookSql('trend7d')">{{ t("tableCookbookTrend7d") }}</button>
               </div>
             </div>
-            <button type="button" class="dc-btn" :disabled="probeLoading" @click="toggleProbePlan()">
-              <Icon name="terminal" :size="13" />
-              <span>{{ t("tableProbeBtn") }}</span>
-            </button>
-            <button type="button" class="dc-btn" @click="openDdlModal()">
-              <Icon name="schema" :size="13" />
-              <span>{{ t("tableDdlBtn") }}</span>
-            </button>
+            <div ref="toolsMenuRef" class="recipe-menu-wrap">
+              <button type="button" class="dc-btn" :aria-expanded="toolsMenuOpen" @click.stop="toolsMenuOpen = !toolsMenuOpen">
+                <Icon name="schema" :size="13" />
+                <span>{{ t("tableToolsBtn") }}</span>
+                <Icon name="chevronDown" :size="11" />
+              </button>
+              <div v-if="toolsMenuOpen" class="recipe-menu-pop" role="menu">
+                <button type="button" class="recipe-menu-item" role="menuitem" @click="toolsMenuOpen = false; openErModal()">{{ t("tableErBtn") }}</button>
+                <button type="button" class="recipe-menu-item" role="menuitem" @click="toolsMenuOpen = false; openDdlModal()">{{ t("tableDdlBtn") }}</button>
+                <button type="button" class="recipe-menu-item" role="menuitem" @click="toolsMenuOpen = false; openCodegenModal()">{{ t("tableCodegenBtn") }}</button>
+                <button type="button" class="recipe-menu-item" role="menuitem" :disabled="probeLoading" @click="toolsMenuOpen = false; toggleProbePlan()">{{ t("tableProbeBtn") }}</button>
+                <button type="button" class="recipe-menu-item" role="menuitem" @click="toolsMenuOpen = false; copySelectTemplate()">{{ t("tableCopySelectBtn") }}</button>
+              </div>
+            </div>
             <button type="button" class="dc-btn" @click="openCompareDrawer()">
               <Icon name="layers" :size="13" />
               <span>{{ t("tableCompareBtn") }}</span>
-            </button>
-            <button type="button" class="dc-btn" @click="openCodegenModal()">
-              <Icon name="file" :size="13" />
-              <span>{{ t("tableCodegenBtn") }}</span>
-            </button>
-            <button type="button" class="dc-btn" @click="copySelectTemplate()">
-              <Icon name="query" :size="13" />
-              <span>{{ t("tableCopySelectBtn") }}</span>
             </button>
             <div ref="recipeMenuRef" class="recipe-menu-wrap">
               <button type="button" class="dc-btn" :aria-expanded="recipeMenuOpen" @click.stop="recipeMenuOpen = !recipeMenuOpen">
@@ -2369,6 +2401,8 @@ function jumpToErNeighbor(name: string): void {
             class="gov-textarea business-note-input"
             rows="3"
             :placeholder="t('businessNotePlaceholder')"
+            @keydown.ctrl.enter.prevent="businessDirty && !businessSaving && saveBusinessNote()"
+            @keydown.meta.enter.prevent="businessDirty && !businessSaving && saveBusinessNote()"
           />
           <div class="business-note-actions">
             <p class="section-note">{{ t("businessEditHint") }}</p>

@@ -10,6 +10,7 @@ import {
   connections,
   goBack,
   goForward,
+  overview,
   projectStatus,
   resolvedTheme,
   runScan,
@@ -261,6 +262,7 @@ const scanPercent = computed(() => scanProgress.value?.percent ?? 0);
       </button>
       <button
         class="btn"
+        :disabled="!overview?.ready"
         :title="t('export')"
         :aria-label="t('export')"
         @click="state.exportOpen = true"

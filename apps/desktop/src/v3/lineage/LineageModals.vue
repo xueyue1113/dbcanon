@@ -224,7 +224,7 @@ const canConfirmFeedback = computed(() =>
       </div>
       <div class="modal-foot">
         <button class="btn" @click="saveModal.close()">{{ t("cancel") }}</button>
-        <button class="btn btn-primary" @click="emit('confirmSave')">{{ t("lineageSaveConfirm") }}</button>
+        <button class="btn btn-primary" :disabled="!saveName.trim()" @click="emit('confirmSave')">{{ t("lineageSaveConfirm") }}</button>
       </div>
     </div>
   </div>

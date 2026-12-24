@@ -320,7 +320,7 @@ test("v3 shell writes a custom meaning through the single-select confirm bar", a
     input.dispatchEvent(new ui.window.Event("input", { bubbles: true }));
     await new Promise((resolve) => setTimeout(resolve, 30));
     const otherRadios = [...ui.host.querySelectorAll(".meaning-option:not(.meaning-custom) .meaning-radio")];
-    assert.ok(otherRadios.every((item) => item.disabled));
+    assert.ok(otherRadios.every((item) => !item.disabled));
     assert.ok([...ui.host.querySelectorAll(".meaning-option:not(.meaning-custom)")].every((item) => item.classList.contains("muted")));
     const save = Array.from(ui.host.querySelectorAll(".meaning-confirm-bar .btn")).find((node) =>
       (node.textContent || "").includes("确认并下一条"),
@@ -362,7 +362,7 @@ test("v3 shell issue meanings are single-select and lock the other options", asy
     assert.ok(presets[0].classList.contains("selected"));
     const others = options.filter((node) => node !== presets[0]);
     assert.ok(others.every((node) => node.classList.contains("muted")));
-    assert.ok(others.every((node) => node.querySelector(".meaning-radio").disabled));
+    assert.ok(others.every((node) => !node.querySelector(".meaning-radio").disabled));
     const confirm = ui.host.querySelector(".meaning-confirm-bar .btn");
     assert.ok(confirm);
     assert.equal(confirm.disabled, false);

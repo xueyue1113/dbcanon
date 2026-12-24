@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, nextTick, onMounted, reactive, ref } from "vue";
 import Icon from "./Icon.vue";
 import { copyText } from "./clipboard";
 import { connectionCatalog, connectionList, connectionSave, connectionTestDraft, pathCheck } from "../api";
@@ -81,16 +81,41 @@ const dirty = computed(
     ),
 );
 
+const discardPending = ref(false);
+const discardEl = ref<HTMLElement | null>(null);
+const saveWarnEl = ref<HTMLElement | null>(null);
+
 const connModal = useModal({
   open: sheetOpen,
   container: sheetEl,
   busy,
-  dirty: () => dirty.value && !editing.value,
-  confirmDiscard: () => false,
+  dirty: () => dirty.value,
+  confirmDiscard: () => {
+    discardPending.value = true;
+    return false;
+  },
   onClose: () => {
+    if (dirty.value && !discardPending.value) {
+      discardPending.value = true;
+      return;
+    }
+    discardPending.value = false;
     state.connOpen = false;
   },
 });
+
+const discardModal = useModal({
+  open: discardPending,
+  container: discardEl,
+  onClose: () => {
+    discardPending.value = false;
+  },
+});
+
+function confirmDiscardWizard(): void {
+  discardPending.value = false;
+  state.connOpen = false;
+}
 
 const catalogByKey = computed(() => {
   const map = new Map<string, ConnectionTypeDescriptor>();
@@ -365,11 +390,7 @@ async function test(): Promise<void> {
   error.value = "";
   probe.value = null;
   saveWarn.value = false;
-  if (!form.project_root.trim()) {
-    fieldErrors.project_root = t("connFieldRequired", t("connRoot"));
-    error.value = t("connRequired");
-    return;
-  }
+  if (!validate()) return;
   busy.value = true;
   const started = Date.now();
   try {
@@ -387,6 +408,7 @@ async function save(): Promise<void> {
   if (!validate()) return;
   if (probe.value && !probe.value.ok && !saveWarn.value) {
     saveWarn.value = true;
+    void nextTick(() => saveWarnEl.value?.scrollIntoView({ block: "nearest" }));
     return;
   }
   saveWarn.value = false;
@@ -793,7 +815,7 @@ onMounted(async () => {
           <Icon name="alert" :size="12" />
           <span>{{ t("connTestFailHint") }}</span>
         </p>
-        <p v-if="saveWarn" class="cw-warn" role="alert">
+        <p v-if="saveWarn" ref="saveWarnEl" class="cw-warn" role="alert">
           <Icon name="alert" :size="12" />
           <span>{{ t("connSaveAfterFail") }}</span>
         </p>
@@ -804,6 +826,29 @@ onMounted(async () => {
             <button class="btn" :disabled="busy" @click="test()">{{ busy ? t("connTesting") : t("connTest") }}</button>
             <button class="btn btn-primary" :disabled="busy" @click="save()">{{ t("connSave") }}</button>
           </div>
+        </div>
+      </div>
+    </div>
+    <div v-if="discardPending" class="backdrop setting-confirm-backdrop" @click.self="discardModal.closeFromOverlay()">
+      <div
+        ref="discardEl"
+        class="modal-sheet setting-confirm-sheet"
+        role="alertdialog"
+        aria-modal="true"
+        :aria-label="t('settingDiscardTitle')"
+      >
+        <div class="modal-head">
+          <div class="modal-title">{{ t("settingDiscardTitle") }}</div>
+          <button type="button" class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="discardModal.close()">
+            <Icon name="close" :size="15" />
+          </button>
+        </div>
+        <div class="modal-body">
+          <p>{{ t("settingDiscardBody") }}</p>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" @click="discardModal.close()">{{ t("settingDiscardStay") }}</button>
+          <button type="button" class="btn btn-danger" @click="confirmDiscardWizard()">{{ t("settingDiscardLeave") }}</button>
         </div>
       </div>
     </div>

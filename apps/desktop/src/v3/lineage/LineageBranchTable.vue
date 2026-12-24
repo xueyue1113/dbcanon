@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import Icon from "../Icon.vue";
 import type { LineageEdge, LineageVerificationStatus } from "../api";
 import { copyText } from "../clipboard";
@@ -75,9 +75,30 @@ const filteredRows = computed(() => {
   });
 });
 
-const displayRows = computed(() => {
+const TABLE_PAGE_SIZE = 50;
+
+const sortedRows = computed(() => {
   if (!prioritizeProblems.value) return filteredRows.value;
   return [...filteredRows.value].sort((a, b) => rowPriority(b) - rowPriority(a));
+});
+
+const effectiveTotalPages = computed(() => Math.max(1, Math.ceil(sortedRows.value.length / TABLE_PAGE_SIZE)));
+
+const displayRows = computed(() => {
+  const page = Math.min(props.tablePage, effectiveTotalPages.value);
+  const start = (page - 1) * TABLE_PAGE_SIZE;
+  return sortedRows.value.slice(start, start + TABLE_PAGE_SIZE);
+});
+
+watch([tableSearch, layerFilter, prioritizeProblems], () => {
+  if (props.tablePage !== 1) emit("update:tablePage", 1);
+});
+
+onBeforeUnmount(() => {
+  if (copyTimer !== null) {
+    window.clearTimeout(copyTimer);
+    copyTimer = null;
+  }
 });
 
 function csvCell(value: string): string {

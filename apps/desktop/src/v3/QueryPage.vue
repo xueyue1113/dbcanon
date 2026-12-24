@@ -822,10 +822,7 @@ const sensitiveTablesInSql = computed<string[]>(() => {
 function applyQueryIntent(intent: QueryIntent): void {
   const current = active.value;
   const isBlank = !current.sql.trim() || (!isDirtyTab(current) && current.sql.trim() === DEFAULT_SQL.trim());
-  if (isBlank && intent.mode !== "new-tab") {
-    current.sql = intent.sql;
-    if (intent.title) current.title = intent.title;
-  } else if (isBlank) {
+  if (isBlank || tabs.value.length >= MAX_TABS) {
     current.sql = intent.sql;
     if (intent.title) current.title = intent.title;
   } else {
@@ -834,9 +831,14 @@ function applyQueryIntent(intent: QueryIntent): void {
     tabs.value.push(tab);
     activeId.value = tab.id;
   }
+  persistTabs();
   pendingSql.value = null;
   pendingQueryIntent.value = null;
   void nextTick(() => editorRef.value?.focus());
+}
+
+function loadSqlSafely(sql: string, title?: string): void {
+  applyQueryIntent({ sql, title, mode: "replace-empty" });
 }
 
 function onEditorKeydown(event: KeyboardEvent): void {
@@ -1201,6 +1203,7 @@ function confirmCloseTab(): void {
 
 function removeTab(id: string): void {
   if (tabs.value.length <= 1) return;
+  tabToolStates.delete(id);
   tabs.value = tabs.value.filter((tab) => tab.id !== id);
   if (activeId.value === id) activeId.value = tabs.value[0].id;
   if (closePending.value?.id === id) closePending.value = null;
@@ -1234,12 +1237,22 @@ function mdCell(text: string): string {
   return text.replace(/\|/g, "\\|").replace(/\r?\n/g, "<br>");
 }
 
-function markdown(): string {
+function visibleExportColumns(): { index: number; name: string }[] {
   const result = resultView();
-  if (!result) return "";
-  const head = `| ${result.columns.map((column) => mdCell(column.name)).join(" | ")} |`;
-  const sep = `| ${result.columns.map(() => "---").join(" | ")} |`;
-  const body = result.rows.map((row) => `| ${row.map((value) => mdCell(rawCell(value))).join(" | ")} |`);
+  if (!result) return [];
+  return visibleColumnIndices.value
+    .filter((index) => index >= 0 && index < result.columns.length)
+    .map((index) => ({ index, name: result.columns[index].name }));
+}
+
+function markdown(): string {
+  const cols = visibleExportColumns();
+  if (!cols.length) return "";
+  const head = `| ${cols.map((column) => mdCell(column.name)).join(" | ")} |`;
+  const sep = `| ${cols.map(() => "---").join(" | ")} |`;
+  const body = displayResultRows.value.map(
+    ({ row }) => `| ${cols.map((column) => mdCell(rawCell(row[column.index]))).join(" | ")} |`,
+  );
   return [head, sep, ...body].join("\n");
 }
 
@@ -1253,11 +1266,11 @@ function csvCell(text: string): string {
 }
 
 function buildCsvText(): string {
-  const result = resultView();
-  if (!result) return "";
-  const lines = [result.columns.map((column) => csvCell(column.name)).join(",")];
-  for (const row of result.rows) {
-    lines.push(row.map((value) => csvCell(rawCell(value))).join(","));
+  const cols = visibleExportColumns();
+  if (!cols.length) return "";
+  const lines = [cols.map((column) => csvCell(column.name)).join(",")];
+  for (const { row } of displayResultRows.value) {
+    lines.push(cols.map((column) => csvCell(rawCell(row[column.index]))).join(","));
   }
   return lines.join("\n");
 }
@@ -1305,9 +1318,15 @@ function buildRowObject(row: unknown[], columns: { name: string }[]): Record<str
 }
 
 async function copyJson(): Promise<void> {
-  const result = resultView();
-  if (!result) return;
-  const payload = result.rows.map((row) => buildRowObject(row, result.columns));
+  const cols = visibleExportColumns();
+  if (!cols.length) return;
+  const colDefs = cols.map((column) => ({ name: column.name }));
+  const payload = displayResultRows.value.map(({ row }) =>
+    buildRowObject(
+      cols.map((column) => row[column.index]),
+      colDefs,
+    ),
+  );
   await copyText(JSON.stringify(payload, null, 2));
   toast(t("toastCopied"));
 }
@@ -2532,11 +2551,41 @@ registerDismissable({
     cellPopover.value = null;
   },
 });
+interface TabToolState {
+  resultViewMode: ResultViewMode;
+  resultQuery: string;
+  sortCol: number | null;
+  sortDir: "asc" | "desc" | null;
+  profileCol: number | null;
+  hiddenCols: Set<number>;
+  pinnedCols: number[];
+}
+
+const tabToolStates = new Map<string, TabToolState>();
+const exportMenuOpen = ref(false);
+const exportMenuRef = ref<HTMLElement | null>(null);
+
+function onExportMenuDocClick(event: MouseEvent): void {
+  if (!exportMenuOpen.value) return;
+  const target = event.target as Node | null;
+  if (exportMenuRef.value && target && !exportMenuRef.value.contains(target)) {
+    exportMenuOpen.value = false;
+  }
+}
+
 registerDismissable({
   active: () => colPickerOpen.value,
   priority: 45,
   onDismiss: () => {
     colPickerOpen.value = false;
+  },
+});
+
+registerDismissable({
+  active: () => exportMenuOpen.value,
+  priority: 45,
+  onDismiss: () => {
+    exportMenuOpen.value = false;
   },
 });
 
@@ -2548,20 +2597,55 @@ function resetResultTools(): void {
   hiddenCols.value = new Set();
   pinnedCols.value = [];
   colPickerOpen.value = false;
+  exportMenuOpen.value = false;
   cellPopover.value = null;
   chartHoverIdx.value = null;
   autoSelectChartCols();
 }
 
-watch(activeId, () => {
+function saveTabToolState(tabId: string): void {
+  tabToolStates.set(tabId, {
+    resultViewMode: resultViewMode.value,
+    resultQuery: resultQuery.value,
+    sortCol: sortCol.value,
+    sortDir: sortDir.value,
+    profileCol: profileCol.value,
+    hiddenCols: new Set(hiddenCols.value),
+    pinnedCols: [...pinnedCols.value],
+  });
+}
+
+function restoreTabToolState(tabId: string): void {
+  const savedState = tabToolStates.get(tabId);
+  if (!savedState) {
+    resetResultTools();
+    resultViewMode.value = "table";
+    return;
+  }
+  resultViewMode.value = savedState.resultViewMode;
+  resultQuery.value = savedState.resultQuery;
+  sortCol.value = savedState.sortCol;
+  sortDir.value = savedState.sortDir;
+  profileCol.value = savedState.profileCol;
+  hiddenCols.value = new Set(savedState.hiddenCols);
+  pinnedCols.value = [...savedState.pinnedCols];
+  colPickerOpen.value = false;
+  exportMenuOpen.value = false;
+  cellPopover.value = null;
+  chartHoverIdx.value = null;
+  autoSelectChartCols();
+}
+
+watch(activeId, (nextId, prevId) => {
+  if (prevId) saveTabToolState(prevId);
   closeCompletion();
   closeRowInspector();
-  resetResultTools();
-  resultViewMode.value = "table";
+  restoreTabToolState(nextId);
 });
 watch(
   () => active.value?.outcome,
   () => {
+    tabToolStates.delete(activeId.value);
     closeRowInspector();
     resetResultTools();
   },
@@ -2583,6 +2667,7 @@ onBeforeUnmount(() => {
   }
   window.removeEventListener("keydown", onInspectorKey);
   window.removeEventListener("click", onColPickerDocClick);
+  window.removeEventListener("click", onExportMenuDocClick);
   window.removeEventListener("click", onCellPopoverDocClick);
 });
 
@@ -2590,6 +2675,7 @@ onMounted(() => {
   syncTabScope(tabScopeKey.value);
   window.addEventListener("keydown", onInspectorKey);
   window.addEventListener("click", onColPickerDocClick);
+  window.addEventListener("click", onExportMenuDocClick);
   window.addEventListener("click", onCellPopoverDocClick);
   if (pendingQueryIntent.value) {
     applyQueryIntent(pendingQueryIntent.value);
@@ -2610,7 +2696,7 @@ onMounted(() => {
         <p class="page-subtitle">{{ t("queryDesc") }}</p>
       </div>
       <div class="title-actions">
-        <button class="btn btn-sm" @click="addTab()">{{ t("newTab") }}</button>
+        <button class="btn btn-sm" :disabled="tabs.length >= MAX_TABS" @click="addTab()">{{ t("newTab") }}</button>
       </div>
     </div>
 
@@ -2645,7 +2731,7 @@ onMounted(() => {
               @keydown.enter.prevent="selectTab(tab.id)"
               @keydown.space.prevent="selectTab(tab.id)"
             >
-              <span class="mono">{{ tab.title }}</span>
+              <span class="mono">{{ tab.title }}<span v-if="isDirtyTab(tab)" aria-hidden="true"> •</span></span>
             </div>
             <button
               v-if="tabs.length > 1"
@@ -2688,7 +2774,7 @@ onMounted(() => {
           type="button"
           class="query-preset-chip"
           :title="t(preset.key)"
-          @click="active.sql = preset.sql"
+          @click="loadSqlSafely(preset.sql, t(preset.key))"
         >
           {{ t(preset.key) }}
         </button>
@@ -2698,7 +2784,7 @@ onMounted(() => {
           type="button"
           class="query-preset-chip query-snippet-chip"
           :title="snip.sql"
-          @click="active.sql = snip.sql"
+          @click="loadSqlSafely(snip.sql, snip.title)"
         >
           <Icon name="sparkle" :size="11" />
           <span>{{ snip.title }}</span>
@@ -3154,12 +3240,40 @@ onMounted(() => {
             >
               <Icon name="close" :size="11" />
             </button>
-            <button v-if="resultView()" type="button" class="btn btn-sm" @click="copyCsv()">{{ t("queryCopyCsv") }}</button>
-            <button v-if="resultView()" type="button" class="btn btn-sm" @click="copyJson()">{{ t("queryCopyJson") }}</button>
-            <button v-if="resultView()" type="button" class="btn btn-sm" @click="copyMarkdown()">{{ t("copyMarkdown") }}</button>
-            <button v-if="resultView() && (resultView()?.rows ?? []).length" type="button" class="btn btn-sm" :title="t('queryCopyWhereInTitle')" @click="copyWhereIn()">{{ t("queryCopyWhereIn") }}</button>
-            <button v-if="resultView() && (resultView()?.rows ?? []).length" type="button" class="btn btn-sm" :title="t('queryCopyInsertTitle')" @click="copyInsertSql()">{{ t("queryCopyInsert") }}</button>
-            <button v-if="resultView()" type="button" class="btn btn-sm" @click="downloadCsv()">{{ t("exportCsv") }}</button>
+            <div v-if="resultView()" ref="exportMenuRef" class="query-col-picker-wrap">
+              <button
+                type="button"
+                class="btn btn-sm"
+                :aria-expanded="exportMenuOpen"
+                @click.stop="exportMenuOpen = !exportMenuOpen"
+              >
+                <Icon name="export" :size="11" />
+                <span>{{ t("export") }}</span>
+                <Icon name="chevronDown" :size="11" />
+              </button>
+              <div v-if="exportMenuOpen" class="query-col-picker-pop" role="menu">
+                <button type="button" class="query-col-picker-item" role="menuitem" @click="exportMenuOpen = false; downloadCsv()">{{ t("exportCsv") }}</button>
+                <button type="button" class="query-col-picker-item" role="menuitem" @click="exportMenuOpen = false; copyCsv()">{{ t("queryCopyCsv") }}</button>
+                <button type="button" class="query-col-picker-item" role="menuitem" @click="exportMenuOpen = false; copyJson()">{{ t("queryCopyJson") }}</button>
+                <button type="button" class="query-col-picker-item" role="menuitem" @click="exportMenuOpen = false; copyMarkdown()">{{ t("copyMarkdown") }}</button>
+                <button
+                  v-if="displayResultRows.length"
+                  type="button"
+                  class="query-col-picker-item"
+                  role="menuitem"
+                  :title="t('queryCopyWhereInTitle')"
+                  @click="exportMenuOpen = false; copyWhereIn()"
+                >{{ t("queryCopyWhereIn") }}</button>
+                <button
+                  v-if="displayResultRows.length"
+                  type="button"
+                  class="query-col-picker-item"
+                  role="menuitem"
+                  :title="t('queryCopyInsertTitle')"
+                  @click="exportMenuOpen = false; copyInsertSql()"
+                >{{ t("queryCopyInsert") }}</button>
+              </div>
+            </div>
           </div>
         </div>
         <div v-if="activeColumnProfile" class="query-col-profile-bar">
@@ -3255,7 +3369,13 @@ onMounted(() => {
               <strong>{{ chartSeries.bars[chartHoverIdx].label }}</strong>
               <span class="query-chart-readout-val">{{ chartSeries.bars[chartHoverIdx].displayVal }}</span>
               <span class="section-note">
-                ({{ chartSeries.total !== 0 ? ((chartSeries.bars[chartHoverIdx].value / chartSeries.total) * 100).toFixed(1) : "0.0" }}%)
+                ({{
+                  chartType === "donut" && donutSeries
+                    ? (donutSeries.slices.find((slice) => slice.idx === chartHoverIdx)?.pct ?? "0.0")
+                    : chartSeries.total !== 0
+                      ? ((chartSeries.bars[chartHoverIdx].value / chartSeries.total) * 100).toFixed(1)
+                      : "0.0"
+                }}%)
               </span>
             </template>
             <template v-else>
@@ -3650,7 +3770,7 @@ onMounted(() => {
             :key="entry.id"
             type="button"
             class="export-file-btn query-history-row"
-            @click="active.sql = entry.sql"
+            @click="loadSqlSafely(entry.sql)"
           >
             <span class="mono query-history-time">{{ formatStamp(entry.executed_at, state.lang) }}</span>
             <span class="query-history-mark" :class="entry.success ? 'ok' : 'fail'">{{ entry.success ? "✓" : "✕" }}</span>
@@ -3686,7 +3806,7 @@ onMounted(() => {
               type="button"
               class="export-file-btn query-history-row query-snippet-load"
               :title="snip.sql"
-              @click="active.sql = snip.sql"
+              @click="loadSqlSafely(snip.sql, snip.title)"
             >
               <span class="mono query-saved-title">{{ snip.title }}</span>
               <span class="mono query-history-sql">{{ snip.sql.slice(0, 48) }}</span>

@@ -552,6 +552,7 @@ async function toggleEnabled(): Promise<void> {
   const root = projectRoot.value;
   const saved = plan.value;
   if (!root || !saved || busy.value) return;
+  busy.value = true;
   error.value = "";
   try {
     plan.value = await patrolConfigSave({
@@ -566,6 +567,8 @@ async function toggleEnabled(): Promise<void> {
     });
   } catch (reason) {
     error.value = String(reason);
+  } finally {
+    busy.value = false;
   }
 }
 
@@ -676,8 +679,9 @@ async function exportScript(os: string): Promise<void> {
     try {
       await copyText(script.content);
       scriptCopied.value = true;
-    } catch {
+    } catch (reason) {
       scriptCopied.value = false;
+      toast(String(reason));
     }
   } catch (reason) {
     error.value = String(reason);
@@ -1090,6 +1094,7 @@ onMounted(() => {
             <Icon name="check" :size="12" />
             <span>{{ t("patrolScriptCopied") }}</span>
           </p>
+          <ErrorBanner v-if="error" :summary="error" />
           <div class="patrol-detail-actions">
             <button class="btn btn-teal" :disabled="busy || !intervalValid || !retainValid" @click="savePlan()">
               {{ t("patrolPlanSave") }}

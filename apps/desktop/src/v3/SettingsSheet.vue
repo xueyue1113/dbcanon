@@ -114,7 +114,14 @@ const settingsOpen = computed({
 
 const notifyDirty = computed(() => Boolean(notifyRef.value?.dirty));
 const aiDirty = computed(() => Boolean(aiRef.value?.dirty));
-const settingsDirty = computed(() => notifyDirty.value || aiDirty.value);
+const connDirty = computed(() => Boolean((connRef.value as { dirty?: boolean } | null)?.dirty));
+const settingsDirty = computed(() => notifyDirty.value || aiDirty.value || connDirty.value);
+function sectionDirty(key: Section): boolean {
+  if (key === "notify") return notifyDirty.value;
+  if (key === "ai") return aiDirty.value;
+  if (key === "data") return connDirty.value;
+  return false;
+}
 const paneDirty = computed(() =>
   active.value === "notify" ? notifyDirty.value : active.value === "ai" ? aiDirty.value : false,
 );
@@ -251,6 +258,7 @@ const discardModal = useModal({
             >
               <span class="settings-nav-ico"><Icon :name="section.icon" :size="14" /></span>
               <span>{{ t(section.label) }}</span>
+              <span v-if="sectionDirty(section.key)" class="badge warn" :title="t('settingUnsavedMark')">•</span>
             </button>
             <p v-if="!visibleSections.length" class="settings-search-empty">{{ t("settingsSearchEmpty") }}</p>
           </div>
@@ -262,29 +270,31 @@ const discardModal = useModal({
                 <div class="section-note">{{ paneHint }}</div>
               </div>
 
-              <SettingsGeneral v-if="active === 'general'" />
-              <SettingsConnections
-                v-else-if="active === 'data' || active === 'agents' || active === 'update'"
-                ref="connRef"
-                :section="connSection"
-                :secret-count="totalSecretCount"
-                :ai-feature-enabled="aiFeatureEnabled"
-              />
-              <SettingsNotify
-                v-else-if="active === 'notify'"
-                ref="notifyRef"
-                :initial-view="initialNotifyView"
-                @meta="onNotifyMeta"
-                @saved="onNotifySaved"
-                @go-patrol="goPatrol"
-              />
-              <SettingsAi
-                v-else-if="active === 'ai'"
-                ref="aiRef"
-                :initial-view="initialAiView"
-                @meta="onAiMeta"
-                @saved="onAiSaved"
-              />
+              <KeepAlive>
+                <SettingsGeneral v-if="active === 'general'" />
+                <SettingsConnections
+                  v-else-if="active === 'data' || active === 'agents' || active === 'update'"
+                  ref="connRef"
+                  :section="connSection"
+                  :secret-count="totalSecretCount"
+                  :ai-feature-enabled="aiFeatureEnabled"
+                />
+                <SettingsNotify
+                  v-else-if="active === 'notify'"
+                  ref="notifyRef"
+                  :initial-view="initialNotifyView"
+                  @meta="onNotifyMeta"
+                  @saved="onNotifySaved"
+                  @go-patrol="goPatrol"
+                />
+                <SettingsAi
+                  v-else-if="active === 'ai'"
+                  ref="aiRef"
+                  :initial-view="initialAiView"
+                  @meta="onAiMeta"
+                  @saved="onAiSaved"
+                />
+              </KeepAlive>
             </div>
 
             <div v-if="activeSection.manual" class="settings-save-bar">
@@ -292,7 +302,7 @@ const discardModal = useModal({
                 <Icon :name="paneDirty ? 'alert' : 'check'" :size="12" />
                 <span>{{ paneDirty ? t("settingUnsavedMark") : t("settingUnsavedNone") }}</span>
               </span>
-              <button class="btn btn-teal" :disabled="saveBusy" @click="saveActivePane()">{{ saveLabel }}</button>
+              <button class="btn btn-teal" :disabled="saveBusy || !paneDirty" @click="saveActivePane()">{{ saveLabel }}</button>
             </div>
           </div>
         </div>

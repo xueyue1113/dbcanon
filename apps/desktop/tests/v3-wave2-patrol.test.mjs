@@ -450,6 +450,7 @@ test("an empty smtp host with other email fields filled is blocked inline", { ti
     const message = "已填写其它邮件字段，请补上 SMTP 主机";
 
     setInput(ui, hostInput(), "");
+    await waitFor(() => !buttonByText(ui, "保存通知配置").disabled);
     buttonByText(ui, "保存通知配置").click();
     await waitFor(() => ui.host.querySelector(".settings-pane").textContent.includes(message));
     assert.equal(invoke.count("notify_config_save"), 0);

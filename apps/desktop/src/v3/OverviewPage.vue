@@ -19,6 +19,7 @@ import {
   workload,
   projectRoot,
   runDemo,
+  runScan,
   state,
   t,
   toast,
@@ -1163,10 +1164,21 @@ function openColFinder(): void {
   }
 }
 
-function jumpToTableFromFinder(tableName: string): void {
+function openFieldFromOverview(tableName: string, columnName?: string): void {
+  if (columnName) {
+    try {
+      localStorage.setItem("dbcanon.v3.tableFocus", JSON.stringify({ table: tableName, column: columnName }));
+    } catch {
+      return;
+    }
+  }
+  void openTable(tableName);
+}
+
+function jumpToTableFromFinder(tableName: string, columnName?: string): void {
   cancelColFinderScan();
   colFinderOpen.value = false;
-  void openTable(tableName);
+  openFieldFromOverview(tableName, columnName);
 }
 
 async function copyTypeConflictReport(): Promise<void> {
@@ -1480,7 +1492,7 @@ apply();
       <h2 class="section-title">{{ t("emptyTitle") }}</h2>
       <p class="section-note">{{ overview.message }}</p>
       <div class="overview-row-actions">
-        <button class="dc-btn dc-btn--primary" @click="state.exportOpen = true">{{ t("export") }}</button>
+        <button class="dc-btn dc-btn--primary" :disabled="state.busy !== ''" @click="runScan()">{{ t("scan") }}</button>
       </div>
     </div>
 
@@ -2096,7 +2108,12 @@ apply();
               </tr>
             </thead>
             <tbody>
-              <tr v-for="entry in dictRows" :key="`${entry.table}.${entry.name}`">
+              <tr
+                v-for="entry in dictRows"
+                :key="`${entry.table}.${entry.name}`"
+                class="clickable-row"
+                @click="openFieldFromOverview(entry.table, entry.name)"
+              >
                 <td class="mono dict-cell-table">{{ entry.table }}</td>
                 <td class="mono dict-cell-name">
                   {{ entry.name }}
@@ -2334,7 +2351,7 @@ apply();
                     :key="`${row.table}.${row.name}`"
                     class="clickable-row"
                     :title="t('ovColFinderJumpHint')"
-                    @click="jumpToTableFromFinder(row.table)"
+                    @click="jumpToTableFromFinder(row.table, row.name)"
                   >
                     <td class="mono">
                       <span>{{ row.name }}</span>
@@ -2375,7 +2392,7 @@ apply();
                         type="button"
                         class="ov-conflict-table-chip mono"
                         :title="t('ovColFinderJumpHint')"
-                        @click="jumpToTableFromFinder(tblName)"
+                        @click="jumpToTableFromFinder(tblName, group.name)"
                       >
                         {{ tblName }}
                       </button>

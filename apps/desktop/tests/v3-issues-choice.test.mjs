@@ -195,9 +195,9 @@ test("issue meaning selection locks other options and keeps the confirmed choice
     await new Promise((resolve) => setTimeout(resolve, 40));
     assert.ok(presets()[1].classList.contains("selected"));
     assert.ok(presets()[0].classList.contains("muted"));
-    assert.equal(presets()[0].querySelector(".meaning-radio").disabled, true);
+    assert.equal(presets()[0].querySelector(".meaning-radio").disabled, false);
     assert.ok(custom().classList.contains("muted"));
-    assert.equal(custom().querySelector(".meaning-radio").disabled, true);
+    assert.equal(custom().querySelector(".meaning-radio").disabled, false);
     assert.equal(confirm().disabled, false);
 
     confirm().click();

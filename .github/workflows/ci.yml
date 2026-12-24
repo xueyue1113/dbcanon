@@ -156,7 +156,7 @@ jobs:
         run: cargo test -p dbcanon-desktop
 
       - name: Run dbcanon-desktop Rust tests (all drivers)
-        run: cargo test -p dbcanon-desktop --features "sqlite mysql postgres doris clickhouse"
+        run: cargo test -p dbcanon-desktop --features "sqlite mysql postgres doris clickhouse ai"
 
   smoke:
     name: End-to-end smoke (scan, patrol, report)

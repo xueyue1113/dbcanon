@@ -133,10 +133,10 @@ async function requestRepair(edge: LineageEdge): Promise<void> {
   repairCompleted.value = false;
   const refFileId = edge.evidence_refs[0]?.file_id ?? "";
   const fileMeta = graph.value?.files.find((f) => f.file_id === refFileId) ?? graph.value?.files[0];
-  const matchedInput =
-    files.value.find((f) => f.name === fileMeta?.name) ??
-    files.value.find((f) => fileMeta?.name && f.name.endsWith(fileMeta.name)) ??
-    files.value[0];
+  const matchedInput = fileMeta?.name
+    ? (files.value.find((f) => f.name === fileMeta.name) ??
+      files.value.find((f) => f.name.endsWith(fileMeta.name)))
+    : undefined;
   const sqlText = matchedInput?.content ?? "";
   if (!sqlText.trim()) {
     repairError.value = t("lineageRepairNoSql");
@@ -170,6 +170,7 @@ function acceptRepair(candidate: LineageAiRepairCandidate): void {
       nextEdges.push(candidate.edge);
     }
     graph.value = { ...graph.value, edges: nextEdges };
+    graphDirty.value = true;
   }
   repairCandidates.value = repairCandidates.value.filter(
     (item) => item.edge.id !== candidate.edge.id,
@@ -808,7 +809,7 @@ const {
   updateCsvMapping, onPick, addDroppedFiles, addPasted, analyze, refreshSaved, autoLoadLatestSaved,
   refreshStale, refreshCatalogOverview, runSearch, requestSave, confirmSave, openSaved,
   confirmDelete, requestReview, quickReviewEdge, confirmReview, batchConfirmCleanEdges, openEgoGraph,
-  preEgoSnapshot, isUnsavedAnalysis, exitEgoGraph, persistSession, restoreSession,
+  preEgoSnapshot, graphDirty, isUnsavedAnalysis, exitEgoGraph, persistSession, restoreSession,
 } = wb;
 
 const canvasFocusLabel = computed(() => {
@@ -897,13 +898,8 @@ async function onDropOnEmpty(event: DragEvent): Promise<void> {
   if (!list || !list.length) return;
   const count = await addDroppedFiles(list);
   if (count <= 0) return;
-  const hasCsv = files.value.some((f) => isCsvLikeFile(f.name));
-  if (!hasCsv) {
-    await analyze();
-  } else {
-    sideTab.value = "sources";
-    sideCollapsed.value = false;
-  }
+  sideTab.value = "sources";
+  sideCollapsed.value = false;
 }
 async function onDropFilesFromSide(list: FileList): Promise<void> {
   await addDroppedFiles(list);
@@ -1620,7 +1616,7 @@ onBeforeUnmount(() => {
 
             <LineageBranchTable
               v-if="canvasMode === 'table'" v-model:table-page="tablePage"
-              :rows="pagedTableRows" :total-rows="filteredTableRows.length" :branch-count="branchCatalog.branches.length"
+              :rows="filteredTableRows" :total-rows="filteredTableRows.length" :branch-count="branchCatalog.branches.length"
               :problem-edge-count="filterCounts.problemEdges" :selected-edge-id="selectedEdgeId" :selected-branch-key="selectedBranchKey"
               :total-table-pages="totalTablePages" :can-batch-confirm="Boolean(graph.id)" :can-review="canReview" :review-busy="reviewBusy"
               :batch-confirm-count="batchConfirmableEdges.length"

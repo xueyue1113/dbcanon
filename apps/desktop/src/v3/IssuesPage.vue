@@ -1063,14 +1063,12 @@ const confirmReason = computed(() => {
   return chosenMeaning.value ? "" : t("confirmNeedChoice");
 });
 
-function isPresetDisabled(index: number): boolean {
-  if (isConfirmedGroup.value) return true;
-  return choice.value !== null && choice.value !== index;
+function isPresetDisabled(_index: number): boolean {
+  return isConfirmedGroup.value;
 }
 
 function isCustomDisabled(): boolean {
-  if (isConfirmedGroup.value) return true;
-  return choice.value !== null && choice.value !== "custom";
+  return isConfirmedGroup.value;
 }
 
 function pickPreset(index: number): void {
@@ -1182,11 +1180,20 @@ async function applyDecision(): Promise<void> {
   }
 }
 
+const batchCancelRequested = ref(false);
+
 function openBatch(): void {
   batchError.value = "";
   batchDone.value = 0;
   batchTotal.value = batchGroups.value;
+  batchCancelRequested.value = false;
   batchOpen.value = true;
+}
+
+function requestBatchCancel(): void {
+  if (batchRunning.value) {
+    batchCancelRequested.value = true;
+  }
 }
 
 async function runBatch(): Promise<void> {
@@ -1195,12 +1202,14 @@ async function runBatch(): Promise<void> {
   const target = batchTarget.value;
   rememberActor();
   batchRunning.value = true;
+  batchCancelRequested.value = false;
   batchError.value = "";
   batchTotal.value = facetCount(target);
   batchDone.value = 0;
   let fields = 0;
   try {
     for (let round = 0; round < 200; round += 1) {
+      if (batchCancelRequested.value) break;
       const outcome = await confirmPrefillBatch(root, target, actor.value.trim(), 200);
       batchDone.value += outcome.groups_done;
       fields += outcome.fields_done;
@@ -1220,6 +1229,7 @@ async function runBatch(): Promise<void> {
     void loadOverview();
   } finally {
     batchRunning.value = false;
+    batchCancelRequested.value = false;
   }
 }
 
@@ -2596,7 +2606,15 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div class="modal-foot">
-          <button class="btn" :disabled="batchRunning" @click="batchModal.close()">{{ t("cancel") }}</button>
+          <button
+            v-if="batchRunning"
+            class="btn"
+            :disabled="batchCancelRequested"
+            @click="requestBatchCancel()"
+          >
+            {{ t("cancel") }}
+          </button>
+          <button v-else class="btn" @click="batchModal.close()">{{ t("cancel") }}</button>
           <button class="btn btn-primary" :disabled="batchRunning" @click="runBatch()">{{ t("batchRun") }}</button>
         </div>
       </div>

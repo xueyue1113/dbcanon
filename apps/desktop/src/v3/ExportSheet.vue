@@ -1471,7 +1471,7 @@ onMounted(() => {
         <ErrorBanner v-if="error" :summary="error" />
       </div>
 
-      <div class="modal-foot export-foot">
+      <div v-if="sheetMode === 'bundle'" class="modal-foot export-foot">
         <span class="mono section-note">{{ outputDirectory() }}</span>
         <div class="export-foot-actions">
           <button type="button" class="btn" :disabled="busy" :title="t('exportCopyMcpHint')" @click="copyMcpConfig()">

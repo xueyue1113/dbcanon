@@ -229,6 +229,10 @@ async function saveNotify(): Promise<void> {
 
 async function sendNotifyTest(): Promise<void> {
   if (notifyBusy.value) return;
+  if (dirty.value) {
+    toast(t("settingUnsavedMark"));
+    return;
+  }
   notifyBusy.value = true;
   notifyError.value = "";
   notifyResults.value = [];

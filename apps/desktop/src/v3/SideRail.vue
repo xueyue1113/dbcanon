@@ -115,7 +115,7 @@ function togglePin(name: string): void {
 }
 
 function openInQuery(name: string): void {
-  useQueryPreset(`SELECT * FROM ${name} LIMIT 50;`, name);
+  useQueryPreset(`SELECT * FROM ${name} LIMIT 100;`, name);
   go("query");
 }
 
@@ -575,7 +575,9 @@ function iconFor(kind: string): string {
     </div>
 
     <div class="tree-scroll" role="list">
-      <div v-if="!plan.groups.length" class="tree-empty">{{ t("treeNoMatch") }}</div>
+      <div v-if="!plan.groups.length" class="tree-empty">
+        {{ (overview?.tables?.length ?? 0) === 0 ? t("emptyTitle") : t("treeNoMatch") }}
+      </div>
       <template v-if="pinnedRows.length && !searching && layerFilter === 'ALL'">
         <button
           type="button"

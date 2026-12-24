@@ -494,8 +494,13 @@ onMounted(async () => {
   }
 });
 
+const dirty = computed(
+  () => Boolean(projectRoot.value) && dataRootDraft.value.trim() !== projectRoot.value.trim(),
+);
+
 defineExpose({
   busy,
+  dirty,
 });
 </script>
 

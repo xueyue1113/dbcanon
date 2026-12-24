@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
 import { copyText } from "./clipboard";
@@ -91,6 +91,7 @@ const canceling = ref(false);
 const error = ref("");
 const cancelNotice = ref("");
 const progressError = ref("");
+let activeProgressTimer: number | null = null;
 const result = ref<SemanticAuditResult | null>(null);
 const filter = ref<ResultFilter>("all");
 const visibleCount = ref(PAGE_SIZE);
@@ -989,7 +990,9 @@ async function run(): Promise<void> {
       progressError.value = t("semanticProgressStale", String(reason));
     }
   };
+  if (activeProgressTimer !== null) window.clearInterval(activeProgressTimer);
   const timer = window.setInterval(() => void poll(), 400);
+  activeProgressTimer = timer;
   try {
     const tuning = {
       sampleRows: sampleRows.value,
@@ -1031,6 +1034,7 @@ async function run(): Promise<void> {
   } finally {
     polling = false;
     window.clearInterval(timer);
+    if (activeProgressTimer === timer) activeProgressTimer = null;
     auditProgress.value = null;
     canceling.value = false;
     if (state.busy === "semantic") state.busy = "";
@@ -1766,6 +1770,13 @@ watch(connectionKey, () => {
   if (activeConnection.value) void loadPersisted();
 });
 
+onBeforeUnmount(() => {
+  if (activeProgressTimer !== null) {
+    window.clearInterval(activeProgressTimer);
+    activeProgressTimer = null;
+  }
+});
+
 onMounted(() => {
   if (overview.value && tables.value.length) restoreScope();
   else if (activeConnection.value) pendingScopeRestore = true;
@@ -1773,6 +1784,23 @@ onMounted(() => {
   if (activeConnection.value) {
     void loadPersisted();
     void loadProjectStatus();
+  }
+  if (state.busy === "semantic" && activeProgressTimer === null) {
+    const resumePoll = async (): Promise<void> => {
+      try {
+        const next = await semanticAuditProgress();
+        if (next) auditProgress.value = next;
+        if (state.busy !== "semantic" && activeProgressTimer !== null) {
+          window.clearInterval(activeProgressTimer);
+          activeProgressTimer = null;
+          auditProgress.value = null;
+        }
+      } catch {
+        undefined;
+      }
+    };
+    activeProgressTimer = window.setInterval(() => void resumePoll(), 400);
+    void resumePoll();
   }
 });
 </script>
@@ -2561,10 +2589,31 @@ onMounted(() => {
                       <span class="status-mark" :class="markClass(row.status)">{{ statusLabel(row.status) }}</span>
                     </td>
                     <td class="semantic-cell-actions">
+                      <div class="semantic-row-actions">
+                        <template v-if="!row.resolved">
+                          <button type="button" class="btn btn-sm" :disabled="busy" @click="resolveRow(row, 'confirmed')">
+                            {{ t("semanticMarkConfirmed") }}
+                          </button>
+                          <button type="button" class="btn btn-sm" :disabled="busy" @click="resolveRow(row, 'ignored')">
+                            {{ t("semanticMarkIgnored") }}
+                          </button>
+                        </template>
+                        <button v-else type="button" class="btn btn-sm" :disabled="busy" @click="reopenRow(row)">
+                          {{ t("semanticReopen") }}
+                        </button>
+                      </div>
                       <div v-if="isAbnormalRow(row)" class="semantic-row-fix">
                         <button type="button" class="btn btn-sm btn-quiet" @click="copyYamlOrTrapFix(row)">
                           <Icon name="copy" :size="12" />
                           <span>{{ t("semanticCopyYamlFix") }}</span>
+                        </button>
+                        <button type="button" class="btn btn-sm btn-quiet" :disabled="busy" @click="openFieldInDictionary(row)">
+                          <Icon name="pencil" :size="12" />
+                          <span>{{ t("semanticFixInDictionary") }}</span>
+                        </button>
+                        <button type="button" class="btn btn-sm btn-quiet" @click="verifyRowInQuery(row)">
+                          <Icon name="query" :size="12" />
+                          <span>{{ t("semanticVerifyQuery") }}</span>
                         </button>
                       </div>
                     </td>

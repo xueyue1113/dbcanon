@@ -2223,14 +2223,16 @@ border: 1px solid var(--dc-line);
 }
 
 .settings-sheet .setting-model-control.ai-wide-control {
-  width: min(400px, 100%);
+  width: 460px;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
 
 .settings-sheet .setting-row .ai-wide-input {
-  width: min(400px, 100%);
+  width: 460px;
+  max-width: 100%;
 }
 
 .settings-sheet .setting-row .ai-key-input {

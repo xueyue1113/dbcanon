@@ -359,7 +359,7 @@ async function runPruneStale(): Promise<void> {
           <h3 class="pii-drawer-title">{{ t("piiDrawerTitle") }}</h3>
           <p class="pii-drawer-sub">{{ t("piiDrawerSubtitle") }}</p>
         </div>
-        <button type="button" class="dc-btn dc-btn--sm dc-btn--ghost" @click="emit('close')">
+        <button type="button" class="dc-btn dc-btn--sm dc-btn--ghost" @click="drawerModal.close()">
           {{ t("close") }}
         </button>
       </header>
@@ -632,7 +632,7 @@ async function runPruneStale(): Promise<void> {
         </ul>
       </section>
 
-      <section v-else class="pii-drawer-body">
+      <section v-else-if="activeTab === 'stale'" class="pii-drawer-body">
         <div class="pii-drawer-toolbar">
           <span class="pii-drawer-sel-count tabular">
             {{ t("ovGovDriftAlert", staleTotal) }}
@@ -666,7 +666,7 @@ async function runPruneStale(): Promise<void> {
         </ul>
       </section>
 
-      <section v-if="activeTab === 'conflicts'" class="pii-drawer-body">
+      <section v-else-if="activeTab === 'conflicts'" class="pii-drawer-body">
         <div v-if="conflicts.length === 0" class="pii-drawer-empty">
           {{ t("piiDrawerEmptyConflicts") }}
         </div>
@@ -708,7 +708,7 @@ async function runPruneStale(): Promise<void> {
         </ul>
       </section>
 
-      <section v-if="activeTab === 'audit'" class="pii-drawer-body">
+      <section v-else-if="activeTab === 'audit'" class="pii-drawer-body">
         <div class="pii-drawer-toolbar">
           <input
             v-model="ignorePatternInput"

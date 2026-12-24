@@ -4,6 +4,7 @@ import Icon from "../Icon.vue";
 import type { LineageEdge, LineageVerificationStatus } from "../api";
 import type { SwimlaneEdge, SwimlaneLayout } from "../lineageViewer";
 import { t } from "../state";
+import { hasOpenModal } from "../useModal";
 import type { CatalogMatchStatus } from "./useLineageGraph";
 
 const HINT_STORAGE_KEY = "dbcanon.v3.lineage.hintOpen";
@@ -72,6 +73,7 @@ const viewerHost = ref<HTMLElement | null>(null);
 const svgEl = ref<SVGSVGElement | null>(null);
 const minimapSvgEl = ref<SVGSVGElement | null>(null);
 const isPanning = ref(false);
+const spacePressed = ref(false);
 const isMinimapDragging = ref(false);
 const viewportBox = ref({ x: 0, y: 0, w: 0, h: 0 });
 let panMoved = false;
@@ -176,17 +178,45 @@ function formatNodeLabel(name: string): string {
   return `${name.slice(0, 14)}…${name.slice(-11)}`;
 }
 
+function isTypingElement(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  const tag = el.tagName?.toLowerCase() ?? "";
+  return tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable;
+}
+
+function onSpaceKeyDown(event: KeyboardEvent): void {
+  if (event.code !== "Space" && event.key !== " ") return;
+  if (props.canvasMode !== "flow" && props.canvasMode !== "swimlane") return;
+  if (!props.swimlane || hasOpenModal() || isTypingElement(event.target)) return;
+  event.preventDefault();
+  if (!spacePressed.value) {
+    spacePressed.value = true;
+  }
+}
+
+function onSpaceKeyUp(event: KeyboardEvent): void {
+  if (event.code !== "Space" && event.key !== " ") return;
+  spacePressed.value = false;
+}
+
+function onWindowBlur(): void {
+  spacePressed.value = false;
+  if (isPanning.value) onPanEnd();
+}
+
 function onPanMove(event: PointerEvent) {
   const wrap = swimlaneWrap.value;
   if (!wrap || !isPanning.value) return;
   const dx = event.clientX - panStartX;
   const dy = event.clientY - panStartY;
-  if (!panMoved && Math.hypot(dx, dy) > 4) {
+  if (!panMoved && (spacePressed.value || Math.hypot(dx, dy) > 4)) {
     panMoved = true;
   }
   if (panMoved) {
     wrap.scrollLeft = panScrollLeft - dx;
     wrap.scrollTop = panScrollTop - dy;
+    updateViewportBox();
   }
 }
 
@@ -202,7 +232,11 @@ function onPanEnd() {
 }
 
 function onPanStart(event: PointerEvent) {
-  if (event.button !== 0 || !swimlaneWrap.value) return;
+  const isMiddle = event.button === 1;
+  if ((event.button !== 0 && !isMiddle) || !swimlaneWrap.value) return;
+  if (spacePressed.value || isMiddle) {
+    event.preventDefault();
+  }
   panMoved = false;
   panStartX = event.clientX;
   panStartY = event.clientY;
@@ -218,8 +252,7 @@ function onSwimlaneWheel(event: WheelEvent) {
   const wrap = swimlaneWrap.value;
   if (!wrap) return;
   const isPinchOrCtrl = event.ctrlKey || event.metaKey;
-  const isMouseWheel = Math.abs(event.deltaX) === 0 && Math.abs(event.deltaY) >= 40 && Number.isInteger(event.deltaY);
-  if (!isPinchOrCtrl && !isMouseWheel) return;
+  if (!isPinchOrCtrl) return;
   event.preventDefault();
   const prevZoom = props.zoomLevel;
   const factor = event.deltaY < 0 ? 1.1 : 0.91;
@@ -238,7 +271,7 @@ function onSwimlaneWheel(event: WheelEvent) {
 }
 
 function onCanvasClick() {
-  if (panMoved) {
+  if (spacePressed.value || panMoved) {
     panMoved = false;
     return;
   }
@@ -246,7 +279,7 @@ function onCanvasClick() {
 }
 
 function onNodeClick(nodeId: string) {
-  if (panMoved) {
+  if (spacePressed.value || panMoved) {
     panMoved = false;
     return;
   }
@@ -254,11 +287,15 @@ function onNodeClick(nodeId: string) {
 }
 
 function onNodeDblClick(nodeId: string) {
+  if (spacePressed.value || panMoved) {
+    panMoved = false;
+    return;
+  }
   emit("focusNode", nodeId);
 }
 
 function onEdgeClick(edgeId: string) {
-  if (panMoved) {
+  if (spacePressed.value || panMoved) {
     panMoved = false;
     return;
   }
@@ -268,6 +305,9 @@ function onEdgeClick(edgeId: string) {
 onMounted(() => {
   void nextTick(() => updateViewportBox());
   window.addEventListener("resize", updateViewportBox);
+  window.addEventListener("keydown", onSpaceKeyDown);
+  window.addEventListener("keyup", onSpaceKeyUp);
+  window.addEventListener("blur", onWindowBlur);
 });
 
 watch(
@@ -281,6 +321,9 @@ onBeforeUnmount(() => {
   detachPanListeners();
   detachMinimapListeners();
   window.removeEventListener("resize", updateViewportBox);
+  window.removeEventListener("keydown", onSpaceKeyDown);
+  window.removeEventListener("keyup", onSpaceKeyUp);
+  window.removeEventListener("blur", onWindowBlur);
 });
 
 function matchesRiskFilter(node: { hasPii: boolean; riskTier?: string; isFocus: boolean }): boolean {
@@ -370,7 +413,7 @@ function nodeTitle(node: { id: string; name: string; layer: string; fieldCount: 
     <div
       ref="swimlaneWrap"
       class="lineage-swimlane-wrap"
-      :class="{ 'is-panning': isPanning }"
+      :class="{ 'is-panning': isPanning, 'is-space-pan': spacePressed }"
       @pointerdown="onPanStart"
       @wheel="onSwimlaneWheel"
       @scroll="updateViewportBox"

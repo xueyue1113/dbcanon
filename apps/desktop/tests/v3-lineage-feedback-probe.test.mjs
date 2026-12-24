@@ -514,6 +514,8 @@ test("table page runs read-only quality probe and renders structured report", { 
     );
     assert.ok(row);
     row.click();
+    await waitFor(() => buttonByText(ui, "结构工具") !== undefined);
+    buttonByText(ui, "结构工具").click();
     await waitFor(() => buttonByText(ui, "质量探查") !== undefined);
     buttonByText(ui, "质量探查").click();
     await waitFor(() => invoke.count("table_quality_probe_plan") === 1);

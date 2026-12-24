@@ -2047,10 +2047,14 @@ box-shadow: var(--dc-shadow-sm);
   display: flex;
   align-items: center;
   gap: 6px;
+  width: 100%;
   padding: 4px 6px;
+  border: 0;
   border-radius: var(--dc-r-sm);
+  background: transparent;
   font-size: var(--dc-fs-xs);
   color: var(--dc-text);
+  text-align: left;
   cursor: pointer;
 }
 

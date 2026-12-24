@@ -383,6 +383,7 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
       currentId.value = entry.id;
       rememberGraphId(entry.id);
       graph.value = { ...graph.value, id: entry.id, name: entry.name, status: "saved" };
+      graphDirty.value = false;
       saveOpen.value = false;
       showToast(t("lineageSaved", entry.name), { tone: "success" });
       await refreshSaved();
@@ -401,6 +402,7 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
       const loaded = await lineageGet({ project_root: root.value, id: entry.id });
       activeEgo.value = null;
       preEgoSnapshot.value = null;
+      graphDirty.value = false;
       currentId.value = loaded.id;
       saveName.value = loaded.name;
       aiUsed.value = false;
@@ -457,8 +459,14 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
         actor: name || t("lineageReviewActorDefault"),
         note: null,
       });
-      if (name) localStorage.setItem("dbcanon.v3.actor", name);
-      graph.value = next;
+      if (name) {
+        try {
+          localStorage.setItem("dbcanon.v3.actor", name);
+        } catch {
+          undefined;
+        }
+      }
+      applyGraph(next);
       await refreshSaved();
       showToast(t(action === "accept" ? "lineageQuickReviewDone" : "lineageQuickRejectDone"), { tone: "success" });
     } catch (reason) {
@@ -571,8 +579,11 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     }
   }
 
+  const graphDirty = ref(false);
+
   const isUnsavedAnalysis = computed(() => {
     if (!graph.value || activeEgo.value) return false;
+    if (graphDirty.value) return true;
     if (graph.value.status === "saved" && currentId.value && saved.value.some((s) => s.id === currentId.value)) {
       return false;
     }
@@ -712,6 +723,7 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     batchConfirmCleanEdges,
     openEgoGraph,
     preEgoSnapshot,
+    graphDirty,
     isUnsavedAnalysis,
     exitEgoGraph,
     persistSession,

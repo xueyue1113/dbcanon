@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import { useModal } from "./useModal";
 import { useQueryPreset } from "./queryBus";
@@ -45,6 +45,21 @@ function readRecentCommands(): string[] {
 }
 
 const recentCommandIds = ref<string[]>(readRecentCommands());
+const pinnedVersion = ref(0);
+
+function onPinnedRefresh(): void {
+  pinnedVersion.value += 1;
+}
+
+onMounted(() => {
+  window.addEventListener("dbcanon:pinned-changed", onPinnedRefresh);
+  window.addEventListener("storage", onPinnedRefresh);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("dbcanon:pinned-changed", onPinnedRefresh);
+  window.removeEventListener("storage", onPinnedRefresh);
+});
 
 function recordRecentCommand(id: string): void {
   if (!id || id.startsWith("tbl-") || id.startsWith("pinned-") || id.startsWith("recent-")) return;
@@ -77,6 +92,7 @@ interface PaletteItem {
   id: string;
   key: string;
   label: string;
+  keywords?: string;
   badge?: string;
   mono?: boolean;
   confirm?: boolean;
@@ -169,6 +185,7 @@ const contextItems = computed<PaletteItem[]>(() => {
 });
 
 const pinnedTableItems = computed<PaletteItem[]>(() => {
+  void pinnedVersion.value;
   if (modeFilter.value !== "all" || needle.value.length > 0) return [];
   let names: string[] = [];
   try {
@@ -255,16 +272,18 @@ const tableHidden = computed(() => Math.max(0, matchedTables.value.length - tabl
 const viewItems = computed<PaletteItem[]>(() => {
   if (modeFilter.value === "tables" || modeFilter.value === "connections") return [];
   const list: PaletteItem[] = [
-    { id: "view-overview", key: "navOverview", label: t("navOverview"), run: () => go("overview") },
-    { id: "view-issues", key: "navIssues", label: t("navIssues"), run: () => go("issues") },
-    { id: "view-semantic", key: "navSemantic", label: t("navSemantic"), run: () => go("semantic") },
-    { id: "view-query", key: "navQuery", label: t("navQuery"), run: () => go("query") },
+    { id: "view-overview", key: "navOverview", label: t("navOverview"), keywords: "overview home dashboard", run: () => go("overview") },
+    { id: "view-issues", key: "navIssues", label: t("navIssues"), keywords: "issues comments governance", run: () => go("issues") },
+    { id: "view-semantic", key: "navSemantic", label: t("navSemantic"), keywords: "semantic audit check", run: () => go("semantic") },
+    { id: "view-query", key: "navQuery", label: t("navQuery"), keywords: "query sql editor console", run: () => go("query") },
     ...(lineageEnabled.value
-      ? [{ id: "view-lineage", key: "navLineage", label: t("navLineage"), run: () => go("lineage") }]
+      ? [{ id: "view-lineage", key: "navLineage", label: t("navLineage"), keywords: "lineage graph dag sql", run: () => go("lineage") }]
       : []),
-    { id: "view-patrol", key: "navPatrol", label: t("navPatrol"), run: () => go("patrol") },
+    { id: "view-patrol", key: "navPatrol", label: t("navPatrol"), keywords: "patrol schedule monitor", run: () => go("patrol") },
   ];
-  return list.filter((item) => !needle.value || item.label.toLowerCase().includes(needle.value));
+  return list.filter(
+    (item) => !needle.value || `${item.label} ${item.keywords ?? ""}`.toLowerCase().includes(needle.value),
+  );
 });
 
 const connectionItems = computed<PaletteItem[]>(() => {
@@ -284,38 +303,43 @@ const connectionItems = computed<PaletteItem[]>(() => {
 const actionItems = computed<PaletteItem[]>(() => {
   if (modeFilter.value === "tables" || modeFilter.value === "connections") return [];
   const list: PaletteItem[] = [
-    { id: "act-scan", key: "actionScan", label: t("actionScan"), run: () => void runScanAction() },
-    { id: "act-pii-triage", key: "actionPiiTriage", label: t("actionPiiTriage"), run: () => (state.piiTriageOpen = true) },
-    { id: "act-export", key: "actionExport", label: t("actionExport"), run: () => (state.exportOpen = true) },
-    { id: "act-settings", key: "actionSettings", label: t("actionSettings"), run: () => (state.settingsOpen = true) },
-    { id: "act-new-conn", key: "actionNewConn", label: t("actionNewConn"), run: () => ((state.connEditId = ""), (state.connOpen = true)) },
-    { id: "act-shortcuts", key: "actionShortcuts", label: t("actionShortcuts"), run: () => (state.shortcutsOpen = true) },
+    { id: "act-scan", key: "actionScan", label: t("actionScan"), keywords: "scan refresh metadata", run: () => void runScanAction() },
+    { id: "act-pii-triage", key: "actionPiiTriage", label: t("actionPiiTriage"), keywords: "pii sensitive triage privacy", run: () => (state.piiTriageOpen = true) },
+    { id: "act-export", key: "actionExport", label: t("actionExport"), keywords: "export bundle studio markdown", run: () => (state.exportOpen = true) },
+    { id: "act-settings", key: "actionSettings", label: t("actionSettings"), keywords: "settings preferences config", run: () => (state.settingsOpen = true) },
+    { id: "act-new-conn", key: "actionNewConn", label: t("actionNewConn"), keywords: "connection database new add", run: () => ((state.connEditId = ""), (state.connOpen = true)) },
+    { id: "act-shortcuts", key: "actionShortcuts", label: t("actionShortcuts"), keywords: "shortcuts keyboard hotkeys help", run: () => (state.shortcutsOpen = true) },
     {
       id: "act-density",
       key: "actionToggleDensity",
       label: t("actionToggleDensity"),
+      keywords: "density compact comfort",
       run: () => {
         state.density = state.density === "compact" ? "comfort" : "compact";
         persistPreferences();
         applyDocumentAttrs();
       },
     },
-    { id: "act-rail", key: "railCollapse", label: t("railCollapse"), run: () => toggleRailCollapsed() },
+    { id: "act-rail", key: "railCollapse", label: t("railCollapse"), keywords: "sidebar rail collapse toggle", run: () => toggleRailCollapsed() },
     {
       id: "act-theme",
       key: "actionToggleTheme",
       label: t("actionToggleTheme"),
+      keywords: "theme dark light mode",
       run: () => setTheme(resolvedTheme.value === "dark" ? "light" : "dark"),
     },
     {
       id: "act-lang",
       key: "actionToggleLang",
       label: t("actionToggleLang"),
+      keywords: "language english chinese zh en",
       run: () => setLang(state.lang === "zh" ? "en" : "zh"),
     },
-    { id: "act-demo", key: "actionDemo", label: t("actionDemo"), confirm: true, run: () => void runDemo() },
+    { id: "act-demo", key: "actionDemo", label: t("actionDemo"), keywords: "demo sample sandbox", confirm: true, run: () => void runDemo() },
   ];
-  return list.filter((item) => !needle.value || item.label.toLowerCase().includes(needle.value));
+  return list.filter(
+    (item) => !needle.value || `${item.label} ${item.keywords ?? ""}`.toLowerCase().includes(needle.value),
+  );
 });
 
 const recentActionItems = computed<PaletteItem[]>(() => {
@@ -349,11 +373,14 @@ const groups = computed<PaletteGroup[]>(() => {
   if (tableItems.value.length) {
     result.push({ id: "tables", label: t("cmdkTables"), items: tableItems.value, overflow: tableHidden.value });
   }
-  if (viewItems.value.length) result.push({ id: "views", label: t("cmdkViews"), items: viewItems.value });
+  const recentSet = new Set(recentActionItems.value.map((item) => item.id.slice(3)));
+  const remainingViews = recentSet.size ? viewItems.value.filter((item) => !recentSet.has(item.id)) : viewItems.value;
+  const remainingActions = recentSet.size ? actionItems.value.filter((item) => !recentSet.has(item.id)) : actionItems.value;
+  if (remainingViews.length) result.push({ id: "views", label: t("cmdkViews"), items: remainingViews });
   if (connectionItems.value.length && (modeFilter.value === "connections" || needle.value.length > 0)) {
     result.push({ id: "connections", label: t("cmdkConnections"), items: connectionItems.value });
   }
-  if (actionItems.value.length) result.push({ id: "actions", label: t("cmdkActions"), items: actionItems.value });
+  if (remainingActions.length) result.push({ id: "actions", label: t("cmdkActions"), items: remainingActions });
   return result;
 });
 

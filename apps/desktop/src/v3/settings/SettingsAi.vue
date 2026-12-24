@@ -25,17 +25,6 @@ const emit = defineEmits<{
   saved: [view: AiConfigView];
 }>();
 
-const AI_PRESETS = [
-  { id: "openai", label: "OpenAI", kind: "openai_compatible", base_url: "https://api.openai.com/v1", model: "gpt-4o-mini" },
-  { id: "deepseek", label: "DeepSeek", kind: "openai_compatible", base_url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
-  { id: "anthropic", label: "Claude", kind: "anthropic", base_url: "https://api.anthropic.com", model: "claude-sonnet-4-5" },
-  { id: "gemini", label: "Gemini", kind: "openai_compatible", base_url: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash" },
-  { id: "qwen", label: "Qwen / 通义", kind: "openai_compatible", base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus" },
-  { id: "openrouter", label: "OpenRouter", kind: "openai_compatible", base_url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini" },
-  { id: "ollama", label: "Ollama", kind: "ollama", base_url: "http://127.0.0.1:11434", model: "qwen2.5" },
-  { id: "disabled", label: "Off / 关闭", kind: "disabled", base_url: "", model: "" },
-];
-
 const AI_FORMATS = ["disabled", "openai_compatible", "anthropic", "ollama"];
 
 const AI_BASE_DEFAULTS: Record<string, string> = {
@@ -98,21 +87,6 @@ function normalizeAiKind(kind: string): string {
   if (AI_FORMATS.includes(kind)) return kind;
   if (kind === "openai" || kind === "deepseek") return "openai_compatible";
   return "disabled";
-}
-
-function applyAiPreset(preset: (typeof AI_PRESETS)[number]): void {
-  aiForm.kind = preset.kind;
-  aiForm.base_url = preset.base_url;
-  aiForm.model = preset.model;
-  aiError.value = "";
-  aiProbeResult.value = null;
-}
-
-function isAiPresetActive(preset: (typeof AI_PRESETS)[number]): boolean {
-  if (preset.kind === "disabled") return aiForm.kind === "disabled";
-  if (aiForm.kind !== preset.kind) return false;
-  if (!preset.base_url) return false;
-  return aiForm.base_url.trim().toLowerCase().startsWith(preset.base_url.toLowerCase());
 }
 
 function aiInsecureHttp(url: string): boolean {
@@ -390,24 +364,6 @@ defineExpose({
       <span class="ai-state-pill" :class="{ on: aiForm.kind !== 'disabled' }">
         {{ aiForm.kind !== "disabled" ? t("settingAiStateOn") : t("settingAiStateOff") }}
       </span>
-    </div>
-    <div class="setting-row setting-row-stack">
-      <div>
-        <div class="setting-label">{{ t("settingAiPresets") }}</div>
-        <div class="setting-help">{{ t("settingAiPresetsHint") }}</div>
-      </div>
-      <div class="ai-preset-grid">
-        <button
-          v-for="preset in AI_PRESETS"
-          :key="preset.id"
-          type="button"
-          class="ai-preset-pill"
-          :class="{ active: isAiPresetActive(preset) }"
-          @click="applyAiPreset(preset)"
-        >
-          {{ preset.label }}
-        </button>
-      </div>
     </div>
     <div class="setting-row">
       <span class="setting-label">{{ t("settingAiFormat") }}</span>

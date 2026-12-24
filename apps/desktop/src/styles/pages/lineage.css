@@ -2190,7 +2190,14 @@ html[data-theme="dark"] .lineage-canvas {
   cursor: grab;
 }
 
-.lineage-swimlane-wrap.is-panning {
+.lineage-swimlane-wrap.is-space-pan,
+.lineage-swimlane-wrap.is-space-pan * {
+  cursor: grab;
+  user-select: none;
+}
+
+.lineage-swimlane-wrap.is-panning,
+.lineage-swimlane-wrap.is-panning * {
   cursor: grabbing;
   user-select: none;
 }
