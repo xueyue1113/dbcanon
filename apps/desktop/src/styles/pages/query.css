@@ -247,7 +247,6 @@
 
 .sql-tok-keyword {
   color: var(--dc-brand);
-  font-weight: 600;
 }
 
 html[data-theme="dark"] .sql-tok-number {
@@ -463,7 +462,7 @@ html[data-theme="dark"] .sql-tok-function {
 
 .query-history-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
 }
 
@@ -1041,7 +1040,6 @@ html[data-theme="dark"] .sql-tok-function {
 
 .query-page .sql-highlight .sql-tok-keyword {
   color: var(--dc-accent-ink);
-  font-weight: var(--dc-fw-semibold);
 }
 
 .query-page .sql-completion-menu {

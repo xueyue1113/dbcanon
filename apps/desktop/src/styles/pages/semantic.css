@@ -990,7 +990,7 @@
 
 .cluster-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
   gap: 10px;
   align-items: start;
 }
@@ -2680,7 +2680,7 @@
 }
 
 .semantic-page .cluster-list {
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
   gap: var(--dc-gap);
 }
 
@@ -2719,9 +2719,6 @@
 }
 
 @media (max-width: 1280px) {
-  .semantic-page .semantic-split .semantic-pane-left {
-    display: none;
-  }
   .semantic-page .semantic-split {
     grid-template-columns: minmax(0, 1fr);
   }

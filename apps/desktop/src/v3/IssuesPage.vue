@@ -910,7 +910,9 @@ watch(
 );
 
 function triageMax(): number {
-  return Math.max(TRIAGE_MIN, Math.min(TRIAGE_MAX_LIMIT, Math.round(window.innerWidth * 0.6)));
+  const split = document.querySelector(".issues-page .triage-split") as HTMLElement | null;
+  const basis = split && split.clientWidth > 0 ? split.clientWidth - 320 : window.innerWidth - 360;
+  return Math.max(TRIAGE_MIN, Math.min(TRIAGE_MAX_LIMIT, Math.round(basis)));
 }
 
 function beginTriageResize(event: PointerEvent): void {

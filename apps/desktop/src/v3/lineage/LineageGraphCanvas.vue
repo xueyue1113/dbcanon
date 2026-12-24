@@ -173,20 +173,49 @@ const nodeNameById = computed(() => {
   return map;
 });
 
+function charDisplayWidth(ch: string): number {
+  const cp = ch.codePointAt(0) ?? 0;
+  return (cp >= 0x1100 && cp <= 0x115f) ||
+    (cp >= 0x2e80 && cp <= 0xa4cf) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe10 && cp <= 0xfe6f) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6)
+    ? 2
+    : 1;
+}
+
 function formatNodeLabel(name: string): string {
-  if (name.length <= 26) return name;
-  return `${name.slice(0, 14)}…${name.slice(-11)}`;
+  let width = 0;
+  let out = "";
+  for (const ch of name) {
+    const w = charDisplayWidth(ch);
+    if (width + w > 24) return `${out}…`;
+    out += ch;
+    width += w;
+  }
+  return name;
 }
 
 function isTypingElement(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   if (!el) return false;
   const tag = el.tagName?.toLowerCase() ?? "";
-  return tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable;
+  return (
+    tag === "input" ||
+    tag === "textarea" ||
+    tag === "select" ||
+    tag === "button" ||
+    tag === "a" ||
+    tag === "summary" ||
+    el.isContentEditable
+  );
 }
 
 function onSpaceKeyDown(event: KeyboardEvent): void {
   if (event.code !== "Space" && event.key !== " ") return;
+  if (event.repeat) return;
   if (props.canvasMode !== "flow" && props.canvasMode !== "swimlane") return;
   if (!props.swimlane || hasOpenModal() || isTypingElement(event.target)) return;
   event.preventDefault();
@@ -267,6 +296,7 @@ function onSwimlaneWheel(event: WheelEvent) {
   void nextTick(() => {
     wrap.scrollLeft = Math.max(0, contentX * next - cursorX);
     wrap.scrollTop = Math.max(0, contentY * next - cursorY);
+    updateViewportBox();
   });
 }
 

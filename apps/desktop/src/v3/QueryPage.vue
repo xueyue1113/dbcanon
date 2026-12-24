@@ -352,19 +352,28 @@ function closeCompletion(): void {
   completionIndex.value = 0;
 }
 
+function visualCols(text: string): number {
+  let w = 0;
+  for (const ch of text) {
+    w += (ch.codePointAt(0) ?? 0) > 0x2e7f ? 2 : 1;
+  }
+  return w;
+}
+
 function positionCompletion(start: number): void {
   const editor = editorRef.value;
   const sql = editor?.value ?? active.value?.sql ?? "";
   const before = sql.slice(0, Math.max(0, start));
   const lines = before.split("\n");
   const line = lines.length - 1;
-  const column = lines[lines.length - 1].length;
+  const column = visualCols(lines[lines.length - 1]);
   const size = prefs.editorSize;
   const lineHeight = size * 1.7;
   const charWidth = size * 0.62;
   const top = 12 + (line + 1) * lineHeight - (editor?.scrollTop ?? 0);
   const left = 14 + column * charWidth - (editor?.scrollLeft ?? 0);
-  completionPos.value = { top: Math.max(4, top), left: Math.max(4, Math.min(left, 240)) };
+  const maxLeft = editor ? Math.max(120, editor.clientWidth - 260) : 480;
+  completionPos.value = { top: Math.max(4, top), left: Math.max(4, Math.min(left, maxLeft)) };
 }
 
 const fetchedCompletionTables = new Set<string>();
@@ -1981,7 +1990,7 @@ const chartSeries = computed(() => {
     return {
       idx,
       label: item.label,
-      shortLabel: item.label.length > 10 ? `${item.label.slice(0, 9)}…` : item.label,
+      shortLabel: visualCols(item.label) > 12 ? `${item.label.slice(0, 8)}…` : item.label,
       value: item.value,
       displayVal: item.displayVal,
       cx,
@@ -2062,7 +2071,7 @@ const hbarSeries = computed(() => {
     return {
       idx,
       label: item.label,
-      shortLabel: item.label.length > 18 ? `${item.label.slice(0, 17)}…` : item.label,
+      shortLabel: visualCols(item.label) > 20 ? `${item.label.slice(0, 14)}…` : item.label,
       value: item.value,
       displayVal: item.displayVal,
       x: HBAR_PAD.left,

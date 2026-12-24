@@ -23,6 +23,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   meta: [payload: { hasKey: boolean; featureEnabled: boolean }];
   saved: [view: AiConfigView];
+  dirtyChange: [value: boolean];
+  busyChange: [value: boolean];
 }>();
 
 const AI_FORMATS = ["disabled", "openai_compatible", "anthropic", "ollama"];
@@ -333,6 +335,16 @@ const dirty = computed(() => {
 });
 
 watch(
+  () => [aiForm.kind, aiForm.base_url, aiForm.model],
+  () => {
+    aiProbeResult.value = null;
+  },
+);
+
+watch(dirty, (val) => emit("dirtyChange", val), { immediate: true });
+watch(aiBusy, (val) => emit("busyChange", val), { immediate: true });
+
+watch(
   () => props.initialView,
   (view) => {
     if (view && !aiView.value) applyAiView(view);
@@ -590,10 +602,15 @@ defineExpose({
 }
 .ai-status {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin: 4px 0;
   font-size: var(--dc-fs-xs);
+}
+.ai-status > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .ai-status-ok {
   color: var(--dc-brand);

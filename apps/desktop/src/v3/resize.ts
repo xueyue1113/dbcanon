@@ -19,37 +19,57 @@ export interface KeyboardResizeOptions {
 }
 
 function clampResize(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
+  const hi = Math.max(min, max);
+  return Math.min(hi, Math.max(min, value));
 }
 
 export function startHorizontalResize(event: PointerEvent, options: DragResizeOptions): void {
   event.preventDefault();
   const startX = event.clientX;
   const handle = event.currentTarget as HTMLElement | null;
+  const prevCursor = document.body.style.cursor;
+  const prevUserSelect = document.body.style.userSelect;
+  let lastX = startX;
+  let finished = false;
   const compute = (clientX: number): number => {
     const delta = clientX - startX;
     return clampResize(options.start + (options.invert ? -delta : delta), options.min, options.max);
   };
+  document.body.style.cursor = "col-resize";
+  document.body.style.userSelect = "none";
   try {
     handle?.setPointerCapture(event.pointerId);
   } catch {
     undefined;
   }
   const move = (moveEvent: PointerEvent): void => {
-    options.onMove(compute(moveEvent.clientX));
+    lastX = moveEvent.clientX;
+    options.onMove(compute(lastX));
   };
-  const up = (upEvent: PointerEvent): void => {
+  const finish = (endEvent?: PointerEvent | Event): void => {
+    if (finished) return;
+    finished = true;
     window.removeEventListener("pointermove", move);
-    window.removeEventListener("pointerup", up);
+    window.removeEventListener("pointerup", finish);
+    window.removeEventListener("pointercancel", finish);
+    window.removeEventListener("blur", finish);
+    handle?.removeEventListener("lostpointercapture", finish);
+    document.body.style.cursor = prevCursor;
+    document.body.style.userSelect = prevUserSelect;
+    const pointerId = endEvent && "pointerId" in endEvent ? (endEvent as PointerEvent).pointerId : event.pointerId;
     try {
-      handle?.releasePointerCapture(upEvent.pointerId);
+      handle?.releasePointerCapture(pointerId);
     } catch {
       undefined;
     }
-    options.onEnd?.(compute(upEvent.clientX));
+    const endX = endEvent && "clientX" in endEvent ? (endEvent as PointerEvent).clientX : lastX;
+    options.onEnd?.(compute(endX));
   };
   window.addEventListener("pointermove", move);
-  window.addEventListener("pointerup", up);
+  window.addEventListener("pointerup", finish);
+  window.addEventListener("pointercancel", finish);
+  window.addEventListener("blur", finish);
+  handle?.addEventListener("lostpointercapture", finish);
 }
 
 export function handleHorizontalResizeKey(

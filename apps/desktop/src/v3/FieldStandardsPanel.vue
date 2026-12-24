@@ -246,18 +246,22 @@ async function runAudit(): Promise<void> {
   void loadPolicy();
   void loadSplitStatus();
   try {
-    report.value = await fieldStandardsAudit({
+    const nextReport = await fieldStandardsAudit({
       project_root: root,
       rule_code: null,
       limit: 500,
     });
+    if (projectRoot.value !== root) return;
+    report.value = nextReport;
     if (selectedRule.value !== "all" && !(selectedRule.value in (report.value?.by_rule ?? {}))) {
       selectedRule.value = "all";
     }
   } catch (reason) {
+    if (projectRoot.value !== root) return;
+    report.value = null;
     errorText.value = String(reason);
   } finally {
-    loading.value = false;
+    if (projectRoot.value === root) loading.value = false;
   }
 }
 
@@ -374,6 +378,11 @@ onMounted(() => {
 
     <div v-else-if="loading && !report" class="ai-req-empty">
       <p class="section-note">{{ t("fsLoading") }}</p>
+    </div>
+
+    <div v-else-if="!visibleFindings.length && totalFindings > 0" class="ai-req-empty">
+      <Icon name="filter" :size="20" class="ai-req-empty-icon" />
+      <p class="ai-req-empty-text">{{ t("aiReqEmptyFiltered") }}</p>
     </div>
 
     <div v-else-if="!visibleFindings.length" class="ai-req-empty">
@@ -645,6 +654,9 @@ onMounted(() => {
 }
 
 .pc-dir {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-size: var(--dc-fs-xs);
   color: var(--dc-text-3);
   padding: 1px 6px;

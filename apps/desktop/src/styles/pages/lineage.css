@@ -2607,7 +2607,14 @@ html[data-theme="dark"] .lineage-canvas {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   max-width: 240px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.lineage-cell-table > span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3127,10 +3134,7 @@ box-shadow: var(--dc-shadow-sm);
 
 @media (max-width: 1360px) {
   .lineage-page .lineage-work {
-    grid-template-columns: minmax(0, 1fr) 300px;
-  }
-  .lineage-page .lineage-work .lineage-side {
-    display: none;
+    grid-template-columns: minmax(0, 1fr);
   }
   .lineage-page .lineage-work.detail-collapsed {
     grid-template-columns: minmax(0, 1fr);

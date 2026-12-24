@@ -441,7 +441,7 @@ function isExpanded(edgeId: string): boolean {
         </tbody>
       </table>
     </div>
-    <div v-if="totalTablePages > 1" class="lineage-pager">
+    <div v-if="effectiveTotalPages > 1" class="lineage-pager">
       <button
         type="button"
         class="btn btn-sm"
@@ -450,11 +450,11 @@ function isExpanded(edgeId: string): boolean {
       >
         {{ t("lineagePrevPage") }}
       </button>
-      <span class="mono section-note">{{ tablePage }} / {{ totalTablePages }}</span>
+      <span class="mono section-note">{{ tablePage }} / {{ effectiveTotalPages }}</span>
       <button
         type="button"
         class="btn btn-sm"
-        :disabled="tablePage >= totalTablePages"
+        :disabled="tablePage >= effectiveTotalPages"
         @click="emit('update:tablePage', tablePage + 1)"
       >
         {{ t("lineageNextPage") }}

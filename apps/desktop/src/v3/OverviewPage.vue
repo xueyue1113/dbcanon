@@ -648,17 +648,21 @@ function artifactLabel(key: string): string {
   return t(`artifact_${key}`);
 }
 
+let artifactsSeq = 0;
 async function loadArtifacts(): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
+  const seq = ++artifactsSeq;
   try {
     const bundle = await exportStatus({ project_root: root, lang: state.lang });
+    if (seq !== artifactsSeq) return;
     artifacts.value = bundle.files;
     artifactDir.value = bundle.directory;
     if (!artifacts.value.some((file) => file.key === artifactKey.value)) {
       artifactKey.value = artifacts.value[0]?.key ?? "";
     }
   } catch (reason) {
+    if (seq !== artifactsSeq) return;
     toast(String(reason));
   }
 }
@@ -782,15 +786,20 @@ const staleCount = computed(
   () => (postureAudit.value?.stale_tables.length ?? 0) + (postureAudit.value?.stale_columns.length ?? 0),
 );
 
+let postureSeq = 0;
 async function loadPostureAudit(): Promise<void> {
   const root = projectRoot.value;
   if (!root) {
     postureAudit.value = null;
     return;
   }
+  const seq = ++postureSeq;
   try {
-    postureAudit.value = await governanceAudit(root);
+    const view = await governanceAudit(root);
+    if (seq !== postureSeq) return;
+    postureAudit.value = view;
   } catch {
+    if (seq !== postureSeq) return;
     postureAudit.value = null;
   }
 }

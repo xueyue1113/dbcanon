@@ -165,7 +165,7 @@
 
 .cw-split-host {
       display: grid;
-      grid-template-columns: 1fr 124px;
+      grid-template-columns: minmax(0, 1fr) 124px;
       gap: 8px;
       width: 100%;
     }
@@ -326,6 +326,7 @@
 
 .cw-paste-input {
   flex: 1;
+  min-width: 0;
 }
 
 .cw-host-row {
@@ -369,6 +370,7 @@
   display: flex;
   gap: 6px;
   flex: 1;
+  min-width: 0;
   align-items: center;
 }
 

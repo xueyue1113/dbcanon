@@ -540,18 +540,25 @@ function applyPlan(view: PatrolView): void {
   };
 }
 
+let patrolLoadSeq = 0;
 async function load(): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
+  const seq = ++patrolLoadSeq;
   error.value = "";
   try {
-    applyPlan(await patrolConfigGet(root));
-    history.value = await patrolHistoryList(root);
+    const nextPlan = await patrolConfigGet(root);
+    if (seq !== patrolLoadSeq) return;
+    const nextHistory = await patrolHistoryList(root);
+    if (seq !== patrolLoadSeq) return;
+    applyPlan(nextPlan);
+    history.value = nextHistory;
     if (!diffFrom.value) diffFrom.value = history.value.entries[1]?.id ?? "";
     if (!diffTo.value) diffTo.value = history.value.entries[0]?.id ?? "";
     if (!compareRunA.value) compareRunA.value = history.value.entries[1]?.id ?? "";
     if (!compareRunB.value) compareRunB.value = history.value.entries[0]?.id ?? "";
   } catch (reason) {
+    if (seq !== patrolLoadSeq) return;
     error.value = String(reason);
   }
 }

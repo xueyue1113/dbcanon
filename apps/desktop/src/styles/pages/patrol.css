@@ -583,7 +583,7 @@ box-shadow: var(--dc-shadow-sm);
 
 .patrol-page .archive-timeline .patrol-strip {
   display: grid;
-  grid-template-columns: 170px 104px 116px 110px auto 1fr;
+  grid-template-columns: minmax(0, 170px) minmax(0, 104px) minmax(0, 116px) minmax(0, 110px) auto minmax(0, 1fr);
   align-items: center;
   gap: 10px 14px;
   padding: 10px 14px;
@@ -598,7 +598,7 @@ box-shadow: var(--dc-shadow-sm);
   gap: 6px;
 }
 
-@media (max-width: 980px) {
+@media (max-width: 1180px) {
   .patrol-page .archive-timeline .patrol-strip {
     grid-template-columns: minmax(0, 1fr);
   }

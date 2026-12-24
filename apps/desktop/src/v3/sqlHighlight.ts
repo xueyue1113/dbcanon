@@ -178,10 +178,20 @@ export function tokenizeSql(sql: string): SqlToken[] {
       continue;
     }
     if (char === "\"" || char === "`") {
-      const close = sql.indexOf(char, index + 1);
-      const end = close === -1 ? sql.length : close + 1;
-      push(sql.slice(index, end), "identifier");
-      index = end;
+      let cursor = index + 1;
+      while (cursor < sql.length) {
+        if (sql[cursor] === char) {
+          if (sql[cursor + 1] === char) {
+            cursor += 2;
+            continue;
+          }
+          cursor += 1;
+          break;
+        }
+        cursor += 1;
+      }
+      push(sql.slice(index, cursor), "identifier");
+      index = cursor;
       continue;
     }
     if (DIGIT.test(char)) {

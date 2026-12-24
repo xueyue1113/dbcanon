@@ -135,6 +135,7 @@ watch(selected, () => {
   syncDraftFromSelected();
 });
 
+let listSeq = 0;
 async function loadList(): Promise<void> {
   const root = projectRoot.value;
   if (!root) {
@@ -144,6 +145,7 @@ async function loadList(): Promise<void> {
     emit("counts-updated", counts.value);
     return;
   }
+  const seq = ++listSeq;
   loading.value = true;
   errorText.value = "";
   try {
@@ -151,6 +153,7 @@ async function loadList(): Promise<void> {
       project_root: root,
       status: statusFilter.value === "all" ? null : statusFilter.value,
     });
+    if (seq !== listSeq) return;
     items.value = view?.items ?? [];
     counts.value = view?.counts ?? { open: 0, resolved: 0, dismissed: 0, total: 0 };
     emit("counts-updated", counts.value);
@@ -305,10 +308,10 @@ onMounted(() => {
       <p class="section-note">{{ t("aiReqLoading") }}</p>
     </div>
 
-    <div v-else-if="!items.length" class="ai-req-empty">
-      <Icon name="check" :size="20" class="ai-req-empty-icon" />
+    <div v-else-if="!items.length || !visibleItems.length" class="ai-req-empty">
+      <Icon :name="!items.length && statusFilter === 'open' ? 'check' : 'filter'" :size="20" class="ai-req-empty-icon" />
       <p class="ai-req-empty-text">
-        {{ statusFilter === "open" ? t("aiReqEmpty") : t("aiReqEmptyFiltered") }}
+        {{ !items.length && statusFilter === "open" ? t("aiReqEmpty") : t("aiReqEmptyFiltered") }}
       </p>
     </div>
 

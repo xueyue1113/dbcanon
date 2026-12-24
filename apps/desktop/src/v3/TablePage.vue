@@ -515,7 +515,7 @@ function stepDrawer(delta: -1 | 1): void {
   fieldPage.value = Math.floor(nextIndex / FIELD_PAGE);
   openDrawer(target);
   void nextTick(() => {
-    const escaped = target.name.replace(/"/g, '\"');
+    const escaped = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(target.name) : target.name.replace(/"/g, '\\"');
     const rowEl = document.querySelector(`tr[data-col-name="${escaped}"]`);
     rowEl?.scrollIntoView({ block: "nearest" });
   });
@@ -2768,11 +2768,11 @@ function jumpToErNeighbor(name: string): void {
                 class="er-card-head"
               />
               <text :x="erSvgLayout.center.x + 12" :y="erSvgLayout.center.y + 21" class="er-card-title">
-                {{ table.name.length > 26 ? `${table.name.slice(0, 25)}…` : table.name }}
+                {{ table.name.length > 22 ? `${table.name.slice(0, 21)}…` : table.name }}
               </text>
               <g v-for="(col, ci) in erSvgLayout.displayCols" :key="`ec-${col.name}`">
                 <text :x="erSvgLayout.center.x + 12" :y="erSvgLayout.center.y + 54 + ci * 24" class="er-col-name">
-                  {{ col.primary_key ? "PK " : isFkColumn(col) ? "FK " : "" }}{{ col.name.length > 16 ? `${col.name.slice(0, 15)}…` : col.name }}
+                  {{ col.primary_key ? "PK " : isFkColumn(col) ? "FK " : "" }}{{ col.name.length > 14 ? `${col.name.slice(0, 13)}…` : col.name }}
                 </text>
                 <text
                   :x="erSvgLayout.center.x + erSvgLayout.center.w - 12"

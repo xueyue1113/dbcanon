@@ -128,9 +128,16 @@
       display: flex;
       align-items: center;
       gap: 7px;
+      min-width: 0;
       overflow: hidden;
       white-space: nowrap;
+    }
+
+.cmdk-trigger-left > span {
+      min-width: 0;
+      overflow: hidden;
       text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
 .rail-group {
@@ -472,7 +479,6 @@
       gap: var(--dc-s3);
       flex: 1 1 auto;
       min-width: 0;
-      overflow: hidden;
     }
 
 .history-nav {
@@ -523,8 +529,6 @@
       font-size: var(--dc-fs-13);
       color: var(--dc-text-2);
       white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
     }
 
 .breadcrumb-sep {
@@ -650,15 +654,19 @@
   display: inline-flex;
   align-items: baseline;
   gap: 8px;
-  min-width: 180px;
+  min-width: 0;
+  max-width: 50%;
+  overflow: hidden;
   white-space: nowrap;
 }
 
 .scan-progress-detail {
+  min-width: 0;
   font-size: var(--dc-fs-xs);
   color: var(--dc-text-3);
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .scan-progress-track {
@@ -1486,6 +1494,8 @@ box-shadow:
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  max-width: 240px;
   height: 26px;
   padding: 0 8px;
   border: 1px solid transparent;
@@ -1493,8 +1503,16 @@ box-shadow:
   background: transparent;
   color: var(--dc-text-2);
   font-size: var(--dc-fs-sm);
+  overflow: hidden;
   cursor: pointer;
   transition: background var(--dc-dur-fast) var(--dc-ease), border-color var(--dc-dur-fast) var(--dc-ease), color var(--dc-dur-fast) var(--dc-ease);
+}
+
+.topbar-conn-btn > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .topbar-conn-btn:hover {
@@ -1673,6 +1691,11 @@ box-shadow:
 .tree-item-row .tree-item {
   flex: 1;
   min-width: 0;
+  padding-right: 8px;
+}
+
+.tree-item-row:hover .tree-item,
+.tree-item-row:focus-within .tree-item {
   padding-right: 46px;
 }
 

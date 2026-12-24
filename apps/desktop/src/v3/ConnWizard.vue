@@ -67,19 +67,29 @@ const sheetOpen = computed({
   },
 });
 
-const dirty = computed(
-  () =>
-    Boolean(
-      name.value.trim() ||
-        form.project_root.trim() ||
-        form.sqlite_path.trim() ||
-        form.host.trim() ||
-        form.database.trim() ||
-        form.username.trim() ||
-        password.value ||
-        parsedPassword.value,
-    ),
-);
+const initialSnap = ref("");
+
+function currentSnap(): string {
+  return JSON.stringify({
+    name: name.value,
+    project_root: form.project_root,
+    driver: form.driver,
+    sqlite_path: form.sqlite_path,
+    host: form.host,
+    port: String(form.port),
+    database: form.database,
+    username: form.username,
+    sql_directory: form.sql_directory,
+    password: password.value,
+    parsedPassword: parsedPassword.value,
+    color: color.value,
+    group: group.value,
+    schemas: schemas.value,
+    excluded: excluded.value,
+  });
+}
+
+const dirty = computed(() => Boolean(initialSnap.value) && currentSnap() !== initialSnap.value);
 
 const discardPending = ref(false);
 const discardEl = ref<HTMLElement | null>(null);
@@ -100,6 +110,7 @@ const connModal = useModal({
       return;
     }
     discardPending.value = false;
+    state.connEditId = "";
     state.connOpen = false;
   },
 });
@@ -114,6 +125,7 @@ const discardModal = useModal({
 
 function confirmDiscardWizard(): void {
   discardPending.value = false;
+  state.connEditId = "";
   state.connOpen = false;
 }
 
@@ -471,6 +483,8 @@ onMounted(async () => {
     }
   } catch (reason) {
     error.value = String(reason);
+  } finally {
+    initialSnap.value = currentSnap();
   }
 });
 </script>
@@ -821,7 +835,7 @@ onMounted(async () => {
         </p>
 
         <div class="cw-footer cw-v2-footer">
-          <button class="btn" @click="step = 1">{{ t("connBack") }}</button>
+          <button v-if="!editing" class="btn" @click="step = 1">{{ t("connBack") }}</button>
           <div class="cw-footer-actions">
             <button class="btn" :disabled="busy" @click="test()">{{ busy ? t("connTesting") : t("connTest") }}</button>
             <button class="btn btn-primary" :disabled="busy" @click="save()">{{ t("connSave") }}</button>

@@ -348,10 +348,11 @@ function applyRailWidth(value: number): void {
 }
 
 function beginRailResize(event: PointerEvent): void {
+  const max = Math.max(RAIL_MIN, Math.min(RAIL_MAX, Math.round(window.innerWidth * 0.4)));
   startHorizontalResize(event, {
     start: prefs.railWidth,
     min: RAIL_MIN,
-    max: RAIL_MAX,
+    max,
     onMove: (value) => {
       applyRailWidth(value);
     },

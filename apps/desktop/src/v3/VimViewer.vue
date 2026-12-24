@@ -367,6 +367,7 @@ watch(
   () => [props.text, props.filename],
   () => {
     activeLine.value = 1;
+    findCursor.value = 0;
   },
 );
 </script>
@@ -397,7 +398,7 @@ watch(
           :placeholder="t('vimSearchPlaceholder')"
           :aria-label="t('vimSearchPlaceholder')"
           @keydown.enter.prevent="jumpMatch($event.shiftKey ? -1 : 1)"
-          @keydown.esc.stop="findQuery = ''; findInputEl?.blur()"
+          @keydown.esc="if (findQuery) { $event.stopPropagation(); findQuery = ''; } else { findInputEl?.blur(); }"
         />
         <span v-if="findQuery.trim()" class="vim-find-count mono tabular">
           {{ matchLineNumbers.length ? `${findCursor + 1} / ${matchLineNumbers.length}` : t("vimSearchNoMatch") }}
@@ -428,7 +429,7 @@ watch(
           :title="t('vimGoToLineTitle')"
           :aria-label="t('vimGoToLineTitle')"
           @keydown.enter.prevent="jumpToLineInput()"
-          @keydown.esc.stop="goToLineInput = ''"
+          @keydown.esc="if (goToLineInput) { $event.stopPropagation(); goToLineInput = ''; }"
         />
         <button
           type="button"

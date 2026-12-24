@@ -112,9 +112,11 @@ const settingsOpen = computed({
   },
 });
 
-const notifyDirty = computed(() => Boolean(notifyRef.value?.dirty));
-const aiDirty = computed(() => Boolean(aiRef.value?.dirty));
-const connDirty = computed(() => Boolean((connRef.value as { dirty?: boolean } | null)?.dirty));
+const childDirty = ref({ data: false, notify: false, ai: false });
+const childBusy = ref({ data: false, notify: false, ai: false });
+const notifyDirty = computed(() => childDirty.value.notify);
+const aiDirty = computed(() => childDirty.value.ai);
+const connDirty = computed(() => childDirty.value.data);
 const settingsDirty = computed(() => notifyDirty.value || aiDirty.value || connDirty.value);
 function sectionDirty(key: Section): boolean {
   if (key === "notify") return notifyDirty.value;
@@ -126,7 +128,7 @@ const paneDirty = computed(() =>
   active.value === "notify" ? notifyDirty.value : active.value === "ai" ? aiDirty.value : false,
 );
 const saveBusy = computed(() =>
-  Boolean(notifyRef.value?.busy || aiRef.value?.busy || connRef.value?.busy),
+  Boolean(childBusy.value.notify || childBusy.value.ai || childBusy.value.data),
 );
 const saveLabel = computed(() => (active.value === "notify" ? t("settingNotifySave") : t("settingAiSave")));
 
@@ -204,7 +206,10 @@ const settingsModal = useModal({
   container: sheetEl,
   busy: saveBusy,
   dirty: () => settingsDirty.value,
-  confirmDiscard: () => false,
+  confirmDiscard: () => {
+    discardPending.value = true;
+    return false;
+  },
   onClose: () => requestClose(),
 });
 
@@ -278,6 +283,8 @@ const discardModal = useModal({
                   :section="connSection"
                   :secret-count="totalSecretCount"
                   :ai-feature-enabled="aiFeatureEnabled"
+                  @dirty-change="(v) => (childDirty.data = v)"
+                  @busy-change="(v) => (childBusy.data = v)"
                 />
                 <SettingsNotify
                   v-else-if="active === 'notify'"
@@ -286,6 +293,8 @@ const discardModal = useModal({
                   @meta="onNotifyMeta"
                   @saved="onNotifySaved"
                   @go-patrol="goPatrol"
+                  @dirty-change="(v) => (childDirty.notify = v)"
+                  @busy-change="(v) => (childBusy.notify = v)"
                 />
                 <SettingsAi
                   v-else-if="active === 'ai'"
@@ -293,6 +302,8 @@ const discardModal = useModal({
                   :initial-view="initialAiView"
                   @meta="onAiMeta"
                   @saved="onAiSaved"
+                  @dirty-change="(v) => (childDirty.ai = v)"
+                  @busy-change="(v) => (childBusy.ai = v)"
                 />
               </KeepAlive>
             </div>

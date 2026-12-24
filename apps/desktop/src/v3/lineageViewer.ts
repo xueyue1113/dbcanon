@@ -815,11 +815,12 @@ export function exportLineageSvgString(
   for (const node of layout.nodes) {
     const stroke = node.isFocus ? "#2563eb" : node.hasPii ? "#dc2626" : "#cbd5e1";
     const fill = node.isFocus ? "#eff6ff" : "#ffffff";
-    const shortName = node.name.length > 26 ? node.name.slice(0, 25) + "…" : node.name;
+    const clipW = (s: string, max: number) => { let w = 0; let o = ""; for (const ch of s) { const cw = (ch.codePointAt(0) ?? 0) > 0x2e7f ? 2 : 1; if (w + cw > max) return o + "…"; o += ch; w += cw; } return s; };
+    const shortName = clipW(node.name, 24);
     const sub = `${node.fieldCount} cols · ↑${node.upstreamCount} ↓${node.downstreamCount}${node.riskTier ? " · " + node.riskTier : ""}${node.hasPii ? " · PII" : ""}`;
     parts.push(`<rect x="${node.x}" y="${node.y}" width="${node.w}" height="${node.h}" rx="8" fill="${fill}" stroke="${stroke}" stroke-width="${node.isFocus ? 2 : 1.2}"/>`);
     parts.push(`<text x="${node.x + 10}" y="${node.y + 26}" font-size="12" font-weight="600" fill="#0f172a">${escapeXml(shortName)}</text>`);
-    parts.push(`<text x="${node.x + 10}" y="${node.y + 46}" font-size="10.5" fill="#64748b">${escapeXml(sub)}</text>`);
+    parts.push(`<text x="${node.x + 10}" y="${node.y + 46}" font-size="10.5" fill="#64748b">${escapeXml(clipW(sub, 30))}</text>`);
   }
   parts.push("</svg>");
   return parts.join("\n");

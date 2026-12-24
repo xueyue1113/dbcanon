@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import GovSwitch from "../GovSwitch.vue";
 import Icon from "../Icon.vue";
 import SegmentedTabs from "../SegmentedTabs.vue";
@@ -51,6 +51,13 @@ const props = defineProps<{
   secretCount: number;
   aiFeatureEnabled: boolean;
 }>();
+
+const emit = defineEmits<{
+  dirtyChange: [value: boolean];
+  busyChange: [value: boolean];
+}>();
+
+let agentSeq = 0;
 
 type TabItem = { value: string; label: string; disabled?: boolean };
 
@@ -174,24 +181,56 @@ const keychainStatus = computed(() => {
 
 async function loadAgent(): Promise<void> {
   const root = projectRoot.value;
-  if (!root) return;
+  if (!root) {
+    agentEnvView.value = null;
+    agentConfigView.value = null;
+    return;
+  }
+  const seq = ++agentSeq;
   agentBusy.value = true;
   agentError.value = "";
   try {
-    agentEnvView.value = await agentEnv({
+    const envView = await agentEnv({
       project_root: root,
       target: agentTarget.value,
       allow_readonly_query: agentReadonly.value,
     });
-    agentConfigView.value = await agentConfig({
+    if (seq !== agentSeq) return;
+    const cfgView = await agentConfig({
       project_root: root,
       target: agentTarget.value,
       allow_readonly_query: agentReadonly.value,
     });
+    if (seq !== agentSeq) return;
+    agentEnvView.value = envView;
+    agentConfigView.value = cfgView;
   } catch (reason) {
+    if (seq !== agentSeq) return;
     agentError.value = String(reason);
   } finally {
-    agentBusy.value = false;
+    if (seq === agentSeq) agentBusy.value = false;
+  }
+}
+
+const cliExamples = computed(() => {
+  const bin = agentEnvView.value?.cli_path || "dbcanon";
+  const rootArg = projectRoot.value ? ` --project "${projectRoot.value}"` : "";
+  const roFlag = agentReadonly.value ? " --allow-readonly-query" : "";
+  return [
+    { key: "settingAgentCliScan", cmd: `${bin} scan${rootArg}` },
+    { key: "settingAgentCliPatrol", cmd: `${bin} patrol${rootArg}` },
+    { key: "settingAgentCliReport", cmd: `${bin} report${rootArg}` },
+    { key: "settingAgentCliMcp", cmd: `${bin} mcp${rootArg}${roFlag}` },
+  ];
+});
+
+async function copySnippet(text: string): Promise<void> {
+  if (!text) return;
+  try {
+    await copyText(text);
+    toast(t("settingAgentCommandCopied"));
+  } catch {
+    agentError.value = String(t("exportCopy"));
   }
 }
 
@@ -495,8 +534,19 @@ onMounted(async () => {
 });
 
 const dirty = computed(
-  () => Boolean(projectRoot.value) && dataRootDraft.value.trim() !== projectRoot.value.trim(),
+  () =>
+    Boolean(projectRoot.value) &&
+    (dataRootDraft.value.trim() !== projectRoot.value.trim() ||
+      (patrolDraft.value !== null && archiveDraft.value.trim() !== patrolDraft.value.archive_dir.trim())),
 );
+
+watch(projectRoot, () => {
+  void loadAgent();
+  void loadPathSettings();
+});
+
+watch(dirty, (val) => emit("dirtyChange", val), { immediate: true });
+watch(busy, (val) => emit("busyChange", val), { immediate: true });
 
 defineExpose({
   busy,
@@ -712,7 +762,18 @@ defineExpose({
       <h3 class="settings-group-title">{{ t("settingAgentClient") }}</h3>
       <div class="setting-row">
         <span class="setting-label">{{ t("settingAgentCli") }}</span>
-        <span class="mono section-note">{{ agentEnvView?.cli_path ?? t("settingAgentCliMissing") }}</span>
+        <div class="agent-val-row">
+          <span class="mono section-note agent-val-text">{{ agentEnvView?.cli_path ?? t("settingAgentCliMissing") }}</span>
+          <button
+            v-if="agentEnvView?.cli_path"
+            type="button"
+            class="btn btn-sm"
+            @click="copySnippet(agentEnvView.cli_path)"
+          >
+            <Icon name="copy" :size="12" />
+            <span>{{ t("settingAgentCopyPath") }}</span>
+          </button>
+        </div>
       </div>
       <div class="setting-row">
         <label class="setting-label" for="agent-target">{{ t("settingAgentTarget") }}</label>
@@ -735,14 +796,55 @@ defineExpose({
       <p v-if="agentEnvView" class="section-note">{{ agentEnvView.hint }}</p>
     </div>
     <div class="settings-group">
+      <h3 class="settings-group-title">{{ t("settingAgentCliGuide") }}</h3>
+      <p class="section-note">{{ t("settingAgentCliGuideHint") }}</p>
+      <div v-for="item in cliExamples" :key="item.key" class="setting-row">
+        <span class="setting-label">{{ t(item.key) }}</span>
+        <div class="agent-val-row">
+          <code class="mono section-note agent-cmd-code">{{ item.cmd }}</code>
+          <button type="button" class="btn btn-sm" @click="copySnippet(item.cmd)">
+            <Icon name="copy" :size="12" />
+            <span>{{ t("settingAgentCopyCmd") }}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="settings-group">
       <h3 class="settings-group-title">{{ t("settingAgentMcp") }}</h3>
+      <div class="agent-steps">
+        <div class="section-note">{{ t("settingAgentMcpStep1") }}</div>
+        <div class="section-note">{{ t("settingAgentMcpStep2") }}</div>
+        <div class="section-note">{{ t("settingAgentMcpStep3") }}</div>
+      </div>
       <div class="setting-row">
         <span class="setting-label">{{ t("settingAgentFile") }}</span>
-        <span class="mono section-note">{{ agentConfigView?.suggested_path ?? "—" }}</span>
+        <div class="agent-val-row">
+          <span class="mono section-note agent-val-text">{{ agentConfigView?.suggested_path ?? "—" }}</span>
+          <button
+            v-if="agentConfigView?.suggested_path"
+            type="button"
+            class="btn btn-sm"
+            @click="copySnippet(agentConfigView.suggested_path)"
+          >
+            <Icon name="copy" :size="12" />
+            <span>{{ t("settingAgentCopyPath") }}</span>
+          </button>
+        </div>
       </div>
       <div class="setting-row">
         <span class="setting-label">{{ t("settingAgentCommand") }}</span>
-        <span class="mono section-note">{{ agentConfigView?.command ?? "—" }}</span>
+        <div class="agent-val-row">
+          <span class="mono section-note agent-val-text">{{ agentConfigView?.command ?? "—" }}</span>
+          <button
+            v-if="agentConfigView?.command"
+            type="button"
+            class="btn btn-sm"
+            @click="copySnippet(agentConfigView.command)"
+          >
+            <Icon name="copy" :size="12" />
+            <span>{{ t("settingAgentCopyCmd") }}</span>
+          </button>
+        </div>
       </div>
       <div class="setting-row">
         <span class="setting-label">{{ t("settingAgentTools") }}</span>
@@ -759,7 +861,7 @@ defineExpose({
         <button class="btn btn-sm btn-teal" :disabled="agentBusy || !agentConfigView" @click="copyAgentConfig()">
           {{ t("settingAgentCopyConfig") }}
         </button>
-        <button class="btn btn-sm" :disabled="agentBusy || !agentConfigView" @click="loadAgent()">
+        <button class="btn btn-sm" :disabled="agentBusy" @click="loadAgent()">
           {{ t("retry") }}
         </button>
       </div>
@@ -969,10 +1071,45 @@ defineExpose({
 <style scoped>
 .ai-status {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin: 4px 0;
   font-size: var(--dc-fs-xs);
+}
+.ai-status > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.agent-val-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.agent-val-text,
+.agent-cmd-code {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+.agent-cmd-code {
+  padding: 2px 6px;
+  border-radius: var(--dc-r-sm);
+  background: var(--dc-inset);
+}
+.agent-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  margin: 4px 0 8px;
+  border-radius: var(--dc-r-md);
+  background: var(--dc-inset);
 }
 .ai-status-warn {
   color: var(--dc-warn);

@@ -213,7 +213,9 @@ watch(
 );
 
 function semanticMax(): number {
-  return Math.max(SEMANTIC_MIN, Math.min(SEMANTIC_MAX_LIMIT, Math.round(window.innerWidth * 0.55)));
+  const split = document.querySelector(".semantic-page .semantic-split") as HTMLElement | null;
+  const basis = split && split.clientWidth > 0 ? split.clientWidth - 340 : window.innerWidth - 380;
+  return Math.max(SEMANTIC_MIN, Math.min(SEMANTIC_MAX_LIMIT, Math.round(basis)));
 }
 
 function beginSemanticResize(event: PointerEvent): void {

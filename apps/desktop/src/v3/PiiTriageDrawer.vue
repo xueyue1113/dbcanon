@@ -40,12 +40,17 @@ const ownerInput = ref("");
 const domainInput = ref("");
 const ownerLevel = ref("");
 const busy = ref(false);
+const drawerDirty = computed(() =>
+  Boolean(ownerInput.value.trim() || domainInput.value.trim() || ignorePatternInput.value.trim()),
+);
 const drawerModal = useModal({
   open: drawerOpen,
   container: drawerEl,
   busy,
+  dirty: () => drawerDirty.value,
   onClose: () => emit("close"),
 });
+let extrasSeq = 0;
 const notice = ref("");
 const errorText = ref("");
 const conflicts = ref<GovernanceConflict[]>([]);
@@ -53,14 +58,17 @@ const auditLogView = ref<GovernanceAuditLogView>({ pii_ignore: [], audit_log: []
 const ignorePatternInput = ref("");
 
 async function loadGovernanceExtras(): Promise<void> {
+  const seq = ++extrasSeq;
   try {
     const [cList, logView] = await Promise.all([
       governanceConflicts(props.projectRoot),
       governanceAuditLog(props.projectRoot),
     ]);
+    if (seq !== extrasSeq) return;
     conflicts.value = cList;
     auditLogView.value = logView;
   } catch (err) {
+    if (seq !== extrasSeq) return;
     errorText.value = String(err);
   }
 }

@@ -20,9 +20,14 @@ const emit = defineEmits<{
   meta: [payload: { secretCount: number }];
   saved: [view: NotifyView];
   goPatrol: [];
+  dirtyChange: [value: boolean];
+  busyChange: [value: boolean];
 }>();
 
+let webhookUid = 0;
+
 type WebhookRow = {
+  uid: number;
   id: string | null;
   kind: string;
   name: string;
@@ -140,6 +145,7 @@ function applyNotify(view: NotifyView): void {
   applySmtpForm(view);
   smtpError.value = "";
   webhookForm.value = view.webhooks.map((item) => ({
+    uid: ++webhookUid,
     id: item.id ?? null,
     kind: item.kind,
     name: item.name ?? "",
@@ -248,7 +254,7 @@ async function sendNotifyTest(): Promise<void> {
 }
 
 function addWebhook(): void {
-  webhookForm.value.push({ id: null, kind: "feishu", name: "", savedName: "", url: "", masked: "", remove: false });
+  webhookForm.value.push({ uid: ++webhookUid, id: null, kind: "feishu", name: "", savedName: "", url: "", masked: "", remove: false });
 }
 
 function removeWebhook(hook: WebhookRow): void {
@@ -333,6 +339,9 @@ const dirty = computed(() => {
   );
   return smtpDirty || webhookDirty;
 });
+
+watch(dirty, (val) => emit("dirtyChange", val), { immediate: true });
+watch(notifyBusy, (val) => emit("busyChange", val), { immediate: true });
 
 watch(
   () => props.initialView,
@@ -449,7 +458,7 @@ defineExpose({
       </div>
       <button class="btn btn-sm" @click="addWebhook()">{{ t("settingWebhookAdd") }}</button>
     </div>
-    <div v-for="(hook, index) in visibleWebhooks" :key="hook.id ?? `new-${index}`" class="setting-row">
+    <div v-for="(hook, index) in visibleWebhooks" :key="hook.id ?? `new-${hook.uid}`" class="setting-row">
       <span class="setting-label">{{ t("settingWebhookKind") }}</span>
       <div class="setting-webhook-row">
         <select v-model="hook.kind" class="select setting-webhook-kind" :aria-label="t('settingWebhookKind')">

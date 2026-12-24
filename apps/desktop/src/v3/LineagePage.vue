@@ -17,6 +17,7 @@ import {
   traceConnectedChainFromAdj, type LineageNodeMeta, type LineageViewerHandle,
 } from "./lineageViewer";
 import { copyText } from "./clipboard";
+import { hasOpenModal } from "./useModal";
 import { useQueryPreset } from "./queryBus";
 import { activeConnection, go, lineageEnabled, lineageFocusTable, loadOverview, openTable, overview, showToast, state, t, toast } from "./state";
 import LineageSourcePanel from "./lineage/LineageSourcePanel.vue";
@@ -939,7 +940,7 @@ function isEditableEl(target: EventTarget | null): boolean {
 
 function onLineageKey(event: KeyboardEvent): void {
   const meta = event.ctrlKey || event.metaKey;
-  if (meta && event.key.toLowerCase() === "f" && graph.value) {
+  if (meta && event.key.toLowerCase() === "f" && graph.value && !hasOpenModal()) {
     event.preventDefault();
     searchInputRef.value?.focus();
     searchInputRef.value?.select();
