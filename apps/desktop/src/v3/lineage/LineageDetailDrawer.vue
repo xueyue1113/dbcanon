@@ -53,6 +53,14 @@ const props = defineProps<{
   repairCandidates?: LineageAiRepairCandidate[];
   repairQuarantined?: number;
   repairCompleted?: boolean;
+  nodeImpact?: {
+    directUp: number;
+    transitiveUp: number;
+    directDown: number;
+    transitiveDown: number;
+    maxUpDepth: number;
+    maxDownDepth: number;
+  } | null;
 }>();
 
 const emit = defineEmits<{
@@ -61,6 +69,8 @@ const emit = defineEmits<{
   requestReview: [edge: LineageEdge, action: LineageReviewAction];
   openEgo: [tableName: string];
   openTable: [tableName: string];
+  verifyInQuery: [tableName: string];
+  copyNodeContext: [];
   requestRepair: [edge: LineageEdge];
   acceptRepair: [candidate: LineageAiRepairCandidate];
   rejectRepair: [candidate: LineageAiRepairCandidate];
@@ -353,17 +363,62 @@ function impactLayerLabel(layer: string): string {
         </div>
         <p v-if="selectedNode.schema" class="section-note">{{ t("lineageNodeSchema", selectedNode.schema) }}</p>
         <p v-if="selectedNode.description" class="section-note">{{ selectedNode.description }}</p>
-        <button
-          v-if="root"
-          type="button"
-          class="btn btn-sm"
-          :disabled="busy"
-          @click="emit('openEgo', selectedNode.name)"
-        >
-          <Icon name="search" :size="12" />
-          <span>{{ t("lineageEgoRecenter") }}</span>
-        </button>
+        <div class="lineage-node-actions">
+          <button
+            v-if="root"
+            type="button"
+            class="btn btn-sm"
+            :disabled="busy"
+            @click="emit('openEgo', selectedNode.name)"
+          >
+            <Icon name="search" :size="12" />
+            <span>{{ t("lineageEgoRecenter") }}</span>
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm"
+            @click="emit('verifyInQuery', selectedNodeMatch?.canonicalTable || selectedNode.name)"
+          >
+            <Icon name="query" :size="12" />
+            <span>{{ t("lineageVerifyInQuery") }}</span>
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm"
+            @click="emit('copyNodeContext')"
+          >
+            <Icon name="copy" :size="12" />
+            <span>{{ t("lineageCopyNodeContext") }}</span>
+          </button>
+        </div>
       </div>
+
+      <section v-if="nodeImpact" class="lineage-detail-block lineage-blast-card">
+        <div class="lineage-blast-head">
+          <h3 class="lineage-block-title">{{ t("lineageBlastTitle") }}</h3>
+          <span v-if="nodeImpact.maxUpDepth > 0 || nodeImpact.maxDownDepth > 0" class="section-note tabular">
+            {{ t("lineageBlastMaxHop", Math.max(nodeImpact.maxUpDepth, nodeImpact.maxDownDepth)) }}
+          </span>
+        </div>
+        <div class="lineage-blast-grid">
+          <div class="lineage-blast-cell">
+            <span class="lineage-blast-label">{{ t("lineageBlastUpDirect") }}</span>
+            <strong class="lineage-blast-num tabular">{{ nodeImpact.directUp }}</strong>
+          </div>
+          <div class="lineage-blast-cell">
+            <span class="lineage-blast-label">{{ t("lineageBlastUpTotal") }}</span>
+            <strong class="lineage-blast-num tabular">{{ nodeImpact.transitiveUp }}</strong>
+          </div>
+          <div class="lineage-blast-cell">
+            <span class="lineage-blast-label">{{ t("lineageBlastDownDirect") }}</span>
+            <strong class="lineage-blast-num is-down tabular">{{ nodeImpact.directDown }}</strong>
+          </div>
+          <div class="lineage-blast-cell">
+            <span class="lineage-blast-label">{{ t("lineageBlastDownTotal") }}</span>
+            <strong class="lineage-blast-num is-down tabular">{{ nodeImpact.transitiveDown }}</strong>
+          </div>
+        </div>
+      </section>
 
       <section v-if="selectedField" class="lineage-detail-block">
         <h3 class="lineage-block-title">{{ t("lineageFieldTitle") }}</h3>

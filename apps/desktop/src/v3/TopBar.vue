@@ -140,6 +140,15 @@ const scanPercent = computed(() => scanProgress.value?.percent ?? 0);
 
     <div class="header-actions">
       <button
+        type="button"
+        class="btn btn-ghost topbar-shortcuts-btn"
+        :title="t('shortcutsOpen')"
+        :aria-label="t('shortcutsOpen')"
+        @click="state.shortcutsOpen = true"
+      >
+        <span class="mono">?</span>
+      </button>
+      <button
         class="btn btn-ghost"
         :title="resolvedTheme === 'dark' ? t('themeLight') : t('themeDark')"
         :aria-label="resolvedTheme === 'dark' ? t('themeLight') : t('themeDark')"

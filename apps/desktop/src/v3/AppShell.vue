@@ -4,6 +4,7 @@ import TopBar from "./TopBar.vue";
 import SideRail from "./SideRail.vue";
 import StatusBar from "./StatusBar.vue";
 import CommandPalette from "./CommandPalette.vue";
+import ShortcutsModal from "./ShortcutsModal.vue";
 import SettingsSheet from "./SettingsSheet.vue";
 import ExportSheet from "./ExportSheet.vue";
 import ConnWizard from "./ConnWizard.vue";
@@ -74,7 +75,8 @@ function onKey(event: KeyboardEvent): void {
   const meta = event.ctrlKey || event.metaKey;
   if (event.key === "Escape") {
     if (hasOpenModal()) return;
-    if (state.cmdkOpen) state.cmdkOpen = false;
+    if (state.shortcutsOpen) state.shortcutsOpen = false;
+    else if (state.cmdkOpen) state.cmdkOpen = false;
     else if (state.connOpen) state.connOpen = false;
     else if (state.exportOpen) state.exportOpen = false;
     else if (state.piiTriageOpen) state.piiTriageOpen = false;
@@ -100,6 +102,13 @@ function onKey(event: KeyboardEvent): void {
     event.preventDefault();
     goForward();
     return;
+  }
+  if (!meta && !event.altKey && event.key === "?" && !isEditableTarget(event.target)) {
+    if (!hasOpenModal() || state.shortcutsOpen) {
+      event.preventDefault();
+      state.shortcutsOpen = !state.shortcutsOpen;
+      return;
+    }
   }
   if (!meta && !event.altKey && event.key.toLowerCase() === "u" && !isEditableTarget(event.target)) {
     if (runToastAction()) event.preventDefault();
@@ -171,6 +180,7 @@ watch(resolvedTheme, () => applyDocumentAttrs());
     </div>
   </div>
   <CommandPalette v-if="state.cmdkOpen" />
+  <ShortcutsModal v-if="state.shortcutsOpen" />
   <SettingsSheet v-if="state.settingsOpen" />
   <ExportSheet v-if="state.exportOpen" />
   <ConnWizard v-if="state.connOpen" />

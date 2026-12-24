@@ -444,7 +444,11 @@ const queueTotal = computed(() => {
   return facetCount(queue.value);
 });
 
-const queueEntries = computed<QueueEntry[]>(() => {
+type QuickChip = "all" | "multi_table" | "multi_meaning" | "single_table";
+const quickChip = ref<QuickChip>("all");
+const searchInputEl = ref<HTMLInputElement | null>(null);
+
+const rawQueueEntries = computed<QueueEntry[]>(() => {
   const out: QueueEntry[] = [];
   const index = new Map<string, number>();
   for (const row of rows.value) {
@@ -460,6 +464,96 @@ const queueEntries = computed<QueueEntry[]>(() => {
   }
   return out;
 });
+
+const quickChipCounts = computed(() => {
+  let multiTable = 0;
+  let multiMeaning = 0;
+  let singleTable = 0;
+  for (const entry of rawQueueEntries.value) {
+    const tc = entry.row.table_count ?? 0;
+    const mc = entry.row.meanings ?? 0;
+    if (tc >= 2) multiTable += 1;
+    else singleTable += 1;
+    if (mc >= 2) multiMeaning += 1;
+  }
+  return {
+    all: rawQueueEntries.value.length,
+    multiTable,
+    multiMeaning,
+    singleTable,
+  };
+});
+
+const queueEntries = computed<QueueEntry[]>(() => {
+  if (quickChip.value === "all") return rawQueueEntries.value;
+  return rawQueueEntries.value.filter((entry) => {
+    if (quickChip.value === "multi_table") return (entry.row.table_count ?? 0) >= 2;
+    if (quickChip.value === "multi_meaning") return (entry.row.meanings ?? 0) >= 2;
+    return (entry.row.table_count ?? 0) <= 1;
+  });
+});
+
+const triageProgress = computed(() => {
+  const f = summary.value?.group_facets;
+  if (!f || f.all_groups <= 0) return null;
+  const total = f.all_groups;
+  const resolved = f.confirmed_groups + f.ignored_groups;
+  const open = Math.max(0, total - resolved);
+  const pct = Math.round((resolved / total) * 100);
+  const toPct = (n: number) => `${(n / total) * 100}%`;
+  return {
+    total,
+    resolved,
+    open,
+    pct,
+    confirmed: f.confirmed_groups,
+    ignored: f.ignored_groups,
+    conflict: f.conflict_groups,
+    prefill: f.prefill_groups,
+    suggest: f.suggest_groups,
+    none: f.none_groups,
+    confirmedPct: toPct(f.confirmed_groups),
+    ignoredPct: toPct(f.ignored_groups),
+    conflictPct: toPct(f.conflict_groups),
+    prefillPct: toPct(f.prefill_groups),
+    suggestPct: toPct(f.suggest_groups),
+    nonePct: toPct(f.none_groups),
+  };
+});
+
+function buildTriageDigest(target: QueueEntry[]): string {
+  const stamp = new Date().toISOString().slice(0, 16).replace("T", " ");
+  const connLabel = activeConnection.value?.name || activeConnection.value?.database || projectRoot.value || "—";
+  const lines: string[] = [
+    t("issueDigestHeading", statusLabel(queue.value)),
+    "",
+    `- ${connLabel} · ${stamp} · ${target.length} ${t("issueGroups")}`,
+    "",
+  ];
+  const cap = 60;
+  for (const entry of target.slice(0, cap)) {
+    const row = entry.row;
+    const mark = row.status === "confirmed" ? "[x]" : "[ ]";
+    const caliber = row.caliber ? ` — ${row.caliber}` : "";
+    lines.push(
+      `- ${mark} **[${statusLabel(row.status ?? "none")}]** \`${entry.name}\` (${row.table_count ?? 0} ${t("ledgerTables")} / ${row.field_count ?? 0} ${t("ledgerFields")})${caliber}`,
+    );
+  }
+  if (target.length > cap) {
+    lines.push(t("issueDigestMore", target.length - cap));
+  }
+  return lines.join("\n");
+}
+
+async function copyTriageDigest(useChecked = false): Promise<void> {
+  const target =
+    useChecked && checkedGroups.value.length
+      ? queueEntries.value.filter((entry) => checkedGroupSet.value.has(entry.name))
+      : queueEntries.value;
+  if (!target.length) return;
+  await copyText(buildTriageDigest(target));
+  toast(t("issueDigestCopied", target.length));
+}
 
 const selectedEntry = computed(() =>
   queueEntries.value.find((entry) => entry.row.name === selected.value?.name) ?? null,
@@ -1232,7 +1326,11 @@ function toggleGuide(): void {
 
 function scrollEntryIntoView(key: string): void {
   void nextTick(() => {
-    const node = listEl.value?.querySelector<HTMLElement>(`[data-entry="${key}"]`);
+    const escaped =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(key)
+        : key.replace(/["\\]/g, "\\$&");
+    const node = listEl.value?.querySelector<HTMLElement>(`[data-entry="${escaped}"]`);
     if (!node) return;
     if (typeof node.scrollIntoView === "function") node.scrollIntoView({ block: "nearest" });
   });
@@ -1254,6 +1352,7 @@ function isKeyGuardedTarget(target: EventTarget | null): boolean {
   const node = target as HTMLElement | null;
   if (!node) return false;
   if (node.isContentEditable || node.closest?.("[contenteditable]")) return true;
+  if (node.closest?.(".triage-item")) return false;
   return KEY_GUARD_TAGS.includes(node.tagName);
 }
 
@@ -1279,9 +1378,37 @@ function onKey(event: KeyboardEvent): void {
   if (isKeyGuardedTarget(event.target)) return;
   if (tab.value !== "open") return;
   const lower = event.key.toLowerCase();
+  if (event.key === "/" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    event.preventDefault();
+    searchInputEl.value?.focus();
+    searchInputEl.value?.select();
+    return;
+  }
   if (lower === "u" && !event.ctrlKey && !event.metaKey && !event.altKey) {
     if (undoTarget.value) void undo();
     return;
+  }
+  if (lower === "x" && !event.ctrlKey && !event.metaKey && !event.altKey && selected.value && !ignoreBusy.value) {
+    if (canIgnoreSelected.value) {
+      event.preventDefault();
+      void ignoreSelectedGroup(true);
+      return;
+    }
+    if (isIgnoredGroup.value) {
+      event.preventDefault();
+      void ignoreSelectedGroup(false);
+      return;
+    }
+  }
+  if (event.key === "Enter" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+    const focusTarget = detailEl.value?.querySelector<HTMLElement>(
+      ".meaning-option:not(.locked) input:not(:disabled), .meaning-custom-input:not(:disabled), .btn-primary:not(:disabled)",
+    );
+    if (focusTarget) {
+      event.preventDefault();
+      focusTarget.focus();
+      return;
+    }
   }
   const list = queueEntries.value;
   if (!list.length) return;
@@ -1330,6 +1457,7 @@ function onKey(event: KeyboardEvent): void {
 }
 
 watch(queue, () => {
+  quickChip.value = "all";
   selected.value = null;
   rawLoaded.value = 0;
   if (queue.value !== "none") clustersMode.value = false;
@@ -1401,6 +1529,20 @@ onBeforeUnmount(() => {
 
     <template v-if="tab === 'open'">
       <div class="query-toolbar triage-toolbar">
+        <div v-if="triageProgress" class="triage-progress">
+          <div class="triage-progress-head">
+            <span class="tabular">{{ t("issueProgressLabel", triageProgress.resolved, triageProgress.total, triageProgress.pct) }}</span>
+            <span class="tabular">{{ t("issueProgressOpen", triageProgress.open) }}</span>
+          </div>
+          <div class="triage-progress-track">
+            <button v-if="triageProgress.confirmed" type="button" class="triage-progress-seg seg-confirmed" :style="{ width: triageProgress.confirmedPct }" :title="t('queueConfirmed')" @click="queue = 'confirmed'" />
+            <button v-if="triageProgress.ignored" type="button" class="triage-progress-seg seg-ignored" :style="{ width: triageProgress.ignoredPct }" :title="t('queueIgnored')" @click="queue = 'ignored'" />
+            <button v-if="triageProgress.conflict" type="button" class="triage-progress-seg seg-conflict" :style="{ width: triageProgress.conflictPct }" :title="t('queueConflict')" @click="queue = 'conflict'" />
+            <button v-if="triageProgress.prefill" type="button" class="triage-progress-seg seg-prefill" :style="{ width: triageProgress.prefillPct }" :title="t('queuePrefill')" @click="queue = 'prefill'" />
+            <button v-if="triageProgress.suggest" type="button" class="triage-progress-seg seg-suggest" :style="{ width: triageProgress.suggestPct }" :title="t('queueSuggest')" @click="queue = 'suggest'" />
+            <button v-if="triageProgress.none" type="button" class="triage-progress-seg seg-none" :style="{ width: triageProgress.nonePct }" :title="t('queueNone')" @click="queue = 'none'" />
+          </div>
+        </div>
         <div class="triage-toolbar-row">
           <div class="triage-toolbar-group">
             <SegmentedTabs v-model="queueModel" :items="queueItems" :aria-label="t('issueTitle')" />
@@ -1408,7 +1550,7 @@ onBeforeUnmount(() => {
           <div class="triage-toolbar-group">
             <div class="dc-search triage-search">
               <span class="dc-search__icon"><Icon name="search" :size="13" /></span>
-              <input v-model="search" class="input" type="text" :placeholder="t('searchShortcut')" />
+              <input ref="searchInputEl" v-model="search" class="input" type="text" :placeholder="t('searchShortcut')" @keydown.esc="searchInputEl?.blur()" />
             </div>
             <GovSwitch v-model="caseSensitive" :label="t('queueCaseToggle')" />
             </div>
@@ -1449,10 +1591,28 @@ onBeforeUnmount(() => {
               {{ t("facetRestoreAll") }}
             </button>
           </div>
+          <div class="triage-quick-chips">
+            <button type="button" class="triage-chip" :class="{ active: quickChip === 'all' }" @click="quickChip = 'all'">
+              {{ t("issueChipAll") }} <span class="tabular">{{ quickChipCounts.all }}</span>
+            </button>
+            <button type="button" class="triage-chip" :class="{ active: quickChip === 'multi_table' }" @click="quickChip = 'multi_table'">
+              {{ t("issueChipMultiTable") }} <span class="tabular">{{ quickChipCounts.multiTable }}</span>
+            </button>
+            <button type="button" class="triage-chip" :class="{ active: quickChip === 'multi_meaning' }" @click="quickChip = 'multi_meaning'">
+              {{ t("issueChipMultiMeaning") }} <span class="tabular">{{ quickChipCounts.multiMeaning }}</span>
+            </button>
+            <button type="button" class="triage-chip" :class="{ active: quickChip === 'single_table' }" @click="quickChip = 'single_table'">
+              {{ t("issueChipSingleTable") }} <span class="tabular">{{ quickChipCounts.singleTable }}</span>
+            </button>
+          </div>
           <div class="triage-toolbar-meta">
             <span class="mono tabular triage-count">
               {{ t("issueQueue") }} {{ queueTotal }} {{ t("issueGroups") }}
             </span>
+            <button type="button" class="btn btn-sm" :disabled="!queueEntries.length" @click="copyTriageDigest(false)">
+              <Icon name="copy" :size="12" />
+              <span>{{ t("issueCopyDigest") }}</span>
+            </button>
             <button
               type="button"
               class="btn btn-sm btn-quiet facet-guide-trigger"
@@ -1463,6 +1623,15 @@ onBeforeUnmount(() => {
               ? {{ facetGuideOpen ? t("facetGuideCollapse") : t("facetGuideExpand") }}
             </button>
           </div>
+        </div>
+        <div class="triage-shortcut-strip">
+          <span class="triage-kbd-item"><kbd class="triage-kbd">J</kbd><kbd class="triage-kbd">K</kbd> {{ t("issueKbdNav") }}</span>
+          <span class="triage-kbd-item"><kbd class="triage-kbd">Enter</kbd> {{ t("issueKbdFocus") }}</span>
+          <span class="triage-kbd-item"><kbd class="triage-kbd">1-9</kbd> {{ t("issueKbdPick") }}</span>
+          <span class="triage-kbd-item"><kbd class="triage-kbd">{{ confirmKeyUsesMeta ? "⌘" : "Ctrl" }}+↵</kbd> {{ t("issueKbdConfirm") }}</span>
+          <span class="triage-kbd-item"><kbd class="triage-kbd">S</kbd> {{ t("issueKbdSkip") }}</span>
+          <span class="triage-kbd-item"><kbd class="triage-kbd">X</kbd> {{ t("issueKbdIgnore") }}</span>
+          <span class="triage-kbd-item"><kbd class="triage-kbd">/</kbd> {{ t("issueKbdSearch") }}</span>
         </div>
       </div>
 
@@ -1694,6 +1863,10 @@ onBeforeUnmount(() => {
           <div v-if="checkedGroups.length" class="triage-batch-bar" role="region" :aria-label="t('batchSelectedCount', checkedGroups.length)">
             <span class="mono tabular triage-batch-count">{{ t("batchSelectedCount", checkedGroups.length) }}</span>
             <div class="triage-batch-actions">
+              <button type="button" class="btn btn-sm" :disabled="ignoreBusy" @click="copyTriageDigest(true)">
+                <Icon name="copy" :size="12" />
+                <span>{{ t("issueCopySelectedDigest") }}</span>
+              </button>
               <button type="button" class="btn btn-sm btn-primary" :disabled="ignoreBusy" @click="applyBatchIgnoreChecked()">
                 {{ queue === "ignored" ? t("batchRestoreSelected") : t("batchIgnoreSelected") }}
               </button>
@@ -2238,7 +2411,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: var(--fs-sm);
+  font-size: var(--dc-fs-sm);
 }
 .sync-preview-hint {
   margin: 0;
@@ -2254,12 +2427,12 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: var(--fs-xs);
-  color: var(--ink-1);
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-text);
   cursor: pointer;
 }
 .triage-kbd-hint {
-  font-size: var(--fs-xs);
+  font-size: var(--dc-fs-xs);
   white-space: normal;
   line-height: 1.3;
 }

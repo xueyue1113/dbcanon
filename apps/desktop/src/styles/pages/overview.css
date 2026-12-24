@@ -4,7 +4,7 @@
   gap: 8px;
   padding: 2px 0 14px;
   margin-bottom: 4px;
-  border-bottom: 1px solid var(--line-hair);
+  border-bottom: 1px solid var(--dc-line-subtle);
 }
 
 .overview-summary {
@@ -13,15 +13,15 @@
   gap: 12px;
   padding: 16px 18px;
   margin-bottom: 12px;
-  border: 1px solid var(--line-hair);
-  border-radius: var(--r-md);
-  background: var(--bg-sheet);
+  border: 1px solid var(--dc-line-subtle);
+  border-radius: var(--dc-r-md);
+  background: var(--dc-surface);
 }
 
 .overview-summary .ledger-spark {
   width: 96px;
   height: 22px;
-  color: var(--teal);
+  color: var(--dc-brand);
 }
 
 .overview-object-name {
@@ -32,27 +32,27 @@
 
 .overview-expand-btn {
   padding: 2px 5px;
-  font-family: var(--font-mono);
+  font-family: var(--dc-font-mono);
 }
 
 .overview-cell-muted {
-  color: var(--ink-2);
+  color: var(--dc-text-2);
 }
 
 .overview-cell-comment {
-  color: var(--ink-2);
+  color: var(--dc-text-2);
   max-width: 360px;
 }
 
 .overview-expand-cell {
   padding: 0 12px 14px 36px;
-  background: var(--bg-well);
+  background: var(--dc-inset);
 }
 
 .overview-expand-meta {
   padding-top: 10px;
-  font-size: var(--fs-sm);
-  color: var(--ink-3);
+  font-size: var(--dc-fs-sm);
+  color: var(--dc-text-3);
 }
 
 .overview-expand-open {
@@ -677,9 +677,9 @@
 .ov-posture-card {
   margin-top: 14px;
   padding: 16px 18px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-lg);
-  background: var(--bg-panel);
+  border: 1px solid var(--dc-line);
+  border-radius: var(--dc-r-lg);
+  background: var(--dc-surface);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -698,7 +698,7 @@
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  font-size: var(--fs-sm);
+  font-size: var(--dc-fs-sm);
 }
 
 .ov-pii-stat {
@@ -706,10 +706,10 @@
   align-items: center;
   gap: 6px;
   padding: 3px 10px;
-  border-radius: var(--r-pill);
-  border: 1px solid var(--line);
-  background: var(--bg-subtle);
-  color: var(--ink-2);
+  border-radius: var(--dc-r-pill);
+  border: 1px solid var(--dc-line);
+  background: var(--dc-inset);
+  color: var(--dc-text-2);
 }
 
 .ov-pii-stat.is-confirmed strong {
@@ -732,12 +732,12 @@
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
-  border-radius: var(--r-pill);
-  font-size: var(--fs-xs);
+  border-radius: var(--dc-r-pill);
+  font-size: var(--dc-fs-xs);
   font-weight: 600;
-  border: 1px solid var(--line);
-  background: var(--bg-subtle);
-  color: var(--ink-2);
+  border: 1px solid var(--dc-line);
+  background: var(--dc-inset);
+  color: var(--dc-text-2);
 }
 
 .ov-sec-pill.is-l1 {
@@ -767,9 +767,9 @@
 }
 
 .ov-posture-queue-label {
-  font-size: var(--fs-xs);
+  font-size: var(--dc-fs-xs);
   font-weight: 600;
-  color: var(--ink-3);
+  color: var(--dc-text-3);
   min-width: 112px;
 }
 
@@ -782,17 +782,17 @@
 
 .ov-posture-chip {
   padding: 3px 9px;
-  border-radius: var(--r-md);
-  border: 1px solid var(--line);
-  background: var(--bg-subtle);
-  color: var(--ink-1);
-  font-size: var(--fs-xs);
+  border-radius: var(--dc-r-md);
+  border: 1px solid var(--dc-line);
+  background: var(--dc-inset);
+  color: var(--dc-text);
+  font-size: var(--dc-fs-xs);
   cursor: pointer;
-  transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease;
+  transition: border-color var(--dc-dur-fast) ease, background var(--dc-dur-fast) ease;
 }
 
 .ov-posture-chip:hover {
-  border-color: var(--accent);
+  border-color: var(--dc-accent);
 }
 
 .ov-posture-chip.is-pii {
@@ -809,16 +809,16 @@
   justify-content: space-between;
   gap: 12px;
   padding: 8px 12px;
-  border-radius: var(--r-md);
+  border-radius: var(--dc-r-md);
   border: 1px solid rgba(217, 119, 6, 0.45);
   background: rgba(217, 119, 6, 0.08);
-  font-size: var(--fs-sm);
-  color: var(--ink-1);
+  font-size: var(--dc-fs-sm);
+  color: var(--dc-text);
 }
 
 .ov-posture-clean {
-  font-size: var(--fs-xs);
-  color: var(--ink-3);
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-text-3);
 }
 
 .ov-page .gate-strip {
@@ -1298,4 +1298,41 @@ box-shadow: var(--dc-shadow-sm);
 .gate-check.is-fail[role="button"]:hover {
   background: var(--dc-danger-soft);
   border-color: var(--dc-danger-line);
+}
+
+.ov-pin-btn {
+  padding: 2px 4px;
+  color: var(--dc-text-3);
+  opacity: 0.55;
+  transition: opacity var(--dc-dur-fast) var(--dc-ease), color var(--dc-dur-fast) var(--dc-ease);
+}
+
+.ov-pin-btn:hover,
+.ov-pin-btn.is-pinned {
+  opacity: 1;
+  color: var(--dc-brand);
+}
+
+.ov-tier-low.active {
+  border-color: var(--dc-danger-line);
+  background: var(--dc-danger-soft);
+  color: var(--dc-danger-ink);
+}
+
+.ov-tier-mid.active {
+  border-color: var(--dc-warn-line);
+  background: var(--dc-warn-soft);
+  color: var(--dc-warn-ink);
+}
+
+.ov-tier-high.active {
+  border-color: var(--dc-ok-line);
+  background: var(--dc-ok-soft);
+  color: var(--dc-ok-ink);
+}
+
+.ov-export-csv-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }

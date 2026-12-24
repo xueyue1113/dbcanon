@@ -156,6 +156,7 @@ const allFilteredSelected = computed(
 const noneSelected = computed(() => groups.value.length > 0 && selectedGroupCount.value === 0);
 
 const existingCount = computed(() => files.value.filter((file) => file.exists).length);
+const newFileCount = computed(() => files.value.filter((file) => !file.exists).length);
 
 function sizeText(file: ArtifactInfo): string {
   if (!file.exists) return t("exportMissing");
@@ -354,6 +355,27 @@ function buildCliCommand(): string {
 async function copyCliCommand(): Promise<void> {
   await copyText(buildCliCommand());
   toast(t("exportCliCopied"));
+}
+
+function buildMcpConfigJson(): string {
+  const dir = projectRoot.value || outputDirectory() || ".";
+  return JSON.stringify(
+    {
+      mcpServers: {
+        dbcanon: {
+          command: "dbcanon",
+          args: ["mcp", dir],
+        },
+      },
+    },
+    null,
+    2,
+  );
+}
+
+async function copyMcpConfig(): Promise<void> {
+  await copyText(buildMcpConfigJson());
+  toast(t("exportMcpCopied"));
 }
 
 function outputDirectory(): string {
@@ -837,7 +859,12 @@ onMounted(() => {
 
         <div class="export-split">
           <div class="export-sidebar">
-            <div class="export-sidebar-title">{{ t("exportAllFiles", files.length) }}</div>
+            <div class="export-sidebar-title">
+              <span>{{ t("exportAllFiles", files.length) }}</span>
+              <span v-if="files.length" class="export-blast-summary tabular">
+                {{ t("exportBlastSummary", newFileCount, existingCount) }}
+              </span>
+            </div>
             <div class="section-note export-sidebar-hint">{{ t("exportFilesHint") }}</div>
             <div v-for="bucket in groupedFiles" :key="bucket.id" class="export-bucket" :data-bucket="bucket.id">
               <div class="export-bucket-head">
@@ -857,7 +884,12 @@ onMounted(() => {
                     <span class="mono export-folder-tag" :class="{ knowledge: file.group === 'knowledge' }">{{ folderOf(file) }}</span>
                     <span class="export-file-label">{{ labelOf(file.key) }}</span>
                   </span>
-                  <span class="mono tabular export-file-size">{{ sizeText(file) }}</span>
+                  <span class="export-file-status-wrap">
+                    <span class="export-status-pill" :class="file.exists ? 'overwrite' : 'new'">
+                      {{ file.exists ? t("exportStatusOverwrite") : t("exportStatusNew") }}
+                    </span>
+                    <span class="mono tabular export-file-size">{{ sizeText(file) }}</span>
+                  </span>
                 </span>
               </button>
             </div>
@@ -965,6 +997,10 @@ onMounted(() => {
       <div class="modal-foot export-foot">
         <span class="mono section-note">{{ outputDirectory() }}</span>
         <div class="export-foot-actions">
+          <button type="button" class="btn" :disabled="busy" :title="t('exportCopyMcpHint')" @click="copyMcpConfig()">
+            <Icon name="copy" :size="13" />
+            <span>{{ t("exportCopyMcp") }}</span>
+          </button>
           <button type="button" class="btn" :disabled="busy" @click="copyCliCommand()">
             <Icon name="terminal" :size="13" />
             <span>{{ t("exportCopyCli") }}</span>

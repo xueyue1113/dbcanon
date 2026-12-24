@@ -74,6 +74,14 @@ export const ZH_OVERVIEW = {
   overviewIssueUnit: (n: unknown) => `${n} 问题`,
   dictError: (reason: unknown) => `字典加载失败：${reason}`,
   dictEmpty: "没有符合条件的字段。",
+  ovFilterPinned: "已置顶",
+  ovPinTable: "置顶此表",
+  ovUnpinTable: "取消置顶",
+  ovTierLow: "低覆盖 <50%",
+  ovTierMid: "中覆盖 50–89%",
+  ovTierHigh: "高覆盖 ≥90%",
+  ovExportCsv: "导出清单 CSV",
+  ovExportCsvDone: (n: number) => `已导出 ${n} 张表的治理清单 CSV`,
 };
 
 export const EN_OVERVIEW = {
@@ -152,4 +160,12 @@ export const EN_OVERVIEW = {
   overviewIssueUnit: (n: unknown) => `${n} issues`,
   dictError: (reason: unknown) => `Dictionary failed to load: ${reason}`,
   dictEmpty: "No fields match this filter.",
+  ovFilterPinned: "Pinned",
+  ovPinTable: "Pin table",
+  ovUnpinTable: "Unpin table",
+  ovTierLow: "Low <50%",
+  ovTierMid: "Mid 50–89%",
+  ovTierHigh: "High ≥90%",
+  ovExportCsv: "Export CSV",
+  ovExportCsvDone: (n: number) => `Exported inventory CSV for ${n} tables`,
 };

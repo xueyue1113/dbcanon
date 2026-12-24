@@ -156,8 +156,43 @@ async function acceptAllProjectDrafts(): Promise<void> {
 }
 
 const prefixFilter = ref("all");
-const healthFilter = ref<"all" | "missing" | "issues" | "masking" | "unowned">("all");
+const healthFilter = ref<"all" | "pinned" | "missing" | "issues" | "masking" | "unowned">("all");
 const tableQuery = ref("");
+
+const PINNED_STORAGE_KEY = "dbcanon.v3.pinnedTables";
+
+function readPinnedMap(): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(PINNED_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string[]>) : {};
+  } catch {
+    return {};
+  }
+}
+
+const pinnedMap = ref<Record<string, string[]>>(readPinnedMap());
+const pinnedScopeKey = computed(() => activeConnection.value?.id || "default");
+const pinnedSet = computed(() => new Set(pinnedMap.value[pinnedScopeKey.value] ?? []));
+const pinnedCount = computed(() => tables.value.filter((table) => pinnedSet.value.has(table.name)).length);
+
+function isPinned(name: string): boolean {
+  return pinnedSet.value.has(name);
+}
+
+function togglePin(name: string): void {
+  const scope = pinnedScopeKey.value;
+  const list = pinnedMap.value[scope] ?? [];
+  const next = list.includes(name) ? list.filter((item) => item !== name) : [name, ...list];
+  pinnedMap.value = { ...pinnedMap.value, [scope]: next };
+  try {
+    localStorage.setItem(PINNED_STORAGE_KEY, JSON.stringify(pinnedMap.value));
+  } catch {
+    undefined;
+  }
+  window.dispatchEvent(new CustomEvent("dbcanon:pinned-changed", { detail: { scope } }));
+}
 const expanded = ref<Record<string, boolean>>({});
 const dictRows = ref<CatalogColumn[]>([]);
 const dictTotal = ref(0);
@@ -227,7 +262,71 @@ function jumpDictionary(statusFilter: string): void {
 const pendingGroups = computed(() => workload.value?.decide ?? 0);
 
 const ownerFilter = ref("all");
+const coverageTier = ref<"all" | "low" | "mid" | "high">("all");
 const prSummaryCopied = ref(false);
+
+const tierCounts = computed(() => {
+  let low = 0;
+  let mid = 0;
+  let high = 0;
+  for (const table of tables.value) {
+    const pct = tableCoverage(table);
+    if (pct < 50) low += 1;
+    else if (pct < 90) mid += 1;
+    else high += 1;
+  }
+  return { low, mid, high };
+});
+
+function csvEscape(value: string): string {
+  return `"${value.replace(/"/g, '""')}"`;
+}
+
+function exportInventoryCsv(): void {
+  const list = filteredTables.value;
+  const header = [
+    "name",
+    "schema",
+    "kind",
+    "column_count",
+    "missing_count",
+    "coverage_pct",
+    "issue_count",
+    "security_level",
+    "owner",
+    "domain",
+    "comment",
+  ];
+  const lines = [header.join(",")];
+  for (const tbl of list) {
+    lines.push(
+      [
+        tbl.name,
+        tbl.schema,
+        tbl.kind,
+        String(tbl.column_count),
+        String(tbl.missing_count),
+        tableCoverage(tbl).toFixed(1),
+        String(tbl.issue_count),
+        tbl.security_level ?? "",
+        tbl.owner ?? "",
+        tbl.domain ?? "",
+        tbl.comment ?? "",
+      ]
+        .map(csvEscape)
+        .join(","),
+    );
+  }
+  const stamp = new Date().toISOString().slice(0, 10);
+  const blob = new Blob([`\ufeff${lines.join("\n")}`], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `dbcanon-table-inventory-${stamp}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+  toast(t("ovExportCsvDone", list.length));
+}
 
 const prefixes = computed(() => {
   const set = new Set<string>();
@@ -297,8 +396,10 @@ const healthCounts = computed(() => {
 
 const filteredTables = computed(() => {
   const needle = tableQuery.value.trim().toLowerCase();
-  return tables.value.filter((table) => {
+  const pinned = pinnedSet.value;
+  const matched = tables.value.filter((table) => {
     if (prefixFilter.value !== "all" && table.prefix !== prefixFilter.value) return false;
+    if (healthFilter.value === "pinned" && !pinned.has(table.name)) return false;
     if (healthFilter.value === "missing" && table.missing_count === 0) return false;
     if (healthFilter.value === "issues" && table.issue_count === 0) return false;
     if (
@@ -311,12 +412,23 @@ const filteredTables = computed(() => {
     if (healthFilter.value === "unowned" && Boolean(table.owner)) return false;
     if (ownerFilter.value === "unowned" && Boolean(table.owner)) return false;
     if (ownerFilter.value !== "all" && ownerFilter.value !== "unowned" && (table.owner ?? "").trim() !== ownerFilter.value) return false;
+    if (coverageTier.value !== "all") {
+      const pct = tableCoverage(table);
+      if (coverageTier.value === "low" && pct >= 50) return false;
+      if (coverageTier.value === "mid" && (pct < 50 || pct >= 90)) return false;
+      if (coverageTier.value === "high" && pct < 90) return false;
+    }
     if (!needle) return true;
     return `${table.name} ${table.schema} ${table.comment ?? ""}`.toLowerCase().includes(needle);
   });
+  return [...matched].sort((left, right) => {
+    const lp = pinned.has(left.name) ? 0 : 1;
+    const rp = pinned.has(right.name) ? 0 : 1;
+    return lp - rp;
+  });
 });
 
-watch([tableQuery, prefixFilter, healthFilter, ownerFilter], () => {
+watch([tableQuery, prefixFilter, healthFilter, ownerFilter, coverageTier], () => {
   objectPage.value = 0;
 });
 
@@ -895,6 +1007,9 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
               <button class="filter-pill" :class="{ active: healthFilter === 'all' }" @click="healthFilter = 'all'">
                 {{ t("ovFilterAllStatus") }}
               </button>
+              <button class="filter-pill" :class="{ active: healthFilter === 'pinned' }" @click="healthFilter = 'pinned'">
+                {{ t("ovFilterPinned") }} <span class="tabular">{{ pinnedCount }}</span>
+              </button>
               <button class="filter-pill" :class="{ active: healthFilter === 'missing' }" @click="healthFilter = 'missing'">
                 {{ t("ovFilterMissing") }} <span class="tabular">{{ healthCounts.missing }}</span>
               </button>
@@ -913,15 +1028,43 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
                 <option v-for="owner in owners" :key="owner" :value="owner">{{ owner }}</option>
               </select>
               <button
-                v-if="healthFilter !== 'all' || ownerFilter !== 'all' || prefixFilter !== 'all' || tableQuery.trim()"
+                type="button"
+                class="filter-pill ov-tier-low"
+                :class="{ active: coverageTier === 'low' }"
+                @click="coverageTier = coverageTier === 'low' ? 'all' : 'low'"
+              >
+                {{ t("ovTierLow") }} <span class="tabular">{{ tierCounts.low }}</span>
+              </button>
+              <button
+                type="button"
+                class="filter-pill ov-tier-mid"
+                :class="{ active: coverageTier === 'mid' }"
+                @click="coverageTier = coverageTier === 'mid' ? 'all' : 'mid'"
+              >
+                {{ t("ovTierMid") }} <span class="tabular">{{ tierCounts.mid }}</span>
+              </button>
+              <button
+                type="button"
+                class="filter-pill ov-tier-high"
+                :class="{ active: coverageTier === 'high' }"
+                @click="coverageTier = coverageTier === 'high' ? 'all' : 'high'"
+              >
+                {{ t("ovTierHigh") }} <span class="tabular">{{ tierCounts.high }}</span>
+              </button>
+              <button
+                v-if="healthFilter !== 'all' || ownerFilter !== 'all' || prefixFilter !== 'all' || coverageTier !== 'all' || tableQuery.trim()"
                 type="button"
                 class="filter-pill"
-                @click="healthFilter = 'all'; ownerFilter = 'all'; prefixFilter = 'all'; tableQuery = ''"
+                @click="healthFilter = 'all'; ownerFilter = 'all'; prefixFilter = 'all'; coverageTier = 'all'; tableQuery = ''"
               >
                 {{ t("ovResetFilters") }}
               </button>
               <button type="button" class="filter-pill" @click="copyPrSummary">
                 {{ prSummaryCopied ? t("ovPrSummaryCopied") : t("ovCopyPrSummary") }}
+              </button>
+              <button type="button" class="filter-pill ov-export-csv-btn" :disabled="!filteredTables.length" @click="exportInventoryCsv()">
+                <Icon name="download" :size="12" />
+                <span>{{ t("ovExportCsv") }}</span>
               </button>
             </div>
             <div class="filter-row ov-prefix-row">
@@ -961,6 +1104,17 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
                             @click.stop="expanded[table.name] = !expanded[table.name]"
                           >
                             {{ expanded[table.name] ? '▾' : '▸' }}
+                          </button>
+                          <button
+                            type="button"
+                            class="dc-btn dc-btn--sm dc-btn--ghost ov-pin-btn"
+                            :class="{ 'is-pinned': isPinned(table.name) }"
+                            :title="isPinned(table.name) ? t('ovUnpinTable') : t('ovPinTable')"
+                            :aria-label="isPinned(table.name) ? t('ovUnpinTable') : t('ovPinTable')"
+                            :aria-pressed="isPinned(table.name)"
+                            @click.stop="togglePin(table.name)"
+                          >
+                            <Icon :name="isPinned(table.name) ? 'sparkle' : 'dot'" :size="12" />
                           </button>
                           <span class="col-ident">{{ table.name }}</span>
                         </div>

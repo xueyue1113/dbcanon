@@ -13,12 +13,12 @@
     }
 
 .meaning-text {
-      color: var(--ink-1);
+      color: var(--dc-text);
       line-height: 1.5;
     }
 
 .meaning-text.missing {
-      color: var(--ink-3);
+      color: var(--dc-text-3);
       font-style: italic;
     }
 
@@ -40,9 +40,9 @@
 }
 
 .meaning-option.selected {
-  border-color: var(--teal);
-  background: var(--teal-wash);
-  box-shadow: 0 0 0 1px var(--teal-line);
+  border-color: var(--dc-brand);
+  background: var(--dc-brand-soft);
+  box-shadow: 0 0 0 1px var(--dc-brand-line);
 }
 
 .meaning-option.muted {
@@ -57,7 +57,7 @@
 
 .meaning-radio {
   margin: 2px 0 0;
-  accent-color: var(--teal);
+  accent-color: var(--dc-brand);
   flex-shrink: 0;
 }
 
@@ -94,26 +94,26 @@
 
 .meaning-tables-label {
   font-size: 11px;
-  color: var(--ink-3);
+  color: var(--dc-text-3);
 }
 
 .meaning-tables-toggle {
   display: inline-flex;
   align-items: center;
   padding: 1px 8px;
-  border: 1px solid var(--line-hair);
+  border: 1px solid var(--dc-line-subtle);
   border-radius: 999px;
-  background: var(--bg-sheet);
-  color: var(--teal);
-  font-size: var(--fs-xs);
+  background: var(--dc-surface);
+  color: var(--dc-brand);
+  font-size: var(--dc-fs-xs);
   line-height: 1.6;
   cursor: pointer;
-  transition: background 130ms var(--ease-out), border-color 130ms var(--ease-out);
+  transition: background 130ms var(--dc-ease), border-color 130ms var(--dc-ease);
 }
 
 .meaning-tables-toggle:hover {
-  background: var(--teal-wash);
-  border-color: var(--teal-line);
+  background: var(--dc-brand-soft);
+  border-color: var(--dc-brand-line);
 }
 
 .semantic-loading {
@@ -123,21 +123,21 @@
   gap: 10px;
   padding: 22px 4px;
   font-size: 13px;
-  color: var(--ink-2);
+  color: var(--dc-text-2);
 }
 
 .semantic-spinner {
   width: 14px;
   height: 14px;
-  border: 2px solid var(--line-well);
-  border-top-color: var(--teal);
+  border: 2px solid var(--dc-line-subtle);
+  border-top-color: var(--dc-brand);
   border-radius: 999px;
   animation: semantic-spin 0.8s linear infinite;
   flex-shrink: 0;
 }
 
 .semantic-error {
-  color: var(--issue);
+  color: var(--dc-danger);
 }
 
 .semantic-path {
@@ -152,7 +152,7 @@
   min-width: 0;
   padding: 10px 0;
   border: 0;
-  border-bottom: 1px solid var(--line-hair);
+  border-bottom: 1px solid var(--dc-line-subtle);
   border-radius: 0;
   background: transparent;
 }
@@ -167,7 +167,7 @@
 
 .semantic-warning {
   margin: 0 0 6px;
-  color: var(--warn);
+  color: var(--dc-warn);
 }
 
 .semantic-page {
@@ -184,9 +184,9 @@
 
 .semantic-config-label {
   min-width: 92px;
-  font-size: var(--fs-xs);
+  font-size: var(--dc-fs-xs);
   font-weight: 600;
-  color: var(--ink-2);
+  color: var(--dc-text-2);
 }
 
 .semantic-config-note {
@@ -209,9 +209,9 @@
   max-height: clamp(240px, 42vh, 680px);
   overflow: auto;
   padding: 10px;
-  border: 1px solid var(--line-hair);
+  border: 1px solid var(--dc-line-subtle);
   border-radius: 10px;
-  background: var(--bg-well);
+  background: var(--dc-inset);
 }
 
 .semantic-prefix-group {
@@ -228,24 +228,24 @@
   padding: 2px 6px 2px 4px;
   border: 1px solid transparent;
   border-radius: 6px;
-  color: var(--ink-2);
+  color: var(--dc-text-2);
   font-size: 12px;
 }
 
 .semantic-prefix-head:hover {
-  background: var(--line-hair);
+  background: var(--dc-line-subtle);
 }
 
 .semantic-prefix-head.active {
-  color: var(--teal);
-  border-color: var(--teal);
-  background: var(--teal-wash);
+  color: var(--dc-brand);
+  border-color: var(--dc-brand);
+  background: var(--dc-brand-soft);
 }
 
 .semantic-prefix-head.partial {
-  border-color: var(--teal-line, var(--teal));
-  color: var(--teal);
-  background: var(--teal-wash);
+  border-color: var(--dc-brand-line, var(--dc-brand));
+  color: var(--dc-brand);
+  background: var(--dc-brand-soft);
 }
 
 .semantic-prefix-select,
@@ -272,7 +272,7 @@
 }
 
 .semantic-prefix-caret {
-  transition: transform 140ms var(--ease-out);
+  transition: transform 140ms var(--dc-ease);
   transform: rotate(-90deg);
   flex-shrink: 0;
 }
@@ -305,22 +305,22 @@
   align-items: center;
   gap: 6px;
   padding: 4px 9px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--dc-line);
   border-radius: 999px;
-  background: var(--bg-sheet, transparent);
-  color: var(--ink-2);
-  font-size: var(--fs-sm);
+  background: var(--dc-surface, transparent);
+  color: var(--dc-text-2);
+  font-size: var(--dc-fs-sm);
   cursor: pointer;
 }
 
 .semantic-table-chip:hover {
-  border-color: var(--teal);
+  border-color: var(--dc-brand);
 }
 
 .semantic-table-chip.active {
-  color: var(--teal);
-  border-color: var(--teal);
-  background: var(--teal-wash);
+  color: var(--dc-brand);
+  border-color: var(--dc-brand);
+  background: var(--dc-brand-soft);
 }
 
 .semantic-check {
@@ -331,7 +331,7 @@
   height: 12px;
   border: 1px solid currentColor;
   border-radius: 3px;
-  font-size: var(--fs-xs);
+  font-size: var(--dc-fs-xs);
   line-height: 1;
   opacity: 0.55;
   flex-shrink: 0;
@@ -342,16 +342,16 @@
 .semantic-table-chip.active .semantic-check {
   opacity: 1;
   background: currentColor;
-  box-shadow: inset 0 0 0 2px var(--bg-well);
+  box-shadow: inset 0 0 0 2px var(--dc-inset);
 }
 
 .semantic-prefix-head.partial .semantic-check {
-  box-shadow: inset 0 0 0 2px var(--bg-well), inset 0 0 0 4px currentColor;
+  box-shadow: inset 0 0 0 2px var(--dc-inset), inset 0 0 0 4px currentColor;
 }
 
 .semantic-prefix-groups .semantic-prefix-group {
   padding-bottom: 4px;
-  border-bottom: 1px solid var(--line-hair);
+  border-bottom: 1px solid var(--dc-line-subtle);
 }
 
 .semantic-prefix-groups .semantic-prefix-group:last-child {
@@ -381,7 +381,7 @@
   margin: 0;
   font-size: 14px;
   font-weight: 600;
-  color: var(--ink);
+  color: var(--dc-text);
 }
 
 .semantic-filter-tabs {
@@ -399,7 +399,7 @@
   margin-bottom: 6px;
   font-size: 13px;
   font-weight: 600;
-  color: var(--ink-2);
+  color: var(--dc-text-2);
 }
 
 .semantic-more {
@@ -434,7 +434,7 @@
   flex-direction: column;
   gap: 8px;
   padding-top: 12px;
-  border-top: 1px solid var(--line-hair);
+  border-top: 1px solid var(--dc-line-subtle);
 }
 
 .semantic-field-bar {
@@ -455,25 +455,25 @@
 .semantic-field-chip .semantic-field-rule {
   padding: 1px 5px;
   border-radius: 4px;
-  background: var(--teal-wash);
-  color: var(--teal);
-  font-size: var(--fs-xs);
+  background: var(--dc-brand-soft);
+  color: var(--dc-brand);
+  font-size: var(--dc-fs-xs);
   line-height: 1.45;
   white-space: nowrap;
 }
 
 .semantic-field-chip.has-rules {
-  border-color: var(--teal-line, var(--line));
+  border-color: var(--dc-brand-line, var(--dc-line));
 }
 
 .semantic-field-select {
   height: 28px;
   padding: 0 8px;
-  border: 1px solid var(--line-ctrl);
-  border-radius: var(--r-sm);
-  background: var(--bg-sheet);
-  color: var(--ink-1);
-  font-size: var(--fs-sm);
+  border: 1px solid var(--dc-line-strong);
+  border-radius: var(--dc-r-sm);
+  background: var(--dc-surface);
+  color: var(--dc-text);
+  font-size: var(--dc-fs-sm);
   max-width: 180px;
 }
 
@@ -482,14 +482,14 @@
   margin: -6px 0 14px;
   overflow: hidden;
   border-radius: 999px;
-  background: var(--line-hair);
+  background: var(--dc-line-subtle);
 }
 
 .semantic-audit-progress span {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--teal);
+  background: var(--dc-brand);
   transition: width 120ms linear;
 }
 
@@ -505,7 +505,7 @@
 .semantic-prefix-groups::-webkit-scrollbar-thumb,
 .update-notes::-webkit-scrollbar-thumb,
 .vim-scroll::-webkit-scrollbar-thumb {
-  background: var(--line-ctrl);
+  background: var(--dc-line-strong);
   border: 3px solid transparent;
   border-radius: 999px;
   background-clip: content-box;
@@ -515,14 +515,14 @@
 .semantic-prefix-groups::-webkit-scrollbar-thumb:hover,
 .update-notes::-webkit-scrollbar-thumb:hover,
 .vim-scroll::-webkit-scrollbar-thumb:hover {
-  background: var(--line-strong);
+  background: var(--dc-line-strong);
   background-clip: content-box;
 }
 
 .input:hover:not(:disabled),
 .tree-search-input:hover:not(:disabled),
 .semantic-field-select:hover:not(:disabled) {
-  border-color: var(--line-strong);
+  border-color: var(--dc-line-strong);
 }
 
 .scan-progress-track,
@@ -543,16 +543,16 @@
 }
 
 .meaning-option {
-  transition: border-color 130ms var(--ease-out), background 130ms var(--ease-out), transform 130ms var(--ease-out);
+  transition: border-color 130ms var(--dc-ease), background 130ms var(--dc-ease), transform 130ms var(--dc-ease);
 }
 
 .meaning-option:hover:not(.muted):not(.locked) {
   transform: translateY(-1px);
-  border-color: var(--teal-line);
+  border-color: var(--dc-brand-line);
 }
 
 .meaning-option.selected {
-  box-shadow: inset 3px 0 0 var(--teal);
+  box-shadow: inset 3px 0 0 var(--dc-brand);
 }
 
 .meaning-confirm-bar,
@@ -560,7 +560,7 @@
   position: sticky;
   bottom: 0;
   z-index: 3;
-  background: var(--bg-sheet);
+  background: var(--dc-surface);
 }
 
 .semantic-field-rule {
@@ -569,12 +569,12 @@
 
 .semantic-row.status-info,
 .semantic-row.status-ok {
-  border-left: 3px solid var(--teal-line);
+  border-left: 3px solid var(--dc-brand-line);
 }
 
 .semantic-row.status-empty,
 .semantic-row.status-no_sample {
-  border-left: 3px solid var(--line-ctrl);
+  border-left: 3px solid var(--dc-line-strong);
 }
 
 .semantic-row-actions {
@@ -583,7 +583,7 @@
   gap: 6px;
   margin-left: auto;
   opacity: 0;
-  transition: opacity var(--dur-fast) var(--ease-out);
+  transition: opacity var(--dc-dur-fast) var(--dc-ease);
 }
 
 .semantic-row:hover .semantic-row-actions,
@@ -628,12 +628,12 @@
 .meaning-choice-list {
   gap: 0;
   margin-bottom: 6px;
-  border-top: 1px solid var(--line-hair);
+  border-top: 1px solid var(--dc-line-subtle);
 }
 
 .meaning-option {
   border: 0;
-  border-bottom: 1px solid var(--line-hair);
+  border-bottom: 1px solid var(--dc-line-subtle);
   border-radius: 0;
   padding: 8px 6px;
   background: transparent;
@@ -641,12 +641,12 @@
 
 .meaning-option:hover:not(.muted):not(.locked) {
   transform: none;
-  border-color: var(--line-hair);
-  background: var(--bg-hover);
+  border-color: var(--dc-line-subtle);
+  background: var(--dc-hover);
 }
 
 .meaning-option.selected {
-  background: var(--teal-wash);
+  background: var(--dc-brand-soft);
   border-color: transparent;
   box-shadow: none;
 }
@@ -665,7 +665,7 @@
   flex-direction: column;
   background: transparent;
   border: 0;
-  border-bottom: 1px solid var(--line-hair);
+  border-bottom: 1px solid var(--dc-line-subtle);
   border-radius: 0;
   padding: 4px 0 12px;
   margin-bottom: 12px;
@@ -675,7 +675,7 @@
 .semantic-result-head {
   align-items: flex-end;
   margin-bottom: 0;
-  border-bottom: 1px solid var(--line-hair);
+  border-bottom: 1px solid var(--dc-line-subtle);
 }
 
 .semantic-result-title {
@@ -690,12 +690,12 @@
 
 .semantic-row.status-mismatch,
 .semantic-row.status-partial {
-  border-color: var(--line-hair);
+  border-color: var(--dc-line-subtle);
   background: transparent;
 }
 
 .semantic-row.status-mismatch .status-mark {
-  color: var(--issue);
+  color: var(--dc-danger);
 }
 
 .semantic-row.status-info,
@@ -709,13 +709,13 @@
   border: 0;
   background: transparent;
   padding: 0;
-  color: var(--issue);
-  font-size: var(--fs-xs);
+  color: var(--dc-danger);
+  font-size: var(--dc-fs-xs);
 }
 
 .semantic-row-foot .badge + .badge::before {
   content: "·";
-  color: var(--ink-3);
+  color: var(--dc-text-3);
   margin-right: 4px;
 }
 
@@ -736,7 +736,7 @@
 .semantic-tuning {
   margin-top: 14px;
   padding-top: 12px;
-  border-top: 1px solid var(--line-hair);
+  border-top: 1px solid var(--dc-line-subtle);
 }
 
 .semantic-tuning-head {
@@ -759,27 +759,27 @@
 
 .semantic-tuning-label {
   min-width: 76px;
-  color: var(--ink-2);
+  color: var(--dc-text-2);
   font-size: 12px;
 }
 
 .semantic-tuning-summary {
   margin-top: -6px;
-  color: var(--ink-3);
+  color: var(--dc-text-3);
   font-variant-numeric: tabular-nums;
 }
 
 .semantic-key-skip-note {
-  color: var(--ink-3);
+  color: var(--dc-text-3);
 }
 
 .semantic-field-skip {
   flex: 0 0 auto;
   padding: 1px 5px;
   border-radius: 4px;
-  background: var(--bg-active);
-  color: var(--ink-3);
-  font-size: var(--fs-xs);
+  background: var(--dc-selected);
+  color: var(--dc-text-3);
+  font-size: var(--dc-fs-xs);
   line-height: 1.4;
 }
 
@@ -816,9 +816,9 @@
 .semantic-table tbody td {
   padding: 9px 10px;
   vertical-align: top;
-  font-size: var(--fs-sm);
+  font-size: var(--dc-fs-sm);
   line-height: 1.5;
-  border-bottom: 1px solid var(--line-hair);
+  border-bottom: 1px solid var(--dc-line-subtle);
 }
 
 .semantic-table .semantic-row {
@@ -830,7 +830,7 @@
 }
 
 .semantic-table .semantic-row:hover {
-  background: var(--bg-hover);
+  background: var(--dc-hover);
 }
 
 .semantic-table .semantic-row.status-mismatch,
@@ -839,11 +839,11 @@
 }
 
 .semantic-table .semantic-row.status-mismatch td:first-child {
-  box-shadow: inset 2px 0 0 var(--issue);
+  box-shadow: inset 2px 0 0 var(--dc-danger);
 }
 
 .semantic-table .semantic-row.status-partial td:first-child {
-  box-shadow: inset 2px 0 0 var(--warn);
+  box-shadow: inset 2px 0 0 var(--dc-warn);
 }
 
 .semantic-table .semantic-row.is-resolved {
@@ -855,8 +855,8 @@
 }
 
 .semantic-field-name {
-  font-weight: var(--fw-strong);
-  color: var(--ink-1);
+  font-weight: var(--dc-fw-semibold);
+  color: var(--dc-text);
   overflow-wrap: anywhere;
 }
 
@@ -867,41 +867,41 @@
 
 .semantic-cell-type {
   white-space: nowrap;
-  color: var(--ink-3);
-  font-size: var(--fs-xs);
+  color: var(--dc-text-3);
+  font-size: var(--dc-fs-xs);
 }
 
 .semantic-cell-comment {
   min-width: 180px;
   max-width: 280px;
-  color: var(--ink-1);
+  color: var(--dc-text);
   overflow-wrap: anywhere;
 }
 
 .semantic-cell-rules {
   min-width: 110px;
-  color: var(--ink-2);
-  font-size: var(--fs-xs);
+  color: var(--dc-text-2);
+  font-size: var(--dc-fs-xs);
 }
 
 .semantic-cell-declared {
   min-width: 120px;
-  color: var(--ink-2);
-  font-size: var(--fs-xs);
+  color: var(--dc-text-2);
+  font-size: var(--dc-fs-xs);
   overflow-wrap: anywhere;
 }
 
 .semantic-cell-observed {
   min-width: 150px;
-  color: var(--ink-1);
-  font-size: var(--fs-xs);
+  color: var(--dc-text);
+  font-size: var(--dc-fs-xs);
   overflow-wrap: anywhere;
 }
 
 .semantic-cell-stats {
   min-width: 130px;
   max-width: 220px;
-  font-size: var(--fs-xs);
+  font-size: var(--dc-fs-xs);
 }
 
 .semantic-cell-status {
@@ -959,13 +959,13 @@
   width: auto;
   max-width: 180px;
   padding: 5px 8px;
-  font-size: var(--fs-sm);
+  font-size: var(--dc-fs-sm);
 }
 
 .semantic-row-count {
   margin-left: auto;
-  color: var(--ink-3);
-  font-size: var(--fs-xs);
+  color: var(--dc-text-3);
+  font-size: var(--dc-fs-xs);
   white-space: nowrap;
 }
 
@@ -1022,7 +1022,7 @@
 .cluster-key {
   font-size: 13px;
   font-weight: 650;
-  color: var(--ink-1);
+  color: var(--dc-text);
 }
 
 .cluster-members {
@@ -1039,8 +1039,8 @@
 }
 
 .cluster-member-count {
-  color: var(--ink-3);
-  font-size: var(--fs-xs);
+  color: var(--dc-text-3);
+  font-size: var(--dc-fs-xs);
 }
 
 .semantic-pane-left,
@@ -1076,8 +1076,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: var(--fs-sm);
-  color: var(--ink-2);
+  font-size: var(--dc-fs-sm);
+  color: var(--dc-text-2);
   cursor: pointer;
 }
 
@@ -1105,14 +1105,14 @@
   flex-wrap: wrap;
   padding: 10px 14px;
   margin-bottom: 12px;
-  border: 1px solid var(--teal-line);
-  border-radius: var(--r-md);
-  background: var(--teal-wash);
+  border: 1px solid var(--dc-brand-line);
+  border-radius: var(--dc-r-md);
+  background: var(--dc-brand-soft);
 }
 
 .semantic-scan-notice.stale {
-  border-color: var(--warn-line);
-  background: var(--warn-wash);
+  border-color: var(--dc-warn-line);
+  background: var(--dc-warn-soft);
 }
 
 .semantic-scan-copy {
@@ -1123,14 +1123,14 @@
 }
 
 .semantic-scan-copy strong {
-  font-size: var(--fs-sm);
-  color: var(--ink-1);
+  font-size: var(--dc-fs-sm);
+  color: var(--dc-text);
 }
 
 .semantic-scan-copy p {
   margin: 0;
-  font-size: var(--fs-xs);
-  color: var(--ink-2);
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-text-2);
   line-height: 1.5;
 }
 
@@ -1147,11 +1147,11 @@
   max-height: calc(100vh - 96px);
   overflow-y: auto;
   padding: 14px 16px;
-  border: 1px solid var(--line-hair);
-  border-radius: var(--r-lg);
-  background: var(--bg-sheet);
+  border: 1px solid var(--dc-line-subtle);
+  border-radius: var(--dc-r-lg);
+  background: var(--dc-surface);
   scrollbar-width: thin;
-  scrollbar-color: var(--line-ctrl) transparent;
+  scrollbar-color: var(--dc-line-strong) transparent;
 }
 
 .semantic-pane-left .semantic-config-card {
@@ -1172,16 +1172,16 @@
 
 .semantic-config-label {
   min-width: 84px;
-  font-size: var(--fs-xs);
+  font-size: var(--dc-fs-xs);
   font-weight: 600;
-  color: var(--ink-3);
+  color: var(--dc-text-3);
   letter-spacing: 0.02em;
 }
 
 .semantic-config-note {
   margin: 0;
-  font-size: var(--fs-xs);
-  color: var(--ink-3);
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-text-3);
   line-height: 1.5;
 }
 
@@ -1191,9 +1191,9 @@
   flex-wrap: wrap;
   gap: 6px;
   padding: 8px;
-  border: 1px solid var(--line-hair);
-  border-radius: var(--r-md);
-  background: var(--bg-well);
+  border: 1px solid var(--dc-line-subtle);
+  border-radius: var(--dc-r-md);
+  background: var(--dc-inset);
 }
 
 .semantic-table-search {
@@ -1205,8 +1205,8 @@
 
 .semantic-prefix-groups {
   max-height: 280px;
-  border-radius: var(--r-md);
-  background: var(--bg-well);
+  border-radius: var(--dc-r-md);
+  background: var(--dc-inset);
 }
 
 .semantic-field-groups {
@@ -1218,13 +1218,13 @@
   flex-direction: column;
   gap: 8px;
   padding-top: 10px;
-  border-top: 1px solid var(--line-hair);
+  border-top: 1px solid var(--dc-line-subtle);
 }
 
 .semantic-tuning {
   margin-top: 0;
   padding-top: 10px;
-  border-top: 1px solid var(--line-hair);
+  border-top: 1px solid var(--dc-line-subtle);
 }
 
 .semantic-tuning-head {
@@ -1243,13 +1243,13 @@
   gap: 10px;
   flex-wrap: wrap;
   padding-top: 10px;
-  border-top: 1px solid var(--line-hair);
+  border-top: 1px solid var(--dc-line-subtle);
 }
 
 .semantic-run-bar .section-note {
   flex: 1 1 140px;
   margin: 0;
-  font-size: var(--fs-xs);
+  font-size: var(--dc-fs-xs);
   line-height: 1.5;
 }
 
@@ -1268,9 +1268,9 @@
   gap: 12px;
   min-height: 320px;
   padding: 14px 16px 16px;
-  border: 1px solid var(--line-hair);
-  border-radius: var(--r-lg);
-  background: var(--bg-sheet);
+  border: 1px solid var(--dc-line-subtle);
+  border-radius: var(--dc-r-lg);
+  background: var(--dc-surface);
 }
 
 .semantic-pane-right .semantic-loading {
@@ -1291,9 +1291,9 @@
 
 .semantic-idle-title {
   margin: 0;
-  font-size: var(--fs-md);
+  font-size: var(--dc-fs-14);
   font-weight: 650;
-  color: var(--ink-1);
+  color: var(--dc-text);
 }
 
 .semantic-idle .section-note {
@@ -1310,14 +1310,14 @@
   flex-wrap: wrap;
   margin-bottom: 0;
   padding-bottom: 10px;
-  border-bottom: 1px solid var(--line-hair);
+  border-bottom: 1px solid var(--dc-line-subtle);
 }
 
 .semantic-result-title {
   margin: 0;
-  font-size: var(--fs-md);
+  font-size: var(--dc-fs-14);
   font-weight: 650;
-  color: var(--ink-1);
+  color: var(--dc-text);
 }
 
 .semantic-filter-tabs.tabs-line {
@@ -1333,9 +1333,9 @@
   flex-wrap: wrap;
   margin: 0;
   padding: 8px 10px;
-  border: 1px solid var(--line-hair);
-  border-radius: var(--r-md);
-  background: var(--bg-well);
+  border: 1px solid var(--dc-line-subtle);
+  border-radius: var(--dc-r-md);
+  background: var(--dc-inset);
 }
 
 .semantic-row-search {
@@ -1348,14 +1348,14 @@
   width: auto;
   max-width: 180px;
   padding: 4px 8px;
-  font-size: var(--fs-sm);
-  background: var(--bg-sheet);
+  font-size: var(--dc-fs-sm);
+  background: var(--dc-surface);
 }
 
 .semantic-row-count {
   margin-left: auto;
-  font-size: var(--fs-xs);
-  color: var(--ink-3);
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-text-3);
   white-space: nowrap;
 }
 
@@ -1366,9 +1366,9 @@
   flex-wrap: wrap;
   margin: 0;
   padding: 8px 10px;
-  border: 1px solid var(--line-hair);
-  border-radius: var(--r-md);
-  background: var(--bg-well);
+  border: 1px solid var(--dc-line-subtle);
+  border-radius: var(--dc-r-md);
+  background: var(--dc-inset);
 }
 
 .semantic-result-facts {
@@ -1376,20 +1376,20 @@
   flex-direction: column;
   gap: 3px;
   padding: 8px 10px;
-  border-radius: var(--r-md);
-  background: var(--bg-well);
+  border-radius: var(--dc-r-md);
+  background: var(--dc-inset);
 }
 
 .semantic-fact-line {
   margin: 0;
-  font-size: var(--fs-xs);
-  color: var(--ink-3);
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-text-3);
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
 
 .semantic-fact-line.semantic-warning {
-  color: var(--warn);
+  color: var(--dc-warn);
 }
 
 .semantic-export-bar {
@@ -1400,9 +1400,9 @@
   flex-wrap: wrap;
   margin: 0;
   padding: 10px 12px;
-  border: 1px solid var(--teal-line);
-  border-radius: var(--r-md);
-  background: var(--teal-wash);
+  border: 1px solid var(--dc-brand-line);
+  border-radius: var(--dc-r-md);
+  background: var(--dc-brand-soft);
 }
 
 .semantic-export-copy {
@@ -1414,44 +1414,44 @@
 }
 
 .semantic-export-copy strong {
-  font-size: var(--fs-sm);
-  color: var(--ink-1);
+  font-size: var(--dc-fs-sm);
+  color: var(--dc-text);
 }
 
 .semantic-export-copy .section-note {
-  font-size: var(--fs-xs);
+  font-size: var(--dc-fs-xs);
   line-height: 1.5;
 }
 
 .semantic-export-ai {
-  color: var(--ink-2);
+  color: var(--dc-text-2);
 }
 
 .semantic-empty {
   margin: 0;
   padding: 28px 12px;
   text-align: center;
-  color: var(--ink-3);
+  color: var(--dc-text-3);
 }
 
 .semantic-table-wrap {
   max-height: 62vh;
   margin-top: 0;
-  border-radius: var(--r-md);
-  background: var(--bg-sheet);
+  border-radius: var(--dc-r-md);
+  background: var(--dc-surface);
   overflow: auto;
-  border: 1px solid var(--line-hair);
+  border: 1px solid var(--dc-line-subtle);
 }
 
 .semantic-table thead th {
   position: sticky;
   top: 0;
   z-index: 2;
-  background: var(--bg-well);
-  border-bottom: 1px solid var(--line-ctrl);
-  font-size: var(--fs-xs);
+  background: var(--dc-inset);
+  border-bottom: 1px solid var(--dc-line-strong);
+  font-size: var(--dc-fs-xs);
   font-weight: 600;
-  color: var(--ink-2);
+  color: var(--dc-text-2);
   padding: 8px 10px;
   white-space: nowrap;
 }
@@ -1471,14 +1471,14 @@
 }
 
 .meaning-choice-list .meaning-option.selected {
-  border: 1px solid var(--teal-line);
-  background: var(--teal-wash);
+  border: 1px solid var(--dc-brand-line);
+  background: var(--dc-brand-soft);
   box-shadow: none;
 }
 
 .meaning-option-name {
-  font-size: var(--fs-base);
-  font-weight: var(--fw-strong);
+  font-size: var(--dc-fs-base);
+  font-weight: var(--dc-fw-semibold);
 }
 
 .meaning-custom-input {
@@ -1513,7 +1513,7 @@
 
 .semantic-tuning-impact {
   flex-basis: 100%;
-  color: var(--ink-3);
+  color: var(--dc-text-3);
 }
 
 .semantic-audit-progress {
@@ -1523,15 +1523,15 @@
 
 .semantic-loading-note {
   flex-basis: 100%;
-  color: var(--ink-3);
+  color: var(--dc-text-3);
 }
 
 .semantic-info-note {
-  color: var(--info);
+  color: var(--dc-info);
 }
 
 .semantic-risk-note {
-  color: var(--warn);
+  color: var(--dc-warn);
 }
 
 .semantic-inline-error {
@@ -2741,4 +2741,69 @@
   color: var(--dc-text-2);
   font-size: var(--dc-fs-11);
   white-space: nowrap;
+}
+
+.semantic-stepper {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+  padding: 6px 10px;
+  border-radius: var(--dc-r-md);
+  background: var(--dc-surface);
+  border: 1px solid var(--dc-line-subtle);
+}
+
+.semantic-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--dc-r-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dc-text-2);
+  font-size: var(--dc-fs-12);
+  cursor: pointer;
+  transition: background var(--dc-dur-fast) var(--dc-ease), color var(--dc-dur-fast) var(--dc-ease);
+}
+
+.semantic-step:hover:not(:disabled):not(.semantic-step-static) {
+  background: var(--dc-hover);
+  color: var(--dc-text);
+}
+
+.semantic-step:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.semantic-step-static {
+  cursor: default;
+}
+
+.semantic-step.active {
+  background: var(--dc-brand-soft);
+  border-color: var(--dc-brand);
+  color: var(--dc-brand);
+  font-weight: 600;
+}
+
+.semantic-step.done {
+  color: var(--dc-text);
+}
+
+.semantic-step-sep {
+  color: var(--dc-text-3);
+  font-size: var(--dc-fs-12);
+}
+
+.semantic-step-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--dc-danger-soft);
+  color: var(--dc-danger);
+  font-size: var(--dc-fs-11);
+  font-weight: 600;
 }

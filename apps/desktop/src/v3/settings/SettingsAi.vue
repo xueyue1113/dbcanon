@@ -608,16 +608,16 @@ defineExpose({
   align-items: center;
   gap: 6px;
   margin: 4px 0;
-  font-size: var(--fs-xs);
+  font-size: var(--dc-fs-xs);
 }
 .ai-status-ok {
-  color: var(--teal);
+  color: var(--dc-brand);
 }
 .ai-status-warn {
-  color: var(--warn);
+  color: var(--dc-warn);
 }
 .ai-status-issue {
-  color: var(--issue);
+  color: var(--dc-danger);
 }
 .ai-orphan {
   display: flex;
@@ -627,11 +627,11 @@ defineExpose({
   gap: 10px;
   margin: 4px 0 10px;
   padding: 10px 12px;
-  border: 1px solid var(--warn-line);
-  border-radius: var(--r-sm);
-  background: var(--warn-wash);
-  font-size: var(--fs-xs);
-  color: var(--ink-1);
+  border: 1px solid var(--dc-warn-line);
+  border-radius: var(--dc-r-sm);
+  background: var(--dc-warn-soft);
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-text);
 }
 .ai-orphan-text {
   display: flex;

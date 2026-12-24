@@ -159,6 +159,11 @@ function resetLayout(): void {
         @update:model-value="applyDensity"
       />
     </div>
+    <div class="appearance-preview-strip">
+      <span class="appearance-preview-label">{{ t("settingPreviewLabel") }}</span>
+      <span class="appearance-preview-pill">{{ t("settingPreviewSampleRow") }}</span>
+      <span class="appearance-preview-btn">{{ t("settingPreviewSampleBtn") }}</span>
+    </div>
     <div class="setting-row">
       <span class="setting-label">{{ t("settingNullBars") }}</span>
       <GovSwitch

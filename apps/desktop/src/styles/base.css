@@ -544,7 +544,7 @@
   z-index: 2;
   padding: 0 var(--dc-s4);
   height: 32px;
-  background: var(--dc-surface);
+  background: var(--dc-raised);
   border-bottom: 1px solid var(--dc-line);
   color: var(--dc-text-3);
   font-size: var(--dc-fs-11);
@@ -570,8 +570,8 @@
   transition: background var(--dc-dur-fast) var(--dc-ease);
 }
 
-.dc-table--hover tbody tr:hover {
-  background: var(--dc-inset);
+.dc-table--hover tbody tr:hover:not(.is-selected) {
+  background: var(--dc-hover);
 }
 
 .dc-table--clickable tbody tr {
@@ -728,23 +728,23 @@ html, body {
       margin: 0;
       padding: 0;
       height: 100%;
-      background: var(--bg-shell);
-      color: var(--ink-1);
-      font-family: var(--font-sans);
+      background: var(--dc-canvas);
+      color: var(--dc-text);
+      font-family: var(--dc-font-sans);
       font-size: 13.5px;
       line-height: 1.55;
       -webkit-font-smoothing: antialiased;
       -moz-osx-font-smoothing: grayscale;
-      caret-color: var(--teal);
+      caret-color: var(--dc-brand);
     }
 
 ::selection {
-      background: var(--teal-wash);
-      color: var(--teal);
+      background: var(--dc-brand-soft);
+      color: var(--dc-brand);
     }
 
 a {
-      color: var(--teal);
+      color: var(--dc-brand);
       text-decoration: underline;
       text-underline-offset: 3px;
     }
@@ -759,7 +759,7 @@ button {
     }
 
 html, body {
-  font-size: var(--fs-base);
+  font-size: var(--dc-fs-base);
   line-height: 1.5;
 }
 

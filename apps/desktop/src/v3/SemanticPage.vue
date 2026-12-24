@@ -27,8 +27,10 @@ import {
   type SemanticFieldStats,
 } from "../api";
 import { annotationSave, parseAiError, tableDetail, type CatalogTable } from "./api";
+import { useQueryPreset } from "./queryBus";
 import {
   activeConnection,
+  go,
   loadOverview,
   loadProjectStatus,
   openTable,
@@ -1523,6 +1525,67 @@ function isAbnormalRow(row: SemanticCheckRow): boolean {
   return row.status === "mismatch" || row.status === "partial" || row.status === "error";
 }
 
+function quoteSemanticIdent(name: string): string {
+  const driver = (activeConnection.value?.type_key ?? "").toLowerCase();
+  if (driver === "mysql" || driver === "doris") return `\`${name.replace(/\`/g, "\`\`")}\``;
+  if (driver === "sqlserver" || driver === "mssql") return `[${name.replace(/]/g, "]]")}]`;
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
+async function copySemanticMarkdownReport(): Promise<void> {
+  const all = rows.value;
+  if (!all.length) return;
+  const stamp = new Date().toISOString().slice(0, 16).replace("T", " ");
+  const abnormal = all.filter((row) => isAbnormalRow(row));
+  const lines: string[] = [
+    `# dbcanon Semantic Audit Report (${stamp})`,
+    "",
+    `- Checked: ${all.length} · Abnormal: ${abnormal.length}`,
+    "",
+  ];
+  for (const row of abnormal.slice(0, 60)) {
+    const parts = [
+      row.note ?? "",
+      ...(row.rule_issues ?? []),
+      row.unexpected.length ? `unexpected: ${row.unexpected.join(", ")}` : "",
+      row.missing.length ? `missing: ${row.missing.join(", ")}` : "",
+    ].filter(Boolean);
+    const detail = parts.length ? ` — ${parts.join("; ")}` : "";
+    lines.push(`- **[${statusLabel(row.status)}]** \`${row.table}.${row.column}\`${detail}`);
+  }
+  await copyText(lines.join("\n"));
+  toast(t("semanticReportCopied"));
+}
+
+function verifyRowInQuery(row: SemanticCheckRow): void {
+  const col = quoteSemanticIdent(row.column);
+  const parts = row.table.split(".");
+  const tbl = parts.map((part) => quoteSemanticIdent(part)).join(".");
+  const sql = `SELECT ${col}, COUNT(*) AS cnt\nFROM ${tbl}\nGROUP BY ${col}\nORDER BY cnt DESC\nLIMIT 50;`;
+  useQueryPreset(sql);
+  go("query");
+}
+
+const semanticAbnormalTotal = computed(() => {
+  const rows = result.value?.report.rows ?? [];
+  return rows.filter((row) => isAbnormalRow(row)).length;
+});
+
+const semanticActiveStep = computed<1 | 2 | 3>(() => {
+  if (auditing.value) return 2;
+  if (result.value && configCollapsed.value) return 3;
+  if (result.value && !configCollapsed.value) return 1;
+  return 1;
+});
+
+function jumpSemanticStep(step: 1 | 3): void {
+  if (step === 1) {
+    configCollapsed.value = false;
+  } else if (step === 3 && result.value) {
+    configCollapsed.value = true;
+  }
+}
+
 async function openFolder(): Promise<void> {
   if (!result.value) return;
   try {
@@ -1650,6 +1713,37 @@ onMounted(() => {
         </button>
       </div>
     </div>
+
+    <nav class="semantic-stepper" :aria-label="t('semanticStepperAria')">
+      <button
+        type="button"
+        class="semantic-step"
+        :class="{ active: semanticActiveStep === 1, done: Boolean(result) && semanticActiveStep !== 1 }"
+        @click="jumpSemanticStep(1)"
+      >
+        <span>{{ t("semanticStepScope") }}</span>
+      </button>
+      <span class="semantic-step-sep">›</span>
+      <span
+        class="semantic-step semantic-step-static"
+        :class="{ active: semanticActiveStep === 2, done: Boolean(result) && !auditing }"
+      >
+        <span>{{ t("semanticStepCheck") }}</span>
+      </span>
+      <span class="semantic-step-sep">›</span>
+      <button
+        type="button"
+        class="semantic-step"
+        :class="{ active: semanticActiveStep === 3 }"
+        :disabled="!result"
+        @click="jumpSemanticStep(3)"
+      >
+        <span>{{ t("semanticStepReview") }}</span>
+        <span v-if="semanticAbnormalTotal > 0" class="semantic-step-badge tabular">
+          {{ t("semanticStepMismatchCount", semanticAbnormalTotal) }}
+        </span>
+      </button>
+    </nav>
 
     <div
       v-if="activeConnection"
@@ -2310,6 +2404,7 @@ onMounted(() => {
         </div>
         <div class="semantic-export-actions">
           <button class="btn btn-sm btn-teal" @click="copyList()">{{ t("copyMarkdown") }}</button>
+          <button class="btn btn-sm" @click="copySemanticMarkdownReport()">{{ t("semanticCopyReport") }}</button>
           <button class="btn btn-sm" @click="copyCsv()">{{ t("semanticCopyCsv") }}</button>
           <button class="btn btn-sm" @click="copyPrompt()">{{ t("semanticCopyAi") }}</button>
           <button class="btn btn-sm" @click="openFolder()">{{ t("semanticOpenFolder") }}</button>
@@ -2453,6 +2548,24 @@ onMounted(() => {
                       <Icon name="pencil" :size="12" />
                       <span>{{ t("semanticFixInDictionary") }}</span>
                     </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-quiet"
+                      :aria-label="`${t('semanticVerifySchema')} ${row.table}`"
+                      @click="openRowTable(row)"
+                    >
+                      <Icon name="table" :size="12" />
+                      <span>{{ t("semanticVerifySchema") }}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-quiet"
+                      :aria-label="`${t('semanticVerifyQuery')} ${row.table}.${row.column}`"
+                      @click="verifyRowInQuery(row)"
+                    >
+                      <Icon name="query" :size="12" />
+                      <span>{{ t("semanticVerifyQuery") }}</span>
+                    </button>
                   </div>
                 </td>
               </tr>
@@ -2501,9 +2614,9 @@ onMounted(() => {
 .semantic-preset-chip {
   display: inline-flex;
   align-items: center;
-  border: 1px solid var(--line);
-  border-radius: var(--r-sm);
-  background: var(--surface-1);
+  border: 1px solid var(--dc-line);
+  border-radius: var(--dc-r-sm);
+  background: var(--dc-surface);
 }
 .semantic-preset-del {
   padding-inline: 5px;
@@ -2512,8 +2625,8 @@ onMounted(() => {
   font-size: 10px;
   padding: 0 5px;
   line-height: 16px;
-  border-color: var(--warn-line, var(--line));
-  background: var(--warn-wash, var(--surface-2));
-  color: var(--warn, var(--ink-2));
+  border-color: var(--warn-line, var(--dc-line));
+  background: var(--warn-wash, var(--dc-inset));
+  color: var(--dc-warn, var(--dc-text-2));
 }
 </style>

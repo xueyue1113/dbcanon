@@ -13,6 +13,7 @@ import { openTable, projectRoot, t, toast } from "./state";
 
 const report = ref<FieldStandardReport | null>(null);
 const selectedRule = ref<string>("all");
+const findingQuery = ref("");
 const loading = ref(false);
 const errorText = ref("");
 const policy = ref<PolicyRulesCheckView | null>(null);
@@ -44,9 +45,28 @@ const scoreTone = computed(() => {
 
 const visibleFindings = computed(() => {
   const list = report.value?.findings ?? [];
-  if (selectedRule.value === "all") return list;
-  return list.filter((item) => item.rule_code === selectedRule.value);
+  const needle = findingQuery.value.trim().toLowerCase();
+  return list.filter((item) => {
+    if (selectedRule.value !== "all" && item.rule_code !== selectedRule.value) return false;
+    if (!needle) return true;
+    return `${item.table} ${item.column} ${item.rule_code} ${item.message ?? ""}`.toLowerCase().includes(needle);
+  });
 });
+
+async function copyStandardsReport(): Promise<void> {
+  const list = visibleFindings.value;
+  if (!list.length) return;
+  const stamp = new Date().toISOString().slice(0, 16).replace("T", " ");
+  const lines = [
+    `# dbcanon Field Standards Report (${stamp})`,
+    "",
+    `- Score: ${scorePct.value}% · Findings: ${list.length}`,
+    "",
+    ...list.slice(0, 80).map((item) => `- **[${item.severity}]** \`${item.table}.${item.column}\` (${ruleLabel(item.rule_code)}) — ${item.message ?? ""}`),
+  ];
+  await copyText(lines.join("\n"));
+  toast(t("fsReportCopied", list.length));
+}
 
 function ruleLabel(code: string): string {
   const key = `fsRule_${code}`;
@@ -165,6 +185,17 @@ onMounted(() => {
           {{ t("fsRefresh") }}
         </button>
       </div>
+    </div>
+
+    <div v-if="report && totalFindings > 0" class="fs-search-row">
+      <div class="dc-search fs-search-box">
+        <span class="dc-search__icon"><Icon name="search" :size="12" /></span>
+        <input v-model="findingQuery" class="input" type="text" :placeholder="t('fsSearchPlaceholder')" />
+      </div>
+      <button type="button" class="btn btn-sm" :disabled="!visibleFindings.length" @click="copyStandardsReport()">
+        <Icon name="copy" :size="12" />
+        <span>{{ t("fsCopyReport") }}</span>
+      </button>
     </div>
 
     <div v-if="ruleKeys.length" class="fs-rule-pills" role="tablist" :aria-label="t('fsTitle')">

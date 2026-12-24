@@ -68,11 +68,11 @@ async function copyDiagnostics(): Promise<void> {
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  border: 1px solid var(--issue-line, var(--line));
-  border-radius: var(--r-sm);
-  background: var(--issue-wash, var(--surface-2));
-  color: var(--ink-1);
-  font-size: var(--fs-sm);
+  border: 1px solid var(--dc-danger-line, var(--dc-line));
+  border-radius: var(--dc-r-sm);
+  background: var(--dc-danger-soft, var(--dc-inset));
+  color: var(--dc-text);
+  font-size: var(--dc-fs-sm);
 }
 .error-banner-head {
   display: flex;
@@ -89,7 +89,7 @@ async function copyDiagnostics(): Promise<void> {
   flex: 1;
 }
 .error-banner-icon {
-  color: var(--issue);
+  color: var(--dc-danger);
   flex-shrink: 0;
   margin-top: 2px;
 }
@@ -101,7 +101,7 @@ async function copyDiagnostics(): Promise<void> {
   overflow-wrap: anywhere;
 }
 .error-banner-title {
-  color: var(--ink-0);
+  color: var(--dc-text);
 }
 .error-banner-actions {
   display: flex;
@@ -112,11 +112,11 @@ async function copyDiagnostics(): Promise<void> {
 .error-banner-detail {
   margin: 0;
   padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-sm);
-  background: var(--surface-1);
-  color: var(--ink-2);
-  font-size: var(--fs-xs);
+  border: 1px solid var(--dc-line);
+  border-radius: var(--dc-r-sm);
+  background: var(--dc-surface);
+  color: var(--dc-text-2);
+  font-size: var(--dc-fs-xs);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 180px;

@@ -54,6 +54,7 @@ export interface ShellState {
   piiTriageOpen: boolean;
   connEditId: string;
   cmdkOpen: boolean;
+  shortcutsOpen: boolean;
   busy: string;
   toast: string;
   toastState: ToastState | null;
@@ -271,6 +272,7 @@ export const state = reactive<ShellState>({
   piiTriageOpen: false,
   connEditId: "",
   cmdkOpen: false,
+  shortcutsOpen: false,
   busy: "",
   toast: "",
   toastState: null,

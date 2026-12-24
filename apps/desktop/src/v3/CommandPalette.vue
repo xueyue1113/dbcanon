@@ -11,7 +11,10 @@ import {
   lineageEnabled,
   openLineageForTable,
   openTable,
+  applyDocumentAttrs,
   overview,
+  persistPreferences,
+  recentTables,
   resolvedTheme,
   runDemo,
   runScan,
@@ -129,13 +132,75 @@ const contextItems = computed<PaletteItem[]>(() => {
   return items.filter((item) => !needle.value || `${item.label} ${tableName}`.toLowerCase().includes(needle.value));
 });
 
+const pinnedTableItems = computed<PaletteItem[]>(() => {
+  if (modeFilter.value !== "all" || needle.value.length > 0) return [];
+  let names: string[] = [];
+  try {
+    const raw = localStorage.getItem("dbcanon.v3.pinnedTables");
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, string[]>;
+      const scope = activeConnection.value?.id || "default";
+      names = Array.isArray(parsed?.[scope]) ? parsed[scope] : [];
+    }
+  } catch {
+    names = [];
+  }
+  if (!names.length) return [];
+  const catalogByName = new Map((overview.value?.tables ?? []).map((table) => [table.name, table]));
+  const items: PaletteItem[] = [];
+  for (const name of names.slice(0, 6)) {
+    const found = catalogByName.get(name);
+    if (!found) continue;
+    items.push({
+      id: `pinned-${found.name}`,
+      key: found.name,
+      label: `${found.schema}.${found.name}`,
+      badge: found.kind.toUpperCase(),
+      mono: true,
+      run: () => void openTable(found.name),
+    });
+  }
+  return items;
+});
+
+const pinnedTableNameSet = computed(() => new Set(pinnedTableItems.value.map((item) => item.key)));
+
+const recentTableItems = computed<PaletteItem[]>(() => {
+  if (modeFilter.value !== "all" || needle.value.length > 0) return [];
+  const catalogByName = new Map((overview.value?.tables ?? []).map((table) => [table.name, table]));
+  const pinned = pinnedTableNameSet.value;
+  const items: PaletteItem[] = [];
+  for (const name of recentTables.value.slice(0, 6)) {
+    if (pinned.has(name)) continue;
+    const found = catalogByName.get(name);
+    if (!found) continue;
+    items.push({
+      id: `recent-${found.name}`,
+      key: found.name,
+      label: `${found.schema}.${found.name}`,
+      badge: found.kind.toUpperCase(),
+      mono: true,
+      run: () => void openTable(found.name),
+    });
+  }
+  return items;
+});
+
+const highlightedTableNameSet = computed(() => {
+  const s = new Set<string>(pinnedTableNameSet.value);
+  for (const item of recentTableItems.value) s.add(item.key);
+  return s;
+});
+
 const matchedTables = computed(() => {
   if (modeFilter.value === "actions" || modeFilter.value === "connections") return [];
   const list = overview.value?.tables ?? [];
   const value = needle.value;
-  return list.filter(
-    (table) => !value || `${table.name} ${table.schema} ${table.comment ?? ""}`.toLowerCase().includes(value),
-  );
+  const exclude = highlightedTableNameSet.value;
+  return list.filter((table) => {
+    if (!value && exclude.has(table.name)) return false;
+    return !value || `${table.name} ${table.schema} ${table.comment ?? ""}`.toLowerCase().includes(value);
+  });
 });
 
 const tableItems = computed<PaletteItem[]>(() =>
@@ -188,6 +253,17 @@ const actionItems = computed<PaletteItem[]>(() => {
     { id: "act-export", key: "actionExport", label: t("actionExport"), run: () => (state.exportOpen = true) },
     { id: "act-settings", key: "actionSettings", label: t("actionSettings"), run: () => (state.settingsOpen = true) },
     { id: "act-new-conn", key: "actionNewConn", label: t("actionNewConn"), run: () => ((state.connEditId = ""), (state.connOpen = true)) },
+    { id: "act-shortcuts", key: "actionShortcuts", label: t("actionShortcuts"), run: () => (state.shortcutsOpen = true) },
+    {
+      id: "act-density",
+      key: "actionToggleDensity",
+      label: t("actionToggleDensity"),
+      run: () => {
+        state.density = state.density === "compact" ? "comfort" : "compact";
+        persistPreferences();
+        applyDocumentAttrs();
+      },
+    },
     { id: "act-rail", key: "railCollapse", label: t("railCollapse"), run: () => toggleRailCollapsed() },
     {
       id: "act-theme",
@@ -209,6 +285,12 @@ const actionItems = computed<PaletteItem[]>(() => {
 const groups = computed<PaletteGroup[]>(() => {
   const result: PaletteGroup[] = [];
   if (contextItems.value.length) result.push({ id: "context", label: t("cmdkContext"), items: contextItems.value });
+  if (pinnedTableItems.value.length) {
+    result.push({ id: "pinned", label: t("treePinned"), items: pinnedTableItems.value });
+  }
+  if (recentTableItems.value.length) {
+    result.push({ id: "recent", label: t("treeRecent"), items: recentTableItems.value });
+  }
   if (tableItems.value.length) {
     result.push({ id: "tables", label: t("cmdkTables"), items: tableItems.value, overflow: tableHidden.value });
   }

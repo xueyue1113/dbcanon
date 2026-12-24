@@ -240,6 +240,42 @@ async function scrollActiveIntoView(): Promise<void> {
   }
 }
 
+const findQuery = ref("");
+const findInputEl = ref<HTMLInputElement | null>(null);
+const findCursor = ref(0);
+const wordWrap = ref(false);
+
+const matchLineNumbers = computed<number[]>(() => {
+  const needle = findQuery.value.trim().toLowerCase();
+  if (!needle) return [];
+  const hits: number[] = [];
+  for (let i = 0; i < rawLines.value.length && i < MAX_LINES; i++) {
+    if (rawLines.value[i].toLowerCase().includes(needle)) {
+      hits.push(i + 1);
+    }
+  }
+  return hits;
+});
+
+const matchLineSet = computed(() => new Set(matchLineNumbers.value));
+
+function jumpMatch(delta: 1 | -1): void {
+  const list = matchLineNumbers.value;
+  if (!list.length) return;
+  const next = (findCursor.value + delta + list.length) % list.length;
+  findCursor.value = next;
+  activeLine.value = list[next];
+  void scrollActiveIntoView();
+}
+
+watch(findQuery, () => {
+  findCursor.value = 0;
+  if (matchLineNumbers.value.length) {
+    activeLine.value = matchLineNumbers.value[0];
+    void scrollActiveIntoView();
+  }
+});
+
 async function copyAll(): Promise<void> {
   const text = String(props.text ?? "");
   if (!text) return;
@@ -249,6 +285,24 @@ async function copyAll(): Promise<void> {
 
 function onKeydown(event: KeyboardEvent): void {
   if (event.ctrlKey || event.metaKey || event.altKey) return;
+  const target = event.target as HTMLElement | null;
+  if (target?.tagName === "INPUT") return;
+  if (event.key === "/") {
+    event.preventDefault();
+    findInputEl.value?.focus();
+    findInputEl.value?.select();
+    return;
+  }
+  if (event.key === "n" && matchLineNumbers.value.length) {
+    event.preventDefault();
+    jumpMatch(1);
+    return;
+  }
+  if (event.key === "N" && matchLineNumbers.value.length) {
+    event.preventDefault();
+    jumpMatch(-1);
+    return;
+  }
   if (event.key === "j" || event.key === "ArrowDown") {
     event.preventDefault();
     moveLine(1);
@@ -291,6 +345,7 @@ watch(
 <template>
   <div
     class="vim-viewer"
+    :class="{ 'is-wrap': wordWrap }"
     :style="maxHeight ? { maxHeight } : undefined"
     tabindex="0"
     role="region"
@@ -302,6 +357,49 @@ watch(
       <div v-if="truncated" class="vim-truncated" role="status">
         <Icon name="alert" :size="14" />
         <span class="vim-truncated-text">{{ t("vimTruncatedTitle", MAX_LINES, totalLines) }}</span>
+      </div>
+      <div class="vim-find-bar">
+        <span class="vim-find-icon"><Icon name="search" :size="11" /></span>
+        <input
+          ref="findInputEl"
+          v-model="findQuery"
+          type="text"
+          class="vim-find-input"
+          :placeholder="t('vimSearchPlaceholder')"
+          :aria-label="t('vimSearchPlaceholder')"
+          @keydown.enter.prevent="jumpMatch($event.shiftKey ? -1 : 1)"
+          @keydown.esc.stop="findQuery = ''; findInputEl?.blur()"
+        />
+        <span v-if="findQuery.trim()" class="vim-find-count mono tabular">
+          {{ matchLineNumbers.length ? `${findCursor + 1} / ${matchLineNumbers.length}` : t("vimSearchNoMatch") }}
+        </span>
+        <button
+          v-if="matchLineNumbers.length"
+          type="button"
+          class="btn btn-sm btn-ghost vim-find-nav"
+          :aria-label="t('drawerPrevCol')"
+          @click="jumpMatch(-1)"
+        >
+          <Icon name="chevronUp" :size="11" />
+        </button>
+        <button
+          v-if="matchLineNumbers.length"
+          type="button"
+          class="btn btn-sm btn-ghost vim-find-nav"
+          :aria-label="t('drawerNextCol')"
+          @click="jumpMatch(1)"
+        >
+          <Icon name="chevronDown" :size="11" />
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm btn-ghost vim-wrap-btn"
+          :class="{ active: wordWrap }"
+          :aria-pressed="wordWrap"
+          @click="wordWrap = !wordWrap"
+        >
+          {{ t("vimWrapToggle") }}
+        </button>
       </div>
       <div ref="scrollEl" class="vim-scroll">
         <div class="vim-inner">
@@ -320,7 +418,7 @@ watch(
               v-for="(line, index) in renderedLines"
               :key="index"
               class="vim-line"
-              :class="{ active: index + 1 === activeLine }"
+              :class="{ active: index + 1 === activeLine, 'is-match': matchLineSet.has(index + 1) }"
               @click="activeLine = index + 1"
             >
               <template v-if="line.length">

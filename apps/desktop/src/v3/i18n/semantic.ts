@@ -222,6 +222,15 @@ export const ZH_SEMANTIC = {
   semanticAppendNoteBtn: "追加到字段说明",
   semanticAppendNoteDone: (col: unknown) => `已追加发现到 ${col} 字段说明`,
   semanticAppendNoteSkipped: "当前字段已有该条发现，未重复追加",
+  semanticStepperAria: "语义巡检三步流程",
+  semanticStepScope: "1. 选择范围",
+  semanticStepCheck: "2. 采样检查",
+  semanticStepReview: "3. 审查发现",
+  semanticStepMismatchCount: (count: number) => `${count} 项异常`,
+  semanticVerifySchema: "查看表结构",
+  semanticVerifyQuery: "去查询验证",
+  semanticCopyReport: "复制 Markdown 报告",
+  semanticReportCopied: "已复制语义巡检 Markdown 报告",
 };
 
 export const EN_SEMANTIC = {
@@ -449,4 +458,13 @@ export const EN_SEMANTIC = {
   semanticAppendNoteBtn: "Append to field note",
   semanticAppendNoteDone: (col: unknown) => `Appended finding to note for ${col}`,
   semanticAppendNoteSkipped: "Finding is already recorded in this field note",
+  semanticStepperAria: "Semantic audit workflow steps",
+  semanticStepScope: "1. Scope",
+  semanticStepCheck: "2. Sample check",
+  semanticStepReview: "3. Review findings",
+  semanticStepMismatchCount: (count: number) => `${count} abnormal`,
+  semanticVerifySchema: "View schema",
+  semanticVerifyQuery: "Verify in Query",
+  semanticCopyReport: "Copy Markdown report",
+  semanticReportCopied: "Semantic audit Markdown report copied",
 };

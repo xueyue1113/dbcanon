@@ -11,7 +11,8 @@ import {
   type GovernanceAuditReport,
   type GovernanceConflict,
 } from "./api";
-import { t } from "./state";
+import { copyText } from "./clipboard";
+import { t, toast } from "./state";
 
 const props = defineProps<{
   projectRoot: string;
@@ -196,6 +197,22 @@ function clearPii(): void {
   selectedPii.value = new Set();
 }
 
+async function copyPiiDigest(): Promise<void> {
+  const list = filteredPii.value;
+  if (!list.length) return;
+  const stamp = new Date().toISOString().slice(0, 16).replace("T", " ");
+  const lines = [
+    `# dbcanon Sensitive Field Triage (${stamp})`,
+    "",
+    ...list.slice(0, 80).map((item) => {
+      const detail = [item.category, item.mask_policy].filter(Boolean).join(" · ");
+      return `- [ ] \`${item.table}.${item.column}\`${detail ? ` (${detail})` : ""}`;
+    }),
+  ];
+  await copyText(lines.join("\n"));
+  toast(t("piiDrawerDigestCopied", list.length));
+}
+
 function toggleTable(table: string): void {
   const next = new Set(selectedTables.value);
   if (next.has(table)) next.delete(table);
@@ -374,6 +391,14 @@ async function runPruneStale(): Promise<void> {
             <span class="pii-drawer-sel-count tabular">
               {{ t("piiDrawerSelected", selectedPii.size) }}
             </span>
+            <button
+              type="button"
+              class="dc-btn dc-btn--xs dc-btn--ghost"
+              :disabled="filteredPii.length === 0"
+              @click="copyPiiDigest()"
+            >
+              {{ t("piiDrawerCopyDigest") }}
+            </button>
           </div>
           <div class="pii-drawer-controls">
             <select v-model="securityLevel" class="pii-drawer-select">

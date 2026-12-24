@@ -6,6 +6,27 @@ import type { SwimlaneEdge, SwimlaneLayout } from "../lineageViewer";
 import { t } from "../state";
 import type { CatalogMatchStatus } from "./useLineageGraph";
 
+const HINT_STORAGE_KEY = "dbcanon.v3.lineage.hintOpen";
+
+function readHintOpen(): boolean {
+  try {
+    return localStorage.getItem(HINT_STORAGE_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+const hintOpen = ref<boolean>(readHintOpen());
+
+function toggleHintOpen(): void {
+  hintOpen.value = !hintOpen.value;
+  try {
+    localStorage.setItem(HINT_STORAGE_KEY, hintOpen.value ? "1" : "0");
+  } catch {
+    undefined;
+  }
+}
+
 const props = defineProps<{
   canvasMode: "table" | "viewer" | "flow" | "swimlane";
   swimlane: SwimlaneLayout | null;
@@ -341,7 +362,38 @@ function nodeTitle(node: { id: string; name: string; layer: string; fieldCount: 
       </svg>
     </div>
 
-    <div class="lineage-canvas-hint">{{ t("lineageClickHint") }}</div>
+    <div
+      class="lineage-canvas-hint"
+      :class="{ 'is-collapsed': !hintOpen }"
+      @click.stop
+      @pointerdown.stop
+    >
+      <button
+        v-if="!hintOpen"
+        type="button"
+        class="lineage-hint-toggle"
+        :title="t('lineageHintExpand')"
+        :aria-label="t('lineageHintExpand')"
+        aria-expanded="false"
+        @click="toggleHintOpen()"
+      >
+        <Icon name="info" :size="12" />
+        <span>{{ t("lineageHintBarCompact") }}</span>
+      </button>
+      <template v-else>
+        <span class="lineage-hint-text">{{ t("lineageClickHint") }}</span>
+        <button
+          type="button"
+          class="lineage-hint-close"
+          :title="t('lineageHintCollapse')"
+          :aria-label="t('lineageHintCollapse')"
+          aria-expanded="true"
+          @click="toggleHintOpen()"
+        >
+          <Icon name="close" :size="11" />
+        </button>
+      </template>
+    </div>
 
     <div class="lineage-canvas-hud">
       <div class="lineage-hud-seg">

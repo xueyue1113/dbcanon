@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
 import SegmentedTabs, { type SegmentedTabItem } from "./SegmentedTabs.vue";
@@ -213,7 +213,8 @@ watch(
 );
 
 const columns = computed(() => detail.value?.columns ?? []);
-const fieldFilterMode = ref<"all" | "recent7d">("all");
+const fieldFilterMode = ref<"all" | "missing" | "pii" | "recent7d">("all");
+const columnQuery = ref("");
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 function parseUpdatedAt(value?: string | null): number | null {
@@ -228,13 +229,28 @@ function isUpdatedWithin7d(row: CatalogColumn): boolean {
   return Date.now() - ms <= SEVEN_DAYS_MS;
 }
 
+function isMissingColumn(row: CatalogColumn): boolean {
+  return (row.meaning ?? "").trim() === "" && (row.source_comment ?? "").trim() === "";
+}
+
+function isPiiColumn(row: CatalogColumn): boolean {
+  return row.pii_state === "confirmed" || row.pii_state === "suspected" || Boolean(row.mask_policy);
+}
+
+const missingColCount = computed(() => columns.value.filter(isMissingColumn).length);
+const piiColCount = computed(() => columns.value.filter(isPiiColumn).length);
 const recent7dCount = computed(() => columns.value.filter(isUpdatedWithin7d).length);
 
 const filteredColumns = computed(() => {
-  if (fieldFilterMode.value === "recent7d") {
-    return columns.value.filter(isUpdatedWithin7d);
-  }
-  return columns.value;
+  const needle = columnQuery.value.trim().toLowerCase();
+  return columns.value.filter((row) => {
+    if (fieldFilterMode.value === "missing" && !isMissingColumn(row)) return false;
+    if (fieldFilterMode.value === "pii" && !isPiiColumn(row)) return false;
+    if (fieldFilterMode.value === "recent7d" && !isUpdatedWithin7d(row)) return false;
+    if (!needle) return true;
+    const hay = `${row.name} ${row.data_type} ${row.source_comment ?? ""} ${row.meaning ?? ""}`.toLowerCase();
+    return hay.includes(needle);
+  });
 });
 
 const FIELD_PAGE = 40;
@@ -245,9 +261,18 @@ const pagedColumns = computed(() => {
   return filteredColumns.value.slice(start, start + FIELD_PAGE);
 });
 
-watch(fieldFilterMode, () => {
+watch([fieldFilterMode, columnQuery], () => {
   fieldPage.value = 0;
 });
+
+watch(
+  () => detail.value?.table?.name ?? "",
+  () => {
+    fieldFilterMode.value = "all";
+    columnQuery.value = "";
+    fieldPage.value = 0;
+  },
+);
 
 const issues = computed(() => detail.value?.issues ?? []);
 const issueExpanded = ref(false);
@@ -452,7 +477,121 @@ function stepDrawer(delta: -1 | 1): void {
   const nextIndex = drawerIndex.value + delta;
   const target = filteredColumns.value[nextIndex];
   if (!target) return;
+  fieldPage.value = Math.floor(nextIndex / FIELD_PAGE);
   openDrawer(target);
+  void nextTick(() => {
+    const escaped = target.name.replace(/"/g, '\"');
+    const rowEl = document.querySelector(`tr[data-col-name="${escaped}"]`);
+    rowEl?.scrollIntoView({ block: "nearest" });
+  });
+}
+
+function onDrawerStepKey(event: KeyboardEvent): void {
+  if (!drawer.value || !event.altKey) return;
+  const target = event.target as HTMLElement | null;
+  const tag = target?.tagName?.toLowerCase() ?? "";
+  if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) return;
+  if (event.key === "ArrowUp" && canStepPrev.value) {
+    event.preventDefault();
+    stepDrawer(-1);
+  } else if (event.key === "ArrowDown" && canStepNext.value) {
+    event.preventDefault();
+    stepDrawer(1);
+  }
+}
+
+const recipeMenuOpen = ref(false);
+const recipeMenuRef = ref<HTMLElement | null>(null);
+const copiedColName = ref("");
+
+function onRecipeDocClick(event: MouseEvent): void {
+  if (!recipeMenuOpen.value) return;
+  const target = event.target as Node | null;
+  if (recipeMenuRef.value && target && !recipeMenuRef.value.contains(target)) {
+    recipeMenuOpen.value = false;
+  }
+}
+
+function onRecipeKey(event: KeyboardEvent): void {
+  if (recipeMenuOpen.value && event.key === "Escape") {
+    recipeMenuOpen.value = false;
+  }
+}
+
+onMounted(() => {
+  window.addEventListener("keydown", onDrawerStepKey);
+  window.addEventListener("click", onRecipeDocClick);
+  window.addEventListener("keydown", onRecipeKey);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onDrawerStepKey);
+  window.removeEventListener("click", onRecipeDocClick);
+  window.removeEventListener("keydown", onRecipeKey);
+});
+
+async function copyColumnName(name: string): Promise<void> {
+  await copyText(name);
+  copiedColName.value = name;
+  toast(t("tableColNameCopied", name));
+  window.setTimeout(() => {
+    if (copiedColName.value === name) copiedColName.value = "";
+  }, 1200);
+}
+
+function buildRecipePrompt(kind: "join" | "quality" | "doc"): string {
+  const current = table.value;
+  if (!current) return "";
+  const full = current.schema ? `${current.schema}.${current.name}` : current.name;
+  const cols = columns.value;
+  const colLines = cols.map((row) => {
+    const keys = keysOf(row).join(",");
+    const keyTag = keys ? ` [${keys}]` : "";
+    const nullTag = row.nullable ? "NULL" : "NOT NULL";
+    const desc = businessOf(row) || commentOf(row) || "—";
+    return `- ${row.name} (${row.data_type}, ${nullTag})${keyTag}: ${desc}`;
+  });
+  if (kind === "join") {
+    const up = directUpstreamTables.value.length ? `Upstream: ${directUpstreamTables.value.join(", ")}` : "";
+    const down = directDownstreamTables.value.length ? `Downstream: ${directDownstreamTables.value.join(", ")}` : "";
+    return [
+      `Write safe read-only JOIN SQL involving ${full}.`,
+      current.comment ? `Table description: ${current.comment}` : "",
+      up,
+      down,
+      "Columns:",
+      ...colLines,
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+  if (kind === "quality") {
+    return [
+      `Generate SQL data quality checks (null rate, duplicate primary keys, freshness, and outlier checks) for ${full}.`,
+      current.comment ? `Table description: ${current.comment}` : "",
+      "Columns:",
+      ...colLines,
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+  const missing = cols.filter(isMissingColumn);
+  const targetCols = missing.length ? missing : cols;
+  return [
+    `Draft concise business descriptions for the following columns in ${full}:`,
+    current.comment ? `Table description: ${current.comment}` : "",
+    ...targetCols.map((row) => `- ${row.name} (${row.data_type})`),
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+async function copyAiRecipe(kind: "join" | "quality" | "doc"): Promise<void> {
+  const prompt = buildRecipePrompt(kind);
+  if (!prompt) return;
+  await copyText(prompt);
+  recipeMenuOpen.value = false;
+  toast(t("tableRecipeCopied"));
 }
 
 async function copyForAi(): Promise<void> {
@@ -498,6 +637,114 @@ function previewSql(current: CatalogTable): string {
   if (driver === "sqlserver" || driver === "mssql") return `select top ${limit} * from ${target}`;
   if (driver === "oracle") return `select * from ${target} fetch first ${limit} rows only`;
   return `select * from ${target} limit ${limit}`;
+}
+
+function buildSelectTemplate(current: CatalogTable, cols: CatalogColumn[]): string {
+  const driver = (activeConnection.value?.type_key ?? "").toLowerCase();
+  const target = `${quoteIdent(current.schema, driver)}.${quoteIdent(current.name, driver)}`;
+  const list = cols.length ? cols.map((col) => `  ${quoteIdent(col.name, driver)}`).join(",\n") : "  *";
+  if (driver === "sqlserver" || driver === "mssql") {
+    return `SELECT TOP 50\n${list}\nFROM ${target};`;
+  }
+  if (driver === "oracle") {
+    return `SELECT\n${list}\nFROM ${target}\nFETCH FIRST 50 ROWS ONLY;`;
+  }
+  return `SELECT\n${list}\nFROM ${target}\nLIMIT 50;`;
+}
+
+async function copySelectTemplate(): Promise<void> {
+  const current = table.value;
+  if (!current) return;
+  const sourceCols = filteredColumns.value.length ? filteredColumns.value : columns.value;
+  await copyText(buildSelectTemplate(current, sourceCols));
+  toast(t("tableSelectTemplateCopied", sourceCols.length));
+}
+
+type DdlDialect = "mysql" | "doris" | "postgres" | "sqlite" | "sqlserver";
+const ddlOpen = ref(false);
+const ddlEl = ref<HTMLElement | null>(null);
+const ddlDialect = ref<DdlDialect>("mysql");
+const ddlCopied = ref(false);
+
+const ddlModal = useModal({
+  open: ddlOpen,
+  container: ddlEl,
+  onClose: () => {
+    ddlOpen.value = false;
+  },
+});
+
+function inferDialect(): DdlDialect {
+  const key = (activeConnection.value?.type_key ?? "").toLowerCase();
+  if (key.includes("postgres") || key === "pg") return "postgres";
+  if (key.includes("sqlite")) return "sqlite";
+  if (key.includes("sqlserver") || key.includes("mssql")) return "sqlserver";
+  if (key.includes("doris")) return "doris";
+  return "mysql";
+}
+
+function openDdlModal(): void {
+  ddlDialect.value = inferDialect();
+  ddlCopied.value = false;
+  ddlOpen.value = true;
+}
+
+function escSqlStr(text: string): string {
+  return text.replace(/'/g, "''");
+}
+
+const generatedDdl = computed(() => {
+  const current = table.value;
+  if (!current) return "";
+  const d = ddlDialect.value;
+  const tblRef =
+    d === "sqlite" || !current.schema
+      ? quoteIdent(current.name, d)
+      : `${quoteIdent(current.schema, d)}.${quoteIdent(current.name, d)}`;
+  const bodyLines: string[] = [];
+  const pkCols: string[] = [];
+  const uniqCols: string[] = [];
+  for (const col of columns.value) {
+    const keys = keysOf(col);
+    if (keys.includes("PK")) pkCols.push(col.name);
+    else if (keys.includes("UK") || keys.includes("UQ")) uniqCols.push(col.name);
+    const nullClause = col.nullable ? "NULL" : "NOT NULL";
+    const desc = (businessOf(col) || commentOf(col)).trim();
+    const commentClause = (d === "mysql" || d === "doris") && desc ? ` COMMENT '${escSqlStr(desc)}'` : "";
+    bodyLines.push(`  ${quoteIdent(col.name, d)} ${col.data_type || "TEXT"} ${nullClause}${commentClause}`);
+  }
+  if (pkCols.length) {
+    bodyLines.push(`  PRIMARY KEY (${pkCols.map((n) => quoteIdent(n, d)).join(", ")})`);
+  }
+  for (const u of uniqCols) {
+    bodyLines.push(`  UNIQUE (${quoteIdent(u, d)})`);
+  }
+  const tblComment = (current.comment ?? "").trim();
+  if (d === "mysql" || d === "doris") {
+    const tail = tblComment ? `) COMMENT='${escSqlStr(tblComment)}';` : ");";
+    return `CREATE TABLE ${tblRef} (\n${bodyLines.join(",\n")}\n${tail}`;
+  }
+  const base = `CREATE TABLE ${tblRef} (\n${bodyLines.join(",\n")}\n);`;
+  if (d === "postgres") {
+    const extra: string[] = [];
+    if (tblComment) extra.push(`COMMENT ON TABLE ${tblRef} IS '${escSqlStr(tblComment)}';`);
+    for (const col of columns.value) {
+      const desc = (businessOf(col) || commentOf(col)).trim();
+      if (desc) extra.push(`COMMENT ON COLUMN ${tblRef}.${quoteIdent(col.name, d)} IS '${escSqlStr(desc)}';`);
+    }
+    return extra.length ? `${base}\n\n${extra.join("\n")}` : base;
+  }
+  return base;
+});
+
+async function copyDdl(): Promise<void> {
+  if (!generatedDdl.value) return;
+  await copyText(generatedDdl.value);
+  ddlCopied.value = true;
+  toast(t("tableDdlCopied"));
+  window.setTimeout(() => {
+    ddlCopied.value = false;
+  }, 1800);
 }
 
 function verifySql(): void {
@@ -782,6 +1029,26 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
               <Icon name="terminal" :size="13" />
               <span>{{ t("tableProbeBtn") }}</span>
             </button>
+            <button type="button" class="dc-btn" @click="openDdlModal()">
+              <Icon name="schema" :size="13" />
+              <span>{{ t("tableDdlBtn") }}</span>
+            </button>
+            <button type="button" class="dc-btn" @click="copySelectTemplate()">
+              <Icon name="query" :size="13" />
+              <span>{{ t("tableCopySelectBtn") }}</span>
+            </button>
+            <div ref="recipeMenuRef" class="recipe-menu-wrap">
+              <button type="button" class="dc-btn" :aria-expanded="recipeMenuOpen" @click.stop="recipeMenuOpen = !recipeMenuOpen">
+                <Icon name="sparkles" :size="13" />
+                <span>{{ t("tableRecipeBtn") }}</span>
+                <Icon name="chevronDown" :size="11" />
+              </button>
+              <div v-if="recipeMenuOpen" class="recipe-menu-pop" role="menu">
+                <button type="button" class="recipe-menu-item" role="menuitem" @click="copyAiRecipe('join')">{{ t("tableRecipeJoin") }}</button>
+                <button type="button" class="recipe-menu-item" role="menuitem" @click="copyAiRecipe('quality')">{{ t("tableRecipeQuality") }}</button>
+                <button type="button" class="recipe-menu-item" role="menuitem" @click="copyAiRecipe('doc')">{{ t("tableRecipeDoc") }}</button>
+              </div>
+            </div>
             <button class="dc-btn" @click="copyForAi()">
               <Icon name="copy" :size="13" />
               <span>{{ t("copyAiContext") }}</span>
@@ -1100,19 +1367,43 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
         <div v-else class="section-note">{{ t("downstreamEmpty") }}</div>
       </div>
 
-      <div class="gov-meta-chips" style="margin-bottom: 8px;">
-        <button
-          type="button"
-          class="dc-btn dc-btn--sm"
-          :class="{ 'dc-btn--primary': fieldFilterMode === 'all' }"
-          @click="fieldFilterMode = 'all'"
-        >{{ t("tableFilterAll") }} ({{ columns.length }})</button>
-        <button
-          type="button"
-          class="dc-btn dc-btn--sm"
-          :class="{ 'dc-btn--primary': fieldFilterMode === 'recent7d' }"
-          @click="fieldFilterMode = 'recent7d'"
-        >{{ t("tableFilterRecent7d") }} ({{ recent7dCount }})</button>
+      <div class="table-col-toolbar">
+        <div class="gov-meta-chips">
+          <button
+            type="button"
+            class="dc-btn dc-btn--sm"
+            :class="{ 'dc-btn--primary': fieldFilterMode === 'all' }"
+            @click="fieldFilterMode = 'all'"
+          >{{ t("tableFilterAll") }} ({{ columns.length }})</button>
+          <button
+            type="button"
+            class="dc-btn dc-btn--sm"
+            :class="{ 'dc-btn--primary': fieldFilterMode === 'missing' }"
+            @click="fieldFilterMode = 'missing'"
+          >{{ t("tableFilterMissing") }} ({{ missingColCount }})</button>
+          <button
+            type="button"
+            class="dc-btn dc-btn--sm"
+            :class="{ 'dc-btn--primary': fieldFilterMode === 'pii' }"
+            @click="fieldFilterMode = 'pii'"
+          >{{ t("tableFilterPii") }} ({{ piiColCount }})</button>
+          <button
+            type="button"
+            class="dc-btn dc-btn--sm"
+            :class="{ 'dc-btn--primary': fieldFilterMode === 'recent7d' }"
+            @click="fieldFilterMode = 'recent7d'"
+          >{{ t("tableFilterRecent7d") }} ({{ recent7dCount }})</button>
+        </div>
+        <div class="dc-search table-col-search">
+          <span class="dc-search__icon"><Icon name="search" :size="12" /></span>
+          <input
+            v-model="columnQuery"
+            class="dc-input dc-input--sm"
+            type="text"
+            :placeholder="t('tableColSearchPlaceholder')"
+            :aria-label="t('tableColSearchPlaceholder')"
+          />
+        </div>
       </div>
 
       <div class="table-wrap">
@@ -1129,6 +1420,7 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
             <tr
               v-for="row in pagedColumns"
               :key="row.name"
+              :data-col-name="row.name"
               class="clickable-row"
               :class="{ 'is-focused': highlightColumn === row.name, 'is-selected': drawer?.name === row.name }"
               tabindex="0"
@@ -1140,6 +1432,16 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
                 <div class="col-name-cell">
                   <div class="col-name-line">
                     <span class="col-ident">{{ row.name }}</span>
+                    <button
+                      type="button"
+                      class="col-copy-btn"
+                      :class="{ 'is-copied': copiedColName === row.name }"
+                      :title="t('tableColCopyTitle')"
+                      :aria-label="`${t('tableColCopyTitle')} ${row.name}`"
+                      @click.stop="copyColumnName(row.name)"
+                    >
+                      <Icon :name="copiedColName === row.name ? 'check' : 'copy'" :size="11" />
+                    </button>
                     <span v-for="key in keysOf(row)" :key="key" class="key-tag dc-key" :class="{ pk: key === 'PK' }">{{ key }}</span>
                     <span v-if="row.security_level" class="gov-lvl-pill gov-lvl-pill--xs" :class="levelClass(row.security_level)">{{ row.security_level }}</span>
                     <span
@@ -1189,6 +1491,18 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
                 </div>
               </td>
             </tr>
+            <tr v-if="!pagedColumns.length && columns.length">
+              <td colspan="4" class="table-col-empty-cell">
+                <span>{{ t("tableColFilterEmpty") }}</span>
+                <button
+                  type="button"
+                  class="dc-btn dc-btn--sm"
+                  @click="fieldFilterMode = 'all'; columnQuery = ''"
+                >
+                  {{ t("tableColFilterReset") }}
+                </button>
+              </td>
+            </tr>
           </tbody>
         </table>
       </div>
@@ -1235,8 +1549,8 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
             type="button"
             class="dc-btn dc-btn--icon dc-btn--sm"
             :disabled="!canStepPrev"
-            :aria-label="t('drawerPrevCol')"
-            :title="t('drawerPrevCol')"
+            :aria-label="t('drawerPrevColHint')"
+            :title="t('drawerPrevColHint')"
             @click="stepDrawer(-1)"
           >
             <Icon name="chevronUp" :size="14" />
@@ -1245,8 +1559,8 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
             type="button"
             class="dc-btn dc-btn--icon dc-btn--sm"
             :disabled="!canStepNext"
-            :aria-label="t('drawerNextCol')"
-            :title="t('drawerNextCol')"
+            :aria-label="t('drawerNextColHint')"
+            :title="t('drawerNextColHint')"
             @click="stepDrawer(1)"
           >
             <Icon name="chevronDown" :size="14" />
@@ -1388,6 +1702,43 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
         </section>
       </div>
     </aside>
+  </div>
+
+  <div v-if="ddlOpen && table" class="backdrop" @click.self="ddlModal.closeFromOverlay()">
+    <div ref="ddlEl" class="modal-sheet ddl-modal-sheet" role="dialog" aria-modal="true" :aria-label="t('tableDdlTitle')">
+      <div class="modal-head">
+        <div>
+          <div class="modal-title">{{ t("tableDdlTitle") }}</div>
+          <div class="section-note mono">{{ table.schema }}.{{ table.name }}</div>
+        </div>
+        <button type="button" class="dc-btn dc-btn--icon dc-btn--sm" :aria-label="t('tableDdlClose')" @click="ddlModal.close()">
+          <Icon name="close" :size="14" />
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="ddl-toolbar">
+          <span class="section-note">{{ t("tableDdlDialectLabel") }}</span>
+          <div class="ddl-dialect-group">
+            <button
+              v-for="d in (['mysql', 'doris', 'postgres', 'sqlite', 'sqlserver'] as const)"
+              :key="d"
+              type="button"
+              class="dc-btn dc-btn--sm"
+              :class="{ 'dc-btn--primary': ddlDialect === d }"
+              @click="ddlDialect = d"
+            >
+              {{ d }}
+            </button>
+          </div>
+          <button type="button" class="dc-btn dc-btn--sm dc-btn--primary ddl-copy-btn" @click="copyDdl()">
+            <Icon :name="ddlCopied ? 'check' : 'copy'" :size="12" />
+            <span>{{ ddlCopied ? t("tableDdlCopied") : t("tableDdlCopy") }}</span>
+          </button>
+        </div>
+        <pre class="ddl-pre"><code>{{ generatedDdl }}</code></pre>
+        <p class="section-note">{{ t("tableDdlHint") }}</p>
+      </div>
+    </div>
   </div>
 </template>
 

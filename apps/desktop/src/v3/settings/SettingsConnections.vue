@@ -871,9 +871,9 @@ defineExpose({
   align-items: center;
   gap: 6px;
   margin: 4px 0;
-  font-size: var(--fs-xs);
+  font-size: var(--dc-fs-xs);
 }
 .ai-status-warn {
-  color: var(--warn);
+  color: var(--dc-warn);
 }
 </style>

@@ -4,8 +4,8 @@
       justify-content: space-between;
       gap: 10px;
       padding: 12px 20px;
-      border-bottom: 1px solid var(--line-hair);
-      background: var(--bg-sheet);
+      border-bottom: 1px solid var(--dc-line-subtle);
+      background: var(--dc-surface);
       flex-shrink: 0;
     }
 
@@ -20,9 +20,9 @@
 .cw-view-toggle {
       display: inline-flex;
       padding: 2px;
-      border-radius: var(--r-sm);
-      border: 1px solid var(--line-ctrl);
-      background: var(--bg-well);
+      border-radius: var(--dc-r-sm);
+      border: 1px solid var(--dc-line-strong);
+      background: var(--dc-inset);
       flex-shrink: 0;
     }
 
@@ -35,12 +35,12 @@
       border: 0;
       border-radius: 4px;
       background: transparent;
-      color: var(--ink-3);
+      color: var(--dc-text-3);
     }
 
 .cw-view-btn.active {
-      background: var(--bg-sheet);
-      color: var(--ink-1);
+      background: var(--dc-surface);
+      color: var(--dc-text);
       box-shadow: 0 1px 2px rgba(20, 20, 19, 0.06);
     }
 
@@ -55,7 +55,7 @@
 .cw-search-icon {
       position: absolute;
       left: 10px;
-      color: var(--ink-3);
+      color: var(--dc-text-3);
       pointer-events: none;
       display: inline-flex;
     }
@@ -63,11 +63,11 @@
 .cw-search-input {
       width: 100%;
       padding: 6px 10px 6px 30px;
-      border-radius: var(--r-sm);
-      border: 1px solid var(--line-ctrl);
-      background: var(--bg-sheet);
+      border-radius: var(--dc-r-sm);
+      border: 1px solid var(--dc-line-strong);
+      background: var(--dc-surface);
       font-size: 12.5px;
-      color: var(--ink-1);
+      color: var(--dc-text);
     }
 
 .cw-grid {
@@ -84,22 +84,22 @@
       gap: 7px;
       min-height: 92px;
       padding: 12px 8px;
-      border-radius: var(--r-md);
-      border: 1px solid var(--line-ctrl);
-      background: var(--bg-sheet);
+      border-radius: var(--dc-r-md);
+      border: 1px solid var(--dc-line-strong);
+      background: var(--dc-surface);
       text-align: center;
-      transition: border-color 120ms var(--ease-out), background 120ms var(--ease-out);
+      transition: border-color 120ms var(--dc-ease), background 120ms var(--dc-ease);
     }
 
 .cw-driver-card:hover {
-      border-color: var(--line-strong);
-      background: var(--bg-well);
+      border-color: var(--dc-line-strong);
+      background: var(--dc-inset);
     }
 
 .cw-driver-card.selected {
-      border-color: var(--ink-1);
-      background: var(--bg-shell);
-      box-shadow: inset 0 0 0 1px var(--ink-1);
+      border-color: var(--dc-text);
+      background: var(--dc-canvas);
+      box-shadow: inset 0 0 0 1px var(--dc-text);
     }
 
 .cw-driver-card.planned {
@@ -109,24 +109,24 @@
 .cw-driver-name {
       font-size: 12px;
       font-weight: 600;
-      color: var(--ink-1);
+      color: var(--dc-text);
       line-height: 1.25;
     }
 
 .cw-planned-pill {
-      font-size: var(--fs-xs);
+      font-size: var(--dc-fs-xs);
       font-weight: 500;
       padding: 1px 6px;
       border-radius: 999px;
-      border: 1px solid var(--line-hair);
-      background: var(--bg-well);
-      color: var(--ink-3);
+      border: 1px solid var(--dc-line-subtle);
+      background: var(--dc-inset);
+      color: var(--dc-text-3);
     }
 
 .cw-step2-head {
       padding: 12px 20px 0;
-      border-bottom: 1px solid var(--line-hair);
-      background: var(--bg-sheet);
+      border-bottom: 1px solid var(--dc-line-subtle);
+      background: var(--dc-surface);
       flex-shrink: 0;
     }
 
@@ -147,7 +147,7 @@
 .cw-row-label {
       font-size: 12.5px;
       font-weight: 550;
-      color: var(--ink-2);
+      color: var(--dc-text-2);
       text-align: left;
     }
 
@@ -195,7 +195,7 @@
       border: 1px solid rgba(20, 20, 19, 0.16);
       padding: 0;
       color: #FFFFFF;
-      transition: transform 110ms var(--ease-out), box-shadow 110ms var(--ease-out);
+      transition: transform 110ms var(--dc-ease), box-shadow 110ms var(--dc-ease);
     }
 
 .color-dot-btn:hover {
@@ -203,13 +203,13 @@
     }
 
 .color-dot-btn.active {
-      box-shadow: 0 0 0 2px var(--bg-sheet), 0 0 0 4px var(--ink-1);
+      box-shadow: 0 0 0 2px var(--dc-surface), 0 0 0 4px var(--dc-text);
       transform: scale(1.06);
     }
 
 .cw-color-name {
       font-size: 12px;
-      color: var(--ink-3);
+      color: var(--dc-text-3);
     }
 
 .cw-probe {
@@ -220,21 +220,21 @@
       margin: 12px 20px 0;
       padding: 9px 12px;
       border-radius: 8px;
-      border: 1px solid var(--line-hair);
-      background: var(--bg-well);
+      border: 1px solid var(--dc-line-subtle);
+      background: var(--dc-inset);
       font-size: 12.5px;
     }
 
 .cw-probe.ok {
-      background: var(--teal-wash);
-      border-color: var(--teal-line);
-      color: var(--teal);
+      background: var(--dc-brand-soft);
+      border-color: var(--dc-brand-line);
+      color: var(--dc-brand);
     }
 
 .cw-probe.fail {
-      background: var(--issue-wash);
-      border-color: var(--issue-line);
-      color: var(--issue);
+      background: var(--dc-danger-soft);
+      border-color: var(--dc-danger-line);
+      color: var(--dc-danger);
     }
 
 .cw-probe-dot {
@@ -255,8 +255,8 @@
       justify-content: space-between;
       gap: 12px;
       padding: 12px 20px;
-      border-top: 1px solid var(--line-hair);
-      background: var(--bg-well);
+      border-top: 1px solid var(--dc-line-subtle);
+      background: var(--dc-inset);
       flex-shrink: 0;
     }
 
@@ -277,38 +277,38 @@
       z-index: 40;
       width: 310px;
       padding: 12px 14px;
-      border-radius: var(--r-md);
-      border: 1px solid var(--line-ctrl);
-      background: var(--bg-sheet);
-      box-shadow: var(--shadow-pop);
+      border-radius: var(--dc-r-md);
+      border: 1px solid var(--dc-line-strong);
+      background: var(--dc-surface);
+      box-shadow: var(--dc-shadow-pop);
       display: flex;
       flex-direction: column;
       gap: 8px;
     }
 
 .cw-driver-card {
-  transition: border-color 130ms var(--ease-out), background 130ms var(--ease-out), transform 130ms var(--ease-out);
+  transition: border-color 130ms var(--dc-ease), background 130ms var(--dc-ease), transform 130ms var(--dc-ease);
 }
 
 .cw-driver-card:hover:not(.planned) {
   transform: translateY(-2px);
-  border-color: var(--teal-line);
+  border-color: var(--dc-brand-line);
 }
 
 .cw-driver-card.selected {
-  box-shadow: inset 0 0 0 1px var(--teal), 0 6px 16px rgba(20, 20, 19, 0.06);
+  box-shadow: inset 0 0 0 1px var(--dc-brand), 0 6px 16px rgba(20, 20, 19, 0.06);
 }
 
 .cw-search-input {
-  transition: border-color 130ms var(--ease-out), box-shadow 130ms var(--ease-out);
+  transition: border-color 130ms var(--dc-ease), box-shadow 130ms var(--dc-ease);
 }
 
 .cw-footer {
   position: sticky;
   bottom: 0;
-  background: var(--bg-sheet);
+  background: var(--dc-surface);
   padding-top: 10px;
-  border-top: 1px solid var(--line-hair);
+  border-top: 1px solid var(--dc-line-subtle);
 }
 
 .cw-paste-field {
@@ -387,8 +387,8 @@
   align-items: center;
   gap: 6px;
   margin: 4px 0 0;
-  font-size: var(--fs-xs);
-  color: var(--warn);
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-warn);
 }
 
 .cw-row-top {

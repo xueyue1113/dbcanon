@@ -137,7 +137,7 @@ tabStore.activeId = activeId.value;
 </script>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, watch } from "vue";
 import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
 import { copyText } from "./clipboard";
@@ -554,6 +554,146 @@ function toggleLineComment(): void {
   });
 }
 
+const SQL_CLAUSE_KEYWORDS = [
+  "LEFT OUTER JOIN",
+  "RIGHT OUTER JOIN",
+  "FULL OUTER JOIN",
+  "LEFT JOIN",
+  "RIGHT JOIN",
+  "INNER JOIN",
+  "FULL JOIN",
+  "CROSS JOIN",
+  "UNION ALL",
+  "GROUP BY",
+  "ORDER BY",
+  "SELECT",
+  "FROM",
+  "WHERE",
+  "JOIN",
+  "HAVING",
+  "LIMIT",
+  "UNION",
+  "OFFSET",
+  "WITH",
+];
+
+function formatSqlSimple(sql: string): string {
+  const src = sql.trim();
+  if (!src) return sql;
+  let out = "";
+  let i = 0;
+  let depth = 0;
+  const len = src.length;
+  const isWordChar = (ch: string) => /[A-Za-z0-9_]/.test(ch);
+
+  while (i < len) {
+    const ch = src[i];
+    const next = src[i + 1] ?? "";
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      out += ch;
+      i += 1;
+      while (i < len) {
+        const c = src[i];
+        out += c;
+        i += 1;
+        if (c === "\\" && quote === "'" && i < len) {
+          out += src[i];
+          i += 1;
+        } else if (c === quote) {
+          if (src[i] === quote) {
+            out += src[i];
+            i += 1;
+          } else {
+            break;
+          }
+        }
+      }
+      continue;
+    }
+    if (ch === "-" && next === "-") {
+      while (i < len && src[i] !== "\n") {
+        out += src[i];
+        i += 1;
+      }
+      if (i < len && src[i] === "\n") {
+        out += "\n";
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      out += "/*";
+      i += 2;
+      while (i < len && !(src[i] === "*" && src[i + 1] === "/")) {
+        out += src[i];
+        i += 1;
+      }
+      if (i < len) {
+        out += "*/";
+        i += 2;
+      }
+      continue;
+    }
+    if (ch === "(") {
+      depth += 1;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === ")") {
+      depth = Math.max(0, depth - 1);
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (depth === 0) {
+      if (/[ \t\r\n]/.test(ch)) {
+        while (i < len && /[ \t\r\n]/.test(src[i])) i += 1;
+        if (out.length && !out.endsWith("\n") && !out.endsWith(" ")) out += " ";
+        continue;
+      }
+      const prevChar = i > 0 ? src[i - 1] : "";
+      if (!isWordChar(prevChar)) {
+        const sliceUpper = src.slice(i, i + 20).toUpperCase();
+        let matched = "";
+        for (const kw of SQL_CLAUSE_KEYWORDS) {
+          if (sliceUpper.startsWith(kw)) {
+            const afterChar = src[i + kw.length] ?? "";
+            if (!isWordChar(afterChar)) {
+              matched = kw;
+              break;
+            }
+          }
+        }
+        if (matched) {
+          const trimmedOut = out.replace(/[ \t]+$/, "");
+          out = trimmedOut.length ? `${trimmedOut}\n${matched}` : matched;
+          i += matched.length;
+          continue;
+        }
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+$/, ""))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function formatActiveSql(): void {
+  if (!active.value?.sql.trim() || active.value.running) return;
+  const formatted = formatSqlSimple(active.value.sql);
+  if (formatted !== active.value.sql) {
+    active.value.sql = formatted;
+    toast(t("queryFormattedToast"));
+  }
+}
+
 const sensitiveTablesInSql = computed<string[]>(() => {
   const sql = active.value.sql.toLowerCase();
   if (!sql.trim()) return [];
@@ -604,6 +744,11 @@ function onEditorKeydown(event: KeyboardEvent): void {
   if ((event.ctrlKey || event.metaKey) && event.key === "/") {
     event.preventDefault();
     toggleLineComment();
+    return;
+  }
+  if (event.shiftKey && event.altKey && event.key.toLowerCase() === "f") {
+    event.preventDefault();
+    formatActiveSql();
     return;
   }
   if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "t") {
@@ -855,20 +1000,340 @@ function csvCell(text: string): string {
   return `"${text.replace(/"/g, '""')}"`;
 }
 
-function downloadCsv(): void {
+function buildCsvText(): string {
   const result = resultView();
-  if (!result) return;
+  if (!result) return "";
   const lines = [result.columns.map((column) => csvCell(column.name)).join(",")];
   for (const row of result.rows) {
     lines.push(row.map((value) => csvCell(rawCell(value))).join(","));
   }
-  const blob = new Blob([`\ufeff${lines.join("\n")}`], { type: "text/csv" });
+  return lines.join("\n");
+}
+
+async function copyCsv(): Promise<void> {
+  const text = buildCsvText();
+  if (!text) return;
+  await copyText(text);
+  toast(t("toastCopied"));
+}
+
+function typedCellValue(value: unknown): unknown {
+  if (isNullCell(value)) return null;
+  if (typeof value === "object" && value !== null) {
+    const tagged = value as { kind?: string; value?: unknown };
+    if (tagged.kind === "integer" || tagged.kind === "float" || tagged.kind === "number") {
+      const num = Number(tagged.value);
+      return Number.isFinite(num) ? num : String(tagged.value ?? "");
+    }
+    if (tagged.kind === "boolean" || tagged.kind === "bool") {
+      return Boolean(tagged.value);
+    }
+    if (tagged.kind) return tagged.value ?? "";
+  }
+  return value;
+}
+
+function uniqueColumnKeys(columns: { name: string }[]): string[] {
+  const seen = new Map<string, number>();
+  return columns.map((column) => {
+    const base = column.name || "col";
+    const count = seen.get(base) ?? 0;
+    seen.set(base, count + 1);
+    return count === 0 ? base : `${base}_${count + 1}`;
+  });
+}
+
+function buildRowObject(row: unknown[], columns: { name: string }[]): Record<string, unknown> {
+  const keys = uniqueColumnKeys(columns);
+  const record: Record<string, unknown> = {};
+  for (let i = 0; i < keys.length; i++) {
+    record[keys[i]] = typedCellValue(row[i]);
+  }
+  return record;
+}
+
+async function copyJson(): Promise<void> {
+  const result = resultView();
+  if (!result) return;
+  const payload = result.rows.map((row) => buildRowObject(row, result.columns));
+  await copyText(JSON.stringify(payload, null, 2));
+  toast(t("toastCopied"));
+}
+
+function downloadCsv(): void {
+  const text = buildCsvText();
+  if (!text) return;
+  const blob = new Blob([`\ufeff${text}`], { type: "text/csv" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
   link.download = "query-result.csv";
   link.click();
   URL.revokeObjectURL(url);
+}
+
+const resultQuery = ref("");
+const sortCol = ref<number | null>(null);
+const sortDir = ref<"asc" | "desc" | null>(null);
+const profileCol = ref<number | null>(null);
+const historyQuery = ref("");
+const historyStatusFilter = ref<"all" | "ok" | "fail">("all");
+
+function toggleSort(colIndex: number): void {
+  if (sortCol.value !== colIndex) {
+    sortCol.value = colIndex;
+    sortDir.value = "asc";
+  } else if (sortDir.value === "asc") {
+    sortDir.value = "desc";
+  } else {
+    sortCol.value = null;
+    sortDir.value = null;
+  }
+}
+
+function toggleColumnProfile(colIndex: number): void {
+  profileCol.value = profileCol.value === colIndex ? null : colIndex;
+}
+
+const displayResultRows = computed(() => {
+  const result = resultView();
+  if (!result) return [] as { row: unknown[]; origIndex: number }[];
+  const needle = resultQuery.value.trim().toLowerCase();
+  const indexed = result.rows
+    .map((row, origIndex) => ({ row, origIndex }))
+    .filter(({ row }) => {
+      if (!needle) return true;
+      return row.some((cell) => rawCell(cell).toLowerCase().includes(needle));
+    });
+  const colIdx = sortCol.value;
+  const dir = sortDir.value;
+  if (colIdx === null || !dir) return indexed;
+  const colMeta = result.columns[colIdx];
+  const isNumType = Boolean(colMeta?.data_type && /int|num|dec|float|double|real|bigint/i.test(colMeta.data_type));
+  const factor = dir === "asc" ? 1 : -1;
+  return indexed.slice().sort((a, b) => {
+    const av = a.row[colIdx];
+    const bv = b.row[colIdx];
+    const aNull = isNullCell(av);
+    const bNull = isNullCell(bv);
+    if (aNull && bNull) return 0;
+    if (aNull) return 1;
+    if (bNull) return -1;
+    const at = typedCellValue(av);
+    const bt = typedCellValue(bv);
+    if (typeof at === "number" && typeof bt === "number") {
+      return (at - bt) * factor;
+    }
+    if (isNumType) {
+      const an = Number(rawCell(av));
+      const bn = Number(rawCell(bv));
+      if (Number.isFinite(an) && Number.isFinite(bn)) return (an - bn) * factor;
+    }
+    return rawCell(av).localeCompare(rawCell(bv), undefined, { numeric: true, sensitivity: "base" }) * factor;
+  });
+});
+
+const activeColumnProfile = computed(() => {
+  const result = resultView();
+  const idx = profileCol.value;
+  if (!result || idx === null || !result.columns[idx]) return null;
+  const rows = displayResultRows.value;
+  const total = rows.length;
+  let nonNullCount = 0;
+  const distinct = new Set<string>();
+  const nums: number[] = [];
+  let allNumeric = true;
+  for (const { row } of rows) {
+    const cell = row[idx];
+    if (isNullCell(cell)) continue;
+    nonNullCount += 1;
+    const text = rawCell(cell);
+    distinct.add(text);
+    const typed = typedCellValue(cell);
+    const n = typeof typed === "number" ? typed : text.trim() !== "" ? Number(text) : NaN;
+    if (Number.isFinite(n)) nums.push(n);
+    else allNumeric = false;
+  }
+  const nonNullPct = total ? ((nonNullCount / total) * 100).toFixed(1) : "0.0";
+  const hasRange = allNumeric && nums.length > 0;
+  let minVal = "";
+  let maxVal = "";
+  if (hasRange) {
+    let mn = nums[0];
+    let mx = nums[0];
+    for (const v of nums) {
+      if (v < mn) mn = v;
+      if (v > mx) mx = v;
+    }
+    minVal = String(mn);
+    maxVal = String(mx);
+  }
+  return {
+    name: result.columns[idx].name,
+    dataType: result.columns[idx].data_type,
+    total,
+    nonNullCount,
+    nonNullPct,
+    distinctCount: distinct.size,
+    hasRange,
+    minVal,
+    maxVal,
+  };
+});
+
+const filteredHistory = computed(() => {
+  const list = history.value?.entries ?? [];
+  const needle = historyQuery.value.trim().toLowerCase();
+  return list.filter((entry) => {
+    if (historyStatusFilter.value === "ok" && !entry.success) return false;
+    if (historyStatusFilter.value === "fail" && entry.success) return false;
+    if (!needle) return true;
+    return entry.sql.toLowerCase().includes(needle);
+  });
+});
+
+const inspectedRowIndex = ref<number | null>(null);
+const inspectorFilter = ref("");
+
+const inspectedRowFields = computed(() => {
+  const result = resultView();
+  const idx = inspectedRowIndex.value;
+  if (!result || idx === null || idx < 0 || idx >= result.rows.length) return [];
+  const row = result.rows[idx];
+  const needle = inspectorFilter.value.trim().toLowerCase();
+  return result.columns
+    .map((column, colIndex) => {
+      const raw = row[colIndex];
+      const isNull = isNullCell(raw);
+      const text = isNull ? t("queryCellNull") : rawCell(raw);
+      return {
+        key: `${colIndex}-${column.name}`,
+        name: column.name,
+        dataType: column.data_type,
+        isNull,
+        text,
+        copyValue: isNull ? "" : rawCell(raw),
+      };
+    })
+    .filter((item) => !needle || item.name.toLowerCase().includes(needle) || item.text.toLowerCase().includes(needle));
+});
+
+const inspectedRowCount = computed(() => resultView()?.rows.length ?? 0);
+
+function openRowInspector(index: number): void {
+  const sel = typeof window !== "undefined" ? window.getSelection()?.toString() : "";
+  if (sel && sel.trim().length > 0) return;
+  inspectedRowIndex.value = index;
+}
+
+function closeRowInspector(): void {
+  inspectedRowIndex.value = null;
+  inspectorFilter.value = "";
+}
+
+function stepRowInspector(delta: -1 | 1): void {
+  const idx = inspectedRowIndex.value;
+  const total = inspectedRowCount.value;
+  if (idx === null || total === 0) return;
+  const next = idx + delta;
+  if (next < 0 || next >= total) return;
+  inspectedRowIndex.value = next;
+}
+
+async function copyInspectedField(value: string): Promise<void> {
+  await copyText(value);
+  toast(t("toastCopied"));
+}
+
+async function copyInspectedRowJson(): Promise<void> {
+  const result = resultView();
+  const idx = inspectedRowIndex.value;
+  if (!result || idx === null || !result.rows[idx]) return;
+  const obj = buildRowObject(result.rows[idx], result.columns);
+  await copyText(JSON.stringify(obj, null, 2));
+  toast(t("toastCopied"));
+}
+
+function onInspectorKey(event: KeyboardEvent): void {
+  if (inspectedRowIndex.value === null) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeRowInspector();
+    return;
+  }
+  const target = event.target as HTMLElement | null;
+  const tag = target?.tagName?.toLowerCase() ?? "";
+  if (tag === "input" || tag === "textarea" || tag === "select") return;
+  if (event.altKey && event.key === "ArrowUp") {
+    event.preventDefault();
+    stepRowInspector(-1);
+  } else if (event.altKey && event.key === "ArrowDown") {
+    event.preventDefault();
+    stepRowInspector(1);
+  }
+}
+
+interface LocalSqlSnippet {
+  id: string;
+  title: string;
+  sql: string;
+  updatedAt: number;
+}
+
+const SNIPPET_STORAGE_KEY = "dbcanon.v3.querySnippets";
+const MAX_LOCAL_SNIPPETS = 30;
+
+function readLocalSnippets(): LocalSqlSnippet[] {
+  try {
+    const raw = localStorage.getItem(SNIPPET_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item) => item && typeof item.title === "string" && typeof item.sql === "string")
+      .slice(0, MAX_LOCAL_SNIPPETS);
+  } catch {
+    return [];
+  }
+}
+
+const localSnippets = ref<LocalSqlSnippet[]>(readLocalSnippets());
+const snippetFormOpen = ref(false);
+const snippetTitleInput = ref("");
+
+function persistLocalSnippets(): void {
+  try {
+    localStorage.setItem(SNIPPET_STORAGE_KEY, JSON.stringify(localSnippets.value.slice(0, MAX_LOCAL_SNIPPETS)));
+  } catch {
+    undefined;
+  }
+}
+
+function openSnippetForm(): void {
+  snippetFormOpen.value = !snippetFormOpen.value;
+  if (snippetFormOpen.value) {
+    const firstLine = active.value.sql.trim().split(/\r?\n/)[0] ?? "";
+    snippetTitleInput.value = firstLine.slice(0, 32);
+  }
+}
+
+function saveLocalSnippet(): void {
+  const sql = active.value.sql.trim();
+  if (!sql) return;
+  const title = snippetTitleInput.value.trim() || sql.split(/\r?\n/)[0].slice(0, 32) || "SQL";
+  const now = Date.now();
+  const next = localSnippets.value.filter((item) => item.sql.trim() !== sql);
+  next.unshift({ id: `snip-${now}`, title, sql, updatedAt: now });
+  localSnippets.value = next.slice(0, MAX_LOCAL_SNIPPETS);
+  persistLocalSnippets();
+  snippetFormOpen.value = false;
+  snippetTitleInput.value = "";
+  toast(t("querySnippetSavedToast"));
+}
+
+function removeLocalSnippet(id: string): void {
+  localSnippets.value = localSnippets.value.filter((item) => item.id !== id);
+  persistLocalSnippets();
 }
 
 function truncationLabel(reason: TruncationReason | null | undefined): string {
@@ -886,7 +1351,25 @@ watch(pendingSql, (value) => {
   }
 });
 
-watch(activeId, () => closeCompletion());
+function resetResultTools(): void {
+  resultQuery.value = "";
+  sortCol.value = null;
+  sortDir.value = null;
+  profileCol.value = null;
+}
+
+watch(activeId, () => {
+  closeCompletion();
+  closeRowInspector();
+  resetResultTools();
+});
+watch(
+  () => active.value?.outcome,
+  () => {
+    closeRowInspector();
+    resetResultTools();
+  },
+);
 
 watch(
   () => [projectRoot.value, overview.value?.ready] as const,
@@ -896,7 +1379,12 @@ watch(
   { immediate: true },
 );
 
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onInspectorKey);
+});
+
 onMounted(() => {
+  window.addEventListener("keydown", onInspectorKey);
   if (pendingQueryIntent.value) {
     applyQueryIntent(pendingQueryIntent.value);
   } else if (pendingSql.value) {
@@ -974,6 +1462,42 @@ onMounted(() => {
         >
           {{ t(preset.key) }}
         </button>
+        <button
+          v-for="snip in localSnippets.slice(0, 6)"
+          :key="snip.id"
+          type="button"
+          class="query-preset-chip query-snippet-chip"
+          :title="snip.sql"
+          @click="active.sql = snip.sql"
+        >
+          <Icon name="sparkle" :size="11" />
+          <span>{{ snip.title }}</span>
+        </button>
+        <button
+          type="button"
+          class="query-preset-chip query-snippet-add"
+          :aria-expanded="snippetFormOpen"
+          @click="openSnippetForm()"
+        >
+          <Icon name="plus" :size="11" />
+          <span>{{ t("querySnippetAdd") }}</span>
+        </button>
+      </div>
+      <div v-if="snippetFormOpen" class="query-snippet-bar">
+        <input
+          v-model="snippetTitleInput"
+          type="text"
+          class="input query-snippet-input"
+          :placeholder="t('querySnippetTitlePlaceholder')"
+          @keydown.enter.prevent="saveLocalSnippet()"
+          @keydown.esc.prevent="snippetFormOpen = false"
+        />
+        <button type="button" class="btn btn-sm btn-primary" :disabled="!active.sql.trim()" @click="saveLocalSnippet()">
+          {{ t("querySnippetSave") }}
+        </button>
+        <button type="button" class="btn btn-sm btn-ghost" @click="snippetFormOpen = false">
+          {{ t("close") }}
+        </button>
       </div>
 
       <div class="sql-editor-card" :class="{ invalid: !validation.ok }">
@@ -984,6 +1508,16 @@ onMounted(() => {
             <span class="sql-editor-lines">{{ t("queryLineCount", sqlLineCount) }}</span>
           </div>
           <div class="sql-editor-actions">
+            <button
+              type="button"
+              class="btn btn-sm btn-quiet"
+              :disabled="active.running || !active.sql.trim()"
+              :title="t('queryFormatSqlTitle')"
+              @click="formatActiveSql()"
+            >
+              <Icon name="layers" :size="12" />
+              <span>{{ t("queryFormatSql") }}</span>
+            </button>
             <button type="button" class="btn btn-sm btn-quiet" :disabled="active.running" @click="saveSql()">
               {{ t("saveSql") }}
             </button>
@@ -1142,29 +1676,81 @@ onMounted(() => {
             </span>
           </div>
           <div class="query-result-actions">
+            <input
+              v-if="resultView() && (resultView()?.rows ?? []).length"
+              v-model="resultQuery"
+              type="text"
+              class="input query-result-search"
+              :placeholder="t('queryResultSearchPlaceholder')"
+              :aria-label="t('queryResultSearchPlaceholder')"
+            />
+            <span v-if="resultQuery.trim() && resultView()" class="section-note mono tabular query-result-count">
+              {{ t("queryResultFilteredCount", displayResultRows.length, (resultView()?.rows ?? []).length) }}
+            </span>
+            <span v-if="resultView() && (resultView()?.rows ?? []).length && !resultQuery.trim()" class="section-note query-result-hint">{{ t("queryRowInspectorHint") }}</span>
+            <button v-if="resultView()" type="button" class="btn btn-sm" @click="copyCsv()">{{ t("queryCopyCsv") }}</button>
+            <button v-if="resultView()" type="button" class="btn btn-sm" @click="copyJson()">{{ t("queryCopyJson") }}</button>
             <button v-if="resultView()" type="button" class="btn btn-sm" @click="copyMarkdown()">{{ t("copyMarkdown") }}</button>
             <button v-if="resultView()" type="button" class="btn btn-sm" @click="downloadCsv()">{{ t("exportCsv") }}</button>
           </div>
+        </div>
+        <div v-if="activeColumnProfile" class="query-col-profile-bar">
+          <strong class="mono">{{ activeColumnProfile.name }}</strong>
+          <span class="section-note mono">{{ activeColumnProfile.dataType }}</span>
+          <span class="query-col-profile-pill tabular">{{ t("queryProfileNonNull", activeColumnProfile.nonNullPct, activeColumnProfile.nonNullCount, activeColumnProfile.total) }}</span>
+          <span class="query-col-profile-pill tabular">{{ t("queryProfileDistinct", activeColumnProfile.distinctCount) }}</span>
+          <span v-if="activeColumnProfile.hasRange" class="query-col-profile-pill mono tabular">{{ t("queryProfileMin", activeColumnProfile.minVal) }}</span>
+          <span v-if="activeColumnProfile.hasRange" class="query-col-profile-pill mono tabular">{{ t("queryProfileMax", activeColumnProfile.maxVal) }}</span>
+          <button type="button" class="btn btn-sm btn-ghost query-profile-close" :aria-label="t('close')" @click="profileCol = null">
+            <Icon name="close" :size="11" />
+          </button>
         </div>
         <div class="table-wrap query-result-table">
           <table v-if="resultView()" class="precision-table">
             <thead>
               <tr>
-                <th v-for="column in resultView()?.columns ?? []" :key="column.name">
-                  <span class="mono">{{ column.name }}</span>
-                  <span class="section-note"> {{ column.data_type }}</span>
+                <th v-for="(column, colIndex) in resultView()?.columns ?? []" :key="`${colIndex}-${column.name}`" class="query-sort-th">
+                  <div class="query-th-inner">
+                    <button type="button" class="query-sort-btn" @click="toggleSort(colIndex)">
+                      <span class="mono">{{ column.name }}</span>
+                      <span class="section-note"> {{ column.data_type }}</span>
+                      <Icon v-if="sortCol === colIndex && sortDir === 'asc'" name="chevronUp" :size="11" />
+                      <Icon v-else-if="sortCol === colIndex && sortDir === 'desc'" name="chevronDown" :size="11" />
+                    </button>
+                    <button
+                      type="button"
+                      class="query-col-profile-btn"
+                      :class="{ active: profileCol === colIndex }"
+                      :title="t('queryProfileBtnTitle')"
+                      :aria-label="`${t('queryProfileBtnTitle')} ${column.name}`"
+                      @click.stop="toggleColumnProfile(colIndex)"
+                    >
+                      <Icon name="barChart" :size="11" />
+                    </button>
+                  </div>
                 </th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(row, index) in resultView()?.rows ?? []" :key="index">
+              <tr
+                v-for="item in displayResultRows"
+                :key="item.origIndex"
+                class="clickable-row"
+                :class="{ 'is-selected': inspectedRowIndex === item.origIndex }"
+                @click="openRowInspector(item.origIndex)"
+              >
                 <td
-                  v-for="(value, cellIndex) in row"
+                  v-for="(value, cellIndex) in item.row"
                   :key="cellIndex"
                   class="mono tabular"
                   :class="{ 'cell-null': isNullCell(value) }"
                 >
                   {{ displayCell(value) }}
+                </td>
+              </tr>
+              <tr v-if="!displayResultRows.length && (resultView()?.rows ?? []).length">
+                <td :colspan="(resultView()?.columns ?? []).length || 1" class="query-result-nomatch">
+                  {{ t("queryResultNoMatch") }}
                 </td>
               </tr>
             </tbody>
@@ -1179,10 +1765,28 @@ onMounted(() => {
         <div class="well query-side-card">
           <div class="query-side-head">
             <h2 class="section-title">{{ t("historyTitle") }}</h2>
+            <span v-if="(history?.entries ?? []).length" class="section-note tabular">
+              {{ filteredHistory.length }} / {{ (history?.entries ?? []).length }}
+            </span>
+          </div>
+          <div v-if="(history?.entries ?? []).length" class="query-history-controls">
+            <input
+              v-model="historyQuery"
+              type="text"
+              class="input query-history-search"
+              :placeholder="t('historySearchPlaceholder')"
+              :aria-label="t('historySearchPlaceholder')"
+            />
+            <div class="query-history-filters">
+              <button type="button" class="query-history-pill" :class="{ active: historyStatusFilter === 'all' }" @click="historyStatusFilter = 'all'">{{ t("historyFilterAll") }}</button>
+              <button type="button" class="query-history-pill" :class="{ active: historyStatusFilter === 'ok' }" @click="historyStatusFilter = 'ok'">{{ t("historyFilterOk") }}</button>
+              <button type="button" class="query-history-pill" :class="{ active: historyStatusFilter === 'fail' }" @click="historyStatusFilter = 'fail'">{{ t("historyFilterFail") }}</button>
+            </div>
           </div>
           <div v-if="!(history?.entries ?? []).length" class="section-note">{{ t("historyEmpty") }}</div>
+          <div v-else-if="!filteredHistory.length" class="section-note">{{ t("historyNoMatch") }}</div>
           <button
-            v-for="entry in history?.entries ?? []"
+            v-for="entry in filteredHistory"
             :key="entry.id"
             type="button"
             class="export-file-btn query-history-row"
@@ -1208,9 +1812,103 @@ onMounted(() => {
             <span class="mono query-saved-title">{{ entry.title }}</span>
             <span class="section-note query-saved-time">{{ formatStamp(entry.updated_at, state.lang) }}</span>
           </button>
+          <div class="query-side-head query-snippets-subhead">
+            <h3 class="section-title">{{ t("querySnippetsTitle") }}</h3>
+            <span class="section-note tabular">{{ localSnippets.length }}</span>
+          </div>
+          <div v-if="!localSnippets.length" class="section-note">{{ t("querySnippetsEmpty") }}</div>
+          <div
+            v-for="snip in localSnippets"
+            :key="snip.id"
+            class="query-snippet-row"
+          >
+            <button
+              type="button"
+              class="export-file-btn query-history-row query-snippet-load"
+              :title="snip.sql"
+              @click="active.sql = snip.sql"
+            >
+              <span class="mono query-saved-title">{{ snip.title }}</span>
+              <span class="mono query-history-sql">{{ snip.sql.slice(0, 48) }}</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm btn-ghost query-snippet-del"
+              :title="t('querySnippetDelete')"
+              :aria-label="`${t('querySnippetDelete')} ${snip.title}`"
+              @click="removeLocalSnippet(snip.id)"
+            >
+              <Icon name="trash" :size="12" />
+            </button>
+          </div>
         </div>
       </div>
     </div>
+    <div v-if="inspectedRowIndex !== null" class="backdrop query-inspector-backdrop" @click.self="closeRowInspector()">
+      <aside class="query-inspector-drawer" role="dialog" aria-modal="true" :aria-label="t('queryRowInspectorTitle', inspectedRowIndex + 1, inspectedRowCount)">
+        <div class="query-inspector-head">
+          <div class="query-inspector-title tabular">
+            {{ t("queryRowInspectorTitle", inspectedRowIndex + 1, inspectedRowCount) }}
+          </div>
+          <div class="query-inspector-actions">
+            <button
+              type="button"
+              class="btn btn-sm btn-ghost"
+              :disabled="inspectedRowIndex <= 0"
+              :aria-label="t('drawerPrevCol')"
+              @click="stepRowInspector(-1)"
+            >
+              <Icon name="chevronUp" :size="14" />
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm btn-ghost"
+              :disabled="inspectedRowIndex >= inspectedRowCount - 1"
+              :aria-label="t('drawerNextCol')"
+              @click="stepRowInspector(1)"
+            >
+              <Icon name="chevronDown" :size="14" />
+            </button>
+            <button type="button" class="btn btn-sm" @click="copyInspectedRowJson()">
+              <Icon name="copy" :size="12" />
+              <span>{{ t("queryRowInspectorCopyRow") }}</span>
+            </button>
+            <button type="button" class="btn btn-sm btn-ghost" :aria-label="t('close')" @click="closeRowInspector()">
+              <Icon name="close" :size="14" />
+            </button>
+          </div>
+        </div>
+        <div class="query-inspector-filter">
+          <input
+            v-model="inspectorFilter"
+            type="text"
+            class="input"
+            :placeholder="t('queryRowInspectorFilter')"
+            :aria-label="t('queryRowInspectorFilter')"
+          />
+        </div>
+        <div class="query-inspector-body">
+          <div v-if="!inspectedRowFields.length" class="section-note">{{ t("queryRowInspectorEmpty") }}</div>
+          <div v-for="field in inspectedRowFields" :key="field.key" class="query-inspector-field">
+            <div class="query-inspector-field-head">
+              <span class="mono query-inspector-col">{{ field.name }}</span>
+              <span class="section-note mono">{{ field.dataType }}</span>
+              <button
+                type="button"
+                class="btn btn-sm btn-ghost query-inspector-copy"
+                :title="t('queryRowInspectorCopyCell')"
+                :aria-label="`${t('queryRowInspectorCopyCell')} ${field.name}`"
+                @click="copyInspectedField(field.copyValue)"
+              >
+                <Icon name="copy" :size="12" />
+              </button>
+            </div>
+            <pre class="mono query-inspector-val" :class="{ 'cell-null': field.isNull }">{{ field.text }}</pre>
+          </div>
+        </div>
+      </aside>
+    </div>
+
     <div v-if="closePending" class="backdrop" @click.self="closePending = null">
       <div
         class="modal-sheet"

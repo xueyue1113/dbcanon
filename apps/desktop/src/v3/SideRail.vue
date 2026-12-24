@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import GovSwitch from "./GovSwitch.vue";
 import Icon from "./Icon.vue";
 import { connectionDelete } from "../api";
@@ -39,7 +39,60 @@ const connMenuOpen = ref(false);
 const funnelOpen = ref(false);
 const prefixCaseSensitive = ref(false);
 const recentOpen = ref(true);
+const pinnedOpen = ref(true);
+const PINNED_STORAGE_KEY = "dbcanon.v3.pinnedTables";
+const treeSearchInput = ref<HTMLInputElement | null>(null);
 const MAX_ITEMS = 200;
+
+function readPinnedMap(): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(PINNED_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string[]>) : {};
+  } catch {
+    return {};
+  }
+}
+
+const pinnedMap = ref<Record<string, string[]>>(readPinnedMap());
+const pinnedScopeKey = computed(() => activeConnection.value?.id || "default");
+const pinnedRows = computed(() => {
+  const names = pinnedMap.value[pinnedScopeKey.value] ?? [];
+  if (!names.length) return [];
+  const byName = new Map((overview.value?.tables ?? []).map((row) => [row.name, row]));
+  return names.map((name) => byName.get(name)).filter((row): row is NonNullable<typeof row> => Boolean(row));
+});
+
+function onPinnedChanged(): void {
+  pinnedMap.value = readPinnedMap();
+}
+
+function onRailKey(event: KeyboardEvent): void {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.key !== "/") return;
+  const target = event.target as HTMLElement | null;
+  const tag = target?.tagName?.toLowerCase() ?? "";
+  if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) return;
+  if (state.surface === "issues") return;
+  event.preventDefault();
+  state.railOpen = true;
+  void nextTick(() => {
+    treeSearchInput.value?.focus();
+    treeSearchInput.value?.select();
+  });
+}
+
+onMounted(() => {
+  window.addEventListener("keydown", onRailKey);
+  window.addEventListener("dbcanon:pinned-changed", onPinnedChanged);
+  window.addEventListener("storage", onPinnedChanged);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onRailKey);
+  window.removeEventListener("dbcanon:pinned-changed", onPinnedChanged);
+  window.removeEventListener("storage", onPinnedChanged);
+});
 
 const issueCount = computed(() => overview.value?.counts.issues ?? 0);
 const pendingAiCount = ref(0);
@@ -89,7 +142,7 @@ interface SourceGroup {
 
 function metaColor(id: string): string {
   const meta = connectionMeta.value[id];
-  return CONNECTION_COLOR_SWATCH[meta?.color ?? ""] ?? "var(--ink-3)";
+  return CONNECTION_COLOR_SWATCH[meta?.color ?? ""] ?? "var(--dc-text-3)";
 }
 
 function metaGroup(id: string): string {
@@ -436,12 +489,15 @@ function iconFor(kind: string): string {
     <div class="tree-search-wrap">
       <span class="tree-search-icon"><Icon name="search" :size="12" /></span>
       <input
+        ref="treeSearchInput"
         v-model="treeQuery"
         class="tree-search-input"
         type="text"
         :placeholder="t('treeSearchShort')"
         :aria-label="t('treeSearchShort')"
+        @keydown.esc="treeSearchInput?.blur()"
       />
+      <span v-if="!searching" class="tree-search-kbd" :title="t('treeSearchShortcutHint')">/</span>
       <button v-if="searching" class="tree-search-clear" :aria-label="t('treeClearSearch')" @click="treeQuery = ''">
         <Icon name="close" :size="11" />
       </button>
@@ -449,6 +505,35 @@ function iconFor(kind: string): string {
 
     <div class="tree-scroll" role="list">
       <div v-if="!plan.groups.length" class="tree-empty">{{ t("treeNoMatch") }}</div>
+      <template v-if="pinnedRows.length && !searching">
+        <button
+          type="button"
+          class="domain-group-btn"
+          :aria-expanded="pinnedOpen"
+          @click="pinnedOpen = !pinnedOpen"
+        >
+          <span class="domain-group-left">
+            <Icon :name="pinnedOpen ? 'chevronDown' : 'chevronRight'" :size="12" />
+            <span>{{ t("treePinned") }}</span>
+          </span>
+          <span class="mono tree-group-count">{{ pinnedRows.length }}</span>
+        </button>
+        <template v-if="pinnedOpen">
+          <button
+            v-for="table in pinnedRows"
+            :key="`pinned:${table.name}`"
+            class="tree-item"
+            :class="{ active: state.surface === 'table' && state.table === table.name }"
+            role="listitem"
+            @click="openTable(table.name)"
+          >
+            <span class="tree-item-left">
+              <Icon :name="iconFor(table.kind)" :size="13" />
+              <span class="tree-name">{{ table.name }}</span>
+            </span>
+          </button>
+        </template>
+      </template>
       <template v-if="recentRows.length && !searching">
         <button
           type="button"
@@ -457,7 +542,7 @@ function iconFor(kind: string): string {
           @click="recentOpen = !recentOpen"
         >
           <span class="domain-group-left">
-            <Icon :name="recentOpen ? 'chev-down' : 'chev-right'" :size="12" />
+            <Icon :name="recentOpen ? 'chevronDown' : 'chevronRight'" :size="12" />
             <span>{{ t("treeRecent") }}</span>
           </span>
           <span class="mono tree-group-count">{{ recentRows.length }}</span>
@@ -571,5 +656,19 @@ function iconFor(kind: string): string {
   background: var(--dc-accent-soft);
   color: var(--dc-accent);
   border: 1px solid var(--dc-accent-line);
+}
+
+.tree-search-kbd {
+  position: absolute;
+  right: var(--dc-s2);
+  padding: 0 5px;
+  border-radius: var(--dc-r-xs);
+  border: 1px solid var(--dc-line);
+  background: var(--dc-inset);
+  color: var(--dc-text-3);
+  font-family: var(--dc-font-mono);
+  font-size: var(--dc-fs-xs);
+  line-height: 16px;
+  pointer-events: none;
 }
 </style>

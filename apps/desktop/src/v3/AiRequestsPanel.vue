@@ -11,6 +11,7 @@ import {
   type AiRequestPriority,
   type AiRequestStatus,
 } from "./api/ai";
+import { copyText } from "./clipboard";
 import { projectRoot, state, t, toast } from "./state";
 import { formatStamp } from "./time";
 
@@ -21,7 +22,29 @@ const emit = defineEmits<{
 }>();
 
 const statusFilter = ref<StatusFilter>("open");
+const requestQuery = ref("");
 const items = ref<AiGovernanceRequest[]>([]);
+
+const visibleItems = computed(() => {
+  const needle = requestQuery.value.trim().toLowerCase();
+  if (!needle) return items.value;
+  return items.value.filter((item) =>
+    `${item.table ?? ""} ${item.column ?? ""} ${item.question ?? ""} ${item.id}`.toLowerCase().includes(needle),
+  );
+});
+
+async function copySelectedRequest(): Promise<void> {
+  const cur = selected.value;
+  if (!cur) return;
+  const target = cur.column ? `${cur.table}.${cur.column}` : cur.table || cur.id;
+  const lines = [
+    `## AI Governance Request: ${target}`,
+    `- Status: ${cur.status} · Priority: ${cur.priority}`,
+    `- Question: ${cur.question}`,
+  ];
+  await copyText(lines.join("\n"));
+  toast(t("toastCopied"));
+}
 const counts = ref<AiRequestCounts>({ open: 0, resolved: 0, dismissed: 0, total: 0 });
 const selectedId = ref<string | null>(null);
 const loading = ref(false);
@@ -31,9 +54,10 @@ const resolutionDraft = ref("");
 const applyNote = ref(true);
 
 const selected = computed<AiGovernanceRequest | null>(() => {
-  if (!items.value.length) return null;
-  if (!selectedId.value) return items.value[0];
-  return items.value.find((item) => item.id === selectedId.value) ?? items.value[0];
+  const list = visibleItems.value;
+  if (!list.length) return null;
+  if (!selectedId.value) return list[0];
+  return list.find((item) => item.id === selectedId.value) ?? list[0];
 });
 
 const statusPills = computed<{ value: StatusFilter; label: string; count: number }[]>(() => [
@@ -204,6 +228,17 @@ onMounted(() => {
         </button>
       </div>
       <div class="ai-req-head-actions">
+        <input
+          v-model="requestQuery"
+          type="text"
+          class="input ai-req-search"
+          :placeholder="t('aiReqSearchPlaceholder')"
+          :aria-label="t('aiReqSearchPlaceholder')"
+        />
+        <button v-if="selected" type="button" class="btn btn-sm" @click="copySelectedRequest()">
+          <Icon name="copy" :size="12" />
+          <span>{{ t("aiReqCopyContext") }}</span>
+        </button>
         <button type="button" class="btn btn-sm" :disabled="loading || busy" @click="loadList()">
           {{ t("aiReqRefresh") }}
         </button>
@@ -230,7 +265,7 @@ onMounted(() => {
     <div v-else class="ai-req-split">
       <div class="ai-req-list" role="listbox" :aria-label="t('aiReqTitle')">
         <button
-          v-for="item in items"
+          v-for="item in visibleItems"
           :key="item.id"
           type="button"
           class="ai-req-item"

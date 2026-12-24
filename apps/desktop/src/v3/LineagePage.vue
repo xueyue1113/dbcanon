@@ -16,7 +16,9 @@ import {
   buildLineageAdjacency, computeLineageLayout, mountLineageViewer,
   traceConnectedChainFromAdj, type LineageNodeMeta, type LineageViewerHandle,
 } from "./lineageViewer";
-import { lineageEnabled, lineageFocusTable, loadOverview, openTable, overview, showToast, state, t, toast } from "./state";
+import { copyText } from "./clipboard";
+import { useQueryPreset } from "./queryBus";
+import { activeConnection, go, lineageEnabled, lineageFocusTable, loadOverview, openTable, overview, showToast, state, t, toast } from "./state";
 import LineageSourcePanel from "./lineage/LineageSourcePanel.vue";
 import LineageBranchTable from "./lineage/LineageBranchTable.vue";
 import LineageGraphCanvas from "./lineage/LineageGraphCanvas.vue";
@@ -222,6 +224,53 @@ const selectedField = computed(() => selectedNode.value?.fields.find((f) => f.id
 const selectedNodeMatch = computed(() => selectedNode.value && hasCatalog.value ? (catalogMatchMap.value.get(selectedNode.value.id) ?? null) : null);
 const upstreamFormula = computed(() => selectedNode.value && selectedField.value ? traceColumnFormulaChain(graph.value, selectedNode.value.id, selectedField.value.id, "upstream", 10) : []);
 const downstreamFormula = computed(() => selectedNode.value && selectedField.value ? traceColumnFormulaChain(graph.value, selectedNode.value.id, selectedField.value.id, "downstream", 10) : []);
+
+const selectedNodeImpact = computed(() => {
+  const node = selectedNode.value;
+  const g = graph.value;
+  if (!node || !g) return null;
+  const upAdj = new Map<string, Set<string>>();
+  const downAdj = new Map<string, Set<string>>();
+  for (const edge of g.edges) {
+    if (edge.source_node_id === edge.target_node_id) continue;
+    let u = upAdj.get(edge.target_node_id);
+    if (!u) { u = new Set(); upAdj.set(edge.target_node_id, u); }
+    u.add(edge.source_node_id);
+    let d = downAdj.get(edge.source_node_id);
+    if (!d) { d = new Set(); downAdj.set(edge.source_node_id, d); }
+    d.add(edge.target_node_id);
+  }
+  const bfs = (adj: Map<string, Set<string>>, start: string) => {
+    const visited = new Set<string>();
+    const queue: { id: string; depth: number }[] = [{ id: start, depth: 0 }];
+    let direct = 0;
+    let maxDepth = 0;
+    while (queue.length) {
+      const cur = queue.shift()!;
+      const neighbors = adj.get(cur.id);
+      if (!neighbors) continue;
+      for (const nxt of neighbors) {
+        if (nxt === start || visited.has(nxt)) continue;
+        visited.add(nxt);
+        const nextDepth = cur.depth + 1;
+        if (nextDepth === 1) direct += 1;
+        if (nextDepth > maxDepth) maxDepth = nextDepth;
+        queue.push({ id: nxt, depth: nextDepth });
+      }
+    }
+    return { direct, total: visited.size, maxDepth };
+  };
+  const up = bfs(upAdj, node.id);
+  const down = bfs(downAdj, node.id);
+  return {
+    directUp: up.direct,
+    transitiveUp: up.total,
+    directDown: down.direct,
+    transitiveDown: down.total,
+    maxUpDepth: up.maxDepth,
+    maxDownDepth: down.maxDepth,
+  };
+});
 const fallbackEdges = computed(() => edges.value.slice(0, FALLBACK_LIMIT));
 const edgeEndLabel = (edge: LineageEdge, side: "source" | "target") => formatEdgeEndLabel(edge, side, nodeNames.value);
 const evidenceRefLabel = (ref: EvidenceRef) => formatEvidenceRefLabel(ref, fileNameById.value, t);
@@ -432,6 +481,63 @@ const dismissStops = [
   registerDismissable({ active: () => !detailCollapsed.value, priority: 80, onDismiss: () => { detailCollapsed.value = true; } }),
 ];
 
+function quoteLineageIdent(name: string): string {
+  const driver = (activeConnection.value?.type_key ?? "").toLowerCase();
+  if (driver === "mysql" || driver === "doris") return `\`${name.replace(/\`/g, "\`\`")}\``;
+  if (driver === "sqlserver" || driver === "mssql") return `[${name.replace(/]/g, "]]")}]`;
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
+function verifyNodeInQuery(tableName: string): void {
+  const trimmed = tableName.trim();
+  if (!trimmed) return;
+  const quoted = trimmed.split(".").map((part) => quoteLineageIdent(part)).join(".");
+  useQueryPreset(`SELECT * FROM ${quoted} LIMIT 50;`);
+  go("query");
+}
+
+async function copyNodeLineageContext(): Promise<void> {
+  const node = selectedNode.value;
+  const g = graph.value;
+  if (!node || !g) return;
+  const nodeById = new Map(g.nodes.map((n) => [n.id, n]));
+  const upstreamNames = new Set<string>();
+  const downstreamNames = new Set<string>();
+  for (const edge of g.edges) {
+    if (edge.target_node_id === node.id && edge.source_node_id !== node.id) {
+      const src = nodeById.get(edge.source_node_id);
+      if (src) upstreamNames.add(src.name);
+    }
+    if (edge.source_node_id === node.id && edge.target_node_id !== node.id) {
+      const dst = nodeById.get(edge.target_node_id);
+      if (dst) downstreamNames.add(dst.name);
+    }
+  }
+  const lines: string[] = [
+    `## ${node.schema ? `${node.schema}.${node.name}` : node.name} (${kindLabel(node.kind)})`,
+  ];
+  if (node.description) lines.push(node.description);
+  const imp = selectedNodeImpact.value;
+  const upSummary = imp ? `${imp.directUp} direct / ${imp.transitiveUp} transitive` : String(upstreamNames.size);
+  const downSummary = imp ? `${imp.directDown} direct / ${imp.transitiveDown} transitive` : String(downstreamNames.size);
+  lines.push(`- Upstream (${upSummary}): ${upstreamNames.size ? Array.from(upstreamNames).join(", ") : "—"}`);
+  lines.push(`- Downstream (${downSummary}): ${downstreamNames.size ? Array.from(downstreamNames).join(", ") : "—"}`);
+  if (node.fields.length) {
+    lines.push("", `### Columns (${Math.min(node.fields.length, 40)} / ${node.fields.length})`);
+    for (const field of node.fields.slice(0, 40)) {
+      const dtype = field.data_type ? ` (${field.data_type})` : "";
+      const desc = field.description ? ` — ${field.description}` : "";
+      lines.push(`- ${field.name}${dtype}${desc}`);
+    }
+  }
+  try {
+    await copyText(lines.join("\n"));
+    toast(t("lineageNodeContextCopied", node.name));
+  } catch {
+    toast(t("lineageNodeContextCopyFailed"));
+  }
+}
+
 onMounted(() => {
   window.addEventListener("click", onDocClick);
   window.addEventListener("keydown", onLineageKey);
@@ -515,6 +621,10 @@ onBeforeUnmount(() => {
           >
             <Icon :name="quality.issues_count > 0 ? 'alert' : 'check'" :size="12" />
             <span>{{ t("lineageQualitySummary", quality.edges_parsed, quality.edges_review_required) }}</span>
+          </button>
+          <button class="btn btn-sm btn-quiet" type="button" :disabled="!graph" @click="copyMermaid()">
+            <Icon :name="mermaidCopied ? 'check' : 'copy'" :size="12" />
+            <span>{{ mermaidCopied ? t("lineageExportCopied") : t("lineageExportMermaid") }}</span>
           </button>
           <button class="btn btn-sm btn-primary" type="button" :disabled="!graph || busy" @click="requestSave">
             <Icon name="download" :size="12" />
@@ -772,7 +882,7 @@ onBeforeUnmount(() => {
           v-show="!detailCollapsed" v-model:actor="actor" v-model:selected-field-id="selectedFieldId"
           :selected-edge="selectedEdge" :selected-node="selectedNode" :selected-field="selectedField"
           :can-review="canReview" :review-busy="reviewBusy" :root="root" :busy="busy" :lang="state.lang"
-          :field-flows="fieldFlows" :has-catalog="hasCatalog" :selected-node-match="selectedNodeMatch"
+          :field-flows="fieldFlows" :has-catalog="hasCatalog" :selected-node-match="selectedNodeMatch" :node-impact="selectedNodeImpact"
           :upstream-formula="upstreamFormula" :downstream-formula="downstreamFormula"
           :edge-end-label="edgeEndLabel" :evidence-ref-label="evidenceRefLabel" :relation-label="relationLabel"
           :transform-label="transformLabel" :evidence-label="evidenceLabel" :confidence-label="confidenceLabel"
@@ -780,6 +890,7 @@ onBeforeUnmount(() => {
           :repair-busy="repairBusy" :repair-error="repairError" :repair-candidates="repairCandidates"
           :repair-quarantined="repairQuarantined" :repair-completed="repairCompleted"
           @request-review="requestReview" @open-ego="openEgoGraph" @open-table="openTable"
+          @verify-in-query="verifyNodeInQuery" @copy-node-context="copyNodeLineageContext"
           @request-repair="requestRepair" @accept-repair="acceptRepair" @reject-repair="rejectRepair"
         />
       </div>

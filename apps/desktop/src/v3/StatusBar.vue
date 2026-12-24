@@ -61,6 +61,16 @@ const fields = computed(() => {
       >
         {{ t("shortcutHint") }}
       </button>
+      <span class="statusbar-sep">·</span>
+      <button
+        type="button"
+        class="status-link mono"
+        :title="t('shortcutsOpen')"
+        :aria-label="t('shortcutsOpen')"
+        @click="state.shortcutsOpen = true"
+      >
+        ?
+      </button>
     </div>
   </footer>
 </template>

@@ -593,7 +593,7 @@ test("semantic check tab configures sampling, shows checklist rows and copy acti
     const buttons = [...ui.host.querySelectorAll(".semantic-export-bar button")].map((node) =>
       node.textContent.trim(),
     );
-    assert.deepEqual(buttons, ["复制 Markdown", "复制 CSV", "复制给 AI 判断", "打开清单目录"]);
+    assert.deepEqual(buttons, ["复制 Markdown", "复制 Markdown 报告", "复制 CSV", "复制给 AI 判断", "打开清单目录"]);
   } finally {
     await ui.cleanup();
   }
