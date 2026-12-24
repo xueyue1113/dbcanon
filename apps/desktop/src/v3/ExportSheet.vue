@@ -337,6 +337,25 @@ async function confirmOverwrite(): Promise<void> {
   if (file) await exportOne(file);
 }
 
+function buildCliCommand(): string {
+  const root = projectRoot.value || ".";
+  const quotedRoot = /\s/.test(root) ? `"${root}"` : root;
+  if (selectedPreset.value === "kb_rag") {
+    const parts = ["dbcanon", "ai-kb", quotedRoot, "--lang", state.lang];
+    if (selectedAudience.value === "business_safe") parts.push("--max-level", "L2");
+    return parts.join(" ");
+  }
+  const parts = ["dbcanon", "report", quotedRoot, "--lang", state.lang];
+  const prefixes = exportPrefixes();
+  if (prefixes?.length) parts.push("--prefix", prefixes.join(","));
+  return parts.join(" ");
+}
+
+async function copyCliCommand(): Promise<void> {
+  await copyText(buildCliCommand());
+  toast(t("exportCliCopied"));
+}
+
 function outputDirectory(): string {
   const directory = result.value?.directory ?? "";
   if (directory) return directory;
@@ -946,6 +965,10 @@ onMounted(() => {
       <div class="modal-foot export-foot">
         <span class="mono section-note">{{ outputDirectory() }}</span>
         <div class="export-foot-actions">
+          <button type="button" class="btn" :disabled="busy" @click="copyCliCommand()">
+            <Icon name="terminal" :size="13" />
+            <span>{{ t("exportCopyCli") }}</span>
+          </button>
           <button class="btn" :disabled="busy" @click="refresh()">{{ t("exportRefresh") }}</button>
           <button class="btn btn-primary" :disabled="busy || noneSelected" @click="requestExportAll()">
             {{ t("exportAll") }}

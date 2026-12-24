@@ -10,7 +10,7 @@ import { formatStamp } from "../src/v3/time.ts";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const stylesDir = path.join(root, "src", "styles");
 const entryCss = readFileSync(path.join(stylesDir, "app.css"), "utf8");
-const css = entryCss.replace(/@import\s+"([^"]+)";/g, (_, rel) =>
+const css = entryCss.replace(/@import\s+"([^"]+)"(?:\s+layer\([^)]+\))?;/g, (_, rel) =>
   readFileSync(path.join(stylesDir, rel), "utf8"),
 );
 

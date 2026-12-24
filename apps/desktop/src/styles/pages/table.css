@@ -592,3 +592,15 @@
     box-shadow: var(--dc-shadow-modal);
   }
 }
+
+.table-drawer-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.table-drawer-tabs {
+  padding: 8px 18px 10px;
+  border-bottom: 1px solid var(--dc-line-subtle);
+}

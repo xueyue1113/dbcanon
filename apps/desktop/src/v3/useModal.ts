@@ -115,9 +115,36 @@ function trapTab(event: KeyboardEvent, root: HTMLElement): void {
   }
 }
 
+interface DismissableEntry {
+  id: number;
+  active: () => boolean;
+  onDismiss: () => void;
+  priority: number;
+}
+
+const dismissables: DismissableEntry[] = [];
+
+function topDismissable(): DismissableEntry | null {
+  let best: DismissableEntry | null = null;
+  for (const item of dismissables) {
+    if (!item.active()) continue;
+    if (!best || item.priority >= best.priority) best = item;
+  }
+  return best;
+}
+
 function onKeydown(event: KeyboardEvent): void {
   const entry = topEntry();
-  if (!entry) return;
+  if (!entry) {
+    if (event.key === "Escape" && !event.defaultPrevented) {
+      const target = topDismissable();
+      if (target) {
+        event.preventDefault();
+        target.onDismiss();
+      }
+    }
+    return;
+  }
   if (event.key === "Escape") {
     event.preventDefault();
     requestClose(entry);
@@ -136,9 +163,31 @@ function listen(): void {
 }
 
 function unlisten(): void {
-  if (!listening || stack.length > 0) return;
+  if (!listening || stack.length > 0 || dismissables.length > 0) return;
   listening = false;
   window.removeEventListener("keydown", onKeydown);
+}
+
+export function registerDismissable(options: {
+  active: () => boolean;
+  onDismiss: () => void;
+  priority?: number;
+}): () => void {
+  const entry: DismissableEntry = {
+    id: (sequence += 1),
+    active: options.active,
+    onDismiss: options.onDismiss,
+    priority: options.priority ?? 10,
+  };
+  dismissables.push(entry);
+  listen();
+  const stop = (): void => {
+    const idx = dismissables.findIndex((item) => item.id === entry.id);
+    if (idx >= 0) dismissables.splice(idx, 1);
+    unlisten();
+  };
+  if (getCurrentScope()) onScopeDispose(stop);
+  return stop;
 }
 
 function push(entry: ModalEntry): void {

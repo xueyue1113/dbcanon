@@ -51,6 +51,7 @@ export interface ShellState {
   settingsOpen: boolean;
   exportOpen: boolean;
   connOpen: boolean;
+  piiTriageOpen: boolean;
   connEditId: string;
   cmdkOpen: boolean;
   busy: string;
@@ -267,6 +268,7 @@ export const state = reactive<ShellState>({
   settingsOpen: false,
   exportOpen: false,
   connOpen: false,
+  piiTriageOpen: false,
   connEditId: "",
   cmdkOpen: false,
   busy: "",

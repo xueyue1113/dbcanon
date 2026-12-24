@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
+import SegmentedTabs, { type SegmentedTabItem } from "./SegmentedTabs.vue";
 import { copyText } from "./clipboard";
 import {
   activeConnection,
@@ -28,6 +29,11 @@ import { useQueryPreset } from "./queryBus";
 import { useModal } from "./useModal";
 
 const drawer = ref<CatalogColumn | null>(null);
+const drawerTab = ref<"overview" | "governance">("overview");
+const drawerTabItems = computed<SegmentedTabItem[]>(() => [
+  { value: "overview", label: t("drawerTabOverview") },
+  { value: "governance", label: t("drawerTabGovernance") },
+]);
 const drawerEl = ref<HTMLElement | null>(null);
 const highlightColumn = ref("");
 const TABLE_FOCUS_KEY = "dbcanon.v3.tableFocus";
@@ -433,22 +439,50 @@ function businessOf(row: CatalogColumn): string {
   return (row.confirmed_note ?? "").trim();
 }
 
+const drawerIndex = computed(() => {
+  const current = drawer.value;
+  if (!current) return -1;
+  return filteredColumns.value.findIndex((col) => col.name === current.name);
+});
+
+const canStepPrev = computed(() => drawerIndex.value > 0);
+const canStepNext = computed(() => drawerIndex.value >= 0 && drawerIndex.value < filteredColumns.value.length - 1);
+
+function stepDrawer(delta: -1 | 1): void {
+  const nextIndex = drawerIndex.value + delta;
+  const target = filteredColumns.value[nextIndex];
+  if (!target) return;
+  openDrawer(target);
+}
+
 async function copyForAi(): Promise<void> {
   const current = table.value;
   if (!current) return;
+  const metaParts: string[] = [];
+  if (current.security_level) metaParts.push(`Security: ${current.security_level}`);
+  if (current.domain) metaParts.push(`Domain: ${current.domain}`);
+  if (current.owner) metaParts.push(`Owner: ${current.owner}`);
+  if (current.tags?.length) metaParts.push(`Tags: ${current.tags.join(", ")}`);
   const lines = [
-    `${current.schema}.${current.name} (${t(objectKindKey(current.kind))})`,
-    current.comment || "",
-    "",
-    ...columns.value.map(
-      (row) =>
-        `- ${row.name} ${row.data_type} — ${commentOf(row) || "—"}${
-          businessOf(row) ? t("copyForAiBusinessNote", businessOf(row)) : ""
-        }`,
-    ),
+    `## ${current.schema}.${current.name} (${t(objectKindKey(current.kind))})`,
   ];
-  await copyText(lines.join("\n"));
-  toast(t("toastCopied"));
+  if (current.comment) lines.push(current.comment);
+  if (metaParts.length) lines.push(metaParts.join(" | "));
+  if (directUpstreamTables.value.length) lines.push(`Upstream: ${directUpstreamTables.value.join(", ")}`);
+  if (directDownstreamTables.value.length) lines.push(`Downstream: ${directDownstreamTables.value.join(", ")}`);
+  lines.push("");
+  for (const row of columns.value) {
+    const piiTag = row.pii_state === "confirmed" || row.mask_policy
+      ? ` [PII${row.mask_policy ? `: ${row.mask_policy}` : ""}]`
+      : "";
+    const nullTag = row.nullable ? "NULL" : "NOT NULL";
+    const note = businessOf(row) ? t("copyForAiBusinessNote", businessOf(row)) : "";
+    lines.push(`- ${row.name} (${row.data_type}, ${nullTag})${piiTag} — ${commentOf(row) || "—"}${note}`);
+  }
+  const payload = lines.join("\n");
+  await copyText(payload);
+  const estTokens = Math.max(1, Math.round(payload.length / 3.5));
+  toast(t("aiContextCopied", estTokens));
 }
 
 function quoteIdent(name: string, driver: string): string {
@@ -750,7 +784,7 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
             </button>
             <button class="dc-btn" @click="copyForAi()">
               <Icon name="copy" :size="13" />
-              <span>{{ t("copyForAi") }}</span>
+              <span>{{ t("copyAiContext") }}</span>
             </button>
           </div>
         </div>
@@ -1192,13 +1226,41 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
       <div class="modal-head table-drawer-head">
         <div class="table-drawer-ident">
           <div id="table-drawer-title" class="modal-title mono">{{ drawer.table }}.{{ drawer.name }}</div>
-          <div class="section-note">{{ drawer.data_type }} · {{ drawer.nullable ? t("nullable") : t("nonNull") }}</div>
+          <div class="section-note tabular">
+            {{ drawer.data_type }} · {{ drawer.nullable ? t("nullable") : t("nonNull") }}<template v-if="drawerIndex >= 0"> · {{ drawerIndex + 1 }} / {{ filteredColumns.length }}</template>
+          </div>
         </div>
-        <button class="dc-btn dc-btn--icon dc-btn--sm" :aria-label="t('close')" @click="closeDrawer()">
-          <Icon name="close" :size="14" />
-        </button>
+        <div class="table-drawer-head-actions">
+          <button
+            type="button"
+            class="dc-btn dc-btn--icon dc-btn--sm"
+            :disabled="!canStepPrev"
+            :aria-label="t('drawerPrevCol')"
+            :title="t('drawerPrevCol')"
+            @click="stepDrawer(-1)"
+          >
+            <Icon name="chevronUp" :size="14" />
+          </button>
+          <button
+            type="button"
+            class="dc-btn dc-btn--icon dc-btn--sm"
+            :disabled="!canStepNext"
+            :aria-label="t('drawerNextCol')"
+            :title="t('drawerNextCol')"
+            @click="stepDrawer(1)"
+          >
+            <Icon name="chevronDown" :size="14" />
+          </button>
+          <button class="dc-btn dc-btn--icon dc-btn--sm" :aria-label="t('close')" @click="closeDrawer()">
+            <Icon name="close" :size="14" />
+          </button>
+        </div>
+      </div>
+      <div class="table-drawer-tabs">
+        <SegmentedTabs v-model="drawerTab" :items="drawerTabItems" mode="filter" size="sm" :aria-label="t('drawerTabOverview')" />
       </div>
       <div class="modal-body table-drawer-body">
+        <template v-if="drawerTab === 'overview'">
         <section class="table-drawer-section">
           <div class="section-head"><h2 class="section-title">{{ t("colComment") }}</h2></div>
           <p class="drawer-copy">
@@ -1246,7 +1308,8 @@ async function saveColGov(overrideState?: string | null): Promise<void> {
           <p v-if="drawer.concept_name" class="section-note drawer-concept">{{ drawer.concept_name }}</p>
         </section>
 
-        <section class="table-drawer-section gov-drawer-section">
+        </template>
+        <section v-else class="table-drawer-section gov-drawer-section">
           <div class="section-head">
             <h2 class="section-title">{{ t("govPiiTitle") }}</h2>
             <span v-if="drawer.pii_state" class="gov-pii-pill" :class="`is-${drawer.pii_state}`">{{ piiLabel(drawer.pii_state) }}</span>

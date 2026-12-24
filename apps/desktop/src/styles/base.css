@@ -771,3 +771,19 @@ html, body {
     scroll-behavior: auto !important;
   }
 }
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--dc-line-strong) transparent;
+}
+
+:is(button, a, input, select, textarea, [tabindex="0"]):focus-visible {
+  outline: none;
+  box-shadow: var(--dc-focus-ring);
+}
+
+:root[data-density="compact"] .data-table td,
+:root[data-density="compact"] .precision-table td {
+  padding-top: var(--dc-cell-py);
+  padding-bottom: var(--dc-cell-py);
+}

@@ -24,7 +24,8 @@ import {
   type PatrolHistoryView,
   type PatrolView,
 } from "./api";
-import { loadLedger, projectRoot, state, t, toast } from "./state";
+import { go, loadLedger, openTable, projectRoot, state, t, toast } from "./state";
+import { useQueryPreset } from "./queryBus";
 import { patrolDecisionLabel, patrolGitLabel } from "./i18n";
 import { formatStamp } from "./time";
 
@@ -141,6 +142,11 @@ const enabledText = computed(() => (plan.value?.enabled ? t("patrolEnabled") : t
 
 function shortId(value: string): string {
   return value.length > 8 ? value.slice(0, 8) : value;
+}
+
+function verifyImpactTable(tableName: string): void {
+  useQueryPreset(`SELECT * FROM ${tableName} LIMIT 20;`, tableName);
+  go("query");
 }
 
 function applyPlan(view: PatrolView): void {
@@ -371,7 +377,9 @@ onMounted(() => {
         <div class="patrol-impact-groups">
           <div v-for="group in impactGroups" :key="group.source" class="patrol-impact-group">
             <div class="patrol-impact-head">
-              <strong class="mono">{{ t("patrolImpactSource", group.source, group.items.length) }}</strong>
+              <button type="button" class="patrol-impact-source-btn mono" @click="openTable(group.source)">
+                {{ t("patrolImpactSource", group.source, group.items.length) }}
+              </button>
             </div>
             <ul class="patrol-impact-list">
               <li v-for="item in group.items" :key="`${item.source_table}-${item.affected_table}`" class="patrol-impact-row">
@@ -379,6 +387,10 @@ onMounted(() => {
                 <span class="mono">{{ item.affected_table }}</span>
                 <span class="section-note tabular">{{ t("patrolImpactHops", item.hops) }}</span>
                 <span class="section-note mono patrol-impact-path">{{ item.path.join(" → ") }}</span>
+                <span class="patrol-impact-actions">
+                  <button type="button" class="btn btn-sm" @click="openTable(item.affected_table)">{{ t("patrolOpenTable") }}</button>
+                  <button type="button" class="btn btn-sm" @click="verifyImpactTable(item.affected_table)">{{ t("patrolVerifyQuery") }}</button>
+                </span>
               </li>
             </ul>
           </div>

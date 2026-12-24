@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, watch } from "vue";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import TopBar from "./TopBar.vue";
 import SideRail from "./SideRail.vue";
 import StatusBar from "./StatusBar.vue";
@@ -7,6 +7,8 @@ import CommandPalette from "./CommandPalette.vue";
 import SettingsSheet from "./SettingsSheet.vue";
 import ExportSheet from "./ExportSheet.vue";
 import ConnWizard from "./ConnWizard.vue";
+import PiiTriageDrawer from "./PiiTriageDrawer.vue";
+import { governanceAudit, type GovernanceAuditReport } from "./api";
 import UpdateNotice from "./UpdateNotice.vue";
 import AutoScan from "./AutoScan.vue";
 import OverviewPage from "./OverviewPage.vue";
@@ -33,6 +35,8 @@ import {
   toggleRailCollapsed,
   loadAiConfig,
   loadOverview,
+  openTable,
+  projectRoot,
   type ToastTone,
 } from "./state";
 import { hasOpenModal } from "./useModal";
@@ -73,6 +77,7 @@ function onKey(event: KeyboardEvent): void {
     if (state.cmdkOpen) state.cmdkOpen = false;
     else if (state.connOpen) state.connOpen = false;
     else if (state.exportOpen) state.exportOpen = false;
+    else if (state.piiTriageOpen) state.piiTriageOpen = false;
     else if (state.settingsOpen) state.settingsOpen = false;
     return;
   }
@@ -114,6 +119,33 @@ onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKey);
 });
 
+const globalPiiAudit = ref<GovernanceAuditReport | null>(null);
+
+async function loadGlobalPiiAudit(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) {
+    globalPiiAudit.value = null;
+    return;
+  }
+  try {
+    globalPiiAudit.value = await governanceAudit(root);
+  } catch {
+    globalPiiAudit.value = null;
+  }
+}
+
+function onGlobalPiiUpdated(report: GovernanceAuditReport): void {
+  globalPiiAudit.value = report;
+  void loadOverview();
+}
+
+watch(
+  () => state.piiTriageOpen,
+  (open) => {
+    if (open) void loadGlobalPiiAudit();
+  },
+);
+
 watch(resolvedTheme, () => applyDocumentAttrs());
 </script>
 
@@ -142,6 +174,14 @@ watch(resolvedTheme, () => applyDocumentAttrs());
   <SettingsSheet v-if="state.settingsOpen" />
   <ExportSheet v-if="state.exportOpen" />
   <ConnWizard v-if="state.connOpen" />
+  <PiiTriageDrawer
+    v-if="state.piiTriageOpen && globalPiiAudit && projectRoot"
+    :project-root="projectRoot"
+    :audit="globalPiiAudit"
+    @close="state.piiTriageOpen = false"
+    @updated="onGlobalPiiUpdated"
+    @open-table="(tbl) => { state.piiTriageOpen = false; openTable(tbl); }"
+  />
   <UpdateNotice />
   <AutoScan />
   <div

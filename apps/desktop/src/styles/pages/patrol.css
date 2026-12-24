@@ -628,7 +628,7 @@ box-shadow: var(--dc-shadow-sm);
 }
 
 .patrol-impact-card {
-  border-color: var(--amber-line, var(--line-well));
+  border-color: var(--dc-warn-line);
 }
 
 .patrol-impact-groups {
@@ -667,11 +667,31 @@ box-shadow: var(--dc-shadow-sm);
 }
 
 .patrol-layer-dws {
-  border-color: var(--amber, var(--line-well));
-  color: var(--amber, var(--ink-1));
+  border-color: var(--dc-warn-line);
+  color: var(--dc-warn-ink);
 }
 
 .patrol-layer-ads {
-  border-color: var(--red, var(--line-well));
-  color: var(--red, var(--ink-1));
+  border-color: var(--dc-danger-line);
+  color: var(--dc-danger-ink);
+}
+
+.patrol-impact-source-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dc-text-1);
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+.patrol-impact-source-btn:hover {
+  color: var(--dc-accent-ink);
+  text-decoration: underline;
+}
+.patrol-impact-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }

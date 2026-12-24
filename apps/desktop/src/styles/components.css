@@ -1046,7 +1046,7 @@
   min-height: 0;
   overflow: auto;
   background: #0d1219;
-  scrollbar-color: #2a3647 #0d1219;
+  scrollbar-color: var(--dc-line-strong) transparent;
 }
 
 .vim-inner {
@@ -3468,7 +3468,7 @@
   border-color: var(--dc-accent);
   color: var(--dc-text-on-accent);
   font-weight: 600;
-  box-shadow: none;
+  box-shadow: var(--dc-btn-primary-rim);
 }
 
 .dc-liquid-shell .btn-primary:hover:not(:disabled),
@@ -3561,4 +3561,53 @@
   background: var(--dc-raised);
   color: var(--dc-text-2);
   border-bottom-color: var(--dc-line);
+}
+
+.dc-skeleton {
+  border-radius: var(--dc-r-md);
+  background: linear-gradient(90deg, var(--dc-inset) 0%, var(--dc-hover) 50%, var(--dc-inset) 100%);
+  background-size: 200% 100%;
+  animation: dc-shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes dc-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.dc-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--dc-s3);
+  padding: var(--dc-s8) var(--dc-s5);
+  text-align: center;
+  color: var(--dc-text-2);
+}
+
+.dc-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--dc-r-lg);
+  background: var(--dc-inset);
+  border: 1px solid var(--dc-line-subtle);
+  color: var(--dc-text-3);
+}
+
+.dc-empty-title {
+  margin: 0;
+  font-size: var(--dc-fs-14);
+  font-weight: 600;
+  color: var(--dc-text);
+}
+
+.dc-empty-note {
+  margin: 0;
+  max-width: 360px;
+  font-size: var(--dc-fs-12);
+  color: var(--dc-text-3);
 }

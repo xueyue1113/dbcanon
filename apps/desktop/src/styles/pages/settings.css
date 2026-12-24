@@ -2020,7 +2020,7 @@
 
 .export-bucket-badge.human_report { background: var(--dc-surface-hover); color: var(--dc-ink-2); border: 1px solid var(--dc-border); }
 
-:root[data-theme="dark"] .export-bucket-badge.ide_integration { color: #34d399; }
+:root[data-theme="dark"] .export-bucket-badge.ide_integration { color: var(--dc-ok-ink); }
 
 :root[data-theme="dark"] .export-bucket-badge.machine_reference { color: #a78bfa; }
 
@@ -2212,7 +2212,7 @@ border: 1px solid var(--dc-line);
 
 .ai-state-pill.on { background: rgba(16, 185, 129, 0.12); color: #059669; }
 
-:root[data-theme="dark"] .ai-state-pill.on { color: #34d399; }
+:root[data-theme="dark"] .ai-state-pill.on { color: var(--dc-ok-ink); }
 
 .settings-sheet .setting-row.setting-row-stack,
 .setting-row-stack {

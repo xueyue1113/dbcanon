@@ -3183,7 +3183,7 @@ box-shadow: var(--dc-shadow-sm);
 }
 
 .lineage-repair-modified {
-  border-left: 3px solid var(--amber, var(--line-well));
+  border-left: 3px solid var(--dc-warn);
   background: var(--bg-well);
 }
 
@@ -3200,8 +3200,8 @@ box-shadow: var(--dc-shadow-sm);
 }
 
 .lineage-repair-badge-modified {
-  color: var(--amber, var(--ink-1));
-  border-color: var(--amber-line, var(--line-well));
+  color: var(--dc-warn-ink);
+  border-color: var(--dc-warn-line);
 }
 
 
@@ -3607,4 +3607,47 @@ box-shadow: var(--dc-shadow-sm);
   .lineage-canvas-hint {
     display: none;
   }
+}
+
+.lineage-catalog-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--dc-r-md);
+  border: 1px solid var(--dc-info-line);
+  background: var(--dc-info-soft);
+}
+.lineage-catalog-guide-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-info-ink);
+}
+.lineage-catalog-guide p {
+  margin: 0;
+  line-height: 1.5;
+  color: var(--dc-text-2);
+}
+.lineage-ego-pill-label {
+  font-size: var(--dc-fs-11);
+  color: var(--dc-text-3);
+  font-weight: 500;
+  margin-right: 2px;
+}
+.lineage-catalog-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.lineage-catalog-hubs-hint {
+  font-size: var(--dc-fs-11);
+  color: var(--dc-accent-ink);
+}
+.lineage-catalog-empty {
+  padding: 18px 12px;
 }

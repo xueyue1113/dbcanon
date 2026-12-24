@@ -158,7 +158,7 @@ import {
   toast,
 } from "./state";
 import { formatStamp } from "./time";
-import { pendingSql } from "./queryBus";
+import { pendingQueryIntent, pendingSql, type QueryIntent } from "./queryBus";
 import {
   applyCompletion,
   buildSqlCatalog,
@@ -529,10 +529,88 @@ function onEditorInput(): void {
   updateCompletion(false);
 }
 
+function toggleLineComment(): void {
+  const editor = editorRef.value;
+  const text = active.value.sql;
+  if (!editor) return;
+  const start = editor.selectionStart ?? 0;
+  const end = editor.selectionEnd ?? start;
+  const lineStart = text.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
+  const lineEndIdx = text.indexOf("\n", end);
+  const lineEnd = lineEndIdx === -1 ? text.length : lineEndIdx;
+  const block = text.slice(lineStart, lineEnd);
+  const lines = block.split("\n");
+  const allCommented = lines.every((line) => line.trim() === "" || line.trimStart().startsWith("--"));
+  const nextBlock = lines
+    .map((line) => {
+      if (line.trim() === "") return line;
+      return allCommented ? line.replace(/^(\s*)--\s?/, "$1") : `-- ${line}`;
+    })
+    .join("\n");
+  active.value.sql = text.slice(0, lineStart) + nextBlock + text.slice(lineEnd);
+  void nextTick(() => {
+    editor.selectionStart = lineStart;
+    editor.selectionEnd = lineStart + nextBlock.length;
+  });
+}
+
+const sensitiveTablesInSql = computed<string[]>(() => {
+  const sql = active.value.sql.toLowerCase();
+  if (!sql.trim()) return [];
+  const tables = overview.value?.tables ?? [];
+  const hits: string[] = [];
+  for (const tbl of tables) {
+    const isSensitive =
+      tbl.security_level === "L3" ||
+      tbl.security_level === "L4" ||
+      (tbl.pii_confirmed_count ?? 0) > 0 ||
+      (tbl.pii_suspected_count ?? 0) > 0;
+    if (!isSensitive) continue;
+    const name = tbl.name.toLowerCase();
+    if (name.length >= 2 && sql.includes(name)) {
+      hits.push(tbl.security_level ? `${tbl.name} (${tbl.security_level})` : tbl.name);
+      if (hits.length >= 4) break;
+    }
+  }
+  return hits;
+});
+
+function applyQueryIntent(intent: QueryIntent): void {
+  const current = active.value;
+  const isBlank = !current.sql.trim() || (!isDirtyTab(current) && current.sql.trim() === DEFAULT_SQL.trim());
+  if (isBlank && intent.mode !== "new-tab") {
+    current.sql = intent.sql;
+    if (intent.title) current.title = intent.title;
+  } else if (isBlank) {
+    current.sql = intent.sql;
+    if (intent.title) current.title = intent.title;
+  } else {
+    const tab = createTab(intent.sql);
+    if (intent.title) tab.title = intent.title;
+    tabs.value.push(tab);
+    activeId.value = tab.id;
+  }
+  pendingSql.value = null;
+  pendingQueryIntent.value = null;
+  void nextTick(() => editorRef.value?.focus());
+}
+
 function onEditorKeydown(event: KeyboardEvent): void {
   if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
     event.preventDefault();
     void run();
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key === "/") {
+    event.preventDefault();
+    toggleLineComment();
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "t") {
+    event.preventDefault();
+    const tab = createTab();
+    tabs.value.push(tab);
+    activeId.value = tab.id;
     return;
   }
   if (event.ctrlKey && event.key === " ") {
@@ -798,10 +876,13 @@ function truncationLabel(reason: TruncationReason | null | undefined): string {
   return typeof reason === "string" ? reason : JSON.stringify(reason);
 }
 
+watch(pendingQueryIntent, (intent) => {
+  if (intent) applyQueryIntent(intent);
+});
+
 watch(pendingSql, (value) => {
-  if (value) {
-    active.value.sql = value;
-    pendingSql.value = null;
+  if (value && !pendingQueryIntent.value) {
+    applyQueryIntent({ sql: value, mode: "new-tab" });
   }
 });
 
@@ -816,9 +897,10 @@ watch(
 );
 
 onMounted(() => {
-  if (pendingSql.value) {
-    active.value.sql = pendingSql.value;
-    pendingSql.value = null;
+  if (pendingQueryIntent.value) {
+    applyQueryIntent(pendingQueryIntent.value);
+  } else if (pendingSql.value) {
+    applyQueryIntent({ sql: pendingSql.value, mode: "new-tab" });
   }
   void loadCompletionColumns();
   void loadHistory();
@@ -918,6 +1000,10 @@ onMounted(() => {
               <span>{{ t("runQuery") }}</span>
             </button>
           </div>
+        </div>
+        <div v-if="sensitiveTablesInSql.length" class="query-gov-strip" role="status">
+          <Icon name="alert" :size="13" />
+          <span>{{ t("queryGovPrecheck", sensitiveTablesInSql.join(", ")) }}</span>
         </div>
         <div class="sql-editor-body">
           <div ref="gutterRef" class="sql-gutter" aria-hidden="true">

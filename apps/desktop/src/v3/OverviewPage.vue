@@ -3,7 +3,6 @@ import { computed, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
 import VimViewer from "./VimViewer.vue";
-import PiiTriageDrawer from "./PiiTriageDrawer.vue";
 import SegmentedTabs, { type SegmentedTabItem } from "./SegmentedTabs.vue";
 import { useModal } from "./useModal";
 import {
@@ -527,11 +526,13 @@ function meaningLabel(row: CatalogColumn): string {
 
 const postureAudit = ref<GovernanceAuditReport | null>(null);
 const posturePruning = ref(false);
-const triageOpen = ref(false);
 
-function onTriageUpdated(report: GovernanceAuditReport): void {
-  postureAudit.value = report;
-}
+watch(
+  () => state.piiTriageOpen,
+  (open) => {
+    if (!open && projectRoot.value && overview.value?.ready) void loadPostureAudit();
+  },
+);
 
 const staleCount = computed(
   () => (postureAudit.value?.stale_tables.length ?? 0) + (postureAudit.value?.stale_columns.length ?? 0),
@@ -577,7 +578,7 @@ watch(
 
 function tableCoverage(table: { column_count: number; missing_count: number }): number {
   if (!table.column_count) return 0;
-  return Math.round(((table.column_count - table.missing_count) / table.column_count) * 100);
+  return Math.round(((table.column_count - table.missing_count) / table.column_count) * 1000) / 10;
 }
 </script>
 
@@ -630,6 +631,10 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
             :key="check.id"
             class="gate-check"
             :class="check.passed ? 'is-pass' : 'is-fail'"
+            :role="!check.passed ? 'button' : undefined"
+            :tabindex="!check.passed ? 0 : undefined"
+            @click="!check.passed && go('issues')"
+            @keydown.enter.prevent="!check.passed && go('issues')"
           >
             <span class="gate-check-label">{{ gateCheckName(check) }}</span> <span class="gate-check-value tabular">{{ gateCheckValue(check) }}</span>
           </li>
@@ -775,7 +780,7 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
             <button
               type="button"
               class="dc-btn dc-btn--xs dc-btn--primary"
-              @click="triageOpen = true"
+              @click="state.piiTriageOpen = true"
             >
               {{ t("piiDrawerOpenBtn") }}
             </button>
@@ -975,7 +980,7 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
                               :style="{ width: `${tableCoverage(table)}%` }"
                             ></span>
                           </span>
-                          <span class="dc-bar-row__value tabular">{{ tableCoverage(table) }}%</span>
+                          <span class="dc-bar-row__value tabular">{{ tableCoverage(table).toFixed(1) }}%</span>
                         </span>
                       </td>
                       <td class="overview-cell-comment">{{ table.comment ?? "—" }}</td>
@@ -1162,12 +1167,5 @@ function tableCoverage(table: { column_count: number; missing_count: number }): 
     </div>
   </div>
 
-  <PiiTriageDrawer
-    v-if="triageOpen && postureAudit && projectRoot"
-    :project-root="projectRoot"
-    :audit="postureAudit"
-    @close="triageOpen = false"
-    @updated="onTriageUpdated"
-    @open-table="(tbl) => { triageOpen = false; openTable(tbl); }"
-  />
+
 </template>

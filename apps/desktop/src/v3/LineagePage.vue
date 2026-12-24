@@ -31,6 +31,7 @@ import {
   traceColumnFormulaChain, useLineageGraph,
 } from "./lineage/useLineageGraph";
 import { useLineageWorkbench } from "./lineage/useLineageWorkbench";
+import { registerDismissable } from "./useModal";
 
 const {
   relationLabel, transformLabel, evidenceLabel, confidenceLabel,
@@ -398,14 +399,7 @@ function onLineageKey(event: KeyboardEvent): void {
     searchInputRef.value?.select();
     return;
   }
-  if (event.key === "Escape") {
-    if (moreOpen.value) { moreOpen.value = false; return; }
-    if (aiPanelOpen.value) { aiPanelOpen.value = false; return; }
-    if (qualityOpen.value) { qualityOpen.value = false; return; }
-    if (focusNodeId.value) { stepBackFocus(); return; }
-    if (!detailCollapsed.value) { detailCollapsed.value = true; return; }
-    return;
-  }
+
   if (meta || event.altKey || isEditableEl(event.target) || !isGraphView.value || !graph.value) return;
   if (event.key === "=" || event.key === "+") { event.preventDefault(); zoomIn(); }
   else if (event.key === "-") { event.preventDefault(); zoomOut(); }
@@ -430,12 +424,21 @@ watch(files, (list) => {
 }, { deep: true });
 watch(root, () => { void initProjectLineage(); });
 watch(lineageFocusTable, () => { void consumeFocusRequest(); });
+const dismissStops = [
+  registerDismissable({ active: () => moreOpen.value, priority: 120, onDismiss: () => { moreOpen.value = false; } }),
+  registerDismissable({ active: () => aiPanelOpen.value, priority: 110, onDismiss: () => { aiPanelOpen.value = false; } }),
+  registerDismissable({ active: () => qualityOpen.value, priority: 105, onDismiss: () => { qualityOpen.value = false; } }),
+  registerDismissable({ active: () => Boolean(focusNodeId.value), priority: 90, onDismiss: () => { stepBackFocus(); } }),
+  registerDismissable({ active: () => !detailCollapsed.value, priority: 80, onDismiss: () => { detailCollapsed.value = true; } }),
+];
+
 onMounted(() => {
   window.addEventListener("click", onDocClick);
   window.addEventListener("keydown", onLineageKey);
   void initProjectLineage();
 });
 onBeforeUnmount(() => {
+  for (const stop of dismissStops) stop();
   window.removeEventListener("click", onDocClick);
   window.removeEventListener("keydown", onLineageKey);
   viewerClosed = true;

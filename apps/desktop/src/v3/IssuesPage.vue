@@ -1079,6 +1079,51 @@ async function ignoreGroups(payload: {
   }
 }
 
+const checkedGroups = ref<string[]>([]);
+const lastCheckedIndex = ref<number | null>(null);
+
+const checkedGroupSet = computed(() => new Set(checkedGroups.value));
+
+function clearCheckedGroups(): void {
+  checkedGroups.value = [];
+  lastCheckedIndex.value = null;
+}
+
+function toggleGroupCheck(name: string, index: number, event: MouseEvent): void {
+  const next = new Set(checkedGroups.value);
+  if (event.shiftKey && lastCheckedIndex.value !== null) {
+    const lo = Math.min(lastCheckedIndex.value, index);
+    const hi = Math.max(lastCheckedIndex.value, index);
+    for (let i = lo; i <= hi; i += 1) {
+      const item = queueEntries.value[i];
+      if (item) next.add(item.name);
+    }
+  } else if (next.has(name)) {
+    next.delete(name);
+  } else {
+    next.add(name);
+  }
+  checkedGroups.value = Array.from(next);
+  lastCheckedIndex.value = index;
+}
+
+function selectAllVisibleGroups(): void {
+  checkedGroups.value = queueEntries.value.map((entry) => entry.name);
+}
+
+async function applyBatchIgnoreChecked(): Promise<void> {
+  const names = checkedGroups.value.slice();
+  if (!names.length || ignoreBusy.value) return;
+  const ignoreFlag = queue.value !== "ignored";
+  await ignoreGroups({ columns: names, ignored: ignoreFlag });
+  clearCheckedGroups();
+  toast(t(ignoreFlag ? "batchIgnoreSelectedDone" : "batchRestoreSelectedDone", names.length));
+}
+
+watch([queue, search], () => {
+  clearCheckedGroups();
+});
+
 async function ignoreSelectedGroup(ignored: boolean): Promise<void> {
   const name = selected.value?.name;
   if (!name) return;
@@ -1588,19 +1633,34 @@ onBeforeUnmount(() => {
       <div
         v-else
         class="triage-split"
-        :style="{ gridTemplateColumns: `${triageLeft}px 8px minmax(0, 1fr)` }"
+        :style="{ '--triage-left-w': `${triageLeft}px` }"
       >
         <div class="triage-list" ref="listEl">
+          <div v-if="queueEntries.length" class="triage-batch-head">
+            <button type="button" class="btn btn-sm btn-quiet" @click="selectAllVisibleGroups()">
+              {{ t("batchSelectVisible") }}
+            </button>
+            <button v-if="checkedGroups.length" type="button" class="btn btn-sm btn-quiet" @click="clearCheckedGroups()">
+              {{ t("batchClearSelection") }}
+            </button>
+          </div>
           <button
-            v-for="entry in queueEntries"
+            v-for="(entry, entryIndex) in queueEntries"
             :key="entry.key"
             :data-entry="entry.key"
             :data-status="entry.row.status ?? 'none'"
             class="triage-item"
-            :class="{ active: selectedEntry?.key === entry.key }"
+            :class="{ active: selectedEntry?.key === entry.key, 'is-checked': checkedGroupSet.has(entry.name) }"
             @click="select(entry.row)"
           >
             <span class="queue-item-main">
+              <input
+                type="checkbox"
+                class="triage-item-check"
+                :checked="checkedGroupSet.has(entry.name)"
+                :aria-label="entry.name"
+                @click.stop="toggleGroupCheck(entry.name, entryIndex, $event)"
+              />
               <span class="status-mark" :class="statusMarkClass(entry.row.status ?? 'none')">
                 <Icon :name="statusIcon(entry.row.status ?? 'none')" :size="11" />
                 <span>{{ statusLabel(entry.row.status ?? "none") }}</span>
@@ -1631,6 +1691,17 @@ onBeforeUnmount(() => {
             {{ t("loadMore") }} · {{ t("loadedOf", rows.length, matched) }}
           </button>
           <p v-if="error" class="section-note queue-empty issue-error-text" role="alert">{{ error }}</p>
+          <div v-if="checkedGroups.length" class="triage-batch-bar" role="region" :aria-label="t('batchSelectedCount', checkedGroups.length)">
+            <span class="mono tabular triage-batch-count">{{ t("batchSelectedCount", checkedGroups.length) }}</span>
+            <div class="triage-batch-actions">
+              <button type="button" class="btn btn-sm btn-primary" :disabled="ignoreBusy" @click="applyBatchIgnoreChecked()">
+                {{ queue === "ignored" ? t("batchRestoreSelected") : t("batchIgnoreSelected") }}
+              </button>
+              <button type="button" class="btn btn-sm" :disabled="ignoreBusy" @click="clearCheckedGroups()">
+                {{ t("batchClearSelection") }}
+              </button>
+            </div>
+          </div>
         </div>
 
         <div

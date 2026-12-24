@@ -482,3 +482,13 @@
   --topbar-h: var(--dc-topbar-h);
   --statusbar-h: var(--dc-statusbar-h);
 }
+
+:root {
+  --swatch: var(--dc-accent);
+  --eng-accent: var(--dc-accent);
+  --dc-btn-primary-rim: inset 0 1px 0 rgba(255, 255, 255, 0.26);
+}
+
+:root[data-theme="dark"] {
+  --dc-btn-primary-rim: inset 0 1px 0 rgba(255, 255, 255, 0.20);
+}

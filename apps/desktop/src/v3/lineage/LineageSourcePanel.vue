@@ -77,6 +77,7 @@ const emit = defineEmits<{
 
 const picker = ref<HTMLInputElement | null>(null);
 const dragOver = ref(false);
+const catalogGuideOpen = ref(true);
 
 function onDropFiles(event: DragEvent): void {
   dragOver.value = false;
@@ -385,6 +386,21 @@ function onCsvColChange(fileId: number, field: "nameCol" | "sqlCol", event: Even
           </span>
         </div>
 
+        <div v-if="catalogGuideOpen" class="lineage-catalog-guide" role="note">
+          <div class="lineage-catalog-guide-head">
+            <strong>{{ t("lineageCatalogGuideTitle") }}</strong>
+            <button
+              type="button"
+              class="btn btn-sm btn-quiet"
+              :aria-label="t('close')"
+              @click="catalogGuideOpen = false"
+            >
+              <Icon name="close" :size="12" />
+            </button>
+          </div>
+          <p class="section-note">{{ t("lineageCatalogGuideBody") }}</p>
+        </div>
+
         <div class="lineage-ego-controls">
           <div class="lineage-ego-search-row">
             <input
@@ -409,6 +425,7 @@ function onCsvColChange(fileId: number, field: "nameCol" | "sqlCol", event: Even
             </button>
           </div>
           <div class="lineage-ego-pills">
+            <span class="lineage-ego-pill-label">{{ t("lineageCatalogDirLabel") }}</span>
             <button
               type="button"
               class="export-aikb-pill"
@@ -433,6 +450,9 @@ function onCsvColChange(fileId: number, field: "nameCol" | "sqlCol", event: Even
             >
               {{ t("lineageCatalogDirDown") }}
             </button>
+          </div>
+          <div class="lineage-ego-pills">
+            <span class="lineage-ego-pill-label">{{ t("lineageCatalogDepthLabel") }}</span>
             <button
               v-for="d in ([1, 2, 3] as const)"
               :key="d"
@@ -442,6 +462,17 @@ function onCsvColChange(fileId: number, field: "nameCol" | "sqlCol", event: Even
               @click="onChangeDepth(d)"
             >
               {{ t("lineageCatalogDepth", d) }}
+            </button>
+            <span class="lineage-ego-pill-label">{{ t("lineageCatalogCapLabel") }}</span>
+            <button
+              v-for="cap in ([40, 60, 100] as const)"
+              :key="cap"
+              type="button"
+              class="export-aikb-pill mono"
+              :class="{ active: egoMaxNodes === cap }"
+              @click="onChangeMaxNodes(cap)"
+            >
+              {{ t("lineageCatalogMaxNodes", cap) }}
             </button>
           </div>
           <div v-if="egoHistory.length" class="lineage-history-row">
@@ -456,18 +487,7 @@ function onCsvColChange(fileId: number, field: "nameCol" | "sqlCol", event: Even
               {{ item }}
             </button>
           </div>
-          <div class="lineage-ego-pills">
-            <button
-              v-for="cap in ([40, 60, 100] as const)"
-              :key="cap"
-              type="button"
-              class="export-aikb-pill mono"
-              :class="{ active: egoMaxNodes === cap }"
-              @click="onChangeMaxNodes(cap)"
-            >
-              {{ t("lineageCatalogMaxNodes", cap) }}
-            </button>
-          </div>
+
         </div>
 
         <template v-if="catalogOverview && (catalogOverview.domains.length || catalogOverview.hub_tables.length)">
@@ -512,7 +532,17 @@ function onCsvColChange(fileId: number, field: "nameCol" | "sqlCol", event: Even
           </div>
 
           <div v-if="catalogOverview.domains.length" class="lineage-scale-section">
-            <div class="section-note">{{ t("lineageCatalogDomainsTitle") }}</div>
+            <div class="lineage-catalog-sec-head">
+              <span class="section-note">{{ t("lineageCatalogDomainsTitle") }}</span>
+              <button
+                v-if="activeDomainFilter"
+                type="button"
+                class="btn btn-sm btn-quiet"
+                @click="emit('update:activeDomainFilter', '')"
+              >
+                {{ t("lineageCatalogClearDomain") }}
+              </button>
+            </div>
             <div class="lineage-domain-chips">
               <button
                 v-for="dom in catalogOverview.domains.slice(0, 12)"
@@ -543,7 +573,10 @@ function onCsvColChange(fileId: number, field: "nameCol" | "sqlCol", event: Even
           </div>
 
           <div class="lineage-scale-section">
-            <div class="section-note">{{ t("lineageCatalogHubsTitle") }}</div>
+            <div class="lineage-catalog-sec-head">
+              <span class="section-note">{{ t("lineageCatalogHubsTitle") }}</span>
+              <span class="section-note lineage-catalog-hubs-hint">{{ t("lineageCatalogHubsHint") }}</span>
+            </div>
             <div class="lineage-hub-list">
               <button
                 v-for="hub in filteredHubTables"
@@ -567,7 +600,12 @@ function onCsvColChange(fileId: number, field: "nameCol" | "sqlCol", event: Even
             </div>
           </div>
         </template>
-        <p v-else-if="!catalogBusy" class="section-note lineage-file-empty">{{ t("lineageCatalogEmpty") }}</p>
+                <div v-else-if="!catalogBusy" class="dc-empty lineage-catalog-empty">
+          <p class="dc-empty__hint">{{ t("lineageCatalogEmpty") }}</p>
+          <button type="button" class="btn btn-sm btn-primary" @click="emit('update:sideTab', 'sources')">
+            {{ t("lineageCatalogGoSources") }}
+          </button>
+        </div>
       </section>
     </div>
   </aside>

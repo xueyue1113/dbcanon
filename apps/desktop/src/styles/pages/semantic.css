@@ -2710,12 +2710,20 @@
   box-shadow: inset 2.5px 0 0 var(--dc-accent);
 }
 
+.semantic-page .semantic-split {
+  grid-template-columns: var(--semantic-left-w, 360px) 8px minmax(0, 1fr);
+}
+
+.semantic-page .semantic-split.config-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 @media (max-width: 1280px) {
   .semantic-page .semantic-split .semantic-pane-left {
     display: none;
   }
   .semantic-page .semantic-split {
-    grid-template-columns: minmax(0, 1fr) !important;
+    grid-template-columns: minmax(0, 1fr);
   }
   .semantic-page .semantic-split-resizer {
     display: none;

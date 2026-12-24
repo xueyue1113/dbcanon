@@ -2,7 +2,27 @@
 import { computed, nextTick, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import { useModal } from "./useModal";
-import { activeConnection, go, openTable, overview, runDemo, runScan, state, t, toast } from "./state";
+import { useQueryPreset } from "./queryBus";
+import {
+  activeConnection,
+  activeConnectionId,
+  connections,
+  go,
+  lineageEnabled,
+  openLineageForTable,
+  openTable,
+  overview,
+  resolvedTheme,
+  runDemo,
+  runScan,
+  selectConnection,
+  setLang,
+  setTheme,
+  state,
+  t,
+  toast,
+  toggleRailCollapsed,
+} from "./state";
 
 const MAX_TABLES = 8;
 
@@ -21,16 +41,21 @@ const modal = useModal({
   },
 });
 
-interface Action {
+interface PaletteItem {
+  id: string;
   key: string;
+  label: string;
+  badge?: string;
+  mono?: boolean;
   confirm?: boolean;
   run: () => void;
 }
 
-interface Row {
+interface PaletteGroup {
   id: string;
-  kind: "table" | "action";
-  value: string;
+  label: string;
+  items: PaletteItem[];
+  overflow?: number;
 }
 
 async function runScanAction(): Promise<void> {
@@ -41,18 +66,71 @@ async function runScanAction(): Promise<void> {
   await runScan();
 }
 
-const actions: Action[] = [
-  { key: "actionScan", run: () => void runScanAction() },
-  { key: "actionExport", run: () => (state.exportOpen = true) },
-  { key: "actionSettings", run: () => (state.settingsOpen = true) },
-  { key: "actionDemo", confirm: true, run: () => void runDemo() },
-  { key: "actionNewConn", run: () => ((state.connEditId = ""), (state.connOpen = true)) },
-  { key: "actionQuery", run: () => go("query") },
-];
+function copyText(text: string): void {
+  void navigator.clipboard?.writeText(text).then(() => toast(t("toastCopied")));
+}
 
-const needle = computed(() => query.value.trim().toLowerCase());
+const rawQuery = computed(() => query.value.trim());
+
+const modeFilter = computed<"all" | "actions" | "tables" | "connections">(() => {
+  if (rawQuery.value.startsWith(">")) return "actions";
+  if (rawQuery.value.startsWith("#")) return "tables";
+  if (rawQuery.value.startsWith("@")) return "connections";
+  return "all";
+});
+
+const needle = computed(() => {
+  const val = rawQuery.value;
+  if (val.startsWith(">") || val.startsWith("#") || val.startsWith("@")) {
+    return val.slice(1).trim().toLowerCase();
+  }
+  return val.toLowerCase();
+});
+
+const contextItems = computed<PaletteItem[]>(() => {
+  if (modeFilter.value === "tables" || modeFilter.value === "connections") return [];
+  const tableName = state.surface === "table" ? state.table : "";
+  if (!tableName) return [];
+  const items: PaletteItem[] = [
+    {
+      id: "ctx-query",
+      key: "cmdkCtxQuery",
+      label: t("cmdkCtxQuery"),
+      badge: tableName,
+      run: () => {
+        useQueryPreset(`SELECT * FROM ${tableName} LIMIT 100;`, tableName);
+        go("query");
+      },
+    },
+    ...(lineageEnabled.value
+      ? [
+          {
+            id: "ctx-lineage",
+            key: "cmdkCtxLineage",
+            label: t("cmdkCtxLineage"),
+            badge: tableName,
+            run: () => openLineageForTable(tableName),
+          },
+        ]
+      : []),
+    {
+      id: "ctx-copy-sql",
+      key: "cmdkCtxCopySql",
+      label: t("cmdkCtxCopySql"),
+      run: () => copyText(`SELECT * FROM ${tableName} LIMIT 100;`),
+    },
+    {
+      id: "ctx-copy-name",
+      key: "cmdkCtxCopyName",
+      label: t("cmdkCtxCopyName"),
+      run: () => copyText(tableName),
+    },
+  ];
+  return items.filter((item) => !needle.value || `${item.label} ${tableName}`.toLowerCase().includes(needle.value));
+});
 
 const matchedTables = computed(() => {
+  if (modeFilter.value === "actions" || modeFilter.value === "connections") return [];
   const list = overview.value?.tables ?? [];
   const value = needle.value;
   return list.filter(
@@ -60,27 +138,97 @@ const matchedTables = computed(() => {
   );
 });
 
-const tables = computed(() => matchedTables.value.slice(0, MAX_TABLES));
-
-const tableHidden = computed(() => matchedTables.value.length - tables.value.length);
-
-const filteredActions = computed(
-  () => actions.filter((action) => !needle.value || t(action.key).toLowerCase().includes(needle.value)),
+const tableItems = computed<PaletteItem[]>(() =>
+  matchedTables.value.slice(0, MAX_TABLES).map((table) => ({
+    id: `tbl-${table.name}`,
+    key: table.name,
+    label: `${table.schema}.${table.name}`,
+    badge: table.kind.toUpperCase(),
+    mono: true,
+    run: () => void openTable(table.name),
+  })),
 );
 
-const rows = computed<Row[]>(() => {
-  const list: Row[] = tables.value.map((table, index) => ({
-    id: `cmdk-row-${index}`,
-    kind: "table",
-    value: table.name,
-  }));
-  filteredActions.value.forEach((action, index) => {
-    list.push({ id: `cmdk-row-${tables.value.length + index}`, kind: "action", value: action.key });
-  });
-  return list;
+const tableHidden = computed(() => Math.max(0, matchedTables.value.length - tableItems.value.length));
+
+const viewItems = computed<PaletteItem[]>(() => {
+  if (modeFilter.value === "tables" || modeFilter.value === "connections") return [];
+  const list: PaletteItem[] = [
+    { id: "view-overview", key: "navOverview", label: t("navOverview"), run: () => go("overview") },
+    { id: "view-issues", key: "navIssues", label: t("navIssues"), run: () => go("issues") },
+    { id: "view-semantic", key: "navSemantic", label: t("navSemantic"), run: () => go("semantic") },
+    { id: "view-query", key: "navQuery", label: t("navQuery"), run: () => go("query") },
+    ...(lineageEnabled.value
+      ? [{ id: "view-lineage", key: "navLineage", label: t("navLineage"), run: () => go("lineage") }]
+      : []),
+    { id: "view-patrol", key: "navPatrol", label: t("navPatrol"), run: () => go("patrol") },
+  ];
+  return list.filter((item) => !needle.value || item.label.toLowerCase().includes(needle.value));
 });
 
-const activeRow = computed<Row | null>(() => rows.value[activeIndex.value] ?? null);
+const connectionItems = computed<PaletteItem[]>(() => {
+  if (modeFilter.value === "tables" || modeFilter.value === "actions") return [];
+  return connections.value
+    .filter((conn) => !needle.value || `${conn.name} ${conn.type_key}`.toLowerCase().includes(needle.value))
+    .map((conn) => ({
+      id: `conn-${conn.id}`,
+      key: conn.id,
+      label: conn.name,
+      badge: conn.id === activeConnectionId.value ? "ACTIVE" : conn.type_key.toUpperCase(),
+      mono: true,
+      run: () => void selectConnection(conn.id),
+    }));
+});
+
+const actionItems = computed<PaletteItem[]>(() => {
+  if (modeFilter.value === "tables" || modeFilter.value === "connections") return [];
+  const list: PaletteItem[] = [
+    { id: "act-scan", key: "actionScan", label: t("actionScan"), run: () => void runScanAction() },
+    { id: "act-pii-triage", key: "actionPiiTriage", label: t("actionPiiTriage"), run: () => (state.piiTriageOpen = true) },
+    { id: "act-export", key: "actionExport", label: t("actionExport"), run: () => (state.exportOpen = true) },
+    { id: "act-settings", key: "actionSettings", label: t("actionSettings"), run: () => (state.settingsOpen = true) },
+    { id: "act-new-conn", key: "actionNewConn", label: t("actionNewConn"), run: () => ((state.connEditId = ""), (state.connOpen = true)) },
+    { id: "act-rail", key: "railCollapse", label: t("railCollapse"), run: () => toggleRailCollapsed() },
+    {
+      id: "act-theme",
+      key: "actionToggleTheme",
+      label: t("actionToggleTheme"),
+      run: () => setTheme(resolvedTheme.value === "dark" ? "light" : "dark"),
+    },
+    {
+      id: "act-lang",
+      key: "actionToggleLang",
+      label: t("actionToggleLang"),
+      run: () => setLang(state.lang === "zh" ? "en" : "zh"),
+    },
+    { id: "act-demo", key: "actionDemo", label: t("actionDemo"), confirm: true, run: () => void runDemo() },
+  ];
+  return list.filter((item) => !needle.value || item.label.toLowerCase().includes(needle.value));
+});
+
+const groups = computed<PaletteGroup[]>(() => {
+  const result: PaletteGroup[] = [];
+  if (contextItems.value.length) result.push({ id: "context", label: t("cmdkContext"), items: contextItems.value });
+  if (tableItems.value.length) {
+    result.push({ id: "tables", label: t("cmdkTables"), items: tableItems.value, overflow: tableHidden.value });
+  }
+  if (viewItems.value.length) result.push({ id: "views", label: t("cmdkViews"), items: viewItems.value });
+  if (connectionItems.value.length && (modeFilter.value === "connections" || needle.value.length > 0)) {
+    result.push({ id: "connections", label: t("cmdkConnections"), items: connectionItems.value });
+  }
+  if (actionItems.value.length) result.push({ id: "actions", label: t("cmdkActions"), items: actionItems.value });
+  return result;
+});
+
+const flatRows = computed<PaletteItem[]>(() => groups.value.flatMap((group) => group.items));
+
+const indexMap = computed<Map<string, number>>(() => {
+  const map = new Map<string, number>();
+  flatRows.value.forEach((item, idx) => map.set(item.id, idx));
+  return map;
+});
+
+const activeRow = computed<PaletteItem | null>(() => flatRows.value[activeIndex.value] ?? null);
 
 watch(query, () => {
   activeIndex.value = 0;
@@ -88,7 +236,7 @@ watch(query, () => {
 });
 
 watch(
-  () => rows.value.length,
+  () => flatRows.value.length,
   (total) => {
     if (activeIndex.value >= total) activeIndex.value = Math.max(0, total - 1);
   },
@@ -98,7 +246,7 @@ watch(activeIndex, () => {
   void nextTick(() => {
     const row = activeRow.value;
     if (!row) return;
-    document.getElementById(row.id)?.scrollIntoView?.({ block: "nearest" });
+    document.getElementById(`cmdk-row-${row.id}`)?.scrollIntoView?.({ block: "nearest" });
   });
 });
 
@@ -107,33 +255,19 @@ function close(): void {
 }
 
 function move(delta: number): void {
-  const total = rows.value.length;
+  const total = flatRows.value.length;
   if (total === 0) return;
   activeIndex.value = (activeIndex.value + delta + total) % total;
 }
 
-function pickTable(name: string): void {
-  close();
-  void openTable(name);
-}
-
-function pickAction(action: Action): void {
-  if (action.confirm) {
-    pending.value = action.key;
+function pickItem(item: PaletteItem): void {
+  if (item.confirm) {
+    pending.value = item.id;
     void focusConfirmCancel();
     return;
   }
   close();
-  action.run();
-}
-
-function runRow(row: Row): void {
-  if (row.kind === "table") {
-    pickTable(row.value);
-    return;
-  }
-  const action = filteredActions.value.find((item) => item.key === row.value);
-  if (action) pickAction(action);
+  item.run();
 }
 
 async function focusConfirmCancel(): Promise<void> {
@@ -147,11 +281,11 @@ function cancelPending(): void {
 }
 
 function confirmPending(): void {
-  const action = actions.find((item) => item.key === pending.value);
+  const item = flatRows.value.find((entry) => entry.id === pending.value);
   pending.value = "";
-  if (!action) return;
+  if (!item) return;
   close();
-  action.run();
+  item.run();
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -172,7 +306,7 @@ function onKeydown(event: KeyboardEvent): void {
     return;
   }
   const row = activeRow.value;
-  if (row) runRow(row);
+  if (row) pickItem(row);
 }
 </script>
 
@@ -189,9 +323,9 @@ function onKeydown(event: KeyboardEvent): void {
           role="combobox"
           aria-autocomplete="list"
           aria-controls="cmdk-listbox"
-          :aria-expanded="rows.length > 0"
-          :aria-activedescendant="activeRow ? activeRow.id : undefined"
-          :placeholder="t('cmdkTitle')"
+          :aria-expanded="flatRows.length > 0"
+          :aria-activedescendant="activeRow ? `cmdk-row-${activeRow.id}` : undefined"
+          :placeholder="`${t('cmdkTitle')} (${t('cmdkHintPrefix')})`"
           :aria-label="t('cmdkTitle')"
           @keydown="onKeydown"
         />
@@ -205,41 +339,25 @@ function onKeydown(event: KeyboardEvent): void {
         </div>
       </div>
       <div id="cmdk-listbox" class="cmdk-results" role="listbox" :aria-label="t('cmdkTitle')">
-        <template v-if="tables.length">
-          <div class="cmdk-group-label">{{ t("cmdkTables") }}</div>
+        <template v-for="group in groups" :key="group.id">
+          <div class="cmdk-group-label">{{ group.label }}</div>
           <button
-            v-for="(table, index) in tables"
-            :id="`cmdk-row-${index}`"
-            :key="table.name"
+            v-for="item in group.items"
+            :id="`cmdk-row-${item.id}`"
+            :key="item.id"
             class="cmdk-item"
-            :class="{ active: activeIndex === index }"
+            :class="{ active: activeIndex === (indexMap.get(item.id) ?? -1) }"
             role="option"
-            :aria-selected="activeIndex === index"
-            @mouseenter="activeIndex = index"
-            @click="pickTable(table.name)"
+            :aria-selected="activeIndex === (indexMap.get(item.id) ?? -1)"
+            @mouseenter="activeIndex = indexMap.get(item.id) ?? 0"
+            @click="pickItem(item)"
           >
-            <span class="mono">{{ table.schema }}.{{ table.name }}</span>
-            <span class="badge mono">{{ table.kind.toUpperCase() }}</span>
+            <span :class="{ mono: item.mono }">{{ item.label }}</span>
+            <span v-if="item.badge" class="badge mono">{{ item.badge }}</span>
           </button>
-          <div v-if="tableHidden > 0" class="cmdk-note">{{ t("cmdkMore", tableHidden) }}</div>
+          <div v-if="group.overflow && group.overflow > 0" class="cmdk-note">{{ t("cmdkMore", group.overflow) }}</div>
         </template>
-        <template v-if="filteredActions.length">
-          <div class="cmdk-group-label">{{ t("cmdkActions") }}</div>
-          <button
-            v-for="(action, index) in filteredActions"
-            :id="`cmdk-row-${tables.length + index}`"
-            :key="action.key"
-            class="cmdk-item"
-            :class="{ active: activeIndex === tables.length + index }"
-            role="option"
-            :aria-selected="activeIndex === tables.length + index"
-            @mouseenter="activeIndex = tables.length + index"
-            @click="pickAction(action)"
-          >
-            <span>{{ t(action.key) }}</span>
-          </button>
-        </template>
-        <div v-if="!tables.length && !filteredActions.length" class="cmdk-empty">{{ t("cmdkEmpty") }}</div>
+        <div v-if="!flatRows.length" class="cmdk-empty">{{ t("cmdkEmpty") }}</div>
       </div>
     </div>
   </div>

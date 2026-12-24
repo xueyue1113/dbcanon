@@ -717,7 +717,7 @@
 }
 
 .ov-pii-stat.is-suspected strong {
-  color: #d97706;
+  color: var(--dc-warn-ink);
 }
 
 .ov-posture-levels {
@@ -746,17 +746,17 @@
 
 .ov-sec-pill.is-l2 {
   border-color: rgba(37, 99, 235, 0.35);
-  color: #2563eb;
+  color: var(--dc-info-ink);
 }
 
 .ov-sec-pill.is-l3 {
   border-color: rgba(217, 119, 6, 0.45);
-  color: #d97706;
+  color: var(--dc-warn-ink);
 }
 
 .ov-sec-pill.is-l4 {
   border-color: rgba(220, 38, 38, 0.45);
-  color: #dc2626;
+  color: var(--dc-danger-ink);
 }
 
 .ov-posture-queue {
@@ -1289,4 +1289,13 @@ box-shadow: var(--dc-shadow-sm);
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--dc-s3);
   }
+}
+
+.gate-check.is-fail[role="button"] {
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.gate-check.is-fail[role="button"]:hover {
+  background: var(--dc-danger-soft);
+  border-color: var(--dc-danger-line);
 }

@@ -432,27 +432,27 @@ test("layout splitters support keyboard resize and double-click reset on issues,
   try {
     await openIssues(ui);
     const split = ui.host.querySelector(".triage-split");
-    assert.ok(split.style.gridTemplateColumns.includes("520px"));
+    assert.equal(split.style.getPropertyValue("--triage-left-w"), "520px");
     const resizer = ui.host.querySelector(".split-resizer");
     assert.equal(resizer.getAttribute("role"), "separator");
     resizer.dispatchEvent(new ui.window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     await delay(40);
-    assert.ok(split.style.gridTemplateColumns.includes("536px"));
+    assert.equal(split.style.getPropertyValue("--triage-left-w"), "536px");
     resizer.dispatchEvent(new ui.window.MouseEvent("dblclick", { bubbles: true }));
     await delay(40);
-    assert.ok(split.style.gridTemplateColumns.includes("520px"));
+    assert.equal(split.style.getPropertyValue("--triage-left-w"), "520px");
 
     await ui.clickLabel("语义检查");
     await waitFor(() => ui.host.querySelector(".semantic-split-resizer") !== null);
     const semanticSplit = ui.host.querySelector(".semantic-split");
     const semanticResizer = ui.host.querySelector(".semantic-split-resizer");
-    assert.ok(semanticSplit.style.gridTemplateColumns.includes("440px"));
+    assert.equal(semanticSplit.style.getPropertyValue("--semantic-left-w"), "440px");
     semanticResizer.dispatchEvent(new ui.window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     await delay(40);
-    assert.ok(semanticSplit.style.gridTemplateColumns.includes("456px"));
+    assert.equal(semanticSplit.style.getPropertyValue("--semantic-left-w"), "456px");
     semanticResizer.dispatchEvent(new ui.window.MouseEvent("dblclick", { bubbles: true }));
     await delay(40);
-    assert.ok(semanticSplit.style.gridTemplateColumns.includes("440px"));
+    assert.equal(semanticSplit.style.getPropertyValue("--semantic-left-w"), "440px");
 
     await ui.clickLabel("数据资产总览");
     await waitFor(() => ui.host.querySelector("tr.clickable-row") !== null);

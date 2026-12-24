@@ -1675,7 +1675,7 @@ onMounted(() => {
     <div
       class="semantic-split"
       :class="{ 'config-collapsed': configCollapsed }"
-      :style="configCollapsed ? { gridTemplateColumns: 'minmax(0, 1fr)' } : { gridTemplateColumns: `${semanticLeft}px 8px minmax(0, 1fr)` }"
+      :style="{ '--semantic-left-w': `${semanticLeft}px` }"
     >
     <div v-show="!configCollapsed" class="semantic-pane-left">
     <section class="well semantic-config-card">

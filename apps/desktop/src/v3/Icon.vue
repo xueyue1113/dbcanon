@@ -44,6 +44,7 @@ const PATHS: Record<string, IconPath> = {
   semantic: "M4 5.5h3.5L14 12h6M4 12h10M4 18.5h3.5L14 12",
   publish: "M3.5 3.5h5.5L12.5 7v13.5h-9zM9 3.5V7h3.5M14 12h6.5M17.5 9.5 20 12l-2.5 2.5",
   arrowUpRight: "M7 17 17 7M8.5 7H17v8.5",
+  chevronUp: "M7 14l5-5 5 5",
   chevronDown: "M7 10l5 5 5-5",
   chevronRight: "M10 7l5 5-5 5",
   barChart: "M4 20h16M7 20V11M12 20V5M17 20v-6",

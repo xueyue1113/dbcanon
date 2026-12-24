@@ -1642,3 +1642,14 @@ box-shadow: var(--dc-shadow-sm);
   background: var(--dc-hover);
   border-color: var(--dc-line-strong);
 }
+
+.query-gov-strip {
+  display: flex;
+  align-items: center;
+  gap: var(--dc-s2);
+  padding: 6px var(--dc-s4);
+  border-bottom: 1px solid var(--dc-warn-line);
+  background: var(--dc-warn-soft);
+  color: var(--dc-warn-ink);
+  font-size: var(--dc-fs-11);
+}
