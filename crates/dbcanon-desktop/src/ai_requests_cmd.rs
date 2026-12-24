@@ -7,6 +7,9 @@ use dbcanon_core::ai_requests::{
     dismiss_request, list_requests, request_counts, resolve_request, AiGovernanceRequest,
     AiRequestCounts, AiRequestFilter, AiRequestKind, AiRequestStatus,
 };
+use dbcanon_core::custom_rules::{
+    evaluate_rulepacks, load_rulepack_path, render_rule_eval_markdown, RuleViolation,
+};
 use dbcanon_core::field_standards::{audit_field_standards, FieldStandardReport};
 use dbcanon_core::project::ProjectPaths;
 use dbcanon_types::DbCanonError;
@@ -69,6 +72,28 @@ pub struct FieldStandardsAuditInput {
     pub table: Option<String>,
     #[serde(default)]
     pub limit: Option<usize>,
+}
+
+/// Payload for evaluating Policy-as-Code custom rulepacks against a project snapshot.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PolicyCheckRulesInput {
+    pub project_root: String,
+    #[serde(default)]
+    pub rules_path: Option<String>,
+}
+
+/// Aggregated evaluation result and rendered Markdown for Policy-as-Code rules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyRulesCheckView {
+    pub found: bool,
+    pub rules_dir: String,
+    pub evaluated_rules: usize,
+    pub error_count: usize,
+    pub warning_count: usize,
+    pub info_count: usize,
+    pub passed: bool,
+    pub violations: Vec<RuleViolation>,
+    pub markdown: String,
 }
 
 fn require_project_root(raw: &str) -> Result<PathBuf, DbCanonError> {
@@ -270,6 +295,76 @@ pub fn ai_request_dismiss(input: AiRequestDismissInput) -> Result<AiGovernanceRe
     dismiss_request_impl(input)
 }
 
+fn find_project_rules_dir(project_dir: &Path) -> Option<PathBuf> {
+    let dot_rules = project_dir.join(".dbcanon").join("rules");
+    if dot_rules.exists() {
+        return Some(dot_rules);
+    }
+    let plain_rules = project_dir.join("rules");
+    if plain_rules.exists() {
+        return Some(plain_rules);
+    }
+    None
+}
+
+fn policy_check_rules_sync(input: PolicyCheckRulesInput) -> Result<PolicyRulesCheckView, String> {
+    let root = command_result(|| require_project_root(&input.project_root))?;
+    let rules_dir = match input
+        .rules_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(raw) => {
+            let candidate = PathBuf::from(raw);
+            let resolved = if candidate.is_absolute() || candidate.exists() {
+                candidate
+            } else {
+                root.join(&candidate)
+            };
+            if !resolved.exists() {
+                return Err(format!("rules path does not exist: {}", resolved.display()));
+            }
+            resolved
+        }
+        None => match find_project_rules_dir(&root) {
+            Some(dir) => dir,
+            None => {
+                return Ok(PolicyRulesCheckView {
+                    found: false,
+                    rules_dir: String::new(),
+                    evaluated_rules: 0,
+                    error_count: 0,
+                    warning_count: 0,
+                    info_count: 0,
+                    passed: true,
+                    violations: Vec::new(),
+                    markdown: String::new(),
+                });
+            }
+        },
+    };
+
+    let paths = ProjectPaths::new(&root);
+    let snapshot = command_result(|| paths.annotated_snapshot())?;
+    let governance = paths.load_governance().ok();
+    let rulepacks = load_rulepack_path(&rules_dir)?;
+    let report = evaluate_rulepacks(&rulepacks, &snapshot, governance.as_ref());
+    let markdown = render_rule_eval_markdown(&report);
+
+    Ok(PolicyRulesCheckView {
+        found: true,
+        rules_dir: rules_dir.to_string_lossy().into_owned(),
+        evaluated_rules: report.evaluated_rules,
+        error_count: report.error_count,
+        warning_count: report.warning_count,
+        info_count: report.info_count,
+        passed: report.passed,
+        violations: report.violations,
+        markdown,
+    })
+}
+
 /// Runs a deterministic field standards audit against the cached annotated snapshot.
 #[tauri::command]
 pub async fn field_standards_audit(
@@ -282,6 +377,16 @@ pub async fn field_standards_audit(
     })
     .await
     .map_err(|error| format!("field_standards_audit task failed: {error}"))?
+}
+
+/// Evaluates Policy-as-Code custom rulepacks against a project snapshot.
+#[tauri::command]
+pub async fn policy_check_rules(
+    input: PolicyCheckRulesInput,
+) -> Result<PolicyRulesCheckView, String> {
+    tauri::async_runtime::spawn_blocking(move || policy_check_rules_sync(input))
+        .await
+        .map_err(|error| format!("policy_check_rules task failed: {error}"))?
 }
 
 #[cfg(test)]
@@ -480,6 +585,56 @@ mod tests {
         .unwrap();
         assert_eq!(limited.findings.len(), 1);
         assert_eq!(limited.finding_count, 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn policy_check_rules_sync_handles_missing_and_detects_violations() {
+        let root = make_temp_project("policy_rules");
+        let root_str = root.to_string_lossy().into_owned();
+
+        let missing = policy_check_rules_sync(PolicyCheckRulesInput {
+            project_root: root_str.clone(),
+            rules_path: None,
+        })
+        .unwrap();
+        assert!(!missing.found);
+        assert!(missing.rules_dir.is_empty());
+        assert_eq!(missing.evaluated_rules, 0);
+        assert!(missing.passed);
+        assert!(missing.violations.is_empty());
+        assert!(missing.markdown.is_empty());
+
+        let explicit_missing = policy_check_rules_sync(PolicyCheckRulesInput {
+            project_root: root_str.clone(),
+            rules_path: Some(
+                root.join("nonexistent-rules")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        });
+        assert!(explicit_missing.is_err());
+
+        let rules_dir = root.join(".dbcanon").join("rules");
+        fs::create_dir_all(&rules_dir).unwrap();
+        fs::write(
+            rules_dir.join("dw.yaml"),
+            "version: \"1\"\nname: dw-policy\nrules:\n  - id: col-comment\n    name: Column requires comment\n    severity: error\n    target: column\n    require_comment: true\n",
+        )
+        .unwrap();
+
+        let evaluated = policy_check_rules_sync(PolicyCheckRulesInput {
+            project_root: root_str,
+            rules_path: None,
+        })
+        .unwrap();
+        assert!(evaluated.found);
+        assert_eq!(evaluated.evaluated_rules, 1);
+        assert!(evaluated.error_count >= 1);
+        assert!(!evaluated.passed);
+        assert!(!evaluated.violations.is_empty());
+        assert!(evaluated.markdown.contains("## Policy Rule Check"));
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -241,6 +241,17 @@ impl<'a> McpServer<'a> {
                     "additionalProperties": false
                 }
             }),
+            json!({
+                "name": "check_custom_rules",
+                "description": "Evaluate Policy-as-Code YAML rulepacks from .dbcanon/rules, rules, or an explicit rules_path against the local catalog and governance.yaml without connecting to a database.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "rules_path": { "type": "string", "description": "Optional rulepack YAML file or directory path (defaults to .dbcanon/rules or rules under the project root)." }
+                    },
+                    "additionalProperties": false
+                }
+            }),
         ];
         if self.readonly.is_some() {
             tools.push(json!({

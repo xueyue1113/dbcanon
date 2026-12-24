@@ -22,6 +22,7 @@ pub mod relations;
 pub mod remediation;
 pub mod remediation_doc;
 pub mod sqldraft;
+pub mod weekly_report;
 
 use std::fs;
 use std::path::{Path, PathBuf};

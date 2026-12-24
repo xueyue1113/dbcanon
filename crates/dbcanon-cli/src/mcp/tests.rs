@@ -309,7 +309,8 @@ fn mcp_stdio_lifecycle_and_five_readonly_tools_work_without_credentials() {
             "request_human_review",
             "list_ai_requests",
             "audit_field_standards",
-            "get_lineage_feedback"
+            "get_lineage_feedback",
+            "check_custom_rules"
         ]
     );
 
@@ -1092,6 +1093,118 @@ fn mcp_get_lineage_feedback_suggests_comments_and_sensitivity() {
     );
     assert_eq!(filtered["table_profiles"].as_array().unwrap().len(), 1);
     assert_eq!(filtered["table_profiles"][0]["table"], "dwd_orders");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_check_custom_rules_evaluates_dw_standard_example() {
+    let dir = temp_dir("check-custom-rules");
+    fs::create_dir_all(&dir).unwrap();
+    let paths = ProjectPaths::new(&dir);
+    let snapshot = ScanSnapshot {
+        catalog: Catalog {
+            foreign_keys: Default::default(),
+            tables: vec![
+                TableMeta {
+                    name: "dwd_orders_tmp".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![ColumnMeta {
+                        name: "order_id".to_string(),
+                        data_type: "BIGINT".to_string(),
+                        nullable: false,
+                        comment: None,
+                        primary_key: true,
+                        unique: true,
+                        comment_source: None,
+                    }],
+                },
+                TableMeta {
+                    name: "dim_users".to_string(),
+                    kind: "table".to_string(),
+                    comment: Some("Users dimension".to_string()),
+                    columns: vec![ColumnMeta {
+                        name: "user_id".to_string(),
+                        data_type: "BIGINT".to_string(),
+                        nullable: false,
+                        comment: Some("User ID".to_string()),
+                        primary_key: true,
+                        unique: true,
+                        comment_source: Some("source_db".to_string()),
+                    }],
+                },
+            ],
+        },
+        routines: Vec::new(),
+        profiles: Vec::new(),
+    };
+    paths
+        .save_scan_inputs(
+            &ProjectMeta::new(DriverKind::Sqlite),
+            &snapshot,
+            &StoredSqlDocuments::default(),
+        )
+        .unwrap();
+    dbcanon_core::governance::upsert_table_governance(
+        &dir.join(dbcanon_core::governance::GOVERNANCE_FILE),
+        "dim_users",
+        Some(dbcanon_types::governance::SecurityLevel::L2),
+        Some("data_team"),
+        Some("user"),
+        Vec::new(),
+    )
+    .unwrap();
+
+    let runtime = test_runtime();
+    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+
+    let missing_resp = server
+        .handle_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"check_custom_rules","arguments":{}}}"#,
+        )
+        .unwrap();
+    let missing = parse_tool_json(&missing_resp);
+    assert_eq!(missing["found"], false);
+    assert_eq!(missing["evaluated_rules"], 0);
+    assert_eq!(missing["passed"], true);
+    assert_eq!(missing["violations"], json!([]));
+
+    let example_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/rulepacks/dw-standard.yaml");
+    let call = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "check_custom_rules",
+            "arguments": {
+                "rules_path": example_path.to_string_lossy()
+            }
+        }
+    });
+    let resp = server.handle_value(call).unwrap();
+    assert_eq!(resp["result"]["isError"], false);
+    let payload = parse_tool_json(&resp);
+    assert_eq!(payload["found"], true);
+    assert_eq!(payload["evaluated_rules"], 5);
+    assert_eq!(payload["passed"], false);
+    assert!(payload["error_count"].as_u64().unwrap() >= 2);
+    assert!(payload["warning_count"].as_u64().unwrap() >= 3);
+    assert!(payload["markdown"].as_str().unwrap().contains("FAILED"));
+
+    let violations = payload["violations"].as_array().unwrap();
+    let has_rule = |id: &str, tbl: &str| {
+        violations
+            .iter()
+            .any(|v| v["rule_id"] == id && v["table"] == tbl)
+    };
+    assert!(has_rule("dw-no-temp-table", "dwd_orders_tmp"));
+    assert!(has_rule("dw-table-owner-required", "dwd_orders_tmp"));
+    assert!(has_rule("dw-table-comment-required", "dwd_orders_tmp"));
+    assert!(has_rule("dw-column-comment-required", "dwd_orders_tmp"));
+    assert!(has_rule("dw-table-security-level", "dwd_orders_tmp"));
+    assert!(!violations.iter().any(|v| v["table"] == "dim_users"));
 
     let _ = fs::remove_dir_all(&dir);
 }

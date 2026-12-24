@@ -34,6 +34,7 @@ use crate::ai::{
 };
 use crate::ai_requests_cmd::{
     ai_request_dismiss, ai_request_resolve, ai_requests_list, field_standards_audit,
+    policy_check_rules,
 };
 use crate::catalog::{
     catalog_fields, export_inventory, gate_status, project_status, relation_mark,
@@ -43,7 +44,7 @@ use crate::connections::{connection_meta_list, connection_meta_save, connection_
 use crate::demo::{bootstrap_demo, context_preview};
 use crate::export_cmd::{
     assets_generate, assets_import_kb, assets_load, compare_changes, confirm_contract,
-    export_report, sql_draft,
+    export_report, export_weekly_report, sql_draft,
 };
 use crate::lineage::{
     lineage_ai_repair_script, lineage_analyze, lineage_column_impact, lineage_export_file,
@@ -252,7 +253,9 @@ pub fn run() {
             ai_requests_list,
             ai_request_resolve,
             ai_request_dismiss,
-            field_standards_audit
+            field_standards_audit,
+            policy_check_rules,
+            export_weekly_report
         ])
         .run(tauri::generate_context!())
         .expect("error while running dbcanon desktop");

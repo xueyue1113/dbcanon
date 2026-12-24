@@ -1,11 +1,24 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use dbcanon_core::ai_requests::request_counts;
+use dbcanon_core::custom_rules::{evaluate_rulepacks, load_rulepack_path};
+use dbcanon_core::field_standards::audit_field_standards;
+use dbcanon_core::lineage::feedback::{compute_lineage_feedback, TableLineageRole};
 use dbcanon_core::project::ProjectPaths;
 use dbcanon_export::fixes::FixDialect;
 use dbcanon_export::registry::RegistryDocument;
+use dbcanon_export::weekly_report::{
+    render_weekly_report_html, render_weekly_report_markdown, WeeklyHealthInput, WeeklyTrendPoint,
+};
 use dbcanon_export::{BundleOptions, BundleResult};
-use dbcanon_types::DbCanonError;
+use dbcanon_patrol::{ArchiveStore, DEFAULT_ARCHIVE_DIR};
+use dbcanon_types::governance::{
+    effective_table_security_level, resolve_column_governance, PiiState, SecurityLevel,
+};
+use dbcanon_types::time::iso8601_utc;
+use dbcanon_types::{DbCanonError, ExportLang};
+use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::connections;
@@ -539,4 +552,406 @@ pub(crate) fn assets_load(input: AssetsLoadInput) -> Result<AssetsGenerateResult
             gaps,
         })
     })
+}
+
+/// Payload for exporting an offline governance health weekly report.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ExportWeeklyReportInput {
+    pub project_root: String,
+    pub format: String,
+    #[serde(default)]
+    pub lang: Option<String>,
+    #[serde(default)]
+    pub out_path: Option<String>,
+}
+
+/// Summary and Markdown preview returned after exporting a weekly health report.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WeeklyReportExportResult {
+    pub output_path: String,
+    pub format: String,
+    pub coverage_pct: f64,
+    pub total_tables: usize,
+    pub open_issues: usize,
+    pub preview_markdown: String,
+}
+
+fn find_project_rules_dir(project_dir: &Path) -> Option<PathBuf> {
+    let dot_rules = project_dir.join(".dbcanon").join("rules");
+    if dot_rules.exists() {
+        return Some(dot_rules);
+    }
+    let plain_rules = project_dir.join("rules");
+    if plain_rules.exists() {
+        return Some(plain_rules);
+    }
+    None
+}
+
+fn collect_weekly_health_input(project_dir: &Path) -> Result<WeeklyHealthInput, String> {
+    let paths = ProjectPaths::new(project_dir);
+    let snapshot = paths
+        .annotated_snapshot()
+        .map_err(|error| error.to_string())?;
+    let registry = paths.load_registry().ok();
+    let governance = paths.load_governance().ok();
+
+    let total_tables = snapshot.catalog.tables.len();
+    let mut total_columns = 0usize;
+    let mut documented_columns = 0usize;
+    let mut l1_tables = 0usize;
+    let mut l2_tables = 0usize;
+    let mut l3_tables = 0usize;
+    let mut l4_tables = 0usize;
+    let mut confirmed_pii = 0usize;
+    let mut suspected_pii = 0usize;
+
+    for table in &snapshot.catalog.tables {
+        let column_names: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
+        match effective_table_security_level(&table.name, &column_names, governance.as_ref()) {
+            Some(SecurityLevel::L1) => l1_tables += 1,
+            Some(SecurityLevel::L2) => l2_tables += 1,
+            Some(SecurityLevel::L3) => l3_tables += 1,
+            Some(SecurityLevel::L4) => l4_tables += 1,
+            None => {}
+        }
+        for col in &table.columns {
+            total_columns += 1;
+            if col
+                .comment
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty())
+            {
+                documented_columns += 1;
+            }
+            let effective = resolve_column_governance(&table.name, &col.name, governance.as_ref());
+            match effective.pii_state {
+                Some(PiiState::Confirmed) => confirmed_pii += 1,
+                Some(PiiState::Suspected) => suspected_pii += 1,
+                _ => {}
+            }
+        }
+    }
+
+    let coverage_pct = dbcanon_core::gate::round_pct_1dec(documented_columns, total_columns, 100.0);
+    let open_issues = registry
+        .as_ref()
+        .map(|reg| {
+            reg.issues
+                .iter()
+                .filter(|issue| {
+                    !issue
+                        .evidence
+                        .iter()
+                        .any(|entry| entry.kind == "issue_resolution")
+                })
+                .count()
+        })
+        .unwrap_or(0);
+
+    let mut trend = Vec::new();
+    let archive_dir = project_dir.join(DEFAULT_ARCHIVE_DIR);
+    if archive_dir.is_dir() {
+        if let Ok(store) = ArchiveStore::open(&archive_dir) {
+            let entries = store.entries();
+            let start = entries.len().saturating_sub(12);
+            for entry in &entries[start..] {
+                let date = if entry.created_at.len() >= 10 {
+                    entry.created_at[..10].to_string()
+                } else {
+                    entry.id.clone()
+                };
+                let entry_cov = entry
+                    .metrics
+                    .as_ref()
+                    .map(|m| m.comment_coverage_pct)
+                    .unwrap_or(0.0);
+                let entry_issues = entry
+                    .metrics
+                    .as_ref()
+                    .map(|m| m.open_issues)
+                    .unwrap_or(entry.issue_count);
+                trend.push(WeeklyTrendPoint {
+                    date,
+                    coverage_pct: entry_cov,
+                    open_issues: entry_issues,
+                });
+            }
+        }
+    }
+
+    let open_ai_requests = request_counts(&paths.root)
+        .map(|counts| counts.open)
+        .unwrap_or(0);
+
+    let field_standards_score_pct = audit_field_standards(&snapshot.catalog, None).score_pct;
+
+    let (custom_rule_errors, custom_rule_warnings) = match find_project_rules_dir(project_dir) {
+        Some(rules_dir) => match load_rulepack_path(&rules_dir) {
+            Ok(rulepacks) if !rulepacks.is_empty() => {
+                let report = evaluate_rulepacks(&rulepacks, &snapshot, governance.as_ref());
+                (report.error_count, report.warning_count)
+            }
+            _ => (0, 0),
+        },
+        None => (0, 0),
+    };
+
+    let graphs: Vec<dbcanon_core::lineage::LineageGraph> =
+        match dbcanon_core::lineage::list_graphs(project_dir) {
+            Ok(entries) => entries
+                .into_iter()
+                .take(50)
+                .filter_map(|entry| dbcanon_core::lineage::load_graph(project_dir, &entry.id).ok())
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+
+    let (top_hub_tables, orphan_tables_count) = if !graphs.is_empty() {
+        let annotations = paths.load_project_annotations().ok();
+        let plan = compute_lineage_feedback(
+            &graphs,
+            &snapshot,
+            governance.as_ref(),
+            annotations.as_deref(),
+        );
+        let orphans = plan
+            .table_profiles
+            .iter()
+            .filter(|profile| profile.role == TableLineageRole::Orphan)
+            .count();
+        let mut hubs: Vec<_> = plan
+            .table_profiles
+            .iter()
+            .filter(|profile| profile.role == TableLineageRole::Hub)
+            .collect();
+        hubs.sort_by(|a, b| {
+            let deg_a = a.upstream_count.saturating_add(a.downstream_count);
+            let deg_b = b.upstream_count.saturating_add(b.downstream_count);
+            deg_b.cmp(&deg_a).then_with(|| a.table.cmp(&b.table))
+        });
+        let top_hubs = hubs
+            .into_iter()
+            .take(10)
+            .map(|profile| profile.table.clone())
+            .collect();
+        (top_hubs, orphans)
+    } else {
+        (Vec::new(), 0)
+    };
+
+    let project_name = project_dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "dbcanon-project".to_string());
+
+    Ok(WeeklyHealthInput {
+        project_name,
+        generated_at_utc: iso8601_utc(std::time::SystemTime::now()),
+        total_tables,
+        total_columns,
+        documented_columns,
+        coverage_pct,
+        open_issues,
+        l1_tables,
+        l2_tables,
+        l3_tables,
+        l4_tables,
+        confirmed_pii,
+        suspected_pii,
+        open_ai_requests,
+        field_standards_score_pct,
+        custom_rule_errors,
+        custom_rule_warnings,
+        trend,
+        top_hub_tables,
+        orphan_tables_count,
+    })
+}
+
+fn export_weekly_report_sync(
+    input: ExportWeeklyReportInput,
+) -> Result<WeeklyReportExportResult, String> {
+    let project_root = command_result(|| require_text(Some(&input.project_root), "project root"))?;
+    let (normalized_format, default_filename) =
+        match input.format.trim().to_ascii_lowercase().as_str() {
+            "html" => ("html", "weekly-health-report.html"),
+            "markdown" | "md" => ("markdown", "weekly-health-report.md"),
+            other => {
+                return Err(format!(
+                    "unsupported weekly report format '{other}'; expected html, markdown, or md"
+                ));
+            }
+        };
+    let lang = match input.lang.as_deref().map(str::trim) {
+        Some(value) if value.eq_ignore_ascii_case("en") => ExportLang::En,
+        _ => ExportLang::Zh,
+    };
+
+    let root = Path::new(&project_root);
+    let paths = ProjectPaths::new(root);
+    let weekly_input = collect_weekly_health_input(root)?;
+    let preview_markdown = render_weekly_report_markdown(&weekly_input, lang);
+    let rendered = if normalized_format == "html" {
+        render_weekly_report_html(&weekly_input, lang)
+    } else {
+        preview_markdown.clone()
+    };
+
+    let target_path = match input.out_path.as_deref().map(str::trim) {
+        Some(custom) if !custom.is_empty() => PathBuf::from(custom),
+        _ => paths.report_dir().join(default_filename),
+    };
+    if let Some(parent) = target_path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent).map_err(|error| {
+            format!(
+                "cannot create report directory {}: {error}",
+                parent.display()
+            )
+        })?;
+    }
+    fs::write(&target_path, &rendered).map_err(|error| {
+        format!(
+            "cannot write weekly report {}: {error}",
+            target_path.display()
+        )
+    })?;
+
+    Ok(WeeklyReportExportResult {
+        output_path: target_path.to_string_lossy().into_owned(),
+        format: normalized_format.to_string(),
+        coverage_pct: weekly_input.coverage_pct,
+        total_tables: weekly_input.total_tables,
+        open_issues: weekly_input.open_issues,
+        preview_markdown,
+    })
+}
+
+/// Exports an offline governance health weekly report as HTML or Markdown.
+#[tauri::command]
+pub async fn export_weekly_report(
+    input: ExportWeeklyReportInput,
+) -> Result<WeeklyReportExportResult, String> {
+    tauri::async_runtime::spawn_blocking(move || export_weekly_report_sync(input))
+        .await
+        .map_err(|error| format!("export_weekly_report task failed: {error}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dbcanon_core::project::{ProjectMeta, StoredSqlDocuments};
+    use dbcanon_types::{Catalog, ColumnMeta, DriverKind, ScanSnapshot, TableMeta};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn make_temp_project(label: &str) -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "dbcanon_export_cmd_{label}_{}_{nonce}",
+            std::process::id()
+        ));
+        let paths = ProjectPaths::new(&root);
+        let snapshot = ScanSnapshot {
+            catalog: Catalog {
+                foreign_keys: Default::default(),
+                tables: vec![TableMeta {
+                    name: "dwd_orders".to_string(),
+                    kind: "table".to_string(),
+                    comment: Some("Orders fact".to_string()),
+                    columns: vec![
+                        ColumnMeta {
+                            name: "order_id".to_string(),
+                            data_type: "BIGINT".to_string(),
+                            nullable: false,
+                            comment: Some("Order identifier".to_string()),
+                            primary_key: true,
+                            unique: true,
+                            comment_source: Some("database".to_string()),
+                        },
+                        ColumnMeta {
+                            name: "buyer_phone".to_string(),
+                            data_type: "VARCHAR(32)".to_string(),
+                            nullable: true,
+                            comment: None,
+                            primary_key: false,
+                            unique: false,
+                            comment_source: None,
+                        },
+                    ],
+                }],
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        paths
+            .save_scan_inputs(
+                &ProjectMeta::new(DriverKind::Sqlite),
+                &snapshot,
+                &StoredSqlDocuments::default(),
+            )
+            .unwrap();
+        root
+    }
+
+    #[test]
+    fn export_weekly_report_sync_writes_html_and_markdown_offline() {
+        let root = make_temp_project("weekly_report");
+        let root_str = root.to_string_lossy().into_owned();
+
+        let md_result = export_weekly_report_sync(ExportWeeklyReportInput {
+            project_root: root_str.clone(),
+            format: "md".to_string(),
+            lang: Some("zh".to_string()),
+            out_path: None,
+        })
+        .unwrap();
+        assert_eq!(md_result.format, "markdown");
+        assert_eq!(md_result.total_tables, 1);
+        assert_eq!(md_result.coverage_pct, 50.0);
+        assert_eq!(md_result.open_issues, 0);
+        assert!(md_result.preview_markdown.contains("数据治理健康度周报"));
+        assert!(md_result.preview_markdown.contains("50.0% (1/2)"));
+        let md_path = PathBuf::from(&md_result.output_path);
+        assert!(md_path.is_file());
+        assert_eq!(
+            md_path.file_name().and_then(|name| name.to_str()),
+            Some("weekly-health-report.md")
+        );
+
+        let html_target = root.join("custom").join("weekly-health-report.html");
+        let html_result = export_weekly_report_sync(ExportWeeklyReportInput {
+            project_root: root_str.clone(),
+            format: "html".to_string(),
+            lang: Some("en".to_string()),
+            out_path: Some(html_target.to_string_lossy().into_owned()),
+        })
+        .unwrap();
+        assert_eq!(html_result.format, "html");
+        assert!(html_target.is_file());
+        let html_text = fs::read_to_string(&html_target).unwrap();
+        assert!(html_text.contains("Governance Health Weekly Report"));
+        assert!(html_text.contains("@media print"));
+        assert!(!html_text.contains("http"));
+        assert!(!html_text.contains("//"));
+        assert!(html_result
+            .preview_markdown
+            .contains("Governance Health Weekly Report"));
+
+        let bad_format = export_weekly_report_sync(ExportWeeklyReportInput {
+            project_root: root_str,
+            format: "pdf".to_string(),
+            lang: None,
+            out_path: None,
+        });
+        assert!(bad_format.is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

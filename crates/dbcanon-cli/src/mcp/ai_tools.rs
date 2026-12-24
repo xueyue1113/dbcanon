@@ -1,16 +1,20 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use dbcanon_core::ai_requests::{
     ai_requests_index_path, list_requests, request_counts, submit_request, AiRequestFilter,
     AiRequestInput, AiRequestKind, AiRequestPriority, AiRequestStatus, AI_REQUESTS_DIR,
     AI_REQUESTS_INDEX_FILE,
 };
+use dbcanon_core::custom_rules::{
+    evaluate_rulepacks, load_rulepack_path, render_rule_eval_markdown,
+};
 use dbcanon_core::field_standards::audit_field_standards;
-use dbcanon_types::{Catalog, ColumnMeta, ForeignKeys, TableMeta};
+use dbcanon_types::{Catalog, ColumnMeta, ForeignKeys, ScanSnapshot, TableMeta};
 use serde_json::{json, Map, Value};
 
 use super::handlers::{optional_positive_int_arg, optional_string_arg, required_string_arg};
-use super::protocol::{jsonrpc_error, tool_result_ok, ERR_INVALID_PARAMS};
+use super::protocol::{jsonrpc_error, tool_result_error, tool_result_ok, ERR_INVALID_PARAMS};
 use super::*;
 
 impl<'a> McpServer<'a> {
@@ -209,6 +213,83 @@ impl<'a> McpServer<'a> {
             "by_rule": report.by_rule,
             "total_matched": total_matched,
             "findings": findings,
+        });
+        tool_result_ok(req_id, &payload)
+    }
+
+    pub(super) fn call_check_custom_rules(
+        &self,
+        req_id: Value,
+        args: &Map<String, Value>,
+    ) -> Value {
+        let explicit_path = match optional_string_arg(args, "rules_path") {
+            Ok(value) => value.and_then(|raw| {
+                let trimmed = raw.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            }),
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+
+        let rules_path = if let Some(raw) = explicit_path {
+            let candidate = PathBuf::from(&raw);
+            let resolved = if candidate.is_absolute() {
+                candidate
+            } else {
+                self.context.root_dir.join(candidate)
+            };
+            if !resolved.exists() {
+                return tool_result_error(
+                    req_id,
+                    format!("rulepack path does not exist: {}", resolved.display()),
+                );
+            }
+            resolved
+        } else {
+            let dot_rules = self.context.root_dir.join(".dbcanon").join("rules");
+            let plain_rules = self.context.root_dir.join("rules");
+            if dot_rules.exists() {
+                dot_rules
+            } else if plain_rules.exists() {
+                plain_rules
+            } else {
+                let payload = json!({
+                    "found": false,
+                    "rules_dir": Value::Null,
+                    "evaluated_rules": 0,
+                    "error_count": 0,
+                    "warning_count": 0,
+                    "info_count": 0,
+                    "passed": true,
+                    "violations": [],
+                    "markdown": "No custom rulepack directory found (.dbcanon/rules or rules).",
+                });
+                return tool_result_ok(req_id, &payload);
+            }
+        };
+
+        let rulepacks = match load_rulepack_path(&rules_path) {
+            Ok(packs) => packs,
+            Err(error) => return tool_result_error(req_id, error),
+        };
+
+        let (catalog, _annotations) = self.build_audit_inputs();
+        let snapshot = ScanSnapshot {
+            catalog,
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        let report = evaluate_rulepacks(&rulepacks, &snapshot, Some(&self.context.governance));
+        let markdown = render_rule_eval_markdown(&report);
+        let payload = json!({
+            "found": true,
+            "rules_dir": rules_path.to_string_lossy(),
+            "evaluated_rules": report.evaluated_rules,
+            "error_count": report.error_count,
+            "warning_count": report.warning_count,
+            "info_count": report.info_count,
+            "passed": report.passed,
+            "violations": report.violations,
+            "markdown": markdown,
         });
         tool_result_ok(req_id, &payload)
     }

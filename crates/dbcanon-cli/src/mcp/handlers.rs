@@ -71,6 +71,7 @@ impl<'a> McpServer<'a> {
             "request_human_review" => self.call_request_human_review(req_id, args),
             "list_ai_requests" => self.call_list_ai_requests(req_id, args),
             "audit_field_standards" => self.call_audit_field_standards(req_id, args),
+            "check_custom_rules" => self.call_check_custom_rules(req_id, args),
             "query_readonly" => self.call_query_readonly(req_id, args),
             other => jsonrpc_error(
                 req_id,

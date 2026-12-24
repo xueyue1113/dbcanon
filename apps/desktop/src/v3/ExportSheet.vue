@@ -24,6 +24,7 @@ import {
   type WikiLinkStyle,
 } from "./api";
 import { gateStatus, type GateReportView } from "../api";
+import { exportWeeklyReport, type WeeklyReportExportResult } from "./api/ai";
 import { projectRoot, showToast, state, t, toast } from "./state";
 
 const sheetEl = ref<HTMLElement | null>(null);
@@ -490,6 +491,49 @@ async function copyCurrent(): Promise<void> {
   toast(t("toastCopied"));
 }
 
+const weeklyBusy = ref<"" | "html" | "markdown">("");
+const lastWeekly = ref<WeeklyReportExportResult | null>(null);
+
+async function runWeeklyExport(format: "html" | "markdown"): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || weeklyBusy.value) return;
+  weeklyBusy.value = format;
+  error.value = "";
+  try {
+    const res = await exportWeeklyReport({
+      project_root: root,
+      format,
+      lang: state.lang === "zh" ? "zh" : "en",
+    });
+    lastWeekly.value = res;
+    showExportSuccess(t("exportWeeklyDone", res.output_path), parentDirOf(res.output_path));
+  } catch (reason) {
+    error.value = String(reason);
+  } finally {
+    weeklyBusy.value = "";
+  }
+}
+
+async function copyWeeklyPreview(): Promise<void> {
+  const md = lastWeekly.value?.preview_markdown ?? "";
+  if (!md) return;
+  try {
+    await copyText(md);
+    toast(t("toastCopied"));
+  } catch (reason) {
+    error.value = String(reason);
+  }
+}
+
+async function openLastWeeklyFile(): Promise<void> {
+  if (!lastWeekly.value?.output_path) return;
+  try {
+    await openPath(lastWeekly.value.output_path);
+  } catch (reason) {
+    error.value = String(reason);
+  }
+}
+
 onMounted(() => {
   void refresh();
   void loadGroups();
@@ -723,6 +767,54 @@ onMounted(() => {
           </div>
         </div>
 
+        <div class="export-weekly-bar">
+          <div class="export-weekly-top">
+            <div class="export-standards-head">
+              <span class="export-prefix-title">{{ t("exportWeeklyTitle") }}</span>
+              <span class="section-note">{{ t("exportWeeklyHint") }}</span>
+            </div>
+            <div class="export-weekly-actions">
+              <button
+                type="button"
+                class="btn btn-sm btn-primary"
+                :disabled="Boolean(weeklyBusy)"
+                @click="runWeeklyExport('html')"
+              >
+                {{ t("exportWeeklyHtml") }}
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                :disabled="Boolean(weeklyBusy)"
+                @click="runWeeklyExport('markdown')"
+              >
+                {{ t("exportWeeklyMarkdown") }}
+              </button>
+              <button
+                v-if="lastWeekly && lastWeekly.preview_markdown"
+                type="button"
+                class="btn btn-sm"
+                @click="copyWeeklyPreview()"
+              >
+                <Icon name="copy" :size="12" />
+                <span>{{ t("exportWeeklyCopyPreview") }}</span>
+              </button>
+              <button
+                v-if="lastWeekly"
+                type="button"
+                class="btn btn-sm"
+                @click="openLastWeeklyFile()"
+              >
+                {{ t("exportWeeklyOpenFile") }}
+              </button>
+            </div>
+          </div>
+          <div v-if="lastWeekly" class="export-weekly-meta mono tabular">
+            <span>{{ t("exportWeeklySummary", lastWeekly.total_tables, Number(lastWeekly.coverage_pct).toFixed(1), lastWeekly.open_issues) }}</span>
+            <span class="export-weekly-path">{{ lastWeekly.output_path }}</span>
+          </div>
+        </div>
+
         <div class="export-split">
           <div class="export-sidebar">
             <div class="export-sidebar-title">{{ t("exportAllFiles", files.length) }}</div>
@@ -892,3 +984,45 @@ onMounted(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.export-weekly-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border: 1px solid var(--dc-line);
+  border-radius: var(--dc-r-md);
+  background: var(--dc-inset);
+}
+
+.export-weekly-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.export-weekly-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.export-weekly-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-text-2);
+}
+
+.export-weekly-path {
+  color: var(--dc-text-3);
+  word-break: break-all;
+}
+</style>

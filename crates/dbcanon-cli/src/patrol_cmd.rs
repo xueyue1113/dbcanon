@@ -3,21 +3,33 @@ use std::io::{self, BufRead};
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
+use dbcanon_core::ai_requests::request_counts;
 use dbcanon_core::application::ApplicationService;
 use dbcanon_core::assets::build_semantic_annotations;
+use dbcanon_core::custom_rules::{evaluate_rulepacks, load_rulepack_path};
+use dbcanon_core::field_standards::audit_field_standards;
+use dbcanon_core::lineage::feedback::{compute_lineage_feedback, TableLineageRole};
 use dbcanon_core::project::{fold_source_failures, ProjectPaths};
 use dbcanon_export::registry::RegistryDocument;
+use dbcanon_export::weekly_report::{
+    render_weekly_report_html, render_weekly_report_markdown, WeeklyHealthInput, WeeklyTrendPoint,
+};
 use dbcanon_notify::{render, Dispatcher, MessageContext, NotificationDigest, NotifyConfig};
 use dbcanon_patrol::{
     commit_archive, new_issue_count, structural_changes, ArchiveStore, CommitContext,
     GitCommitOptions, GitOutcome, RecordRequest, DEFAULT_ARCHIVE_DIR, DEFAULT_RETAIN,
 };
 use dbcanon_types::changeset::ChangeSet;
+use dbcanon_types::governance::{
+    effective_table_security_level, resolve_column_governance, PiiState, SecurityLevel,
+};
+use dbcanon_types::time::iso8601_utc;
 use dbcanon_types::{ExportLang, ScanSnapshot};
 
 use crate::connection_args::{
     registered_driver_factories, unknown_driver_message, ScanConnectionArgs,
 };
+use crate::lineage_cmd::{lineage_store_paths, load_project_lineage_graphs};
 use crate::OutputFormat;
 
 #[derive(Debug, Subcommand)]
@@ -42,6 +54,8 @@ pub enum PatrolCommand {
     NotifyTest(NotifyTestArgs),
     #[command(about = "Store an SMTP password in the system keyring without echoing it.")]
     SecretSet(SecretSetArgs),
+    #[command(about = "Generate an offline governance health weekly report (Markdown or HTML).")]
+    Report(PatrolReportArgs),
 }
 
 #[derive(Debug, Args)]
@@ -198,6 +212,32 @@ pub struct SecretSetArgs {
     pub account: String,
 }
 
+#[derive(Debug, Args)]
+pub struct PatrolReportArgs {
+    #[arg(value_name = "PROJECT_DIR", help = "Project directory to inspect.")]
+    pub project: String,
+    #[arg(
+        long,
+        default_value = "md",
+        value_name = "FORMAT",
+        help = "Output format: md or html."
+    )]
+    pub format: String,
+    #[arg(
+        long,
+        default_value = "zh",
+        value_name = "LANG",
+        help = "Report language: zh (default) or en."
+    )]
+    pub lang: String,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Write the report to this file instead of stdout."
+    )]
+    pub out: Option<String>,
+}
+
 fn parse_lang(value: Option<&str>) -> Result<ExportLang, Box<dyn std::error::Error>> {
     match value {
         Some(text) => Ok(ExportLang::parse(text)?),
@@ -220,6 +260,7 @@ pub fn run_patrol(
         PatrolCommand::Prune(args) => prune_entries(args),
         PatrolCommand::NotifyTest(args) => notify_test(args),
         PatrolCommand::SecretSet(args) => secret_set(args),
+        PatrolCommand::Report(args) => generate_report(args),
     }
 }
 
@@ -635,4 +676,307 @@ fn secret_set(args: SecretSetArgs) -> Result<(), PatrolErrorBox> {
         args.service, args.account
     );
     Ok(())
+}
+
+fn find_project_rules_dir(project_dir: &Path) -> Option<PathBuf> {
+    let dot_rules = project_dir.join(".dbcanon").join("rules");
+    if dot_rules.exists() {
+        return Some(dot_rules);
+    }
+    let plain_rules = project_dir.join("rules");
+    if plain_rules.exists() {
+        return Some(plain_rules);
+    }
+    None
+}
+
+fn collect_weekly_health_input(project_dir: &Path) -> Result<WeeklyHealthInput, PatrolErrorBox> {
+    let paths = ProjectPaths::new(project_dir);
+    let snapshot = paths.annotated_snapshot()?;
+    let registry = paths.load_registry().ok();
+    let governance = paths.load_governance().ok();
+
+    let total_tables = snapshot.catalog.tables.len();
+    let mut total_columns = 0usize;
+    let mut documented_columns = 0usize;
+    let mut l1_tables = 0usize;
+    let mut l2_tables = 0usize;
+    let mut l3_tables = 0usize;
+    let mut l4_tables = 0usize;
+    let mut confirmed_pii = 0usize;
+    let mut suspected_pii = 0usize;
+
+    for table in &snapshot.catalog.tables {
+        let column_names: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
+        match effective_table_security_level(&table.name, &column_names, governance.as_ref()) {
+            Some(SecurityLevel::L1) => l1_tables += 1,
+            Some(SecurityLevel::L2) => l2_tables += 1,
+            Some(SecurityLevel::L3) => l3_tables += 1,
+            Some(SecurityLevel::L4) => l4_tables += 1,
+            None => {}
+        }
+        for col in &table.columns {
+            total_columns += 1;
+            if col
+                .comment
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty())
+            {
+                documented_columns += 1;
+            }
+            let effective = resolve_column_governance(&table.name, &col.name, governance.as_ref());
+            match effective.pii_state {
+                Some(PiiState::Confirmed) => confirmed_pii += 1,
+                Some(PiiState::Suspected) => suspected_pii += 1,
+                _ => {}
+            }
+        }
+    }
+
+    let coverage_pct = dbcanon_core::gate::round_pct_1dec(documented_columns, total_columns, 100.0);
+    let open_issues = registry
+        .as_ref()
+        .map(|reg| {
+            reg.issues
+                .iter()
+                .filter(|issue| {
+                    !issue
+                        .evidence
+                        .iter()
+                        .any(|entry| entry.kind == "issue_resolution")
+                })
+                .count()
+        })
+        .unwrap_or(0);
+
+    let mut trend = Vec::new();
+    let archive_dir = project_dir.join(DEFAULT_ARCHIVE_DIR);
+    if archive_dir.is_dir() {
+        if let Ok(store) = ArchiveStore::open(&archive_dir) {
+            let entries = store.entries();
+            let start = entries.len().saturating_sub(12);
+            for entry in &entries[start..] {
+                let date = if entry.created_at.len() >= 10 {
+                    entry.created_at[..10].to_string()
+                } else {
+                    entry.id.clone()
+                };
+                let entry_cov = entry
+                    .metrics
+                    .as_ref()
+                    .map(|m| m.comment_coverage_pct)
+                    .unwrap_or(0.0);
+                let entry_issues = entry
+                    .metrics
+                    .as_ref()
+                    .map(|m| m.open_issues)
+                    .unwrap_or(entry.issue_count);
+                trend.push(WeeklyTrendPoint {
+                    date,
+                    coverage_pct: entry_cov,
+                    open_issues: entry_issues,
+                });
+            }
+        }
+    }
+
+    let open_ai_requests = request_counts(&paths.root)
+        .map(|counts| counts.open)
+        .unwrap_or(0);
+
+    let field_standards_score_pct = audit_field_standards(&snapshot.catalog, None).score_pct;
+
+    let (custom_rule_errors, custom_rule_warnings) = match find_project_rules_dir(project_dir) {
+        Some(rules_dir) => match load_rulepack_path(&rules_dir) {
+            Ok(rulepacks) if !rulepacks.is_empty() => {
+                let report = evaluate_rulepacks(&rulepacks, &snapshot, governance.as_ref());
+                (report.error_count, report.warning_count)
+            }
+            _ => (0, 0),
+        },
+        None => (0, 0),
+    };
+
+    let (top_hub_tables, orphan_tables_count) = if lineage_store_paths(project_dir).root().is_dir()
+    {
+        match load_project_lineage_graphs(project_dir) {
+            Ok(graphs) if !graphs.is_empty() => {
+                let annotations = paths.load_project_annotations().ok();
+                let plan = compute_lineage_feedback(
+                    &graphs,
+                    &snapshot,
+                    governance.as_ref(),
+                    annotations.as_deref(),
+                );
+                let orphans = plan
+                    .table_profiles
+                    .iter()
+                    .filter(|p| p.role == TableLineageRole::Orphan)
+                    .count();
+                let mut hubs: Vec<_> = plan
+                    .table_profiles
+                    .iter()
+                    .filter(|p| p.role == TableLineageRole::Hub)
+                    .collect();
+                hubs.sort_by(|a, b| {
+                    let deg_a = a.upstream_count.saturating_add(a.downstream_count);
+                    let deg_b = b.upstream_count.saturating_add(b.downstream_count);
+                    deg_b.cmp(&deg_a).then_with(|| a.table.cmp(&b.table))
+                });
+                let top_hubs = hubs.into_iter().take(10).map(|p| p.table.clone()).collect();
+                (top_hubs, orphans)
+            }
+            _ => (Vec::new(), 0),
+        }
+    } else {
+        (Vec::new(), 0)
+    };
+
+    let project_name = project_dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "dbcanon-project".to_string());
+
+    Ok(WeeklyHealthInput {
+        project_name,
+        generated_at_utc: iso8601_utc(std::time::SystemTime::now()),
+        total_tables,
+        total_columns,
+        documented_columns,
+        coverage_pct,
+        open_issues,
+        l1_tables,
+        l2_tables,
+        l3_tables,
+        l4_tables,
+        confirmed_pii,
+        suspected_pii,
+        open_ai_requests,
+        field_standards_score_pct,
+        custom_rule_errors,
+        custom_rule_warnings,
+        trend,
+        top_hub_tables,
+        orphan_tables_count,
+    })
+}
+
+fn generate_report(args: PatrolReportArgs) -> Result<(), PatrolErrorBox> {
+    let lang = ExportLang::parse(&args.lang)?;
+    let format = args.format.trim().to_ascii_lowercase();
+    let project_dir = Path::new(args.project.trim());
+    let input = collect_weekly_health_input(project_dir)?;
+    let rendered = match format.as_str() {
+        "md" | "markdown" => render_weekly_report_markdown(&input, lang),
+        "html" => render_weekly_report_html(&input, lang),
+        other => {
+            return Err(format!("unsupported report format '{other}'; expected md or html").into());
+        }
+    };
+
+    if let Some(out_path) = &args.out {
+        let target = Path::new(out_path);
+        if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(target, &rendered)?;
+        println!("report written to {}", target.display());
+    } else {
+        print!("{rendered}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dbcanon_core::project::{ProjectMeta, StoredSqlDocuments};
+    use dbcanon_types::{Catalog, ColumnMeta, DriverKind, TableMeta};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_project_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "dbcanon-patrol-report-{label}-{}-{nanos}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn patrol_report_generates_markdown_and_offline_html() {
+        let root = temp_project_dir("basic");
+        let paths = ProjectPaths::new(&root);
+        let snapshot = ScanSnapshot {
+            catalog: Catalog {
+                foreign_keys: Default::default(),
+                tables: vec![TableMeta {
+                    name: "dwd_orders".to_string(),
+                    kind: "table".to_string(),
+                    comment: Some("Orders fact".to_string()),
+                    columns: vec![
+                        ColumnMeta {
+                            name: "order_id".to_string(),
+                            data_type: "BIGINT".to_string(),
+                            nullable: false,
+                            comment: Some("Order ID".to_string()),
+                            primary_key: true,
+                            unique: true,
+                            comment_source: Some("source_db".to_string()),
+                        },
+                        ColumnMeta {
+                            name: "buyer_phone".to_string(),
+                            data_type: "VARCHAR".to_string(),
+                            nullable: true,
+                            comment: None,
+                            primary_key: false,
+                            unique: false,
+                            comment_source: None,
+                        },
+                    ],
+                }],
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        paths
+            .save_scan_inputs(
+                &ProjectMeta::new(DriverKind::Sqlite),
+                &snapshot,
+                &StoredSqlDocuments::default(),
+            )
+            .unwrap();
+
+        let md_path = root.join("out").join("weekly.md");
+        generate_report(PatrolReportArgs {
+            project: root.to_string_lossy().into_owned(),
+            format: "md".to_string(),
+            lang: "zh".to_string(),
+            out: Some(md_path.to_string_lossy().into_owned()),
+        })
+        .unwrap();
+        let md = fs::read_to_string(&md_path).unwrap();
+        assert!(md.contains("数据治理健康度周报"));
+        assert!(md.contains("50.0% (1/2)"));
+
+        let html_path = root.join("out").join("weekly.html");
+        generate_report(PatrolReportArgs {
+            project: root.to_string_lossy().into_owned(),
+            format: "html".to_string(),
+            lang: "en".to_string(),
+            out: Some(html_path.to_string_lossy().into_owned()),
+        })
+        .unwrap();
+        let html = fs::read_to_string(&html_path).unwrap();
+        assert!(html.contains("Governance Health Weekly Report"));
+        assert!(html.contains("@media print"));
+        assert!(!html.contains("http://"));
+        assert!(!html.contains("https://"));
+        assert!(!html.contains("//"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

@@ -2,7 +2,12 @@
 import { computed, onMounted, ref, watch } from "vue";
 import ErrorBanner from "./ErrorBanner.vue";
 import Icon from "./Icon.vue";
-import { fieldStandardsAudit, type FieldStandardReport } from "./api/ai";
+import {
+  fieldStandardsAudit,
+  policyCheckRules,
+  type FieldStandardReport,
+  type PolicyRulesCheckView,
+} from "./api/ai";
 import { copyText } from "./clipboard";
 import { openTable, projectRoot, t, toast } from "./state";
 
@@ -10,6 +15,8 @@ const report = ref<FieldStandardReport | null>(null);
 const selectedRule = ref<string>("all");
 const loading = ref(false);
 const errorText = ref("");
+const policy = ref<PolicyRulesCheckView | null>(null);
+const policyLoading = ref(false);
 
 const ruleKeys = computed<{ code: string; count: number }[]>(() => {
   const byRule = report.value?.by_rule ?? {};
@@ -53,14 +60,54 @@ function severityLabel(severity: string): string {
   return value === key ? severity : value;
 }
 
+function policySeverityLabel(severity: string): string {
+  const key = `pcSev_${severity}`;
+  const value = t(key);
+  return value === key ? severity : value;
+}
+
+async function loadPolicy(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) {
+    policy.value = null;
+    return;
+  }
+  policyLoading.value = true;
+  try {
+    const res = await policyCheckRules({ project_root: root });
+    if (res && typeof res === "object" && typeof res.found === "boolean") {
+      policy.value = res;
+    } else {
+      policy.value = null;
+    }
+  } catch {
+    policy.value = null;
+  } finally {
+    policyLoading.value = false;
+  }
+}
+
+async function copyPolicyMarkdown(): Promise<void> {
+  const md = policy.value?.markdown ?? "";
+  if (!md) return;
+  try {
+    await copyText(md);
+    toast(t("toastCopied"));
+  } catch (reason) {
+    toast(String(reason));
+  }
+}
+
 async function runAudit(): Promise<void> {
   const root = projectRoot.value;
   if (!root) {
     report.value = null;
+    policy.value = null;
     return;
   }
   loading.value = true;
   errorText.value = "";
+  void loadPolicy();
   try {
     report.value = await fieldStandardsAudit({
       project_root: root,
@@ -214,5 +261,300 @@ onMounted(() => {
         </tbody>
       </table>
     </div>
+
+    <section v-if="projectRoot && policy" class="pc-section" :aria-label="t('pcTitle')">
+      <div class="pc-head">
+        <div class="pc-head-text">
+          <div class="pc-title-row">
+            <h3 class="pc-title">{{ t("pcTitle") }}</h3>
+            <span v-if="policy.found" class="pc-status" :class="policy.passed ? 'is-pass' : 'is-fail'">
+              {{ policy.passed ? t("pcPassed") : t("pcFailed") }}
+            </span>
+            <span v-if="policy.rules_dir" class="pc-dir dc-mono">{{ policy.rules_dir }}</span>
+          </div>
+          <p class="pc-hint">{{ t("pcHint") }}</p>
+        </div>
+        <div class="pc-head-actions">
+          <button
+            v-if="policy.found && policy.markdown"
+            type="button"
+            class="btn btn-sm"
+            @click="copyPolicyMarkdown()"
+          >
+            <Icon name="copy" :size="12" />
+            <span>{{ t("pcCopyMarkdown") }}</span>
+          </button>
+          <button type="button" class="btn btn-sm" :disabled="policyLoading" @click="loadPolicy()">
+            {{ t("pcRefresh") }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="!policy.found" class="pc-empty">
+        <div class="pc-empty-title">{{ t("pcEmptyTitle") }}</div>
+        <p class="pc-empty-hint">{{ t("pcEmptyHint") }}</p>
+      </div>
+
+      <template v-else>
+        <div class="pc-metrics dc-num">
+          <span class="pc-badge is-neutral">{{ t("pcRulesCount", policy.evaluated_rules) }}</span>
+          <span class="pc-badge is-error">{{ t("pcErrCount", policy.error_count) }}</span>
+          <span class="pc-badge is-warning">{{ t("pcWarnCount", policy.warning_count) }}</span>
+          <span class="pc-badge is-info">{{ t("pcInfoCount", policy.info_count) }}</span>
+        </div>
+
+        <div v-if="!policy.violations.length" class="pc-pass-box">
+          <Icon name="check" :size="14" />
+          <span>{{ t("pcNoViolations") }}</span>
+        </div>
+
+        <div v-else class="table-wrap pc-table-wrap">
+          <table class="precision-table pc-table">
+            <thead>
+              <tr>
+                <th>{{ t("pcColSeverity") }}</th>
+                <th>{{ t("pcColRule") }}</th>
+                <th>{{ t("pcColTarget") }}</th>
+                <th>{{ t("pcColMessage") }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="(item, idx) in policy.violations"
+                :key="`${item.rule_id}-${item.table}-${item.column ?? ''}-${idx}`"
+              >
+                <td class="pc-cell-sev">
+                  <span class="pc-sev-badge" :class="`sev-${item.severity}`">
+                    {{ policySeverityLabel(item.severity) }}
+                  </span>
+                </td>
+                <td class="pc-cell-rule">
+                  <div class="pc-rule-name">{{ item.rule_name }}</div>
+                  <div class="pc-rule-id dc-mono">{{ item.rule_id }}</div>
+                </td>
+                <td class="pc-cell-target dc-mono">
+                  <button
+                    type="button"
+                    class="fs-table-link"
+                    :title="`${t('fsOpenTable')} ${item.table}`"
+                    @click="openTable(item.table)"
+                  >
+                    {{ item.table }}
+                  </button>
+                  <template v-if="item.column">
+                    <span class="fs-col-sep">.</span>
+                    <span>{{ item.column }}</span>
+                  </template>
+                </td>
+                <td class="pc-cell-msg">
+                  <div class="pc-msg-text">{{ item.message }}</div>
+                  <div v-if="item.suggestion" class="pc-msg-sug">{{ item.suggestion }}</div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
+    </section>
   </div>
 </template>
+
+<style scoped>
+.pc-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  margin-top: 4px;
+  border: 1px solid var(--dc-line);
+  border-radius: var(--dc-r-lg);
+  background: var(--dc-surface);
+}
+
+.pc-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pc-head-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.pc-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pc-title {
+  margin: 0;
+  font-size: var(--dc-fs-14);
+  font-weight: 600;
+  color: var(--dc-text);
+}
+
+.pc-hint {
+  margin: 0;
+  font-size: var(--dc-fs-sm);
+  color: var(--dc-text-3);
+}
+
+.pc-dir {
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-text-3);
+  padding: 1px 6px;
+  border-radius: var(--dc-r-xs);
+  background: var(--dc-inset);
+}
+
+.pc-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pc-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--dc-r-pill);
+  font-size: var(--dc-fs-xs);
+  font-weight: 600;
+}
+
+.pc-status.is-pass {
+  background: var(--dc-ok-soft);
+  color: var(--dc-ok-ink);
+  border: 1px solid var(--dc-ok-line);
+}
+
+.pc-status.is-fail {
+  background: var(--dc-danger-soft);
+  color: var(--dc-danger-ink);
+  border: 1px solid var(--dc-danger-line);
+}
+
+.pc-empty {
+  padding: 12px 14px;
+  border: 1px dashed var(--dc-line-strong);
+  border-radius: var(--dc-r-md);
+  background: var(--dc-inset);
+}
+
+.pc-empty-title {
+  font-size: var(--dc-fs-sm);
+  font-weight: 600;
+  color: var(--dc-text-2);
+}
+
+.pc-empty-hint {
+  margin: 4px 0 0;
+  font-size: var(--dc-fs-sm);
+  color: var(--dc-text-3);
+}
+
+.pc-metrics {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pc-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--dc-r-pill);
+  font-size: var(--dc-fs-xs);
+  font-weight: 600;
+}
+
+.pc-badge.is-neutral {
+  background: var(--dc-inset);
+  color: var(--dc-text-2);
+  border: 1px solid var(--dc-line);
+}
+
+.pc-badge.is-error {
+  background: var(--dc-danger-soft);
+  color: var(--dc-danger-ink);
+  border: 1px solid var(--dc-danger-line);
+}
+
+.pc-badge.is-warning {
+  background: var(--dc-warn-soft);
+  color: var(--dc-warn-ink);
+  border: 1px solid var(--dc-warn-line);
+}
+
+.pc-badge.is-info {
+  background: var(--dc-info-soft);
+  color: var(--dc-info-ink);
+  border: 1px solid var(--dc-info-line);
+}
+
+.pc-pass-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--dc-r-md);
+  background: var(--dc-ok-soft);
+  color: var(--dc-ok-ink);
+  font-size: var(--dc-fs-sm);
+}
+
+.pc-sev-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--dc-r-xs);
+  font-size: var(--dc-fs-xs);
+  font-weight: 600;
+}
+
+.pc-sev-badge.sev-error {
+  background: var(--dc-danger-soft);
+  color: var(--dc-danger-ink);
+}
+
+.pc-sev-badge.sev-warning {
+  background: var(--dc-warn-soft);
+  color: var(--dc-warn-ink);
+}
+
+.pc-sev-badge.sev-info {
+  background: var(--dc-info-soft);
+  color: var(--dc-info-ink);
+}
+
+.pc-rule-name {
+  font-size: var(--dc-fs-sm);
+  font-weight: 600;
+  color: var(--dc-text);
+}
+
+.pc-rule-id {
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-text-3);
+}
+
+.pc-msg-text {
+  font-size: var(--dc-fs-sm);
+  color: var(--dc-text);
+}
+
+.pc-msg-sug {
+  margin-top: 2px;
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-text-3);
+}
+</style>

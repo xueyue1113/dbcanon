@@ -32,6 +32,7 @@
 | **v0.1.5** *(已发布)* | Policy-as-Code 与发布加固 | 声明式自定义规则引擎 + `dbcanon policy check-rules` + 社区规则包示例 `dw-standard.yaml` + `docs/RULEPACKS.md` + 非阻塞 macOS Release 发布 |
 | **v0.1.6** *(已发布)* | 轻量质量探查与血缘反哺闭环 | 5 引擎只读受限采样质量探查 + 泳道图拖拽平移/滚轮缩放/连线点击高亮 + 血缘语义/敏感等级反哺（桌面端 + CLI + 第 18 个 MCP 工具 `get_lineage_feedback`） |
 | **v0.1.7** *(已发布)* | 整体 UI/布局合理化与质量探查直连 | 统一顶栏/卡片韵律、修复 `<=1280px` 断点与 `triage-sticky` 透底重叠 + `table_quality_probe_run` 实时只读执行（138 命令）+ 新增反哺/探查前端单测 + 全量焕新 `messy-demo` 文档截图 |
+| **v0.1.8** *(已发布)* | Policy-as-Code 闭环与健康周报导出 | 桌面端 `policy_check_rules` + 第 19 个 MCP 工具 `check_custom_rules` + 单文件零依赖治理健康度离线周报（HTML/MD，`patrol report` + `ExportSheet`）+ 前端单测（140 命令） |
 
 ---
 

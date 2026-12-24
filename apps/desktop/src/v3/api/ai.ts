@@ -358,3 +358,66 @@ export function fieldStandardsAudit(input: {
     },
   });
 }
+
+export interface PolicyRuleViolation {
+  rule_id: string;
+  rule_name: string;
+  severity: "info" | "warning" | "error";
+  table: string;
+  column: string | null;
+  message: string;
+  suggestion: string | null;
+}
+
+export interface PolicyRulesCheckView {
+  found: boolean;
+  rules_dir: string;
+  evaluated_rules: number;
+  error_count: number;
+  warning_count: number;
+  info_count: number;
+  passed: boolean;
+  violations: PolicyRuleViolation[];
+  markdown: string;
+}
+
+export interface PolicyCheckRulesInput {
+  project_root: string;
+  rules_path?: string | null;
+}
+
+export function policyCheckRules(input: PolicyCheckRulesInput): Promise<PolicyRulesCheckView> {
+  return invoke<PolicyRulesCheckView>("policy_check_rules", {
+    input: {
+      project_root: input.project_root,
+      rules_path: input.rules_path ?? null,
+    },
+  });
+}
+
+export interface WeeklyReportExportResult {
+  output_path: string;
+  format: string;
+  coverage_pct: number;
+  total_tables: number;
+  open_issues: number;
+  preview_markdown: string;
+}
+
+export interface ExportWeeklyReportInput {
+  project_root: string;
+  format: "html" | "markdown";
+  lang?: "zh" | "en";
+  out_path?: string | null;
+}
+
+export function exportWeeklyReport(input: ExportWeeklyReportInput): Promise<WeeklyReportExportResult> {
+  return invoke<WeeklyReportExportResult>("export_weekly_report", {
+    input: {
+      project_root: input.project_root,
+      format: input.format,
+      lang: input.lang ?? "zh",
+      out_path: input.out_path ?? null,
+    },
+  });
+}
