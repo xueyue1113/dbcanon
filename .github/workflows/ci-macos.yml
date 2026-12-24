@@ -1,0 +1,78 @@
+name: CI (macOS)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * 1"
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: ci-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-check:
+    name: macOS Full Check (serial single runner)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Verify release version coherence
+        run: node scripts/check-versions.mjs
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run workspace tests (default features)
+        run: cargo test --workspace --exclude dbcanon-desktop
+
+      - name: Run CLI tests (all features)
+        run: cargo test -p dbcanon-cli --all-features
+
+      - name: Run Doris and ClickHouse driver contract tests
+        run: |
+          cargo test -p dbcanon-driver-doris --all-features
+          cargo test -p dbcanon-driver-clickhouse --all-features
+
+      - name: Run Clippy checks
+        run: |
+          cargo clippy --workspace --exclude dbcanon-desktop --all-targets -- -D warnings
+          cargo clippy -p dbcanon-cli --all-features --all-targets -- -D warnings
+
+      - name: Check repository guardrails
+        run: |
+          node tests/architecture/no-comments.test.mjs
+          node tests/architecture/dependency-check.mjs
+          node tests/architecture/invariants-check.mjs
+          node tests/architecture/frontend-invariants.test.mjs
+
+      - name: Install, test, typecheck and build frontend
+        run: |
+          npm --prefix apps/desktop ci
+          npm --prefix apps/desktop test
+          npm --prefix apps/desktop run typecheck
+          npm --prefix apps/desktop run build
+
+      - name: Run dbcanon-desktop Rust tests (default & all features)
+        run: |
+          cargo test -p dbcanon-desktop
+          cargo test -p dbcanon-desktop --features "sqlite mysql postgres doris clickhouse ai"
