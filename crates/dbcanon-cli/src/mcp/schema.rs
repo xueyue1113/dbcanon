@@ -386,6 +386,90 @@ impl<'a> McpServer<'a> {
                     "additionalProperties": false
                 }
             }),
+            json!({
+                "name": "validate_ai_generated_sql",
+                "description": "Validate an AI-generated SQL query with read-only AST safety, security lint, taint propagation, and metric alignment checks.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "sql": { "type": "string", "description": "SQL query text to validate." },
+                        "dialect": { "type": "string", "description": "Optional SQL dialect." }
+                    },
+                    "required": ["sql"],
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "check_compliance_gap",
+                "description": "Evaluate a built-in compliance pack (pipl, dsl, gdpr, soc2, pci-dss, hipaa) and return control gaps.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "pack": { "type": "string", "description": "Compliance pack ID (defaults to pipl)." }
+                    },
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "locate_data_subject_columns",
+                "description": "Locate personal data and data-subject-linked columns across the catalog for DSAR workflows.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "subject_key": { "type": "string", "description": "Data subject identifier column, e.g. user_id." }
+                    },
+                    "required": ["subject_key"],
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "plan_backfill_dag",
+                "description": "Compute a wave-by-wave backfill DAG plan starting from a root table using stored lineage graphs.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "table": { "type": "string", "description": "Root table name for backfill planning." }
+                    },
+                    "required": ["table"],
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "audit_oltp_to_ods_parity",
+                "description": "Audit schema parity across cross-database OLTP-to-ODS sync edges defined in .dbcanon/federation.yaml.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "verify_sql_metric_alignment",
+                "description": "Verify whether a SQL query aligns with governed metric definitions in .dbcanon/metrics.yaml.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "sql": { "type": "string", "description": "SQL query text to verify." }
+                    },
+                    "required": ["sql"],
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "propose_table_model",
+                "description": "Propose a standards-aligned table model and DDL draft for a business entity.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "entity_desc": { "type": "string", "description": "Entity name or description." },
+                        "domain": { "type": "string", "description": "Business domain name." },
+                        "layer": { "type": "string", "description": "Warehouse layer (e.g. ods, dwd, dws, ads, dim)." },
+                        "dialect": { "type": "string", "description": "Optional target SQL dialect (defaults to postgres)." }
+                    },
+                    "required": ["entity_desc", "domain", "layer"],
+                    "additionalProperties": false
+                }
+            }),
         ];
         if self.readonly.is_some() {
             tools.push(json!({

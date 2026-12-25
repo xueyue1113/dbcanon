@@ -146,6 +146,22 @@ pub enum StandardCommand {
         #[arg(long, value_name = "PATH", help = "Optional output file path.")]
         out: Option<PathBuf>,
     },
+    #[command(about = "Verify a SQL file against governed metric definitions.")]
+    VerifySql {
+        #[arg(value_name = "SQL_FILE")]
+        sql_file: PathBuf,
+        #[arg(long, default_value = ".", value_name = "DIR")]
+        project_dir: PathBuf,
+        #[arg(long, value_enum, default_value_t = crate::enterprise_cmd::TextJsonFormat::Text)]
+        format: crate::enterprise_cmd::TextJsonFormat,
+    },
+    #[command(about = "Mine draft word roots and enum standards from the catalog snapshot.")]
+    Mine {
+        #[arg(long, default_value = ".", value_name = "DIR")]
+        project_dir: PathBuf,
+        #[arg(long, value_enum, default_value_t = crate::enterprise_cmd::YamlJsonFormat::Yaml)]
+        format: crate::enterprise_cmd::YamlJsonFormat,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -885,6 +901,15 @@ pub fn run_standard(runtime: &tokio::runtime::Runtime, command: StandardCommand)
             }
             Ok(())
         }
+        StandardCommand::VerifySql {
+            sql_file,
+            project_dir,
+            format,
+        } => crate::enterprise_cmd::run_standard_verify_sql(&sql_file, &project_dir, format),
+        StandardCommand::Mine {
+            project_dir,
+            format,
+        } => crate::enterprise_cmd::run_standard_mine(&project_dir, format),
         StandardCommand::Handbook { dir, format, out } => {
             let catalog = load_catalog_optional(&dir)?;
             let annotations = load_annotations_map(&dir);

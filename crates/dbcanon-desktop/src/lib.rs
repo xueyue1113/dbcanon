@@ -8,6 +8,7 @@ mod collab_cmd;
 mod confirm;
 mod connections;
 mod demo;
+mod enterprise_cmd;
 mod export_cmd;
 mod ignore;
 mod lineage;
@@ -54,6 +55,11 @@ use crate::collab_cmd::{
 pub(crate) use crate::connections::app_data_dir;
 use crate::connections::{connection_meta_list, connection_meta_save, connection_test_draft};
 use crate::demo::{bootstrap_demo, context_preview};
+use crate::enterprise_cmd::{
+    enterprise_ai_readiness, enterprise_backfill_plan, enterprise_compliance_check,
+    enterprise_dsar_map, enterprise_entity_codegen, enterprise_finops_attribution,
+    enterprise_portal_html, enterprise_profiles_list,
+};
 use crate::export_cmd::{
     assets_generate, assets_import_kb, assets_load, compare_changes, confirm_contract,
     export_report, export_weekly_report, sql_draft,
@@ -296,7 +302,15 @@ pub fn run() {
             active_waiver_add,
             active_bloat_diagnostics,
             active_security_audit,
-            active_merge_preview
+            active_merge_preview,
+            enterprise_ai_readiness,
+            enterprise_finops_attribution,
+            enterprise_compliance_check,
+            enterprise_dsar_map,
+            enterprise_entity_codegen,
+            enterprise_backfill_plan,
+            enterprise_profiles_list,
+            enterprise_portal_html
         ])
         .run(tauri::generate_context!())
         .expect("error while running dbcanon desktop");

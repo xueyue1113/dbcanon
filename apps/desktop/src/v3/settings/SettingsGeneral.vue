@@ -55,6 +55,42 @@ const DENSITY_ITEMS = computed<TabItem[]>(() => [
   { value: "compact", label: t("settingDensityCompact") },
 ]);
 
+const ROLE_PROFILE_STORAGE_KEY = "dbcanon.v3.roleProfile";
+type RoleProfileId = "dba" | "dw_engineer" | "security_officer" | "analyst";
+
+function readInitialRoleProfile(): RoleProfileId {
+  try {
+    const raw = localStorage.getItem(ROLE_PROFILE_STORAGE_KEY);
+    if (raw === "dba" || raw === "dw_engineer" || raw === "security_officer" || raw === "analyst") {
+      return raw;
+    }
+  } catch {
+    return "dba";
+  }
+  return "dba";
+}
+
+const roleProfile = ref<RoleProfileId>(readInitialRoleProfile());
+const ROLE_PROFILE_ITEMS = computed<TabItem[]>(() => [
+  { value: "dba", label: t("settingRoleProfileDba") },
+  { value: "dw_engineer", label: t("settingRoleProfileDw") },
+  { value: "security_officer", label: t("settingRoleProfileSec") },
+  { value: "analyst", label: t("settingRoleProfileAnalyst") },
+]);
+
+function applyRoleProfile(value: string): void {
+  const next: RoleProfileId =
+    value === "dw_engineer" || value === "security_officer" || value === "analyst" ? value : "dba";
+  roleProfile.value = next;
+  try {
+    localStorage.setItem(ROLE_PROFILE_STORAGE_KEY, next);
+  } catch {
+    void 0;
+  }
+  const label = ROLE_PROFILE_ITEMS.value.find((item) => item.value === next)?.label ?? next;
+  toast(t("settingRoleProfileSaved", label));
+}
+
 const densityValue = computed(() => (state.density === "compact" ? "compact" : "comfortable"));
 
 function applyAccentPreset(preset: AccentPreset): void {
@@ -262,6 +298,19 @@ async function onImportBackupFile(event: Event): Promise<void> {
         size="sm"
         :aria-label="t('settingDensity')"
         @update:model-value="applyDensity"
+      />
+    </div>
+    <div class="setting-row">
+      <div>
+        <div class="setting-label">{{ t("settingRoleProfile") }}</div>
+        <div class="setting-help">{{ t("settingRoleProfileHint") }}</div>
+      </div>
+      <SegmentedTabs
+        :model-value="roleProfile"
+        :items="ROLE_PROFILE_ITEMS"
+        size="sm"
+        :aria-label="t('settingRoleProfile')"
+        @update:model-value="applyRoleProfile"
       />
     </div>
     <div class="appearance-preview-strip">

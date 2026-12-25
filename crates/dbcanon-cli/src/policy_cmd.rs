@@ -176,6 +176,13 @@ pub enum PolicyCommand {
         #[arg(long, value_enum, default_value_t = PolicyDiffFormat::Table, help = "Output format.")]
         format: PolicyDiffFormat,
     },
+    #[command(about = "Split governance.yaml into one standalone YAML file per table.")]
+    SplitPerTable {
+        #[arg(long, default_value = ".", value_name = "DIR")]
+        project_dir: PathBuf,
+        #[arg(long, value_name = "DIR")]
+        out_dir: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -649,6 +656,10 @@ pub fn policy_command(command: PolicyCommand) -> CliResult {
             );
             Ok(())
         }
+        PolicyCommand::SplitPerTable {
+            project_dir,
+            out_dir,
+        } => crate::enterprise_cmd::run_policy_split_per_table(&project_dir, &out_dir),
         PolicyCommand::Diff { base, head, format } => {
             let base_doc = load_governance_source(&base)?;
             let head_doc = load_governance_source(&head)?;

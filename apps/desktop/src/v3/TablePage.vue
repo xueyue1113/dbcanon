@@ -33,6 +33,7 @@ import {
   activeQualitySaveRules,
   annotationSave,
   confirmLogicalRelation,
+  enterpriseEntityCodegen,
   exportModelDiagram,
   getTableModeling,
   governanceSaveColumn,
@@ -150,13 +151,45 @@ async function loadTableModeling(root: string, tableName: string): Promise<void>
   }
 }
 
-const activePanel = ref<"masking" | "impact" | "quality" | null>(null);
+const activePanel = ref<"masking" | "impact" | "quality" | "codegen" | null>(null);
 const activeBusy = ref(false);
 const activeError = ref("");
 const activeMaskingSql = ref("");
 const activeImpactCol = ref("");
 const activeImpactReport = ref<ColumnImpactReportView | null>(null);
 const activeQualityRules = ref<QualityRuleView[]>([]);
+const entityCodegenLang = ref<"rust" | "typescript" | "python" | "go" | "java">("rust");
+const entityCodegenCode = ref("");
+
+async function runActiveCodegen(): Promise<void> {
+  const root = projectRoot.value;
+  const currentName = table.value?.name;
+  if (!root || !currentName) return;
+  activeError.value = "";
+  activeBusy.value = true;
+  try {
+    entityCodegenCode.value = await enterpriseEntityCodegen(root, currentName, entityCodegenLang.value);
+  } catch (err) {
+    activeError.value = err instanceof Error ? err.message : t("entCodegenFailed");
+  } finally {
+    activeBusy.value = false;
+  }
+}
+
+async function openActiveCodegen(): Promise<void> {
+  if (activePanel.value === "codegen") {
+    activePanel.value = null;
+    return;
+  }
+  activePanel.value = "codegen";
+  await runActiveCodegen();
+}
+
+async function copyActiveCodegen(): Promise<void> {
+  if (!entityCodegenCode.value) return;
+  const ok = await tryCopyText(entityCodegenCode.value);
+  if (ok) showToast(t("entCodegenCopied"));
+}
 
 async function openActiveMasking(): Promise<void> {
   if (activePanel.value === "masking") {
@@ -2145,6 +2178,9 @@ function jumpToErNeighbor(name: string): void {
             <button type="button" class="dc-btn dc-btn--sm" :class="{ 'dc-btn--primary': activePanel === 'quality' }" @click="openActiveQuality()">
               <span>{{ t("activeQualityBtn") }}</span>
             </button>
+            <button type="button" class="dc-btn dc-btn--sm" :class="{ 'dc-btn--primary': activePanel === 'codegen' }" @click="openActiveCodegen()">
+              <span>{{ t("entCodegenBtn") }}</span>
+            </button>
           </div>
         </div>
         <div v-if="activePanel" class="mdl-drawer">
@@ -2203,6 +2239,30 @@ function jumpToErNeighbor(name: string): void {
                 <span class="mdl-sev-pill">{{ rule.severity }}</span>
               </div>
             </div>
+          </template>
+          <template v-else-if="activePanel === 'codegen'">
+            <div class="active-panel-head">
+              <strong>{{ t("entCodegenTitle") }}</strong>
+              <div class="active-impact-controls">
+                <select
+                  v-model="entityCodegenLang"
+                  class="dc-input dc-input--sm mono"
+                  :aria-label="t('entCodegenLangLabel')"
+                  @change="runActiveCodegen()"
+                >
+                  <option value="rust">rust</option>
+                  <option value="typescript">typescript</option>
+                  <option value="python">python</option>
+                  <option value="go">go</option>
+                  <option value="java">java</option>
+                </select>
+                <button type="button" class="dc-btn dc-btn--sm" :disabled="!entityCodegenCode" @click="copyActiveCodegen()">
+                  <Icon name="copy" :size="12" />
+                  <span>{{ t("entCodegenCopyBtn") }}</span>
+                </button>
+              </div>
+            </div>
+            <pre class="active-sql-preview mono">{{ entityCodegenCode }}</pre>
           </template>
         </div>
 

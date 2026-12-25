@@ -306,6 +306,12 @@ export const ZH_TABLE = {
   activeQualitySaved: (count: number) => `已保存 ${count} 条质量规则`,
   activeQualityEmpty: "暂无可推荐的质量规则。",
   activeLoadFailed: "加载主动治理数据失败",
+  entCodegenBtn: "实体代码生成",
+  entCodegenTitle: "实体代码预览",
+  entCodegenCopyBtn: "复制代码",
+  entCodegenCopied: "已复制实体代码",
+  entCodegenLangLabel: "目标语言",
+  entCodegenFailed: "生成实体代码失败",
 };
 
 export const EN_TABLE = {
@@ -616,4 +622,10 @@ export const EN_TABLE = {
   activeQualitySaved: (count: number) => `Saved ${count} quality rules`,
   activeQualityEmpty: "No recommended quality rules.",
   activeLoadFailed: "Failed to load active governance data",
+  entCodegenBtn: "Entity Codegen",
+  entCodegenTitle: "Entity Code Preview",
+  entCodegenCopyBtn: "Copy Code",
+  entCodegenCopied: "Entity code copied",
+  entCodegenLangLabel: "Language",
+  entCodegenFailed: "Failed to generate entity code",
 };

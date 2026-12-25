@@ -83,6 +83,13 @@ impl<'a> McpServer<'a> {
             "find_bloat_tables" => self.call_find_bloat_tables(req_id, args),
             "lint_ddl_draft" => self.call_lint_ddl_draft(req_id, args),
             "resolve_metric_sql" => self.call_resolve_metric_sql(req_id, args),
+            "validate_ai_generated_sql" => self.call_validate_ai_generated_sql(req_id, args),
+            "check_compliance_gap" => self.call_check_compliance_gap(req_id, args),
+            "locate_data_subject_columns" => self.call_locate_data_subject_columns(req_id, args),
+            "plan_backfill_dag" => self.call_plan_backfill_dag(req_id, args),
+            "audit_oltp_to_ods_parity" => self.call_audit_oltp_to_ods_parity(req_id, args),
+            "verify_sql_metric_alignment" => self.call_verify_sql_metric_alignment(req_id, args),
+            "propose_table_model" => self.call_propose_table_model(req_id, args),
             "query_readonly" => self.call_query_readonly(req_id, args),
             other => jsonrpc_error(
                 req_id,

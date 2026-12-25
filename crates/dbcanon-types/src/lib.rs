@@ -4,6 +4,7 @@ pub mod assets;
 pub mod changeset;
 pub mod connection;
 pub mod digest;
+pub mod enterprise_gov;
 pub mod export;
 pub mod governance;
 pub mod schema;

@@ -31,13 +31,19 @@ import {
   aiDraftComments,
   exportBundle,
   exportStatus,
+  enterpriseAiReadiness,
+  enterpriseComplianceCheck,
+  enterpriseFinopsAttribution,
   getGovernanceScorecard,
   getWarehouseAudit,
   governanceAudit,
   governancePruneStale,
   tableDetail,
+  type AiReadinessScoreView,
   type ArtifactInfo,
   type CatalogColumn,
+  type ComplianceReportView,
+  type FinopsReportView,
   type GovernanceAuditReport,
   type GovernanceScorecardView,
   type WarehouseAuditReportView,
@@ -789,6 +795,12 @@ const postureAudit = ref<GovernanceAuditReport | null>(null);
 const posturePruning = ref(false);
 const scorecard = ref<GovernanceScorecardView | null>(null);
 const warehouseAudit = ref<WarehouseAuditReportView | null>(null);
+const aiReadiness = ref<AiReadinessScoreView | null>(null);
+const finopsReport = ref<FinopsReportView | null>(null);
+const complianceReports = ref<ComplianceReportView[]>([]);
+const complianceBusy = ref(false);
+const complianceOpen = ref(false);
+const complianceError = ref("");
 const warehouseOpen = ref(false);
 const warehouseTab = ref<"layers" | "matrix">("layers");
 const warehouseTabItems = computed<SegmentedTabItem[]>(() => [
@@ -808,16 +820,42 @@ async function loadGovernancePanels(): Promise<void> {
   if (!root) {
     scorecard.value = null;
     warehouseAudit.value = null;
+    aiReadiness.value = null;
+    finopsReport.value = null;
+    complianceReports.value = [];
     return;
   }
   const seq = ++governancePanelSeq;
-  const [scRes, whRes] = await Promise.allSettled([
+  const [scRes, whRes, aiRes, foRes] = await Promise.allSettled([
     getGovernanceScorecard(root),
     getWarehouseAudit(root),
+    enterpriseAiReadiness(root),
+    enterpriseFinopsAttribution(root),
   ]);
   if (seq !== governancePanelSeq || projectRoot.value !== root) return;
   scorecard.value = scRes.status === "fulfilled" ? scRes.value : null;
   warehouseAudit.value = whRes.status === "fulfilled" ? whRes.value : null;
+  aiReadiness.value = aiRes.status === "fulfilled" ? aiRes.value : null;
+  finopsReport.value = foRes.status === "fulfilled" ? foRes.value : null;
+}
+
+async function runComplianceCheck(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || complianceBusy.value) return;
+  if (complianceOpen.value && complianceReports.value.length) {
+    complianceOpen.value = false;
+    return;
+  }
+  complianceBusy.value = true;
+  complianceError.value = "";
+  complianceOpen.value = true;
+  try {
+    complianceReports.value = await enterpriseComplianceCheck(root, null);
+  } catch (err) {
+    complianceError.value = err instanceof Error ? err.message : t("entComplianceFailed");
+  } finally {
+    complianceBusy.value = false;
+  }
 }
 
 watch(
@@ -875,6 +913,9 @@ watch(
       postureAudit.value = null;
       scorecard.value = null;
       warehouseAudit.value = null;
+      aiReadiness.value = null;
+      finopsReport.value = null;
+      complianceReports.value = [];
     }
   },
   { immediate: true },
@@ -1607,6 +1648,41 @@ apply();
               <span class="ov-scorecard-fill" :class="`tone-${scoreToneOf(dim.score)}`" :style="{ width: `${Math.max(0, Math.min(100, dim.score))}%` }"></span>
             </div>
           </button>
+        </div>
+      </section>
+
+      <section v-if="aiReadiness || finopsReport" class="ov-ent-row" :aria-label="t('entRowTitle')">
+        <div class="ov-ent-summary">
+          <span class="ov-label">{{ t("entRowTitle") }}</span>
+          <div class="ov-ent-metrics">
+            <span v-if="aiReadiness" class="ov-ent-chip tabular" :class="`tone-${scoreToneOf(aiReadiness.score)}`">
+              {{ t("entAiScoreLabel") }} <strong>{{ aiReadiness.score }}</strong>/100 ({{ t("entAiGradeLabel", aiReadiness.grade) }})
+            </span>
+            <span v-if="finopsReport" class="ov-ent-chip tabular">
+              {{ t("entFinopsDomainsLabel", finopsReport.by_domain.length) }}
+            </span>
+          </div>
+          <button
+            type="button"
+            class="dc-btn dc-btn--sm"
+            :disabled="complianceBusy"
+            @click="runComplianceCheck()"
+          >
+            {{ complianceBusy ? t("entComplianceChecking") : t("entComplianceCheckBtn") }}
+          </button>
+        </div>
+        <div v-if="complianceOpen" class="ov-ent-packs">
+          <span v-if="complianceError" class="ov-ent-error">{{ complianceError }}</span>
+          <span v-else-if="!complianceBusy && !complianceReports.length" class="section-note">{{ t("entComplianceEmpty") }}</span>
+          <span
+            v-for="rep in complianceReports"
+            :key="rep.pack_id"
+            class="ov-ent-pack-pill tabular"
+            :class="rep.fail_count > 0 ? 'is-danger' : rep.partial_count > 0 ? 'is-warn' : 'is-ok'"
+            :title="rep.summary"
+          >
+            <strong>{{ rep.pack_name }}</strong> {{ Math.round(rep.coverage_pct) }}%
+          </span>
         </div>
       </section>
 
@@ -2597,3 +2673,82 @@ apply();
     </div>
   </div>
 </template>
+
+<style scoped>
+.ov-ent-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--dc-line-subtle);
+  border-radius: 10px;
+  background: var(--dc-surface);
+}
+
+.ov-ent-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+.ov-ent-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+}
+
+.ov-ent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--dc-line-subtle);
+  background: var(--dc-inset);
+  color: var(--dc-ink);
+  font-size: 12px;
+}
+
+.ov-ent-packs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ov-ent-pack-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--dc-line-subtle);
+  background: var(--dc-inset);
+  color: var(--dc-ink);
+  font-size: 11px;
+}
+
+.ov-ent-pack-pill.is-ok {
+  border-color: var(--dc-ok);
+  color: var(--dc-ok);
+}
+
+.ov-ent-pack-pill.is-warn {
+  border-color: var(--dc-warn);
+  color: var(--dc-warn);
+}
+
+.ov-ent-pack-pill.is-danger {
+  border-color: var(--dc-danger);
+  color: var(--dc-danger);
+}
+
+.ov-ent-error {
+  color: var(--dc-danger);
+  font-size: 12px;
+}
+</style>

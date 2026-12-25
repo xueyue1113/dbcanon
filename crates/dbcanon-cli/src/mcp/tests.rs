@@ -321,7 +321,14 @@ fn mcp_stdio_lifecycle_and_five_readonly_tools_work_without_credentials() {
             "get_table_quality_status",
             "find_bloat_tables",
             "lint_ddl_draft",
-            "resolve_metric_sql"
+            "resolve_metric_sql",
+            "validate_ai_generated_sql",
+            "check_compliance_gap",
+            "locate_data_subject_columns",
+            "plan_backfill_dag",
+            "audit_oltp_to_ods_parity",
+            "verify_sql_metric_alignment",
+            "propose_table_model"
         ]
     );
 
@@ -1312,7 +1319,7 @@ fn mcp_diff_environments_detects_table_and_column_drift() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(tool_names.len(), 30);
+    assert_eq!(tool_names.len(), 37);
     assert!(tool_names.contains(&"diff_environments"));
     assert!(tool_names.contains(&"lookup_glossary_and_metrics"));
     assert!(tool_names.contains(&"get_warehouse_architecture"));
@@ -1680,6 +1687,142 @@ fn v0119_active_mcp_tools_execute_and_return_structured_json() {
     let metric_payload = parse_tool_json(&metric);
     assert_eq!(metric_payload["found"], true);
     assert_eq!(metric_payload["formula_sql"], "SUM(amount)");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_enterprise_tools_work_end_to_end() {
+    let dir = temp_dir("enterprise-tools");
+    fs::create_dir_all(&dir).unwrap();
+    let paths = ProjectPaths::new(&dir);
+    let snap = sample_snapshot();
+    fs::write(
+        paths.snapshot_path(),
+        serde_json::to_string_pretty(&snap).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("registry.json"),
+        serde_json::to_string_pretty(&sample_registry()).unwrap(),
+    )
+    .unwrap();
+    let runtime = test_runtime();
+    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+
+    let list_resp = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 100,
+            "method": "tools/list",
+            "params": {}
+        }))
+        .unwrap();
+    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 37);
+
+    let validate = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "tools/call",
+            "params": {
+                "name": "validate_ai_generated_sql",
+                "arguments": { "sql": "SELECT id, amount FROM orders", "dialect": "sqlite" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(validate["result"]["isError"], false);
+    assert_eq!(parse_tool_json(&validate)["readonly_ok"], true);
+
+    let compliance = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 102,
+            "method": "tools/call",
+            "params": {
+                "name": "check_compliance_gap",
+                "arguments": { "pack": "pipl" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(compliance["result"]["isError"], false);
+    assert_eq!(parse_tool_json(&compliance)["pack_id"], "pipl");
+
+    let dsar = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 103,
+            "method": "tools/call",
+            "params": {
+                "name": "locate_data_subject_columns",
+                "arguments": { "subject_key": "user_id" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(dsar["result"]["isError"], false);
+    assert_eq!(parse_tool_json(&dsar)["subject_key"], "user_id");
+
+    let backfill = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 104,
+            "method": "tools/call",
+            "params": {
+                "name": "plan_backfill_dag",
+                "arguments": { "table": "orders" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(backfill["result"]["isError"], false);
+    assert_eq!(parse_tool_json(&backfill)["root_table"], "orders");
+
+    let parity = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 105,
+            "method": "tools/call",
+            "params": {
+                "name": "audit_oltp_to_ods_parity",
+                "arguments": {}
+            }
+        }))
+        .unwrap();
+    assert_eq!(parity["result"]["isError"], false);
+    assert_eq!(parse_tool_json(&parity)["finding_count"], 0);
+
+    let align = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 106,
+            "method": "tools/call",
+            "params": {
+                "name": "verify_sql_metric_alignment",
+                "arguments": { "sql": "SELECT SUM(amount) FROM orders" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(align["result"]["isError"], false);
+    assert_eq!(parse_tool_json(&align)["aligned"], true);
+
+    let model = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 107,
+            "method": "tools/call",
+            "params": {
+                "name": "propose_table_model",
+                "arguments": {
+                    "entity_desc": "order_payment",
+                    "domain": "trade",
+                    "layer": "dwd",
+                    "dialect": "postgres"
+                }
+            }
+        }))
+        .unwrap();
+    assert_eq!(model["result"]["isError"], false);
+    let model_json = parse_tool_json(&model);
+    assert!(model_json["ddl"].as_str().unwrap().contains("CREATE TABLE"));
 
     let _ = fs::remove_dir_all(&dir);
 }

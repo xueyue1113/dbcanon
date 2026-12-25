@@ -203,6 +203,14 @@ export const ZH_OVERVIEW = {
   whMatrixProcess: "业务过程 / 事实表",
   whMatrixLinked: "已关联",
   whMatrixUnlinked: "未关联",
+  entRowTitle: "AI 就绪度与合规",
+  entAiScoreLabel: "AI 就绪度",
+  entAiGradeLabel: (g: string) => `评级 ${g}`,
+  entFinopsDomainsLabel: (n: number) => `业务域 ${n}`,
+  entComplianceCheckBtn: "合规检查",
+  entComplianceChecking: "检查中...",
+  entComplianceEmpty: "暂无内置合规包结果",
+  entComplianceFailed: "合规检查失败",
 };
 
 export const EN_OVERVIEW = {
@@ -410,4 +418,12 @@ export const EN_OVERVIEW = {
   whMatrixProcess: "Process / Fact",
   whMatrixLinked: "Linked",
   whMatrixUnlinked: "Unlinked",
+  entRowTitle: "AI-Readiness & Compliance",
+  entAiScoreLabel: "AI-Readiness",
+  entAiGradeLabel: (g: string) => `Grade ${g}`,
+  entFinopsDomainsLabel: (n: number) => `Domains ${n}`,
+  entComplianceCheckBtn: "Compliance Check",
+  entComplianceChecking: "Checking...",
+  entComplianceEmpty: "No compliance pack results",
+  entComplianceFailed: "Compliance check failed",
 };

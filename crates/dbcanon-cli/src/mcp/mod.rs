@@ -17,6 +17,7 @@ mod active_tools;
 mod ai_tools;
 mod catalog;
 mod context;
+mod enterprise_tools;
 mod governance_tools;
 mod handlers;
 mod lineage_tools;

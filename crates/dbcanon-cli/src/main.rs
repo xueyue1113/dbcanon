@@ -5,6 +5,7 @@ mod connection_args;
 mod contract_cmd;
 mod diff_cmd;
 mod doctor_cmd;
+mod enterprise_cmd;
 #[cfg(feature = "ai")]
 mod eval;
 mod gate_cmd;
@@ -25,6 +26,9 @@ use connection_args::{print_drivers, AskConnectionArgs, ScanConnectionArgs};
 use contract_cmd::ContractArgs;
 use diff_cmd::DiffArgs;
 use doctor_cmd::DoctorArgs;
+use enterprise_cmd::{
+    ComplianceCommand, FederationCommand, PortalCommand, PrCommand, SnapshotCommand, TeamCommand,
+};
 use gate_cmd::GateArgs;
 use kb_cmd::KbCommand;
 use lineage_cmd::LineageCommand;
@@ -367,6 +371,36 @@ enum Command {
         #[command(subcommand)]
         command: GitCommand,
     },
+    #[command(about = "Evaluate regulatory compliance packs and generate evidence bundles.")]
+    Compliance {
+        #[command(subcommand)]
+        command: ComplianceCommand,
+    },
+    #[command(about = "Build zero-backend static searchable catalog portal HTML.")]
+    Portal {
+        #[command(subcommand)]
+        command: PortalCommand,
+    },
+    #[command(about = "Cross-database federation sync and parity checks.")]
+    Federation {
+        #[command(subcommand)]
+        command: FederationCommand,
+    },
+    #[command(about = "Pull-request governance review automation.")]
+    Pr {
+        #[command(subcommand)]
+        command: PrCommand,
+    },
+    #[command(about = "Team governance digests and readiness metrics.")]
+    Team {
+        #[command(subcommand)]
+        command: TeamCommand,
+    },
+    #[command(about = "Snapshot comparison helpers.")]
+    Snapshot {
+        #[command(subcommand)]
+        command: SnapshotCommand,
+    },
 }
 
 fn main() -> std::process::ExitCode {
@@ -507,6 +541,12 @@ fn run() -> CliResult {
         Some(Command::Security { command }) => active_cmd::run_security(command)?,
         Some(Command::Quality { command }) => active_cmd::run_quality(command)?,
         Some(Command::Git { command }) => active_cmd::run_git(command)?,
+        Some(Command::Compliance { command }) => enterprise_cmd::run_compliance(command)?,
+        Some(Command::Portal { command }) => enterprise_cmd::run_portal(command)?,
+        Some(Command::Federation { command }) => enterprise_cmd::run_federation(command)?,
+        Some(Command::Pr { command }) => enterprise_cmd::run_pr(command)?,
+        Some(Command::Team { command }) => enterprise_cmd::run_team(command)?,
+        Some(Command::Snapshot { command }) => enterprise_cmd::run_snapshot(command)?,
     }
     Ok(())
 }

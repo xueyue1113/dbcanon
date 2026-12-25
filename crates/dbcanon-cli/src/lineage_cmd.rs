@@ -121,6 +121,15 @@ pub enum LineageCommand {
         #[arg(long, value_enum, default_value_t = crate::active_cmd::TraceDirection::Both)]
         direction: crate::active_cmd::TraceDirection,
     },
+    #[command(about = "Compute a wave-by-wave backfill DAG plan starting from a root table.")]
+    BackfillPlan {
+        #[arg(long, default_value = ".", value_name = "DIR")]
+        project_dir: PathBuf,
+        #[arg(long, value_name = "TABLE")]
+        table: String,
+        #[arg(long, value_enum, default_value_t = crate::enterprise_cmd::JsonMdFormat::Json)]
+        format: crate::enterprise_cmd::JsonMdFormat,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -918,6 +927,11 @@ pub fn run_lineage(command: LineageCommand) -> CliResult {
             println!("exported lineage to {}", out.display());
             Ok(())
         }
+        LineageCommand::BackfillPlan {
+            project_dir,
+            table,
+            format,
+        } => crate::enterprise_cmd::run_lineage_backfill_plan(&project_dir, &table, format),
         LineageCommand::Trace {
             project_dir,
             sql,
