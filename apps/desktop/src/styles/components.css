@@ -149,6 +149,9 @@
 
 .domain-group-btn {
       width: 100%;
+      min-width: 0;
+      max-width: 100%;
+      overflow: hidden;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -199,11 +202,11 @@
       font-size: 12.5px;
       font-weight: 500;
       line-height: 1.3;
-      border: 1px solid var(--dc-line-strong);
+      border: 1px solid var(--dc-line);
       background: var(--dc-surface);
       color: var(--dc-text);
       white-space: nowrap;
-      transition: background 130ms var(--dc-ease), border-color 130ms var(--dc-ease), transform 100ms var(--dc-ease);
+      transition: background 130ms var(--dc-ease), border-color 130ms var(--dc-ease), color 130ms var(--dc-ease), transform 100ms var(--dc-ease);
     }
 
 .btn:hover:not(:disabled) {
@@ -355,7 +358,7 @@
       font-size: 11px;
       font-weight: 550;
       line-height: 1.4;
-      border: 1px solid var(--dc-line-subtle);
+      border: 1px solid var(--dc-line);
       background: var(--dc-inset);
       color: var(--dc-text-2);
       white-space: nowrap;
@@ -366,21 +369,21 @@
     }
 
 .badge.teal {
-      background: var(--dc-brand-soft);
-      border-color: var(--dc-brand-line);
-      color: var(--dc-brand);
+      background: var(--dc-ok-soft);
+      border-color: transparent;
+      color: var(--dc-ok-ink);
     }
 
 .badge.issue {
       background: var(--dc-danger-soft);
-      border-color: var(--dc-danger-line);
-      color: var(--dc-danger);
+      border-color: transparent;
+      color: var(--dc-danger-ink);
     }
 
 .badge.warn {
       background: var(--dc-warn-soft);
-      border-color: var(--dc-warn-line);
-      color: var(--dc-warn);
+      border-color: transparent;
+      color: var(--dc-warn-ink);
     }
 
 .section-head {
@@ -447,7 +450,7 @@
       top: 2px;
       left: 2px;
       transition: transform 150ms var(--dc-ease);
-      box-shadow: 0 1px 2px rgba(0,0,0,0.18);
+      box-shadow: 0 1px 2px rgba(9, 9, 11, 0.18);
     }
 
 .switch-track.on .switch-thumb {
@@ -3027,9 +3030,9 @@
 
 .dc-liquid-shell .btn,
 .dc-liquid-shell .dc-btn {
-  background: var(--dc-glass-pill);
+  background: var(--dc-surface);
   border: 1px solid var(--dc-line);
-  border-radius: 8px;
+  border-radius: var(--dc-r-sm);
   box-shadow: var(--dc-btn-rim);
   transition: background var(--dc-dur-fast) var(--dc-ease), border-color var(--dc-dur-fast) var(--dc-ease), transform 100ms var(--dc-ease);
 }
@@ -3064,16 +3067,16 @@
 :root[data-theme="dark"] .dc-liquid-shell input:not([type="checkbox"]):not([type="radio"]),
 :root[data-theme="dark"] .dc-liquid-shell textarea,
 :root[data-theme="dark"] .dc-liquid-shell select {
-  background: rgba(12, 16, 24, 0.64);
-  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(9, 9, 11, 0.64);
+  border-color: var(--dc-line);
   color: var(--dc-text);
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.38);
+  box-shadow: inset 0 1px 2px rgba(9, 9, 11, 0.36);
 }
 
 :root[data-theme="dark"] .dc-liquid-shell .btn:hover:not(:disabled),
 :root[data-theme="dark"] .dc-liquid-shell .dc-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.14);
-  border-color: rgba(255, 255, 255, 0.22);
+  background: var(--dc-hover);
+  border-color: var(--dc-line-strong);
 }
 
 :root[data-theme="dark"] .dc-liquid-shell table td,
@@ -3108,7 +3111,7 @@
 .accent-dot {
   width: 20px; height: 20px; border-radius: 999px; padding: 0; cursor: pointer;
   border: 2px solid transparent; background: var(--swatch, var(--dc-accent));
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(9, 9, 11, 0.12);
   transition: transform 0.14s ease, box-shadow 0.14s ease;
 }
 
@@ -3495,7 +3498,7 @@
   border-color: var(--dc-accent);
   color: var(--dc-text-on-accent);
   font-weight: 600;
-  box-shadow: var(--dc-btn-primary-rim);
+  box-shadow: none;
 }
 
 .dc-liquid-shell .btn-primary:hover:not(:disabled),
@@ -3579,9 +3582,9 @@
 
 .well {
   background: var(--dc-inset);
-  border: 1px solid var(--dc-line-subtle);
-  border-radius: var(--dc-r-lg);
-  box-shadow: var(--dc-card-rim);
+  border: 1px solid var(--dc-line);
+  border-radius: var(--dc-r-md);
+  box-shadow: none;
 }
 
 .modal-card,

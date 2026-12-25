@@ -53,41 +53,46 @@
     }
 
 .triage-list {
-      position: sticky;
-      top: 12px;
-      max-height: calc(100vh - 180px);
-      overflow: hidden;
-      overflow-y: auto;
-      border: 1px solid var(--dc-line-subtle);
-      border-top: 1px solid var(--dc-line-subtle);
-      border-radius: var(--dc-r-md);
-      background: var(--dc-inset);
-    }
+  position: sticky;
+  top: 12px;
+  max-height: calc(100vh - 180px);
+  overflow: hidden;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid var(--dc-line);
+  border-radius: var(--dc-r-lg);
+  background: var(--dc-surface);
+}
 
 .triage-item {
-      width: 100%;
-      padding: 8px 6px;
-      border: 0;
-      border-bottom: 1px solid var(--dc-line-subtle);
-      border-radius: 0;
-      background: transparent;
-      text-align: left;
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-
-.triage-item:last-child {
-      border-bottom: 0;
-    }
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid transparent;
+  border-radius: var(--dc-r-md);
+  background: transparent;
+  box-shadow: none;
+  color: var(--dc-text);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: background var(--dc-dur-fast) var(--dc-ease), border-color var(--dc-dur-fast) var(--dc-ease);
+}
 
 .triage-item:hover {
-      background: var(--dc-hover);
-    }
+  background: var(--dc-hover);
+  border-color: var(--dc-line-subtle);
+}
 
 .triage-item.active {
-      background: var(--dc-inset);
-    }
+  background: var(--dc-selected);
+  border-color: var(--dc-line-strong);
+  box-shadow: none;
+  color: var(--dc-text);
+}
 
 .triage-detail {
       min-width: 0;
@@ -145,7 +150,8 @@
 }
 
 .issue-callout {
-  border-left: 3px solid var(--dc-danger);
+  border: 1px solid var(--dc-line);
+  background: var(--dc-inset);
 }
 
 .issue-list {
@@ -856,7 +862,7 @@
 }
 
 .issues-page .status-mark {
-  gap: var(--dc-s2);
+  gap: 4px;
   font-size: var(--dc-fs-11);
   font-weight: var(--dc-fw-medium);
   letter-spacing: var(--dc-ls-normal);
@@ -865,20 +871,20 @@
 }
 
 .issues-page .status-mark.confirmed {
-  color: var(--dc-ok-ink);
+  color: color-mix(in srgb, var(--dc-ok-ink) 74%, var(--dc-text-2));
 }
 
 .issues-page .status-mark.pending,
 .issues-page .status-mark.prefill {
-  color: var(--dc-warn-ink);
+  color: color-mix(in srgb, var(--dc-warn-ink) 72%, var(--dc-text-2));
 }
 
 .issues-page .status-mark.suggest {
-  color: var(--dc-info-ink);
+  color: color-mix(in srgb, var(--dc-info-ink) 72%, var(--dc-text-2));
 }
 
 .issues-page .status-mark.issue {
-  color: var(--dc-danger-ink);
+  color: color-mix(in srgb, var(--dc-danger-ink) 76%, var(--dc-text-2));
 }
 
 .issues-page .status-mark.source,
@@ -896,57 +902,34 @@
 
 .issues-page .triage-list {
   top: var(--dc-s4);
-  border: 1px solid var(--dc-line-subtle);
+  border: 1px solid var(--dc-line);
   border-radius: var(--dc-r-lg);
   background: var(--dc-surface);
+  padding: 6px;
 }
 
 .issues-page .triage-item {
   position: relative;
   gap: var(--dc-s2);
-  padding: var(--dc-s3) var(--dc-s4) var(--dc-s3) var(--dc-s5);
-  border: 0;
-  border-bottom: 1px solid var(--dc-line-subtle);
-  border-radius: 0;
+  padding: 9px 11px;
+  border: 1px solid transparent;
+  border-radius: var(--dc-r-md);
   background: transparent;
-  transition: background var(--dc-dur-fast) var(--dc-ease);
-}
-
-.issues-page .triage-item::before {
-  content: "";
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 3px;
-  background: var(--dc-muted);
-}
-
-.issues-page .triage-item:has(.status-mark.issue)::before {
-  background: var(--dc-danger);
-}
-
-.issues-page .triage-item:has(.status-mark.pending)::before,
-.issues-page .triage-item:has(.status-mark.prefill)::before {
-  background: var(--dc-warn);
-}
-
-.issues-page .triage-item:has(.status-mark.suggest)::before {
-  background: var(--dc-info);
-}
-
-.issues-page .triage-item:has(.status-mark.confirmed)::before {
-  background: var(--dc-ok);
-}
-
-.issues-page .triage-item:last-child {
-  border-bottom: 0;
+  box-shadow: none;
+  color: var(--dc-text);
+  transition: background var(--dc-dur-fast) var(--dc-ease), border-color var(--dc-dur-fast) var(--dc-ease);
 }
 
 .issues-page .triage-item:hover {
-  background: var(--dc-inset);
+  background: var(--dc-hover);
+  border-color: var(--dc-line-subtle);
 }
 
 .issues-page .triage-item.active {
   background: var(--dc-selected);
+  border-color: var(--dc-line-strong);
+  box-shadow: none;
+  color: var(--dc-text);
 }
 
 .issues-page .queue-item-main {
@@ -1576,11 +1559,11 @@
 }
 
 .issues-page .semantic-table .semantic-row.status-mismatch td:first-child {
-  box-shadow: inset 3px 0 0 var(--dc-danger);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--dc-danger) 55%, transparent);
 }
 
 .issues-page .semantic-table .semantic-row.status-partial td:first-child {
-  box-shadow: inset 3px 0 0 var(--dc-warn);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--dc-warn) 55%, transparent);
 }
 
 .issues-page .semantic-table .semantic-row.is-resolved {
@@ -1887,23 +1870,11 @@ box-shadow: var(--dc-shadow-sm);
 .issues-page .triage-list {
   top: 12px;
   max-height: calc(100vh - 208px);
-  border-radius: 16px;
-  background: var(--dc-surface-1);
-  border: 1px solid var(--dc-border);
-box-shadow: var(--dc-shadow-sm);
+  border-radius: var(--dc-r-lg);
+  background: var(--dc-surface);
+  border: 1px solid var(--dc-line);
+  box-shadow: none;
   padding: 6px;
-}
-
-.issues-page .triage-item {
-  border-radius: 11px;
-  margin-bottom: 3px;
-  border: 1px solid transparent;
-  transition: background 0.14s ease, border-color 0.14s ease;
-}
-
-.issues-page .triage-item.active {
-  background: var(--dc-accent-soft);
-  border-color: var(--dc-accent);
 }
 
 .issues-page .triage-detail {
@@ -1994,18 +1965,18 @@ box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.08);
 .dc-liquid-shell .triage-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  border-radius: 12px;
-  background: var(--dc-inset);
-  border: 1px solid var(--dc-line-subtle);
+  gap: 2px;
+  padding: 6px;
+  border-radius: var(--dc-r-lg);
+  background: var(--dc-surface);
+  border: 1px solid var(--dc-line);
 }
 
 .dc-liquid-shell .triage-detail {
   padding: 16px 18px;
-  border-radius: 12px;
+  border-radius: var(--dc-r-lg);
   background: var(--dc-surface);
-  border: 1px solid var(--dc-line-subtle);
+  border: 1px solid var(--dc-line);
 }
 
 .triage-toolbar {
@@ -2030,56 +2001,27 @@ box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.08);
   }
 }
 
-.issues-page .triage-list {
-  padding: 6px;
-  background: var(--dc-surface);
-  border: 1px solid var(--dc-line);
-  border-radius: var(--dc-r-lg);
-}
-
 .dc-liquid-shell .triage-item {
   position: relative;
-  border: 0;
-  border-bottom: 1px solid var(--dc-line-subtle);
-  border-radius: var(--dc-r-sm);
+  border: 1px solid transparent;
+  border-radius: var(--dc-r-md);
   background: transparent;
-  padding: 10px 12px;
-  transition: background var(--dc-dur-fast) var(--dc-ease), box-shadow var(--dc-dur-fast) var(--dc-ease);
-}
-
-.dc-liquid-shell .triage-item::before {
-  display: none;
+  box-shadow: none;
+  padding: 9px 11px;
+  color: var(--dc-text);
+  transition: background var(--dc-dur-fast) var(--dc-ease), border-color var(--dc-dur-fast) var(--dc-ease);
 }
 
 .dc-liquid-shell .triage-item:hover {
   background: var(--dc-hover);
+  border-color: var(--dc-line-subtle);
 }
 
 .dc-liquid-shell .triage-item.active {
   background: var(--dc-selected);
-  box-shadow: inset 3px 0 0 var(--dc-accent);
+  border-color: var(--dc-line-strong);
+  box-shadow: none;
   color: var(--dc-text);
-  font-weight: 600;
-}
-
-.dc-liquid-shell .triage-item.active[data-status="conflict"] {
-  box-shadow: inset 3px 0 0 var(--dc-danger);
-}
-
-.dc-liquid-shell .triage-item.active[data-status="prefill"] {
-  box-shadow: inset 3px 0 0 var(--dc-info);
-}
-
-.dc-liquid-shell .triage-item.active[data-status="suggest"] {
-  box-shadow: inset 3px 0 0 var(--dc-warn);
-}
-
-.dc-liquid-shell .triage-item.active[data-status="confirmed"] {
-  box-shadow: inset 3px 0 0 var(--dc-ok);
-}
-
-.dc-liquid-shell .triage-item.active[data-status="none"] {
-  box-shadow: inset 3px 0 0 var(--dc-line-strong);
 }
 
 .issues-page .triage-detail {
@@ -2712,24 +2654,39 @@ box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.08);
   }
 }
 
-.triage-batch-head {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-  padding: 2px 4px 6px;
-}
 .triage-item-check {
+  appearance: none;
+  -webkit-appearance: none;
   width: 14px;
   height: 14px;
   margin: 0 2px 0 0;
-  accent-color: var(--dc-accent);
+  border: 1px solid var(--dc-line-strong);
+  border-radius: 4px;
+  background: var(--dc-surface);
   cursor: pointer;
   flex-shrink: 0;
+  display: inline-grid;
+  place-content: center;
+  transition: background var(--dc-dur-fast) var(--dc-ease), border-color var(--dc-dur-fast) var(--dc-ease);
+}
+.triage-item-check:hover {
+  border-color: var(--dc-text-2);
+}
+.triage-item-check:checked {
+  background: var(--dc-text);
+  border-color: var(--dc-text);
+}
+.triage-item-check:checked::after {
+  content: "";
+  width: 8px;
+  height: 5px;
+  border-left: 1.75px solid var(--dc-text-inverse);
+  border-bottom: 1.75px solid var(--dc-text-inverse);
+  transform: rotate(-45deg) translateY(-1px);
 }
 .triage-item.is-checked {
-  background: var(--dc-accent-soft);
-  border-color: var(--dc-accent-line);
+  background: var(--dc-selected);
+  border-color: var(--dc-line-strong);
 }
 .triage-batch-bar {
   position: sticky;
@@ -2738,22 +2695,24 @@ box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.08);
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
-  margin-top: 8px;
+  margin-top: 6px;
   padding: 8px 10px;
   border-radius: var(--dc-r-md);
-  border: 1px solid var(--dc-accent-line);
-  background: var(--dc-raised);
-  box-shadow: var(--dc-shadow-pop);
+  border: 1px solid var(--dc-line-strong);
+  background: var(--dc-surface);
+  box-shadow: var(--dc-shadow-sm);
 }
 .triage-batch-count {
   font-size: var(--dc-fs-xs);
-  font-weight: 600;
-  color: var(--dc-accent-ink);
+  font-weight: 500;
+  color: var(--dc-text);
 }
 .triage-batch-actions {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 

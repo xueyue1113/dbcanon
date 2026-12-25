@@ -106,15 +106,6 @@ function toggleDensity(): void {
       >
         {{ t("shortcutHint") }}
       </button>
-      <button
-        type="button"
-        class="status-pill status-link mono"
-        :title="t('shortcutsOpen')"
-        :aria-label="t('shortcutsOpen')"
-        @click="state.shortcutsOpen = true"
-      >
-        ?
-      </button>
     </div>
   </footer>
 </template>

@@ -609,6 +609,9 @@ export const ZH_ISSUES = {
     skipped > 0 ? `已确认 ${done} 组，跳过 ${skipped} 组（无唯一推荐含义）` : `已确认所选 ${done} 组`,
   issueMoreActions: "更多",
   issueOpenAiStudio: "打开 AI 工作台",
+  batchSelectModeOn: "批量勾选",
+  batchSelectModeOff: "退出批量勾选",
+  batchSelectDone: "完成",
 };
 
 export const EN_ISSUES = {
@@ -1222,4 +1225,7 @@ export const EN_ISSUES = {
     skipped > 0 ? `Confirmed ${done} groups, skipped ${skipped} without a clear recommendation` : `Confirmed ${done} selected groups`,
   issueMoreActions: "More",
   issueOpenAiStudio: "Open AI Studio",
+  batchSelectModeOn: "Batch select",
+  batchSelectModeOff: "Exit batch select",
+  batchSelectDone: "Done",
 };

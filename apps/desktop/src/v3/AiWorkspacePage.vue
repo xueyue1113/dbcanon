@@ -55,6 +55,8 @@ if (!sessions.value.length) {
 const activeSessionId = ref(
   (sessions.value.find((s) => !s.archived) ?? sessions.value[0]).id,
 );
+const sessionsOpen = ref(false);
+const contextOpen = ref(false);
 const sessionFilter = ref<"active" | "archived">("active");
 const sessionSearch = ref("");
 const renamingSessionId = ref("");
@@ -572,14 +574,29 @@ watch(
 </script>
 
 <template>
-  <section class="studio-page" :aria-label="t('studioTitle')">
-    <aside class="studio-col studio-col-left">
+  <section
+    class="studio-page"
+    :class="{ 'has-left': sessionsOpen, 'has-right': contextOpen }"
+    :aria-label="t('studioTitle')"
+  >
+    <aside v-if="sessionsOpen" class="studio-col studio-col-left">
       <div class="studio-col-head">
         <span class="studio-col-title">{{ t("studioSessions") }}</span>
-        <button type="button" class="btn btn-sm" @click="createNewSession">
-          <Icon name="plus" :size="12" />
-          <span>{{ t("studioNewSession") }}</span>
-        </button>
+        <div class="studio-col-head-actions">
+          <button type="button" class="btn btn-sm" @click="createNewSession">
+            <Icon name="plus" :size="12" />
+            <span>{{ t("studioNewSession") }}</span>
+          </button>
+          <button
+            type="button"
+            class="studio-icon-btn"
+            :title="t('studioClosePanel')"
+            :aria-label="t('studioClosePanel')"
+            @click="sessionsOpen = false"
+          >
+            <Icon name="close" :size="12" />
+          </button>
+        </div>
       </div>
       <div class="studio-col-scroll">
         <input
@@ -717,50 +734,53 @@ watch(
     </aside>
 
     <div class="studio-col studio-col-center">
-      <div class="studio-center-bar">
-        <div class="studio-badges">
+      <header class="studio-center-bar">
+        <div class="studio-header-left">
           <button
             type="button"
-            class="studio-badge studio-badge-btn"
-            :class="{ ok: activeSession.scopeLock.enabled }"
-            :title="activeSession.scopeLock.enabled ? t('studioScopeLockedHint') : t('studioScopeOpenHint')"
-            @click="activeSession.scopeLock.enabled = !activeSession.scopeLock.enabled; persist()"
+            class="btn btn-sm studio-toggle-btn"
+            :class="{ active: sessionsOpen }"
+            :aria-expanded="sessionsOpen"
+            @click="sessionsOpen = !sessionsOpen"
           >
-            <Icon name="lock" :size="11" />
-            <span>{{ activeSession.scopeLock.enabled ? t("studioScopeLocked") : t("studioScopeOpen") }}</span>
+            <Icon name="menu" :size="12" />
+            <span>{{ t("studioSessions") }} ({{ activeSessionCount }})</span>
           </button>
-          <span class="studio-badge" :class="totalRedacted > 0 ? 'warn' : 'ok'" :title="t('studioPrivacyHint')">
-            <Icon name="shield" :size="11" />
-            <span>{{ totalRedacted > 0 ? t("studioPrivacyRedacted", totalRedacted) : t("studioPrivacyVerified") }}</span>
-          </span>
-          <span v-if="storageSettings.airGappedMode" class="studio-badge ai">
-            <span>{{ t("studioAirGapped") }}</span>
-          </span>
+          <span class="studio-header-title" :title="activeSession.title">{{ activeSession.title }}</span>
         </div>
-        <div class="studio-budget">
-          <span>{{ t("studioTokenBudget", usedTokens, TOKEN_BUDGET_MAX) }}</span>
-          <span class="studio-budget-track">
-            <span class="studio-budget-fill" :style="{ width: `${budgetPct}%` }"></span>
-          </span>
-          <button type="button" class="btn btn-sm btn-quiet" @click="go('issues')">
-            {{ t("studioJumpAiRequests") }}
+        <div class="studio-header-right">
+          <select
+            class="studio-persona-select"
+            :value="activeSession.persona"
+            :aria-label="t('studioPersona')"
+            @change="setPersona(($event.target as HTMLSelectElement).value as StudioPersonaId)"
+          >
+            <option v-for="persona in STUDIO_PERSONAS" :key="persona.id" :value="persona.id">
+              {{ t(persona.labelKey) }}
+            </option>
+          </select>
+          <button type="button" class="btn btn-sm" @click="createNewSession">
+            <Icon name="plus" :size="12" />
+            <span>{{ t("studioNewSession") }}</span>
           </button>
           <button
-            v-if="activeSession.messages.length"
             type="button"
-            class="btn btn-sm btn-quiet"
-            @click="clearActiveMessages"
+            class="btn btn-sm studio-toggle-btn"
+            :class="{ active: contextOpen }"
+            :aria-expanded="contextOpen"
+            @click="contextOpen = !contextOpen"
           >
-            {{ t("studioSessionClear") }}
+            <Icon name="layers" :size="12" />
+            <span>{{ t("studioContext") }}</span>
           </button>
         </div>
-      </div>
+      </header>
 
       <div v-if="storageSettings.airGappedMode || !isAiConfigured" class="studio-notice-banner">
         <span class="studio-notice-text">
           {{ storageSettings.airGappedMode ? t("studioConfigBannerAirGapped") : t("studioConfigBannerUnconfigured") }}
         </span>
-        <button type="button" class="btn btn-sm" @click="openAiSettings">
+        <button type="button" class="btn btn-sm btn-quiet" @click="openAiSettings">
           {{ t("studioOpenAiSettings") }}
         </button>
       </div>
@@ -957,15 +977,68 @@ watch(
       </div>
     </div>
 
-    <aside class="studio-col studio-col-right">
+    <aside v-if="contextOpen" class="studio-col studio-col-right">
       <div class="studio-col-head">
-        <span class="studio-col-title">{{ t("studioPinboardTitle") }}</span>
-        <button v-if="tableNames.length" type="button" class="btn btn-sm" @click="pinActiveTable">
-          {{ t("studioPinAddTable") }}
-        </button>
+        <span class="studio-col-title">{{ t("studioContext") }}</span>
+        <div class="studio-col-head-actions">
+          <button v-if="tableNames.length" type="button" class="btn btn-sm" @click="pinActiveTable">
+            {{ t("studioPinAddTable") }}
+          </button>
+          <button
+            type="button"
+            class="studio-icon-btn"
+            :title="t('studioClosePanel')"
+            :aria-label="t('studioClosePanel')"
+            @click="contextOpen = false"
+          >
+            <Icon name="close" :size="12" />
+          </button>
+        </div>
       </div>
       <div class="studio-col-scroll">
         <div class="studio-section-block">
+          <div class="studio-badges">
+            <button
+              type="button"
+              class="studio-badge studio-badge-btn"
+              :class="{ ok: activeSession.scopeLock.enabled }"
+              :title="activeSession.scopeLock.enabled ? t('studioScopeLockedHint') : t('studioScopeOpenHint')"
+              @click="activeSession.scopeLock.enabled = !activeSession.scopeLock.enabled; persist()"
+            >
+              <Icon name="lock" :size="11" />
+              <span>{{ activeSession.scopeLock.enabled ? t("studioScopeLocked") : t("studioScopeOpen") }}</span>
+            </button>
+            <span class="studio-badge" :class="totalRedacted > 0 ? 'warn' : 'ok'" :title="t('studioPrivacyHint')">
+              <Icon name="shield" :size="11" />
+              <span>{{ totalRedacted > 0 ? t("studioPrivacyRedacted", totalRedacted) : t("studioPrivacyVerified") }}</span>
+            </span>
+            <span v-if="storageSettings.airGappedMode" class="studio-badge ai">
+              <span>{{ t("studioAirGapped") }}</span>
+            </span>
+          </div>
+          <div class="studio-budget">
+            <span>{{ t("studioTokenBudget", usedTokens, TOKEN_BUDGET_MAX) }}</span>
+            <span class="studio-budget-track">
+              <span class="studio-budget-fill" :style="{ width: `${budgetPct}%` }"></span>
+            </span>
+          </div>
+          <div class="studio-card-actions">
+            <button type="button" class="btn btn-sm btn-quiet" @click="go('issues')">
+              {{ t("studioJumpAiRequests") }}
+            </button>
+            <button
+              v-if="activeSession.messages.length"
+              type="button"
+              class="btn btn-sm btn-quiet"
+              @click="clearActiveMessages"
+            >
+              {{ t("studioSessionClear") }}
+            </button>
+          </div>
+        </div>
+
+        <div class="studio-section-block">
+          <span class="studio-section-label">{{ t("studioPinboardTitle") }}</span>
           <div v-if="!activeSession.pins.length" class="studio-popup-detail">
             {{ t("studioPinboardEmpty") }}
           </div>

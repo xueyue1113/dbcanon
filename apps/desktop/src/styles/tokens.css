@@ -2,42 +2,40 @@
 :root[data-theme="light"] {
   color-scheme: light;
 
-  --dc-canvas: #F5F5F7;
-  --dc-backdrop-mesh:
-    radial-gradient(960px 440px at 14% 0%, rgba(148, 163, 184, 0.08), transparent 62%),
-    linear-gradient(180deg, #F7F7F9 0%, #F3F4F6 100%);
+  --dc-canvas: #FAFAFA;
+  --dc-backdrop-mesh: linear-gradient(180deg, #FAFAFA 0%, #F4F4F5 100%);
 
-  --dc-canvas-sheet: rgba(245, 245, 247, 0.68);
-  --dc-glass-sidebar: rgba(248, 249, 252, 0.80);
-  --dc-glass-bar: rgba(255, 255, 255, 0.80);
-  --dc-glass-pill: rgba(255, 255, 255, 0.92);
-  --dc-glass-blur: blur(26px) saturate(185%);
-  --dc-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.90), inset -1px 0 0 rgba(255, 255, 255, 0.64);
-  --dc-card-rim: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --dc-canvas-sheet: rgba(250, 250, 250, 0.94);
+  --dc-glass-sidebar: rgba(255, 255, 255, 0.92);
+  --dc-glass-bar: rgba(255, 255, 255, 0.90);
+  --dc-glass-pill: #FFFFFF;
+  --dc-glass-blur: blur(22px) saturate(160%);
+  --dc-glass-rim: inset -1px 0 0 rgba(9, 9, 11, 0.04);
+  --dc-card-rim: inset 0 1px 0 rgba(255, 255, 255, 0.80);
 
   --dc-surface: #FFFFFF;
-  --dc-raised: rgba(255, 255, 255, 0.94);
-  --dc-inset: rgba(15, 23, 42, 0.04);
-  --dc-inset-2: rgba(15, 23, 42, 0.07);
-  --dc-hover: rgba(15, 23, 42, 0.045);
-  --dc-selected: rgba(15, 23, 42, 0.065);
-  --dc-overlay: rgba(15, 23, 42, 0.26);
+  --dc-raised: #FFFFFF;
+  --dc-inset: #F4F4F5;
+  --dc-inset-2: #E4E4E7;
+  --dc-hover: #F4F4F5;
+  --dc-selected: #EFEFF2;
+  --dc-overlay: rgba(9, 9, 11, 0.36);
 
-  --dc-line-subtle: rgba(15, 23, 42, 0.065);
-  --dc-line: rgba(15, 23, 42, 0.095);
-  --dc-line-strong: rgba(15, 23, 42, 0.16);
-  --dc-sidebar-border: rgba(15, 23, 42, 0.08);
+  --dc-line-subtle: #EDEDEF;
+  --dc-line: #E4E4E7;
+  --dc-line-strong: #D4D4D8;
+  --dc-sidebar-border: #E4E4E7;
   --dc-line-focus: var(--dc-accent);
   --dc-focus-ring: 0 0 0 3px var(--dc-accent-line);
 
-  --dc-text: #0F1115;
-  --dc-text-2: #4E5563;
+  --dc-text: #09090B;
+  --dc-text-2: #52525B;
   --dc-text-3: #5E6778;
   --dc-text-inverse: #FFFFFF;
   --dc-text-on-accent: #FFFFFF;
   --dc-muted: #5E6778;
-  --dc-muted-soft: rgba(15, 23, 42, 0.045);
-  --dc-muted-line: rgba(15, 23, 42, 0.10);
+  --dc-muted-soft: #F4F4F5;
+  --dc-muted-line: #E4E4E7;
 
   --dc-accent: #0B825A;
   --dc-accent-hover: #086F4D;
@@ -84,63 +82,60 @@
   --dc-info-line: rgba(29, 91, 214, 0.26);
   --dc-info-ink: #1A4FB8;
 
-  --dc-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.03), 0 6px 18px -8px rgba(15, 23, 42, 0.07), var(--dc-card-rim);
-  --dc-shadow-pop: 0 10px 28px -6px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
-  --dc-shadow-modal: 0 24px 64px -14px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(15, 23, 42, 0.08);
+  --dc-shadow-card: 0 1px 2px rgba(9, 9, 11, 0.04);
+  --dc-shadow-pop: 0 8px 24px -6px rgba(9, 9, 11, 0.12), 0 2px 6px rgba(9, 9, 11, 0.05);
+  --dc-shadow-modal: 0 20px 52px -12px rgba(9, 9, 11, 0.18), 0 0 0 1px #E4E4E7;
 
   --dc-shadow-focus: var(--dc-shadow-card);
-  --dc-shadow-pill: 0 1px 3px rgba(15, 23, 42, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.90);
-  --dc-shadow-keycap: 0 1px 0 rgba(15, 23, 42, 0.10), inset 0 1px 0 #FFFFFF;
-  --dc-btn-rim: 0 1px 2px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.86);
-  --dc-shadow-xs: 0 1px 1px rgba(15, 23, 42, 0.04);
-  --dc-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --dc-shadow-pill: 0 1px 2px rgba(9, 9, 11, 0.04);
+  --dc-shadow-keycap: 0 1px 0 rgba(9, 9, 11, 0.08), inset 0 1px 0 #FFFFFF;
+  --dc-btn-rim: 0 1px 2px rgba(9, 9, 11, 0.04);
+  --dc-shadow-xs: 0 1px 1px rgba(9, 9, 11, 0.03);
+  --dc-shadow-sm: 0 1px 2px rgba(9, 9, 11, 0.05);
   --dc-shadow-md: var(--dc-shadow-card);
   --dc-shadow-lg: var(--dc-shadow-pop);
   --dc-shadow-xl: var(--dc-shadow-modal);
   --dc-focus-ring-danger: 0 0 0 3px rgba(206, 42, 72, 0.16);
-  --dc-code-bg: rgba(15, 23, 42, 0.036);
-  --dc-code-border: rgba(15, 23, 42, 0.07);
-  --dc-code-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.03);
+  --dc-code-bg: #F4F4F5;
+  --dc-code-border: #E4E4E7;
+  --dc-code-shadow: inset 0 1px 2px rgba(9, 9, 11, 0.03);
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --dc-canvas: #0B0D12;
-  --dc-backdrop-mesh:
-    radial-gradient(720px 540px at 8% 12%, rgba(56, 189, 248, 0.08), transparent 58%),
-    radial-gradient(640px 520px at 18% 92%, rgba(16, 185, 129, 0.08), transparent 60%),
-    linear-gradient(155deg, #0B0D12 0%, #0E121B 54%, #0B0E14 100%);
+  --dc-canvas: #09090B;
+  --dc-backdrop-mesh: linear-gradient(180deg, #09090B 0%, #09090B 100%);
 
-  --dc-canvas-sheet: rgba(11, 13, 18, 0.56);
-  --dc-glass-sidebar: rgba(18, 22, 31, 0.76);
-  --dc-glass-bar: rgba(18, 22, 31, 0.78);
-  --dc-glass-pill: rgba(255, 255, 255, 0.07);
-  --dc-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.10), inset -1px 0 0 rgba(255, 255, 255, 0.06);
-  --dc-card-rim: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --dc-canvas-sheet: #09090B;
+  --dc-glass-sidebar: rgba(12, 12, 15, 0.88);
+  --dc-glass-bar: rgba(12, 12, 15, 0.86);
+  --dc-glass-pill: rgba(255, 255, 255, 0.05);
+  --dc-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.05), inset -1px 0 0 rgba(255, 255, 255, 0.04);
+  --dc-card-rim: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 
-  --dc-surface: #161B25;
-  --dc-raised: #1E2533;
-  --dc-inset: rgba(9, 12, 18, 0.56);
-  --dc-inset-2: rgba(17, 22, 31, 0.78);
+  --dc-surface: #111114;
+  --dc-raised: #18181B;
+  --dc-inset: rgba(255, 255, 255, 0.04);
+  --dc-inset-2: rgba(255, 255, 255, 0.07);
   --dc-hover: rgba(255, 255, 255, 0.055);
-  --dc-selected: rgba(255, 255, 255, 0.09);
-  --dc-overlay: rgba(6, 9, 14, 0.68);
+  --dc-selected: rgba(255, 255, 255, 0.085);
+  --dc-overlay: rgba(9, 9, 11, 0.72);
 
   --dc-line-subtle: rgba(255, 255, 255, 0.07);
   --dc-line: rgba(255, 255, 255, 0.11);
-  --dc-line-strong: rgba(255, 255, 255, 0.18);
-  --dc-sidebar-border: rgba(255, 255, 255, 0.09);
+  --dc-line-strong: rgba(255, 255, 255, 0.19);
+  --dc-sidebar-border: rgba(255, 255, 255, 0.08);
   --dc-line-focus: var(--dc-accent);
   --dc-focus-ring: 0 0 0 3px var(--dc-accent-line);
 
-  --dc-text: #F2F5FA;
-  --dc-text-2: #B9C3D4;
+  --dc-text: #FAFAFA;
+  --dc-text-2: #A1A1AA;
   --dc-text-3: #95A2B8;
-  --dc-text-inverse: #0B0E14;
-  --dc-text-on-accent: #0B0E14;
+  --dc-text-inverse: #09090B;
+  --dc-text-on-accent: #09090B;
   --dc-muted: #95A2B8;
-  --dc-muted-soft: rgba(255, 255, 255, 0.05);
+  --dc-muted-soft: rgba(255, 255, 255, 0.04);
   --dc-muted-line: rgba(255, 255, 255, 0.10);
 
   --dc-accent: #22C58B;
@@ -188,23 +183,23 @@
   --dc-info-line: rgba(96, 165, 250, 0.28);
   --dc-info-ink: #93C5FD;
 
-  --dc-shadow-card: var(--dc-card-rim), 0 8px 24px -10px rgba(4, 7, 13, 0.54);
-  --dc-shadow-pop: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 14px 36px -10px rgba(4, 7, 13, 0.68);
-  --dc-shadow-modal: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 0 0 1px rgba(255, 255, 255, 0.10), 0 28px 72px -16px rgba(4, 7, 13, 0.78);
+  --dc-shadow-card: 0 1px 2px rgba(9, 9, 11, 0.36);
+  --dc-shadow-pop: 0 10px 30px -8px rgba(9, 9, 11, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --dc-shadow-modal: 0 24px 64px -14px rgba(9, 9, 11, 0.76), 0 0 0 1px rgba(255, 255, 255, 0.10);
 
   --dc-shadow-focus: var(--dc-shadow-card);
-  --dc-shadow-pill: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 2px 6px rgba(4, 7, 13, 0.36);
-  --dc-shadow-keycap: 0 1px 0 rgba(4, 7, 13, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.12);
-  --dc-btn-rim: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 1px 2px rgba(4, 7, 13, 0.32);
-  --dc-shadow-xs: 0 1px 2px rgba(4, 7, 13, 0.24);
-  --dc-shadow-sm: 0 2px 6px rgba(4, 7, 13, 0.28);
+  --dc-shadow-pill: 0 1px 2px rgba(9, 9, 11, 0.28);
+  --dc-shadow-keycap: 0 1px 0 rgba(9, 9, 11, 0.60), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+  --dc-btn-rim: 0 1px 2px rgba(9, 9, 11, 0.26);
+  --dc-shadow-xs: 0 1px 1px rgba(9, 9, 11, 0.22);
+  --dc-shadow-sm: 0 1px 3px rgba(9, 9, 11, 0.28);
   --dc-shadow-md: var(--dc-shadow-card);
   --dc-shadow-lg: var(--dc-shadow-pop);
   --dc-shadow-xl: var(--dc-shadow-modal);
   --dc-focus-ring-danger: 0 0 0 3px rgba(244, 63, 94, 0.26);
-  --dc-code-bg: rgba(9, 12, 18, 0.72);
-  --dc-code-border: rgba(255, 255, 255, 0.10);
-  --dc-code-shadow: inset 0 1px 3px rgba(4, 7, 13, 0.45);
+  --dc-code-bg: rgba(255, 255, 255, 0.03);
+  --dc-code-border: rgba(255, 255, 255, 0.09);
+  --dc-code-shadow: none;
 }
 
 :root[data-accent="emerald"],
@@ -491,9 +486,9 @@
 :root {
   --swatch: var(--dc-accent);
   --eng-accent: var(--dc-accent);
-  --dc-btn-primary-rim: inset 0 1px 0 rgba(255, 255, 255, 0.26);
+  --dc-btn-primary-rim: none;
 }
 
 :root[data-theme="dark"] {
-  --dc-btn-primary-rim: inset 0 1px 0 rgba(255, 255, 255, 0.20);
+  --dc-btn-primary-rim: none;
 }

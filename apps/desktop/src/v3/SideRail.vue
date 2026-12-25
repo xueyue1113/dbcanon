@@ -24,9 +24,11 @@ import {
   projectRoot,
   recentRows,
   refreshConnections,
+  resolvedTheme,
   prefs,
   savePrefs,
   selectConnection,
+  setTheme,
   state,
   t,
   tableState,
@@ -147,6 +149,10 @@ function togglePin(name: string): void {
 function openInQuery(name: string): void {
   useQueryPreset(`SELECT * FROM ${name} LIMIT 100;`, name);
   go("query");
+}
+
+function toggleTheme(): void {
+  setTheme(resolvedTheme.value === "dark" ? "light" : "dark");
 }
 
 function onPinnedChanged(): void {
@@ -806,9 +812,29 @@ function iconFor(kind: string): string {
     </div>
 
     <div class="rail-footer">
-      <button class="footer-action" :data-tip="t('settings')" :title="t('settings')" :aria-label="t('settings')" @click="state.settingsOpen = true">
+      <button class="footer-action rail-footer-main" :data-tip="t('settings')" :title="t('settings')" :aria-label="t('settings')" @click="state.settingsOpen = true">
         <Icon name="settings" :size="13" />
         <span>{{ t("settings") }}</span>
+      </button>
+      <button
+        type="button"
+        class="footer-action rail-footer-icon"
+        :data-tip="resolvedTheme === 'dark' ? t('themeLight') : t('themeDark')"
+        :title="resolvedTheme === 'dark' ? t('themeLight') : t('themeDark')"
+        :aria-label="resolvedTheme === 'dark' ? t('themeLight') : t('themeDark')"
+        @click="toggleTheme()"
+      >
+        <Icon :name="resolvedTheme === 'dark' ? 'sun' : 'moon'" :size="13" />
+      </button>
+      <button
+        type="button"
+        class="footer-action rail-footer-icon mono"
+        :data-tip="t('shortcutsOpen')"
+        :title="t('shortcutsOpen')"
+        :aria-label="t('shortcutsOpen')"
+        @click="state.shortcutsOpen = true"
+      >
+        ?
       </button>
     </div>
     <div
@@ -861,18 +887,31 @@ function iconFor(kind: string): string {
 }
 
 .nav-pill.ai {
-  background: var(--dc-accent-soft);
-  color: var(--dc-accent);
-  border: 1px solid var(--dc-accent-line);
+  background: var(--dc-inset-2);
+  color: var(--dc-text-2);
+  border: 1px solid var(--dc-line);
 }
 
 .nav-ai-dot {
   width: 6px;
   height: 6px;
   border-radius: var(--dc-r-pill);
-  background: var(--dc-accent);
+  background: var(--dc-text-3);
   flex-shrink: 0;
-  opacity: 0.85;
+  opacity: 0.75;
+}
+
+.rail-footer-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.rail-footer-icon {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  justify-content: center;
 }
 
 .tree-search-kbd {

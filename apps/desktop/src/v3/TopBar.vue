@@ -12,10 +12,8 @@ import {
   goForward,
   overview,
   projectStatus,
-  resolvedTheme,
   runScan,
   scanProgress,
-  setTheme,
   state,
   toggleRailCollapsed,
   t,
@@ -99,10 +97,6 @@ async function scan(): Promise<void> {
   await runScan();
 }
 
-function toggleTheme(): void {
-  setTheme(resolvedTheme.value === "dark" ? "light" : "dark");
-}
-
 const scanning = computed(() => state.busy === "scan");
 const scanPercent = computed(() => scanProgress.value?.percent ?? 0);
 </script>
@@ -179,32 +173,6 @@ const scanPercent = computed(() => scanProgress.value?.percent ?? 0);
     </div>
 
     <div class="header-actions">
-      <button
-        type="button"
-        class="btn btn-ghost topbar-shortcuts-btn"
-        :title="t('shortcutsOpen')"
-        :aria-label="t('shortcutsOpen')"
-        @click="state.shortcutsOpen = true"
-      >
-        <span class="mono">?</span>
-      </button>
-      <button
-        class="btn btn-ghost"
-        :title="resolvedTheme === 'dark' ? t('themeLight') : t('themeDark')"
-        :aria-label="resolvedTheme === 'dark' ? t('themeLight') : t('themeDark')"
-        @click="toggleTheme()"
-      >
-        <Icon :name="resolvedTheme === 'dark' ? 'sun' : 'moon'" :size="14" />
-      </button>
-      <button
-        type="button"
-        class="btn btn-ghost"
-        :title="t('settings')"
-        :aria-label="t('settings')"
-        @click="state.settingsOpen = true"
-      >
-        <Icon name="settings" :size="14" />
-      </button>
       <button
         class="btn topbar-scan-btn"
         :disabled="state.busy !== ''"
