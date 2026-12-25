@@ -40,7 +40,7 @@ import {
 } from "./state";
 import { formatStamp } from "./time";
 import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
-import { copyText } from "./clipboard";
+import { tryCopyText } from "./clipboard";
 import {
   aiExplainIssue,
   exportArtifact,
@@ -375,7 +375,7 @@ async function exportRemediation(): Promise<void> {
 
 async function copyDraftSql(): Promise<void> {
   if (!remediation.value?.sql_draft) return;
-  await copyText(remediation.value.sql_draft);
+  if (!(await tryCopyText(remediation.value.sql_draft))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("toastCopied"));
 }
 
@@ -557,7 +557,7 @@ async function copyTriageDigest(useChecked = false): Promise<void> {
       ? queueEntries.value.filter((entry) => checkedGroupSet.value.has(entry.name))
       : queueEntries.value;
   if (!target.length) return;
-  await copyText(buildTriageDigest(target));
+  if (!(await tryCopyText(buildTriageDigest(target)))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("issueDigestCopied", target.length));
 }
 
@@ -671,7 +671,7 @@ async function copyRemediationPlan(): Promise<void> {
     ? queueEntries.value.filter((entry) => checkedGroupSet.value.has(entry.name))
     : queueEntries.value;
   if (!target.length) return;
-  await copyText(buildRemediationPlanMarkdown(target));
+  if (!(await tryCopyText(buildRemediationPlanMarkdown(target)))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("issueRemediationPlanCopied", target.length));
 }
 
@@ -1158,11 +1158,13 @@ function undoToast(name: string, fields: number): void {
   });
 }
 
+const confirmBusy = ref(false);
+
 async function applyDecision(): Promise<void> {
   const root = projectRoot.value;
   const row = selected.value;
   const text = chosenMeaning.value;
-  if (!root || !row || isConfirmedGroup.value) return;
+  if (!root || !row || isConfirmedGroup.value || confirmBusy.value) return;
   if (!text) {
     toast(t("confirmNeedChoice"));
     return;
@@ -1171,6 +1173,7 @@ async function applyDecision(): Promise<void> {
   const fields = members.value.length;
   const name = row.name ?? "";
   rememberActor();
+  confirmBusy.value = true;
   try {
     summary.value = await confirmGroup(root, name, text, actor.value.trim());
     undoTarget.value = true;
@@ -1185,6 +1188,8 @@ async function applyDecision(): Promise<void> {
     undoToast(name, fields);
   } catch (reason) {
     error.value = String(reason);
+  } finally {
+    confirmBusy.value = false;
   }
 }
 
@@ -2024,7 +2029,7 @@ onBeforeUnmount(() => {
           </template>
           <template v-else>
             <div v-for="grp in groupedQueueEntries" :key="grp.key" class="triage-group-block">
-              <div class="triage-group-head" @click="toggleGroupCollapse(grp.key)">
+              <div class="triage-group-head" role="button" tabindex="0" :aria-expanded="!collapsedGroups[grp.key]" @click="toggleGroupCollapse(grp.key)" @keydown.enter.prevent="toggleGroupCollapse(grp.key)" @keydown.space.prevent="toggleGroupCollapse(grp.key)">
                 <Icon :name="collapsedGroups[grp.key] ? 'chevronRight' : 'chevronDown'" :size="12" />
                 <span class="mono triage-group-title">{{ grp.label }}</span>
                 <span class="badge mono tabular triage-group-count">{{ grp.items.length }}</span>
@@ -2414,7 +2419,7 @@ onBeforeUnmount(() => {
               <button
                 v-if="!isIgnoredGroup"
                 class="btn btn-primary"
-                :disabled="!chosenMeaning"
+                :disabled="!chosenMeaning || confirmBusy"
                 @click="applyDecision()"
               >
                 {{ t("confirmAndNext") }}

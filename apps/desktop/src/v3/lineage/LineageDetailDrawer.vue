@@ -13,9 +13,9 @@ import {
   type LineageReviewAction,
   type LineageVerificationStatus,
 } from "../api";
-import { copyText } from "../clipboard";
+import { tryCopyText } from "../clipboard";
 import type { Lang } from "../i18n";
-import { t, toast } from "../state";
+import { t, toast, showToast } from "../state";
 import { formatStamp } from "../time";
 import type { CatalogMatchStatus, ColumnFormulaStep } from "./useLineageGraph";
 
@@ -217,7 +217,7 @@ async function copyBlastBrief(): Promise<void> {
     "- [ ] Confirm backfill scope and rollback plan",
   );
   try {
-    await copyText(lines.join("\n"));
+    if (!(await tryCopyText(lines.join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
     blastBriefCopied.value = true;
     if (blastBriefTimer !== null) window.clearTimeout(blastBriefTimer);
     blastBriefTimer = window.setTimeout(() => { blastBriefCopied.value = false; }, 1800);

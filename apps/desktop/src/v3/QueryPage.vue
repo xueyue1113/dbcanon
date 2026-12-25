@@ -146,7 +146,7 @@ tabStore.activeId = activeId.value;
 import { computed, nextTick, onBeforeUnmount, onMounted, watch } from "vue";
 import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
-import { copyText } from "./clipboard";
+import { downloadBlob, tryCopyText } from "./clipboard";
 import { tauriQueryBackend } from "../api/query-backend";
 import { validateSql } from "../ipc";
 import type { ConnectionTarget, QueryHistoryListResult, SavedSqlEntry, TruncationReason } from "../types";
@@ -160,6 +160,7 @@ import {
   prefs,
   projectRoot,
   state,
+  showToast,
   t,
   toast,
 } from "./state";
@@ -230,6 +231,13 @@ function syncTabScope(scope: string): void {
   }
   editingTabId.value = "";
   editingTabTitle.value = "";
+  sqlParamValues.value = {};
+  tabToolStates.clear();
+  builderOpen.value = false;
+  builderTable.value = "";
+  builderColumns.value = [];
+  builderFilters.value = [];
+  cellPopover.value = null;
 }
 
 watch(tabScopeKey, (scope) => {
@@ -350,6 +358,19 @@ function closeCompletion(): void {
   completionOpen.value = false;
   completionItems.value = [];
   completionIndex.value = 0;
+}
+
+function clipVisual(text: string, maxCols: number): string {
+  if (visualCols(text) <= maxCols) return text;
+  let cols = 0;
+  let out = "";
+  for (const ch of text) {
+    const w = ch.charCodeAt(0) > 0x7f ? 2 : 1;
+    if (cols + w > maxCols - 1) return `${out}…`;
+    out += ch;
+    cols += w;
+  }
+  return text;
 }
 
 function visualCols(text: string): number {
@@ -1266,7 +1287,7 @@ function markdown(): string {
 }
 
 async function copyMarkdown(): Promise<void> {
-  await copyText(markdown());
+  if (!(await tryCopyText(markdown()))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("toastCopied"));
 }
 
@@ -1287,7 +1308,7 @@ function buildCsvText(): string {
 async function copyCsv(): Promise<void> {
   const text = buildCsvText();
   if (!text) return;
-  await copyText(text);
+  if (!(await tryCopyText(text))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("toastCopied"));
 }
 
@@ -1336,20 +1357,14 @@ async function copyJson(): Promise<void> {
       colDefs,
     ),
   );
-  await copyText(JSON.stringify(payload, null, 2));
+  if (!(await tryCopyText(JSON.stringify(payload, null, 2)))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("toastCopied"));
 }
 
 function downloadCsv(): void {
   const text = buildCsvText();
   if (!text) return;
-  const blob = new Blob([`\ufeff${text}`], { type: "text/csv" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "query-result.csv";
-  link.click();
-  URL.revokeObjectURL(url);
+  downloadBlob(new Blob([`\ufeff${text}`], { type: "text/csv" }), "query-result.csv");
 }
 
 function sqlLiteralForCell(value: unknown, dataType?: string | null): string {
@@ -1385,7 +1400,7 @@ async function copyWhereIn(): Promise<void> {
     if (literals.length >= 200) break;
   }
   if (!literals.length) return;
-  await copyText(`WHERE ${col.name} IN (${literals.join(", ")})`);
+  if (!(await tryCopyText(`WHERE ${col.name} IN (${literals.join(", ")})`))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("queryWhereInCopied", col.name, literals.length));
 }
 
@@ -1399,7 +1414,7 @@ async function copyInsertSql(): Promise<void> {
     const vals = result.columns.map((column, i) => sqlLiteralForCell(row[i], column.data_type)).join(", ");
     return `INSERT INTO ${tableName} (${colsList}) VALUES (${vals});`;
   });
-  await copyText(lines.join("\n"));
+  if (!(await tryCopyText(lines.join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("queryInsertCopied", lines.length));
 }
 
@@ -1721,7 +1736,7 @@ function stepRowInspector(delta: -1 | 1): void {
 }
 
 async function copyInspectedField(value: string): Promise<void> {
-  await copyText(value);
+  if (!(await tryCopyText(value))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("toastCopied"));
 }
 
@@ -1730,7 +1745,7 @@ async function copyInspectedRowJson(): Promise<void> {
   const idx = inspectedRowIndex.value;
   if (!result || idx === null || !result.rows[idx]) return;
   const obj = buildRowObject(result.rows[idx], result.columns);
-  await copyText(JSON.stringify(obj, null, 2));
+  if (!(await tryCopyText(JSON.stringify(obj, null, 2)))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("toastCopied"));
 }
 
@@ -1990,7 +2005,7 @@ const chartSeries = computed(() => {
     return {
       idx,
       label: item.label,
-      shortLabel: visualCols(item.label) > 12 ? `${item.label.slice(0, 8)}…` : item.label,
+      shortLabel: clipVisual(item.label, 12),
       value: item.value,
       displayVal: item.displayVal,
       cx,
@@ -2038,7 +2053,7 @@ async function copyChartSummary(): Promise<void> {
     "| --- | --- |",
     ...s.items.map((item) => `| ${mdCell(item.label)} | ${item.displayVal} |`),
   ];
-  await copyText(lines.join("\n"));
+  if (!(await tryCopyText(lines.join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(qText("已复制图表摘要 (Markdown)", "Copied chart summary (Markdown)"));
 }
 
@@ -2071,7 +2086,7 @@ const hbarSeries = computed(() => {
     return {
       idx,
       label: item.label,
-      shortLabel: visualCols(item.label) > 20 ? `${item.label.slice(0, 14)}…` : item.label,
+      shortLabel: clipVisual(item.label, 20),
       value: item.value,
       displayVal: item.displayVal,
       x: HBAR_PAD.left,
@@ -2132,13 +2147,7 @@ function downloadChartSvg(): void {
   if (!source.includes("xmlns=")) {
     source = source.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"');
   }
-  const blob = new Blob([source], { type: "image/svg+xml;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "query-chart.svg";
-  link.click();
-  URL.revokeObjectURL(url);
+  downloadBlob(new Blob([source], { type: "image/svg+xml;charset=utf-8" }), "query-chart.svg");
   toast(qText("已下载图表 SVG", "Downloaded chart SVG"));
 }
 
@@ -2306,7 +2315,7 @@ async function copyPivotMarkdown(): Promise<void> {
       return `| ${vals.map(mdCell).join(" | ")} |`;
     }),
   ];
-  await copyText(lines.join("\n"));
+  if (!(await tryCopyText(lines.join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(qText("已复制透视表 (Markdown)", "Copied pivot table (Markdown)"));
 }
 
@@ -2322,7 +2331,7 @@ async function copyPivotCsv(): Promise<void> {
       return vals.map(csvEsc).join(",");
     }),
   ];
-  await copyText(lines.join("\n"));
+  if (!(await tryCopyText(lines.join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(qText("已复制透视表 (CSV)", "Copied pivot table (CSV)"));
 }
 
@@ -2535,13 +2544,13 @@ function closeCellPopover(): void {
 
 async function copyCellPopoverValue(): Promise<void> {
   if (!cellPopover.value) return;
-  await copyText(cellPopover.value.prettyJson || cellPopover.value.raw);
+  if (!(await tryCopyText(cellPopover.value.prettyJson || cellPopover.value.raw))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("toastCopied"));
 }
 
 async function copyCellPopoverWhere(): Promise<void> {
   if (!cellPopover.value) return;
-  await copyText(cellPopover.value.whereClause);
+  if (!(await tryCopyText(cellPopover.value.whereClause))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(qText("已复制 WHERE 条件", "Copied WHERE clause"));
 }
 
@@ -2668,12 +2677,17 @@ watch(
   { immediate: true },
 );
 
+function onSnippetsChanged(): void {
+  localSnippets.value = readLocalSnippets();
+}
+
 onBeforeUnmount(() => {
   if (persistTimer !== null) {
     clearTimeout(persistTimer);
     persistTimer = null;
     persistTabs();
   }
+  window.removeEventListener("dbcanon:snippets-changed", onSnippetsChanged);
   window.removeEventListener("keydown", onInspectorKey);
   window.removeEventListener("click", onColPickerDocClick);
   window.removeEventListener("click", onExportMenuDocClick);
@@ -2682,6 +2696,7 @@ onBeforeUnmount(() => {
 
 onMounted(() => {
   syncTabScope(tabScopeKey.value);
+  window.addEventListener("dbcanon:snippets-changed", onSnippetsChanged);
   window.addEventListener("keydown", onInspectorKey);
   window.addEventListener("click", onColPickerDocClick);
   window.addEventListener("click", onExportMenuDocClick);
@@ -2757,7 +2772,7 @@ onMounted(() => {
             class="query-tab-add-btn"
             :title="t('queryTabAdd')"
             :aria-label="t('queryTabAdd')"
-            :disabled="tabs.length >= 6"
+            :disabled="tabs.length >= MAX_TABS"
             @click="addTab()"
           >
             <Icon name="plus" :size="12" />
@@ -3347,7 +3362,7 @@ onMounted(() => {
               </button>
             </div>
             <label class="query-chart-field">
-              <span>Top</span>
+              <span>{{ t("chartTopNLabel") }}</span>
               <select v-model.number="chartTopN" class="input query-chart-select query-chart-topn tabular">
                 <option :value="10">10</option>
                 <option :value="20">20</option>

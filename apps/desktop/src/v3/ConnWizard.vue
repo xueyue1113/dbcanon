@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from "vue";
 import Icon from "./Icon.vue";
-import { copyText } from "./clipboard";
+import { tryCopyText } from "./clipboard";
 import { connectionCatalog, connectionList, connectionSave, connectionTestDraft, pathCheck } from "../api";
 import type { ConnectionForm, ConnectionTestResult, ConnectionTypeDescriptor } from "../ipc";
 import { connectionMetaSave } from "./api";
 import { CONNECTION_COLOR_SWATCH, CONNECTION_COLORS, maskedConnectionUrl, parseConnectionUrl, parseSmartQueryJson } from "./connUrl";
 import { DB_ENGINES, resolveEngineById, type DbEngineProfile, type EngineCategory } from "./dbEngines";
 import { useModal } from "./useModal";
-import { connectionMeta, loadConnectionMeta, refreshConnections, selectConnection, state, t, toast } from "./state";
+import { connectionMeta, loadConnectionMeta, refreshConnections, selectConnection, state, t, toast, showToast } from "./state";
 
 interface EngineView extends DbEngineProfile {
   enabled: boolean;
@@ -230,6 +230,12 @@ function pick(item: EngineView): void {
   if (item.defaultPort) form.port = item.defaultPort;
   else if (item.driverKey === "sqlite") form.port = "";
   saveWarn.value = false;
+  probe.value = null;
+  error.value = "";
+  fieldErrors.name = "";
+  fieldErrors.project_root = "";
+  fieldErrors.host = "";
+  fieldErrors.port = "";
 }
 
 function pickAndNext(item: EngineView): void {
@@ -339,7 +345,7 @@ function applyPaste(): void {
 
 async function copyMasked(): Promise<void> {
   if (!maskedUrl.value) return;
-  await copyText(maskedUrl.value);
+  if (!(await tryCopyText(maskedUrl.value))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("toastCopied"));
 }
 
@@ -432,6 +438,7 @@ async function save(): Promise<void> {
       editing.value ? state.connEditId : null,
       password.value || parsedPassword.value || null,
     );
+    state.connEditId = saved.connection.id;
     await connectionMetaSave({
       connection_id: saved.connection.id,
       color: color.value,

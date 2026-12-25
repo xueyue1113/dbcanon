@@ -5,7 +5,7 @@ import ErrorBanner from "./ErrorBanner.vue";
 import VimViewer from "./VimViewer.vue";
 import SegmentedTabs, { type SegmentedTabItem } from "./SegmentedTabs.vue";
 import { useModal } from "./useModal";
-import { copyText } from "./clipboard";
+import { downloadBlob, tryCopyText } from "./clipboard";
 import {
   activeConnection,
   fieldPage,
@@ -15,6 +15,7 @@ import {
   loadOverview,
   openTable,
   overview,
+  overviewError,
   overviewLoading,
   workload,
   projectRoot,
@@ -23,6 +24,7 @@ import {
   state,
   t,
   toast,
+  showToast,
 } from "./state";
 import {
   aiDraftAcceptBatch,
@@ -321,13 +323,10 @@ function exportInventoryCsv(): void {
     );
   }
   const stamp = new Date().toISOString().slice(0, 10);
-  const blob = new Blob([`\ufeff${lines.join("\n")}`], { type: "text/csv;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `dbcanon-table-inventory-${stamp}.csv`;
-  link.click();
-  URL.revokeObjectURL(url);
+  downloadBlob(
+    new Blob([`\ufeff${lines.join("\n")}`], { type: "text/csv;charset=utf-8" }),
+    `dbcanon-table-inventory-${stamp}.csv`,
+  );
   toast(t("ovExportCsvDone", list.length));
 }
 
@@ -365,7 +364,7 @@ async function copyPrSummary(): Promise<void> {
   lines.push(`- Unowned tables: ${healthCounts.value.unowned}`);
   const payload = lines.join("\n");
   try {
-    await navigator.clipboard.writeText(payload);
+    if (!(await tryCopyText(payload))) { showToast(t("copyFailed"), { tone: "error" }); return; }
     prSummaryCopied.value = true;
     window.setTimeout(() => { prSummaryCopied.value = false; }, 1800);
   } catch {
@@ -742,6 +741,15 @@ watch(projectRoot, () => {
   artifacts.value = [];
   artifactDir.value = "";
   artifactKey.value = "";
+  selectedTableNames.value = new Set();
+  expanded.value = {};
+  tableQuery.value = "";
+  prefixFilter.value = "all";
+  healthFilter.value = "all";
+  layerFilter.value = "all";
+  ownerFilter.value = "all";
+  coverageTier.value = "all";
+  objectPage.value = 0;
   if (tab.value === "dictionary") void loadDict(0);
   if (tab.value === "exports") void loadArtifacts();
 });
@@ -947,7 +955,7 @@ async function copySelectedTablesAiContext(): Promise<void> {
         `| \`${tbl.name}\` | ${tbl.schema} | ${tbl.kind} | ${tbl.column_count} | ${tbl.missing_count} | ${tableCoverage(tbl).toFixed(1)}% | ${tbl.security_level ?? "—"} | ${tbl.owner ?? "—"} | ${(tbl.comment ?? "—").replace(/\|/g, "\\|")} |`,
     ),
   ];
-  await copyText(lines.join("\n"));
+  if (!(await tryCopyText(lines.join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("ovBatchAiCopied", picked.length));
 }
 
@@ -1210,7 +1218,7 @@ async function copyTypeConflictReport(): Promise<void> {
       return `| \`${group.name}\` | ${group.distinctTypes} | ${group.totalTables} | ${breakdown} |`;
     }),
   ];
-  await copyText(lines.join("\n"));
+  if (!(await tryCopyText(lines.join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("ovColFinderConflictReportCopied"));
 }
 
@@ -1449,13 +1457,7 @@ apply();
 </body>
 </html>`;
 
-  const blob = new Blob([html], { type: "text/html;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = fileName;
-  link.click();
-  URL.revokeObjectURL(url);
+  downloadBlob(new Blob([html], { type: "text/html;charset=utf-8" }), fileName);
   toast(t("ovExportHtmlDone", fileName));
 }
 </script>
@@ -1497,8 +1499,15 @@ apply();
 
     <div v-else-if="overviewLoading" class="section-note overview-loading">{{ t("loading") }}</div>
 
+    <div v-else-if="overviewError" class="well overview-well-pad overview-page-gap">
+      <ErrorBanner :summary="overviewError" />
+      <div class="overview-row-actions">
+        <button class="dc-btn dc-btn--primary" @click="loadOverview()">{{ t("retry") }}</button>
+      </div>
+    </div>
+
     <div v-else-if="overview && !overview.ready" class="well overview-well-pad overview-page-gap">
-      <h2 class="section-title">{{ t("emptyTitle") }}</h2>
+      <h2 class="section-title">{{ t("emptyNotScannedTitle") }}</h2>
       <p class="section-note">{{ overview.message }}</p>
       <div class="overview-row-actions">
         <button class="dc-btn dc-btn--primary" :disabled="state.busy !== ''" @click="runScan()">{{ t("scan") }}</button>
@@ -1990,6 +1999,18 @@ apply();
                   </tr>
                 </thead>
                 <tbody>
+                  <tr v-if="filteredTables.length === 0">
+                    <td colspan="6" class="section-note">
+                      <div class="overview-row-actions">
+                        <span>{{ t("ovFilteredEmpty") }}</span>
+                        <button
+                          type="button"
+                          class="dc-btn dc-btn--sm"
+                          @click="tableQuery = ''; prefixFilter = 'all'; healthFilter = 'all'; layerFilter = 'all'; ownerFilter = 'all'; coverageTier = 'all'"
+                        >{{ t("ovResetFilters") }}</button>
+                      </div>
+                    </td>
+                  </tr>
                   <template v-for="grp in groupedTableList" :key="grp.key">
                     <tr
                       v-if="groupMode !== 'flat'"

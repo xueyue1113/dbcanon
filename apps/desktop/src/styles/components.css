@@ -973,11 +973,11 @@
 }
 
 .ledger-stats .ledger-up {
-  color: #1b6e3f;
+  color: var(--dc-ok-ink);
 }
 
 .ledger-stats .ledger-down {
-  color: #b3261e;
+  color: var(--dc-danger-ink);
 }
 
 .ledger-spark {
@@ -985,7 +985,7 @@
   width: 132px;
   height: 30px;
   margin-top: 6px;
-  color: #1f6feb;
+  color: var(--dc-info);
 }
 
 .update-head {
@@ -1137,12 +1137,14 @@
 }
 
 .vim-mode {
+  flex-shrink: 0;
   padding: 1px 6px;
   border-radius: 3px;
   background: #7cc36b;
   color: #0c131c;
   font-weight: 700;
   letter-spacing: 0.04em;
+  white-space: nowrap;
 }
 
 .vim-file {
@@ -1436,12 +1438,7 @@
 
 .btn-teal,
 .btn-primary {
-  box-shadow: 0 1px 2px rgba(20, 20, 19, 0.12);
-}
-
-.btn-teal:hover:not(:disabled),
-.btn-primary:hover:not(:disabled) {
-  box-shadow: 0 6px 18px rgba(20, 20, 19, 0.14);
+  box-shadow: var(--dc-shadow-xs);
 }
 
 .page-h1 {
@@ -1563,12 +1560,6 @@
   box-shadow: none;
 }
 
-.btn-teal-soft {
-  background: transparent;
-  border-color: var(--dc-line-strong);
-  color: var(--dc-text);
-}
-
 .badge {
   padding: 1px 5px;
   border-radius: 3px;
@@ -1655,9 +1646,18 @@
   font-size: var(--dc-fs-sm);
 }
 
-.filter-pill:hover {
+.filter-pill:hover:not(:disabled) {
   background: var(--dc-hover);
   color: var(--dc-text);
+}
+
+.filter-pill:active:not(:disabled) {
+  background: var(--dc-inset-2);
+}
+
+.filter-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .filter-pill.active {
@@ -2671,7 +2671,9 @@
 }
 
 .vim-viewer .vim-status {
-  gap: var(--dc-s4);
+  min-width: 0;
+  flex-wrap: nowrap;
+  gap: var(--dc-s3);
   padding: var(--dc-s2) var(--dc-s4);
   border-top: 1px solid var(--dc-line-subtle);
   background: var(--dc-surface);
@@ -2682,16 +2684,21 @@
 }
 
 .vim-viewer .vim-mode {
-  padding: 1px var(--dc-s2);
+  flex-shrink: 0;
+  padding: 2px var(--dc-s2);
   border-radius: var(--dc-r-xs);
   background: var(--dc-brand);
   color: var(--dc-text-on-accent);
   font-weight: var(--dc-fw-semibold);
   letter-spacing: var(--dc-ls-normal);
   text-transform: none;
+  white-space: nowrap;
 }
 
 .vim-viewer .vim-file {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 240px;
   color: var(--dc-text-2);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2699,20 +2706,28 @@
 }
 
 .vim-viewer .vim-lang {
+  flex-shrink: 0;
   color: var(--dc-text-3);
   font-size: var(--dc-fs-11);
   letter-spacing: var(--dc-ls-normal);
   text-transform: none;
+  white-space: nowrap;
 }
 
 .vim-viewer .vim-pos {
-  margin-left: auto;
+  flex-shrink: 0;
+  margin-left: 0;
   color: var(--dc-text-3);
   white-space: nowrap;
 }
 
 .vim-viewer .vim-keys {
+  flex: 1 1 auto;
+  min-width: 0;
   color: var(--dc-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .vim-viewer .btn {
@@ -2751,33 +2766,17 @@
 }
 
 .vim-viewer .vim-copy {
+  flex-shrink: 0;
   margin-left: auto;
   gap: var(--dc-s2);
-}
-
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: rgba(120, 125, 138, 0.28);
-  border-radius: 999px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(120, 125, 138, 0.45);
+  white-space: nowrap;
 }
 
 .pii-drawer-backdrop {
   position: fixed;
   inset: 0;
   z-index: 60;
-  background: rgba(15, 23, 42, 0.34);
+  background: var(--dc-overlay);
   display: flex;
   justify-content: flex-end;
 }
@@ -2789,7 +2788,7 @@
   border-left: 1px solid var(--dc-line);
   display: flex;
   flex-direction: column;
-  box-shadow: -12px 0 36px rgba(0, 0, 0, 0.16);
+  box-shadow: var(--dc-shadow-modal);
 }
 
 .pii-drawer-head {
@@ -3079,7 +3078,7 @@
 
 .accent-dot {
   width: 20px; height: 20px; border-radius: 999px; padding: 0; cursor: pointer;
-  border: 2px solid transparent; background: var(--swatch, linear-gradient(135deg, #007aff 50%, #5e6ad2 50%));
+  border: 2px solid transparent; background: var(--swatch, var(--dc-accent));
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
   transition: transform 0.14s ease, box-shadow 0.14s ease;
 }
@@ -3122,7 +3121,7 @@
 }
 
 .ai-preset-pill.active {
-  background: var(--dc-accent-wash, rgba(0, 122, 255, 0.12));
+  background: var(--dc-accent-soft);
   border-color: var(--dc-accent);
   color: var(--dc-accent);
   font-weight: 600;
@@ -3253,23 +3252,23 @@
 }
 
 .gov-lvl--l1 {
-  background: color-mix(in srgb, #16a34a 14%, transparent);
-  color: #16a34a;
+  background: var(--dc-ok-soft);
+  color: var(--dc-ok-ink);
 }
 
 .gov-lvl--l2 {
-  background: color-mix(in srgb, #2563eb 14%, transparent);
-  color: #3b82f6;
+  background: var(--dc-info-soft);
+  color: var(--dc-info-ink);
 }
 
 .gov-lvl--l3 {
-  background: color-mix(in srgb, #d97706 16%, transparent);
-  color: #d97706;
+  background: var(--dc-warn-soft);
+  color: var(--dc-warn-ink);
 }
 
 .gov-lvl--l4 {
-  background: color-mix(in srgb, #e11d48 16%, transparent);
-  color: #e11d48;
+  background: var(--dc-danger-soft);
+  color: var(--dc-danger-ink);
 }
 
 .gov-meta-chip {
@@ -3282,6 +3281,8 @@
   border: 1px solid var(--dc-line-subtle);
   font-size: 11.5px;
   color: var(--dc-text);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .gov-meta-k {
@@ -3303,9 +3304,9 @@
   gap: 5px;
   padding: 3px 10px;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, #d97706 38%, transparent);
-  background: color-mix(in srgb, #d97706 14%, transparent);
-  color: #d97706;
+  border: 1px solid var(--dc-warn-line);
+  background: var(--dc-warn-soft);
+  color: var(--dc-warn-ink);
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
@@ -3321,13 +3322,13 @@
 }
 
 .gov-pii-pill.is-confirmed {
-  background: color-mix(in srgb, #e11d48 15%, transparent);
-  color: #e11d48;
+  background: var(--dc-danger-soft);
+  color: var(--dc-danger-ink);
 }
 
 .gov-pii-pill.is-suspected {
-  background: color-mix(in srgb, #d97706 16%, transparent);
-  color: #d97706;
+  background: var(--dc-warn-soft);
+  color: var(--dc-warn-ink);
 }
 
 .gov-pii-pill.is-dismissed {
@@ -3915,4 +3916,23 @@
   text-align: center;
   color: var(--dc-text-3);
   font-size: var(--dc-fs-12);
+}
+
+.badge,
+.key-tag,
+.filter-pill,
+.ai-preset-pill,
+.gov-lvl-pill,
+.gov-tag-pill,
+.gov-pii-alert-pill,
+.gov-pii-pill,
+.cmdk-mode-pill {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.switch-label {
+  font-size: var(--dc-fs-12);
+  color: var(--dc-text-2);
+  white-space: nowrap;
 }

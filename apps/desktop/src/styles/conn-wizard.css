@@ -845,8 +845,8 @@
 
 .cw-driver-card.active {
   border-color: var(--dc-accent);
-  background: var(--dc-accent-wash, rgba(0, 122, 255, 0.1));
-  box-shadow: 0 0 0 2px var(--dc-accent-wash, rgba(0, 122, 255, 0.14));
+  background: var(--dc-accent-soft);
+  box-shadow: 0 0 0 2px var(--dc-accent-soft-2);
 }
 
 :root[data-theme="dark"] .cw-driver-card {
@@ -1136,8 +1136,8 @@
 }
 
 .cw-proto-pill.compat {
-  background: color-mix(in srgb, #2563eb 13%, transparent);
-  color: #3b82f6;
+  background: var(--dc-info-soft);
+  color: var(--dc-info-ink);
 }
 
 .cw-proto-pill.planned {
@@ -1270,4 +1270,28 @@
   color: var(--dc-danger-ink);
   font-size: var(--dc-fs-xs);
   line-height: var(--dc-lh-snug);
+}
+
+.cw-planned-pill,
+.cw-step-pill,
+.cw-cat-pill,
+.cw-engine-badge,
+.cw-proto-pill,
+.cw-port-tag {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.cw-color-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.cw-v2-form-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
 }

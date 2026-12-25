@@ -6,7 +6,7 @@ import { connectionDelete } from "../api";
 import { aiRequestsList } from "./api/ai";
 import { CONNECTION_COLOR_SWATCH } from "./connUrl";
 import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
-import { hasOpenModal, useModal } from "./useModal";
+import { hasOpenModal, registerDismissable, useModal } from "./useModal";
 import { useQueryPreset } from "./queryBus";
 import {
   activeConnection,
@@ -39,6 +39,35 @@ import {
 
 const connMenuOpen = ref(false);
 const funnelOpen = ref(false);
+const connWrapEl = ref<HTMLElement | null>(null);
+registerDismissable({
+  active: () => connMenuOpen.value,
+  priority: 120,
+  onDismiss: () => {
+    connMenuOpen.value = false;
+  },
+});
+registerDismissable({
+  active: () => funnelOpen.value,
+  priority: 115,
+  onDismiss: () => {
+    funnelOpen.value = false;
+  },
+});
+const onConnOutsideClick = (event: MouseEvent): void => {
+  if (!connMenuOpen.value) return;
+  const target = event.target as Node | null;
+  if (connWrapEl.value && target && !connWrapEl.value.contains(target)) {
+    connMenuOpen.value = false;
+  }
+};
+watch(connMenuOpen, (open) => {
+  if (open) window.addEventListener("pointerdown", onConnOutsideClick, true);
+  else window.removeEventListener("pointerdown", onConnOutsideClick, true);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("pointerdown", onConnOutsideClick, true);
+});
 const prefixCaseSensitive = ref(false);
 const recentOpen = ref(true);
 const pinnedOpen = ref(true);
@@ -251,6 +280,10 @@ const plan = computed<{ groups: PlanGroup[]; hidden: number }>(() => {
   return { groups, hidden: hidden + Math.max(0, budget < 0 ? -budget : 0) };
 });
 
+const visibleTableTotal = computed(() =>
+  plan.value.groups.reduce((sum, group) => sum + group.total, 0),
+);
+
 const allExpanded = computed(
   () => plan.value.groups.length > 0 && plan.value.groups.every((group) => expandedGroups[group.key]),
 );
@@ -386,7 +419,7 @@ function iconFor(kind: string): string {
 </script>
 
 <template>
-  <aside class="rail" :class="{ 'mobile-open': state.railOpen }" aria-label="Sidebar">
+  <aside class="rail" :class="{ 'mobile-open': state.railOpen }" :aria-label="t('railSidebarLabel')">
     <div class="rail-brand-row">
       <div class="brand-lockup">
         <span class="brand-emblem"><img src="/logo.png" alt="" /></span>
@@ -394,7 +427,7 @@ function iconFor(kind: string): string {
       </div>
     </div>
 
-    <div class="conn-wrap">
+    <div ref="connWrapEl" class="conn-wrap">
       <button
         class="conn-btn"
         :data-tip="activeConnection?.name ?? t('connNew')"
@@ -459,7 +492,7 @@ function iconFor(kind: string): string {
       <span class="kbd">{{ t("shortcutHint") }}</span>
     </button>
 
-    <nav class="rail-nav" aria-label="Primary">
+    <nav class="rail-nav" :aria-label="t('railPrimaryLabel')">
       <div class="rail-group">
         <span class="rail-group-label">{{ t("navGroupGovern") }}</span>
         <button class="nav-item" :class="{ active: state.surface === 'overview' }" :data-tip="t('navOverview')" :title="t('navOverview')" @click="go('overview')">
@@ -500,7 +533,7 @@ function iconFor(kind: string): string {
     <div class="tree-header">
       <span class="tree-heading">
         <span>{{ t("treeHeading") }}</span>
-        <span class="mono">{{ filteredTables.length }}</span>
+        <span class="mono">{{ visibleTableTotal }}</span>
       </span>
       <div class="tree-tools">
         <button
@@ -613,7 +646,7 @@ function iconFor(kind: string): string {
               <span class="tree-badges">
                 <span
                   class="dot-indicator"
-                  :class="coverageDotClass(table)"
+                  :class="tableState(table) === 'issue' ? 'dot-issue' : coverageDotClass(table)"
                   :title="t('treeCoverageTip', tableCoveragePct(table))"
                 ></span>
               </span>

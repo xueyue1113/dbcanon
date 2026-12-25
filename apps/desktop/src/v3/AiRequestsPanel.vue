@@ -11,8 +11,8 @@ import {
   type AiRequestPriority,
   type AiRequestStatus,
 } from "./api/ai";
-import { copyText } from "./clipboard";
-import { projectRoot, state, t, toast } from "./state";
+import { tryCopyText } from "./clipboard";
+import { projectRoot, state, t, toast, showToast } from "./state";
 import { formatStamp } from "./time";
 
 type StatusFilter = AiRequestStatus | "all";
@@ -60,7 +60,7 @@ async function copyOpenDigest(): Promise<void> {
       return `- [ ] **[${item.priority.toUpperCase()}]** \`${targetName}\` (${kindLabel(item.kind)}) — ${item.question}`;
     }),
   ];
-  await copyText(lines.join("\n"));
+  if (!(await tryCopyText(lines.join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("aiReqOpenDigestCopied", target.length));
 }
 
@@ -73,7 +73,7 @@ async function copySelectedRequest(): Promise<void> {
     `- Status: ${cur.status} · Priority: ${cur.priority}`,
     `- Question: ${cur.question}`,
   ];
-  await copyText(lines.join("\n"));
+  if (!(await tryCopyText(lines.join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("toastCopied"));
 }
 const counts = ref<AiRequestCounts>({ open: 0, resolved: 0, dismissed: 0, total: 0 });

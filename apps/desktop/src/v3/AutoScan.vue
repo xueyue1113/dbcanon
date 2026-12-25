@@ -22,6 +22,7 @@ let dismissTimer: number | null = null;
 let disposed = false;
 let ticking = false;
 let scanStartedAt = 0;
+let scanStartedLastAt = "";
 
 const elapsedSec = ref(0);
 const summary = ref<{ ok: boolean; text: string } | null>(null);
@@ -104,6 +105,7 @@ watch(
       clearDismiss();
       summary.value = null;
       scanStartedAt = Date.now();
+      scanStartedLastAt = scanStatus.lastScanAt;
       elapsedSec.value = 0;
       stopElapsed();
       elapsedTimer = window.setInterval(() => {
@@ -113,7 +115,7 @@ watch(
       const totalSec = Math.max(0, Math.round((Date.now() - scanStartedAt) / 1000));
       elapsedSec.value = totalSec;
       stopElapsed();
-      if (scanStatus.lastScanAt) {
+      if (scanStatus.lastScanAt && scanStatus.lastScanAt !== scanStartedLastAt) {
         summary.value = scanStatus.lastScanOk
           ? { ok: true, text: `${t("scanStageDoneTitle")} · ${t("scanElapsedSec", totalSec)}` }
           : { ok: false, text: `${t("scanStageFailTitle")}: ${scanStatus.lastScanError || "—"}` };

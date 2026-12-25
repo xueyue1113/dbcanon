@@ -2,8 +2,8 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import Icon from "../Icon.vue";
 import type { LineageEdge, LineageVerificationStatus } from "../api";
-import { copyText } from "../clipboard";
-import { t, toast } from "../state";
+import { tryCopyText } from "../clipboard";
+import { t, toast, showToast } from "../state";
 import type { CatalogMatchStatus, LineageTableRow } from "./useLineageGraph";
 
 const props = defineProps<{
@@ -130,7 +130,7 @@ async function copyRowsMarkdown(): Promise<void> {
     r.problems.join("; ") || "—",
   ].map((c) => String(c).replace(/\|/g, "\\|")).join(" | ")).map((line) => `| ${line} |`);
   try {
-    await copyText([header, sep, ...body].join("\n"));
+    if (!(await tryCopyText([header, sep, ...body].join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
     setCopied("md", list.length);
   } catch {
     toast(t("lineageTableCopyFailed"));
@@ -153,7 +153,7 @@ async function copyRowsCsv(): Promise<void> {
     r.problems.join("; "),
   ].map((c) => csvCell(String(c))).join(","));
   try {
-    await copyText([header, ...body].join("\n"));
+    if (!(await tryCopyText([header, ...body].join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
     setCopied("csv", list.length);
   } catch {
     toast(t("lineageTableCopyFailed"));

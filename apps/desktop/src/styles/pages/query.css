@@ -2712,3 +2712,11 @@ box-shadow: var(--dc-shadow-sm);
   text-align: right;
   white-space: nowrap;
 }
+
+.query-history-pill,
+.query-params-badge,
+.query-lint-pill,
+.query-cell-pop-badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+}

@@ -1,5 +1,5 @@
 import { computed, ref } from "vue";
-import { copyText } from "../clipboard";
+import { tryCopyText } from "../clipboard";
 import {
   lineageAnalyze,
   lineageBatchReview,
@@ -197,21 +197,21 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
   async function copyMermaid(): Promise<void> {
     const target = displayGraph.value ?? graph.value;
     if (!target) return;
-    await copyText(exportLineageMermaid(target));
-    flashCopied(mermaidCopied);
+    if (await tryCopyText(exportLineageMermaid(target))) flashCopied(mermaidCopied);
+    else showToast(t("copyFailed"), { tone: "error" });
   }
 
   async function copyAiPrompt(): Promise<void> {
     if (!aiPromptText.value) return;
-    await copyText(aiPromptText.value);
-    flashCopied(aiPromptCopied);
+    if (await tryCopyText(aiPromptText.value)) flashCopied(aiPromptCopied);
+    else showToast(t("copyFailed"), { tone: "error" });
   }
 
   async function copyEgoBrief(): Promise<void> {
     const md = activeEgo.value?.impact_brief_markdown;
     if (!md) return;
-    await copyText(md);
-    flashCopied(briefCopied);
+    if (await tryCopyText(md)) flashCopied(briefCopied);
+    else showToast(t("copyFailed"), { tone: "error" });
   }
 
   async function downloadSvg(): Promise<void> {
@@ -253,7 +253,7 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
 
   function rememberGraphId(id: string): void {
     const key = lastGraphKey();
-    if (key && id) localStorage.setItem(key, id);
+    if (key && id) { try { localStorage.setItem(key, id); } catch { undefined; } }
   }
 
   async function addDroppedFiles(fileList: FileList | File[]): Promise<number> {
@@ -376,8 +376,11 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     saveOpen.value = true;
   }
 
+  let saveBusy = false;
+
   async function confirmSave(): Promise<void> {
-    if (!graph.value || !root.value) return;
+    if (!graph.value || !root.value || saveBusy) return;
+    saveBusy = true;
     try {
       const entry = await lineageSave({ project_root: root.value, name: saveName.value.trim(), graph: graph.value });
       currentId.value = entry.id;
@@ -390,8 +393,11 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
       await refreshStale();
       void refreshCatalogOverview();
     } catch (reason) {
-      error.value = describe(reason);
-      saveOpen.value = false;
+      const msg = describe(reason);
+      error.value = msg;
+      showToast(msg, { tone: "error" });
+    } finally {
+      saveBusy = false;
     }
   }
 
@@ -420,9 +426,12 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     }
   }
 
+  let deleteBusy = false;
+
   async function confirmDelete(): Promise<void> {
     const target = deleteTarget.value;
-    if (!target || !root.value) return;
+    if (!target || !root.value || deleteBusy) return;
+    deleteBusy = true;
     try {
       await lineageDelete({ project_root: root.value, id: target.id });
       if (currentId.value === target.id) currentId.value = "";
@@ -432,8 +441,11 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
       await refreshStale();
       showToast(t("lineageDeleted", target.name), { tone: "success" });
     } catch (reason) {
-      error.value = describe(reason);
-      deleteOpen.value = false;
+      const msg = describe(reason);
+      error.value = msg;
+      showToast(msg, { tone: "error" });
+    } finally {
+      deleteBusy = false;
     }
   }
 
@@ -492,7 +504,7 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
         actor: name || t("lineageReviewActorDefault"),
         note: reviewNote.value.trim() || null,
       });
-      if (name) localStorage.setItem("dbcanon.v3.actor", name);
+      if (name) { try { localStorage.setItem("dbcanon.v3.actor", name); } catch { undefined; } }
       reviewBusy.value = false;
       reviewOpen.value = false;
       reviewAction.value = "";
@@ -538,9 +550,12 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     }
   }
 
+  let egoRequestSeq = 0;
+
   async function openEgoGraph(tableName: string): Promise<void> {
     const target = tableName.trim();
     if (!root.value || !target) return;
+    const seq = ++egoRequestSeq;
     busy.value = true;
     error.value = "";
     try {
@@ -560,6 +575,7 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
         max_depth: egoDepth.value,
         max_nodes: egoMaxNodes.value,
       });
+      if (seq !== egoRequestSeq) return;
       activeEgo.value = res;
       egoFocusQuery.value = res.focus_table;
       if (res.focus_table) {

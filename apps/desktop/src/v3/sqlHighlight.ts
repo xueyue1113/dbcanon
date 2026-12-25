@@ -94,7 +94,6 @@ export const KEYWORDS = new Set([
   "IF",
   "REPLACE",
   "TEMPORARY",
-  "AND",
   "ESCAPE",
   "FILTER",
   "WITHIN",

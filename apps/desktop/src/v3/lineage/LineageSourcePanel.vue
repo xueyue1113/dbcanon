@@ -2,7 +2,7 @@
 import { computed, ref } from "vue";
 import GovSwitch from "../GovSwitch.vue";
 import Icon from "../Icon.vue";
-import { copyText } from "../clipboard";
+import { tryCopyText } from "../clipboard";
 import type {
   CatalogLineageOverview,
   EgoLineageResult,
@@ -11,7 +11,7 @@ import type {
   LineageStaleInfo,
 } from "../api";
 import type { Lang } from "../i18n";
-import { t, toast } from "../state";
+import { t, toast, showToast } from "../state";
 import { formatStamp } from "../time";
 import type { CsvMappingConfig } from "./useLineageGraph";
 
@@ -190,7 +190,7 @@ function snippetLines(content: string): Array<{ num: number; text: string; hit: 
 async function copySqlSnippet(file: LineageInputFile): Promise<void> {
   const payload = `-- Source: ${file.name}\n${file.content}`;
   try {
-    await copyText(payload);
+    if (!(await tryCopyText(payload))) { showToast(t("copyFailed"), { tone: "error" }); return; }
     copiedFileId.value = file.id;
     if (copiedFileTimer !== null) window.clearTimeout(copiedFileTimer);
     copiedFileTimer = window.setTimeout(() => { copiedFileId.value = null; }, 1600);

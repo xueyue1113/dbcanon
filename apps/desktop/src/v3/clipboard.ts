@@ -21,3 +21,24 @@ export async function copyText(text: string): Promise<void> {
   if (!clipboard) throw new Error("clipboard unavailable");
   await clipboard.writeText(text);
 }
+
+export async function tryCopyText(text: string): Promise<boolean> {
+  if (!text) return false;
+  try {
+    await copyText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 4000);
+}

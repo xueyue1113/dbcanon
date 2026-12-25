@@ -481,6 +481,8 @@
   --rail-w: var(--dc-rail-w);
   --topbar-h: var(--dc-topbar-h);
   --statusbar-h: var(--dc-statusbar-h);
+  --triage-left-w: 340px;
+  --semantic-left-w: 360px;
 }
 
 :root {

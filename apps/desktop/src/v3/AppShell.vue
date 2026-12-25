@@ -161,6 +161,10 @@ watch(
   },
 );
 
+watch(projectRoot, () => {
+  globalPiiAudit.value = null;
+});
+
 watch(resolvedTheme, () => applyDocumentAttrs());
 </script>
 

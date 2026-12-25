@@ -11,8 +11,8 @@ import {
   type GovernanceAuditReport,
   type GovernanceConflict,
 } from "./api";
-import { copyText } from "./clipboard";
-import { t, toast } from "./state";
+import { tryCopyText } from "./clipboard";
+import { t, toast, showToast } from "./state";
 import { useModal } from "./useModal";
 
 const props = defineProps<{
@@ -43,12 +43,38 @@ const busy = ref(false);
 const drawerDirty = computed(() =>
   Boolean(ownerInput.value.trim() || domainInput.value.trim() || ignorePatternInput.value.trim()),
 );
+const discardPending = ref(false);
+function requestCloseDrawer(): void {
+  if (busy.value) return;
+  if (drawerDirty.value && !discardPending.value) {
+    discardPending.value = true;
+    return;
+  }
+  discardPending.value = false;
+  emit("close");
+}
+function confirmDiscardDrawer(): void {
+  discardPending.value = false;
+  emit("close");
+}
+const discardSheetEl = ref<HTMLElement | null>(null);
 const drawerModal = useModal({
   open: drawerOpen,
   container: drawerEl,
   busy,
   dirty: () => drawerDirty.value,
-  onClose: () => emit("close"),
+  confirmDiscard: () => {
+    discardPending.value = true;
+    return false;
+  },
+  onClose: () => requestCloseDrawer(),
+});
+useModal({
+  open: discardPending,
+  container: discardSheetEl,
+  onClose: () => {
+    discardPending.value = false;
+  },
 });
 let extrasSeq = 0;
 const notice = ref("");
@@ -262,7 +288,7 @@ async function copyPiiDigest(): Promise<void> {
       return `- [ ] \`${item.table}.${item.column}\`${detail ? ` (${detail})` : ""}`;
     }),
   ];
-  await copyText(lines.join("\n"));
+  if (!(await tryCopyText(lines.join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("piiDrawerDigestCopied", list.length));
 }
 
@@ -500,10 +526,10 @@ async function runPruneStale(): Promise<void> {
               <option value="L4">L4</option>
             </select>
             <select v-model="maskPolicy" class="pii-drawer-select">
-              <option value="partial">partial</option>
-              <option value="hash">hash</option>
-              <option value="redact">redact</option>
-              <option value="none">none</option>
+              <option value="partial">{{ t("maskPartial") }}</option>
+              <option value="hash">{{ t("maskHash") }}</option>
+              <option value="redact">{{ t("maskRedact") }}</option>
+              <option value="none">{{ t("maskNone") }}</option>
             </select>
             <button
               type="button"
@@ -525,7 +551,7 @@ async function runPruneStale(): Promise<void> {
         </div>
 
         <div v-if="filteredPii.length === 0" class="pii-drawer-empty">
-          {{ t("piiDrawerEmptyPii") }}
+          {{ props.audit.unconfirmed_pii.length > 0 ? t("piiDrawerFilteredEmpty") : t("piiDrawerEmptyPii") }}
         </div>
         <ul v-else class="pii-drawer-list">
           <li
@@ -610,7 +636,7 @@ async function runPruneStale(): Promise<void> {
         </div>
 
         <div v-if="filteredUnowned.length === 0" class="pii-drawer-empty">
-          {{ t("piiDrawerEmptyOwners") }}
+          {{ props.audit.unowned_sensitive_tables.length > 0 ? t("piiDrawerFilteredEmpty") : t("piiDrawerEmptyOwners") }}
         </div>
         <ul v-else class="pii-drawer-list">
           <li
@@ -777,5 +803,19 @@ async function runPruneStale(): Promise<void> {
         </ul>
       </section>
     </aside>
+    <div v-if="discardPending" class="backdrop" @click.self="discardPending = false">
+      <div ref="discardSheetEl" class="modal-sheet setting-confirm-sheet" role="alertdialog" aria-modal="true" :aria-label="t('settingDiscardTitle')">
+        <div class="modal-head">
+          <div class="modal-title">{{ t("settingDiscardTitle") }}</div>
+        </div>
+        <div class="modal-body">
+          <p>{{ t("settingDiscardBody") }}</p>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" @click="discardPending = false">{{ t("settingDiscardStay") }}</button>
+          <button type="button" class="btn btn-danger" @click="confirmDiscardDrawer()">{{ t("settingDiscardLeave") }}</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>

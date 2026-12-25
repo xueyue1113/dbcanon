@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, watch, type Ref } from "vue";
 import Icon from "../Icon.vue";
-import { copyText } from "../clipboard";
+import { tryCopyText } from "../clipboard";
 import { useModal } from "../useModal";
 import {
   notifyConfigGet,
@@ -10,7 +10,7 @@ import {
   type ChannelView,
   type NotifyView,
 } from "../api";
-import { state, t, toast } from "../state";
+import { showToast, state, t, toast } from "../state";
 
 const props = defineProps<{
   initialView?: NotifyView | null;
@@ -30,6 +30,7 @@ type WebhookRow = {
   uid: number;
   id: string | null;
   kind: string;
+  savedKind: string;
   name: string;
   savedName: string;
   url: string;
@@ -59,9 +60,9 @@ const smtpClearButton = ref<HTMLButtonElement | null>(null);
 const webhookForm = ref<WebhookRow[]>([]);
 const visibleWebhooks = computed(() => webhookForm.value.filter((item) => !item.remove));
 const WEBHOOK_KINDS = ["feishu", "dingtalk", "wecom", "slack", "generic"];
-const previewChannel = ref("feishu");
+const previewChannel = ref("");
 
-const activePreviewChannel = computed(() => visibleWebhooks.value[0]?.kind ?? previewChannel.value);
+const activePreviewChannel = computed(() => previewChannel.value || visibleWebhooks.value[0]?.kind || "feishu");
 
 const samplePayloadJson = computed(() => {
   const ch = activePreviewChannel.value;
@@ -115,8 +116,8 @@ const samplePayloadJson = computed(() => {
 });
 
 async function copySamplePayload(): Promise<void> {
-  await copyText(samplePayloadJson.value);
-  toast(t("notifyCardPayloadCopied"));
+  if (await tryCopyText(samplePayloadJson.value)) toast(t("notifyCardPayloadCopied"));
+  else showToast(t("copyFailed"), { tone: "error" });
 }
 
 watch(
@@ -148,6 +149,7 @@ function applyNotify(view: NotifyView): void {
     uid: ++webhookUid,
     id: item.id ?? null,
     kind: item.kind,
+    savedKind: item.kind,
     name: item.name ?? "",
     savedName: item.name ?? "",
     url: "",
@@ -254,7 +256,7 @@ async function sendNotifyTest(): Promise<void> {
 }
 
 function addWebhook(): void {
-  webhookForm.value.push({ uid: ++webhookUid, id: null, kind: "feishu", name: "", savedName: "", url: "", masked: "", remove: false });
+  webhookForm.value.push({ uid: ++webhookUid, id: null, kind: "feishu", savedKind: "feishu", name: "", savedName: "", url: "", masked: "", remove: false });
 }
 
 function removeWebhook(hook: WebhookRow): void {
@@ -335,7 +337,7 @@ const dirty = computed(() => {
     smtpForm.to !== savedTo ||
     smtpForm.password.trim() !== "";
   const webhookDirty = webhookForm.value.some(
-    (item) => item.id === null || item.remove || item.url.trim() !== "" || item.name !== item.savedName,
+    (item) => item.id === null || item.remove || item.url.trim() !== "" || item.name !== item.savedName || item.kind !== item.savedKind,
   );
   return smtpDirty || webhookDirty;
 });

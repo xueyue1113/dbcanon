@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
 import VimViewer from "./VimViewer.vue";
-import { copyText } from "./clipboard";
+import { downloadBlob, tryCopyText } from "./clipboard";
 import { openPath } from "../api";
 import { useModal } from "./useModal";
 import {
@@ -236,23 +236,28 @@ function clearGroups(): void {
   selectedPrefixes.value = [];
 }
 
+let refreshSeq = 0;
+
 async function refresh(): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
+  const seq = ++refreshSeq;
   error.value = "";
   try {
-    result.value = await exportStatus({
+    const next = await exportStatus({
       project_root: root,
       lang: state.lang,
       preset: selectedPreset.value,
       audience: selectedAudience.value,
       wiki_link_style: wikiLinkStyle.value,
     });
+    if (seq !== refreshSeq) return;
+    result.value = next;
     if (!files.value.some((file) => file.key === selectedKey.value)) {
       selectedKey.value = files.value[0]?.key ?? "";
     }
   } catch (reason) {
-    error.value = String(reason);
+    if (seq === refreshSeq) error.value = String(reason);
   }
 }
 
@@ -388,9 +393,16 @@ async function confirmOverwrite(): Promise<void> {
   if (file) await exportOne(file);
 }
 
+function quoteCliArg(raw: string): string {
+  if (!raw) return '""';
+  if (!/[\s"'$`\\]/.test(raw)) return raw;
+  const escaped = raw.replace(/"/g, '\\"').replace(/\\+$/, (m) => m + m);
+  return `"${escaped}"`;
+}
+
 function buildCliCommand(): string {
   const root = projectRoot.value || ".";
-  const quotedRoot = /\s/.test(root) ? `"${root}"` : root;
+  const quotedRoot = quoteCliArg(root);
   if (selectedPreset.value === "kb_rag") {
     const parts = ["dbcanon", "ai-kb", quotedRoot, "--lang", state.lang];
     if (selectedAudience.value === "business_safe") parts.push("--max-level", "L2");
@@ -398,12 +410,12 @@ function buildCliCommand(): string {
   }
   const parts = ["dbcanon", "report", quotedRoot, "--lang", state.lang];
   const prefixes = exportPrefixes();
-  if (prefixes?.length) parts.push("--prefix", prefixes.join(","));
+  if (prefixes?.length) parts.push("--prefix", quoteCliArg(prefixes.join(",")));
   return parts.join(" ");
 }
 
 async function copyCliCommand(): Promise<void> {
-  await copyText(buildCliCommand());
+  if (!(await tryCopyText(buildCliCommand()))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("exportCliCopied"));
 }
 
@@ -424,7 +436,7 @@ function buildMcpConfigJson(): string {
 }
 
 async function copyMcpConfig(): Promise<void> {
-  await copyText(buildMcpConfigJson());
+  if (!(await tryCopyText(buildMcpConfigJson()))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("exportMcpCopied"));
 }
 
@@ -583,7 +595,7 @@ async function openLastAiKbDir(): Promise<void> {
 
 async function copyCurrent(): Promise<void> {
   if (!current.value?.preview) return;
-  await copyText(current.value.preview);
+  if (!(await tryCopyText(current.value.preview))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("toastCopied"));
 }
 
@@ -614,7 +626,7 @@ async function copyWeeklyPreview(): Promise<void> {
   const md = lastWeekly.value?.preview_markdown ?? "";
   if (!md) return;
   try {
-    await copyText(md);
+    if (!(await tryCopyText(md))) { showToast(t("copyFailed"), { tone: "error" }); return; }
     toast(t("toastCopied"));
   } catch (reason) {
     error.value = String(reason);
@@ -784,8 +796,9 @@ function formatStudioContext(pickedTables: CatalogTable[], cache: Record<string,
       const cols = cache[tbl.name] ?? [];
       if (cols.length > 0) {
         lines.push("");
+        const zh = state.lang === "zh";
         if (studioBlocks.value.schema && studioBlocks.value.comments) {
-          lines.push("| Column | Type | Keys | Nullable | Comment / Meaning |");
+          lines.push(zh ? "| 字段 | 类型 | 键 | 可空 | 注释 / 业务含义 |" : "| Column | Type | Keys | Nullable | Comment / Meaning |");
           lines.push("| --- | --- | --- | --- | --- |");
           for (const col of cols) {
             const keys = col.primary_key ? "PK" : col.unique ? "UK" : "—";
@@ -793,14 +806,14 @@ function formatStudioContext(pickedTables: CatalogTable[], cache: Record<string,
             lines.push(`| \`${col.name}\` | \`${col.data_type}\` | ${keys} | ${col.nullable ? "YES" : "NO"} | ${desc} |`);
           }
         } else if (studioBlocks.value.schema) {
-          lines.push("| Column | Type | Keys | Nullable |");
+          lines.push(zh ? "| 字段 | 类型 | 键 | 可空 |" : "| Column | Type | Keys | Nullable |");
           lines.push("| --- | --- | --- | --- |");
           for (const col of cols) {
             const keys = col.primary_key ? "PK" : col.unique ? "UK" : "—";
             lines.push(`| \`${col.name}\` | \`${col.data_type}\` | ${keys} | ${col.nullable ? "YES" : "NO"} |`);
           }
         } else {
-          lines.push("| Column | Comment / Meaning |");
+          lines.push(zh ? "| 字段 | 注释 / 业务含义 |" : "| Column | Comment / Meaning |");
           lines.push("| --- | --- |");
           for (const col of cols) {
             const desc = (col.meaning || col.source_comment || "—").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
@@ -834,7 +847,7 @@ async function buildStudioContext(): Promise<void> {
       );
       for (let j = 0; j < batch.length; j += 1) {
         const res = settled[j];
-        cacheSnapshot[batch[j].name] = res.status === "fulfilled" ? (res.value.columns ?? []) : [];
+        if (res.status === "fulfilled") cacheSnapshot[batch[j].name] = res.value.columns ?? [];
       }
       studioBuildDone.value = Math.min(missing.length, studioBuildDone.value + batch.length);
     }
@@ -849,22 +862,35 @@ async function buildStudioContext(): Promise<void> {
 
 async function copyStudioPrompt(): Promise<void> {
   if (!studioOutput.value) return;
-  await copyText(studioOutput.value);
+  if (!(await tryCopyText(studioOutput.value))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("studioCopied"));
 }
 
 function downloadStudioMd(): void {
   if (!studioOutput.value) return;
   const filename = studioFilename();
-  const blob = new Blob([studioOutput.value], { type: "text/markdown;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  URL.revokeObjectURL(url);
+  downloadBlob(new Blob([studioOutput.value], { type: "text/markdown;charset=utf-8" }), filename);
   toast(t("studioDownloaded", filename));
 }
+
+watch([selectedAudience, wikiLinkStyle], () => {
+  void refresh();
+});
+
+watch(projectRoot, () => {
+  groups.value = [];
+  groupsLoaded.value = false;
+  selectedPrefixes.value = [];
+  studioTables.value = [];
+  studioColumnCache.value = {};
+  lastContract.value = null;
+  lastAiKb.value = null;
+  lastWeekly.value = null;
+  studioOutput.value = "";
+  void refresh();
+  void loadGroups();
+  void loadReadiness();
+});
 
 onMounted(() => {
   void refresh();
@@ -947,6 +973,7 @@ onMounted(() => {
                     class="export-opt-pill"
                     :class="{ active: selectedAudience === 'full' }"
                     :aria-pressed="selectedAudience === 'full'"
+                    :disabled="Boolean(busy)"
                     @click="selectedAudience = 'full'"
                   >
                     {{ t("exportAudienceFull") }}
@@ -956,6 +983,7 @@ onMounted(() => {
                     class="export-opt-pill"
                     :class="{ active: selectedAudience === 'business_safe' }"
                     :aria-pressed="selectedAudience === 'business_safe'"
+                    :disabled="Boolean(busy)"
                     @click="selectedAudience = 'business_safe'"
                   >
                     {{ t("exportAudienceSafe") }}
@@ -970,6 +998,7 @@ onMounted(() => {
                     class="export-opt-pill"
                     :class="{ active: wikiLinkStyle === 'relative' }"
                     :aria-pressed="wikiLinkStyle === 'relative'"
+                    :disabled="Boolean(busy)"
                     @click="wikiLinkStyle = 'relative'"
                   >
                     {{ t("exportLinkRelative") }}
@@ -979,6 +1008,7 @@ onMounted(() => {
                     class="export-opt-pill"
                     :class="{ active: wikiLinkStyle === 'wikilink' }"
                     :aria-pressed="wikiLinkStyle === 'wikilink'"
+                    :disabled="Boolean(busy)"
                     @click="wikiLinkStyle = 'wikilink'"
                   >
                     {{ t("exportLinkWiki") }}
@@ -1280,10 +1310,10 @@ onMounted(() => {
                   </div>
                 </div>
                 <div class="manifest-bars">
-                  <div class="manifest-bar-row"><span>Comment</span><div class="mtrack"><i :style="{ width: parsedManifest.ai_readiness.comment_coverage_pct + '%' }"></i></div><span class="mono">{{ Number(parsedManifest.ai_readiness.comment_coverage_pct).toFixed(1) }}%</span></div>
-                  <div class="manifest-bar-row"><span>Confirmed</span><div class="mtrack"><i :style="{ width: parsedManifest.ai_readiness.confirmed_semantic_pct + '%' }"></i></div><span class="mono">{{ parsedManifest.ai_readiness.confirmed_semantic_pct }}%</span></div>
-                  <div class="manifest-bar-row"><span>Profiled</span><div class="mtrack"><i :style="{ width: parsedManifest.ai_readiness.profile_coverage_pct + '%' }"></i></div><span class="mono">{{ Number(parsedManifest.ai_readiness.profile_coverage_pct).toFixed(1) }}%</span></div>
-                  <div class="manifest-bar-row"><span>FK Links</span><div class="mtrack"><i :style="{ width: parsedManifest.ai_readiness.foreign_key_table_pct + '%' }"></i></div><span class="mono">{{ parsedManifest.ai_readiness.foreign_key_table_pct }}%</span></div>
+                  <div class="manifest-bar-row"><span>{{ t("exportManifestComment") }}</span><div class="mtrack"><i :style="{ width: parsedManifest.ai_readiness.comment_coverage_pct + '%' }"></i></div><span class="mono">{{ Number(parsedManifest.ai_readiness.comment_coverage_pct).toFixed(1) }}%</span></div>
+                  <div class="manifest-bar-row"><span>{{ t("exportManifestConfirmed") }}</span><div class="mtrack"><i :style="{ width: parsedManifest.ai_readiness.confirmed_semantic_pct + '%' }"></i></div><span class="mono">{{ parsedManifest.ai_readiness.confirmed_semantic_pct }}%</span></div>
+                  <div class="manifest-bar-row"><span>{{ t("exportManifestProfiled") }}</span><div class="mtrack"><i :style="{ width: parsedManifest.ai_readiness.profile_coverage_pct + '%' }"></i></div><span class="mono">{{ Number(parsedManifest.ai_readiness.profile_coverage_pct).toFixed(1) }}%</span></div>
+                  <div class="manifest-bar-row"><span>{{ t("exportManifestFkLinks") }}</span><div class="mtrack"><i :style="{ width: parsedManifest.ai_readiness.foreign_key_table_pct + '%' }"></i></div><span class="mono">{{ parsedManifest.ai_readiness.foreign_key_table_pct }}%</span></div>
                 </div>
                 <div v-if="parsedManifest.domains?.length" class="manifest-domains">
                   <div class="section-note">{{ t("exportDomainSlices") }}</div>

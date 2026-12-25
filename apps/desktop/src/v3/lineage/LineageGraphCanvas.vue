@@ -187,15 +187,27 @@ function charDisplayWidth(ch: string): number {
 }
 
 function formatNodeLabel(name: string): string {
-  let width = 0;
-  let out = "";
-  for (const ch of name) {
+  const chars = Array.from(name);
+  let total = 0;
+  for (const ch of chars) total += charDisplayWidth(ch);
+  if (total <= 24) return name;
+  let head = "";
+  let headW = 0;
+  for (const ch of chars) {
     const w = charDisplayWidth(ch);
-    if (width + w > 24) return `${out}…`;
-    out += ch;
-    width += w;
+    if (headW + w > 14) break;
+    head += ch;
+    headW += w;
   }
-  return name;
+  let tail = "";
+  let tailW = 0;
+  for (let i = chars.length - 1; i >= 0; i -= 1) {
+    const w = charDisplayWidth(chars[i]);
+    if (tailW + w > 9) break;
+    tail = chars[i] + tail;
+    tailW += w;
+  }
+  return `${head}…${tail}`;
 }
 
 function isTypingElement(target: EventTarget | null): boolean {
@@ -630,7 +642,7 @@ function nodeTitle(node: { id: string; name: string; layer: string; fieldCount: 
       </button>
       <span class="lineage-hud-sep"></span>
       <button type="button" class="lineage-hud-btn" @click="emit('zoomOut')">−</button>
-      <button type="button" class="lineage-hud-btn tabular" title="Reset 100%" @click="emit('update:zoomLevel', 1)">{{ Math.round(zoomLevel * 100) }}%</button>
+      <button type="button" class="lineage-hud-btn tabular" :title="t('lineageZoomReset')" @click="emit('update:zoomLevel', 1)">{{ Math.round(zoomLevel * 100) }}%</button>
       <button type="button" class="lineage-hud-btn" @click="emit('zoomIn')">+</button>
       <button type="button" class="lineage-hud-btn" @click="emit('zoomFit')">{{ t("lineageZoomFit") }}</button>
     </div>

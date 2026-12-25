@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import Icon from "./Icon.vue";
-import { copyText } from "./clipboard";
-import { activeConnection, state, t, toast } from "./state";
+import { tryCopyText } from "./clipboard";
+import { activeConnection, state, t, toast, showToast } from "./state";
 
 const props = defineProps<{
   summary: string;
@@ -11,7 +11,7 @@ const props = defineProps<{
 }>();
 
 const expanded = ref(false);
-const APP_VERSION = "0.1.12";
+const APP_VERSION = "0.1.16";
 
 const technicalDetail = computed(() => (props.detail ?? "").trim());
 const diagTimestamp = computed(() => new Date().toISOString());
@@ -37,7 +37,7 @@ const diagnosticsText = computed(() => {
 async function copyDiagnostics(): Promise<void> {
   if (!diagnosticsText.value) return;
   try {
-    await copyText(diagnosticsText.value);
+    if (!(await tryCopyText(diagnosticsText.value))) { showToast(t("copyFailed"), { tone: "error" }); return; }
     toast(t("toastCopied"));
   } catch (reason) {
     toast(String(reason));

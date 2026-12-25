@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, toRef } from "vue";
 import Icon from "../Icon.vue";
-import { copyText } from "../clipboard";
+import { tryCopyText } from "../clipboard";
 import type { LineageFeedbackPlan, LineageIndexEntry, LineageReviewAction } from "../api";
-import { t, toast } from "../state";
+import { t, toast, showToast } from "../state";
 import { useModal } from "../useModal";
 import { REVIEW_BODY_KEYS, REVIEW_CONFIRM_KEYS, REVIEW_TITLE_KEYS } from "./lineageHelpers";
 
@@ -63,7 +63,7 @@ let copiedTimer: number | null = null;
 async function copyIdentifier(value: string, key: string): Promise<void> {
   if (!value) return;
   try {
-    await copyText(value);
+    if (!(await tryCopyText(value))) { showToast(t("copyFailed"), { tone: "error" }); return; }
     copiedKey.value = key;
     if (copiedTimer !== null) window.clearTimeout(copiedTimer);
     copiedTimer = window.setTimeout(() => { copiedKey.value = ""; }, 1400);

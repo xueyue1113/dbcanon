@@ -4,7 +4,7 @@ import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
 import VimViewer from "./VimViewer.vue";
 import GovSwitch from "./GovSwitch.vue";
-import { copyText } from "./clipboard";
+import { downloadBlob, tryCopyText } from "./clipboard";
 import { useModal } from "./useModal";
 import {
   notifyPreviewDigest,
@@ -25,7 +25,7 @@ import {
   type PatrolView,
 } from "./api";
 import { federationDiffEnvs, type FederationEnvDiffView } from "./api/ai";
-import { activeConnection, go, loadLedger, openTable, projectRoot, state, t, toast } from "./state";
+import { activeConnection, go, loadLedger, openTable, projectRoot, showToast, state, t, toast } from "./state";
 import { useQueryPreset } from "./queryBus";
 import { patrolDecisionLabel, patrolGitLabel } from "./i18n";
 import { formatStamp } from "./time";
@@ -63,12 +63,15 @@ const form = ref({
   policy: { send_on_new_issues: true, send_on_structural_changes: true, send_on_first_run: false },
 });
 
+const planError = ref("");
+
 const planModal = useModal({
   open: planOpen,
   container: planEl,
   busy,
   onClose: () => {
     planOpen.value = false;
+    planError.value = "";
   },
 });
 
@@ -148,9 +151,13 @@ const filteredImpactGroups = computed(() => {
   return out;
 });
 
-const filteredImpactCount = computed(() =>
-  filteredImpactGroups.value.reduce((sum, g) => sum + g.items.length, 0),
-);
+const filteredImpactCount = computed(() => {
+  const seen = new Set<string>();
+  for (const g of filteredImpactGroups.value) {
+    for (const item of g.items) seen.add(item.affected_table);
+  }
+  return seen.size;
+});
 
 const filteredEntries = computed(() => {
   const needle = archiveQuery.value.trim().toLowerCase();
@@ -225,30 +232,30 @@ function buildPatrolDigest(entry: ArchiveEntryView): string {
 async function copyLatestDigest(): Promise<void> {
   const latest = entries.value[0];
   if (!latest) return;
-  await copyText(buildPatrolDigest(latest));
+  if (!(await tryCopyText(buildPatrolDigest(latest)))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("patrolDigestCopied"));
 }
 
 async function copyEntryDigest(entry: ArchiveEntryView): Promise<void> {
-  await copyText(buildPatrolDigest(entry));
+  if (!(await tryCopyText(buildPatrolDigest(entry)))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("patrolDigestCopied"));
 }
 
 async function copyPreviewDigest(): Promise<void> {
   if (!preview.value) return;
-  await copyText(`# ${preview.value.title}\n\n${preview.value.text}`);
+  if (!(await tryCopyText(`# ${preview.value.title}\n\n${preview.value.text}`))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("patrolDigestCopied"));
 }
 
 async function copyDetailIssues(): Promise<void> {
   if (!detail.value) return;
-  await copyText(detail.value.issues_markdown);
+  if (!(await tryCopyText(detail.value.issues_markdown))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("toastCopied"));
 }
 
 async function copyDiffText(): Promise<void> {
   if (!diffText.value) return;
-  await copyText(diffText.value);
+  if (!(await tryCopyText(diffText.value))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("toastCopied"));
 }
 
@@ -325,7 +332,7 @@ async function copyRunDeltaMarkdown(): Promise<void> {
     `- ${t("patrolDeltaIssues")}: **${d.issueDeltaText}** (${t("patrolDeltaNew")}: ${d.added}, ${t("patrolDeltaResolved")}: ${d.resolved})`,
     `- ${t("patrolDeltaChanges")}: **${d.changeDeltaText}**`,
   ];
-  await copyText(lines.join("\n"));
+  if (!(await tryCopyText(lines.join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("patrolDeltaCopied"));
 }
 
@@ -371,7 +378,7 @@ function buildExecutiveDigest(): string {
 async function copyExecutiveDigest(): Promise<void> {
   const md = buildExecutiveDigest();
   if (!md) return;
-  await copyText(md);
+  if (!(await tryCopyText(md))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("patrolExecDigestCopied"));
 }
 
@@ -485,15 +492,7 @@ ${sparkSvg}
 </body>
 </html>`;
   const filename = `dbcanon-patrol-report-${stamp}.html`;
-  const blob = new Blob([html], { type: "text/html;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadBlob(new Blob([html], { type: "text/html;charset=utf-8" }), filename);
   toast(t("patrolHtmlReportExported", filename));
 }
 
@@ -592,6 +591,7 @@ async function savePlan(): Promise<void> {
   if (!root || busy.value) return;
   if (!intervalValid.value || !retainValid.value) return;
   busy.value = true;
+  planError.value = "";
   error.value = "";
   try {
     applyPlan(
@@ -607,9 +607,10 @@ async function savePlan(): Promise<void> {
       }),
     );
     planOpen.value = false;
+    planError.value = "";
     toast(t("patrolPlanSaved"));
   } catch (reason) {
-    error.value = String(reason);
+    planError.value = String(reason);
   } finally {
     busy.value = false;
   }
@@ -633,26 +634,38 @@ async function runNow(): Promise<void> {
   }
 }
 
+let pinBusy = false;
+let detailSeq = 0;
+
 async function pin(entry: ArchiveEntryView): Promise<void> {
   const root = projectRoot.value;
-  if (!root) return;
+  if (!root || pinBusy) return;
+  pinBusy = true;
   error.value = "";
   try {
     plan.value = await patrolPinEntry({ project_root: root, id: entry.id, pinned: !entry.starred });
     history.value = await patrolHistoryList(root);
   } catch (reason) {
     error.value = String(reason);
+  } finally {
+    pinBusy = false;
   }
 }
 
 async function openDetail(entry: ArchiveEntryView): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
+  const seq = ++detailSeq;
   error.value = "";
   try {
-    detail.value = await patrolEntryDetail({ project_root: root, id: entry.id });
+    const res = await patrolEntryDetail({ project_root: root, id: entry.id });
+    if (seq === detailSeq) detail.value = res;
   } catch (reason) {
-    error.value = String(reason);
+    if (seq === detailSeq) {
+      const msg = String(reason);
+      error.value = msg;
+      showToast(msg, { tone: "error" });
+    }
   }
 }
 
@@ -692,7 +705,7 @@ async function exportScript(os: string): Promise<void> {
     });
     toast(t("patrolScriptSaved", script.written_path));
     try {
-      await copyText(script.content);
+      if (!(await tryCopyText(script.content))) { showToast(t("copyFailed"), { tone: "error" }); return; }
       scriptCopied.value = true;
     } catch (reason) {
       scriptCopied.value = false;
@@ -743,7 +756,7 @@ async function copyFedMarkdown(): Promise<void> {
         `- Modified tables (${res.modified_tables.length}): ${res.modified_tables.map((m) => m.table).join(", ") || "none"}`,
       ].join("\n");
   try {
-    await copyText(lines);
+    if (!(await tryCopyText(lines))) { showToast(t("copyFailed"), { tone: "error" }); return; }
     toast(t("fedMdCopied"));
   } catch (reason) {
     toast(String(reason));
@@ -800,7 +813,7 @@ onMounted(() => {
           <Icon name="export" :size="12" />
           <span>{{ t("patrolExportHtmlReport") }}</span>
         </button>
-        <button class="btn btn-sm" :disabled="!projectRoot" @click="planOpen = true">{{ t("patrolPlan") }}</button>
+        <button class="btn btn-sm" :disabled="!projectRoot" @click="planError = ''; planOpen = true">{{ t("patrolPlan") }}</button>
         <button class="btn btn-sm" :disabled="!projectRoot" @click="loadPreview()">{{ t("settingNotifyPreview") }}</button>
         <button class="btn btn-sm btn-primary" :disabled="busy || !projectRoot" @click="runNow()">
           {{ busy ? t("loading") : t("patrolRun") }}
@@ -1173,6 +1186,7 @@ onMounted(() => {
           </button>
         </div>
         <div class="modal-body">
+          <ErrorBanner v-if="planError" :summary="planError" />
           <div class="setting-row">
             <label class="setting-label" for="patrol-interval">{{ t("patrolPlanInterval") }}</label>
             <div class="setting-field-group">

@@ -561,7 +561,9 @@ export async function refreshConnections(): Promise<void> {
       activeConnectionId.value = connections.value[0]?.id ?? "";
     }
   } catch (reason) {
-    state.error = describe(reason);
+    const message = describe(reason);
+    state.error = message;
+    showToast(message, { tone: "error" });
   }
   const root = projectRoot.value;
   if (root) void ensureRegistry(root).catch(() => undefined);
@@ -595,15 +597,18 @@ export function ensureRegistry(root: string): Promise<void> {
 
 export function selectConnection(id: string): void {
   activeConnectionId.value = id;
-  localStorage.setItem("dbcanon.v3.connection", id);
+  try { localStorage.setItem("dbcanon.v3.connection", id); } catch { undefined; }
   overview.value = null;
   detail.value = null;
   inventory.value = null;
   workload.value = null;
+  state.piiTriageOpen = false;
   if (state.surface === "table") {
     state.surface = "overview";
     state.table = "";
   }
+  historyStack.value = [{ surface: state.surface }];
+  historyIndex.value = 0;
   const root = projectRoot.value;
   if (root) void ensureRegistry(root).catch(() => undefined);
   void loadProjectStatus();
@@ -669,7 +674,9 @@ export async function loadInventory(): Promise<void> {
   try {
     inventory.value = await exportInventory(root);
   } catch (reason) {
-    state.error = describe(reason);
+    const message = describe(reason);
+    state.error = message;
+    showToast(message, { tone: "error" });
   }
 }
 
@@ -714,11 +721,12 @@ export async function runScan(trigger: "manual" | "auto" = "manual"): Promise<bo
       lastScanError: "",
       lastScanTrigger: trigger,
     });
-    if (trigger === "manual") toast(t("queueFresh"));
+    if (trigger === "manual") showToast(t("queueFresh"), { tone: "success" });
     return true;
   } catch (reason) {
     const message = describe(reason);
     state.error = message;
+    showToast(message, { tone: "error" });
     saveScanStatus({
       lastScanAt: new Date().toISOString(),
       lastScanOk: false,
@@ -746,7 +754,9 @@ export async function runDemo(): Promise<void> {
     if (match) selectConnection(match.id);
     else await loadOverview();
   } catch (reason) {
-    state.error = describe(reason);
+    const message = describe(reason);
+    state.error = message;
+    showToast(message, { tone: "error" });
   } finally {
     state.busy = "";
   }
@@ -802,7 +812,7 @@ export function rememberTable(name: string): void {
   if (!name) return;
   const next = [name, ...recentTables.value.filter((item) => item !== name)].slice(0, 20);
   recentTables.value = next;
-  localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+  try { localStorage.setItem(RECENT_KEY, JSON.stringify(next)); } catch { undefined; }
 }
 
 export const tableHaystack = computed(() => {
@@ -889,6 +899,6 @@ export function tableState(table: { issue_count: number; missing_count: number }
 export function toggleRailCollapsed(): void {
   state.railCollapsed = !state.railCollapsed;
   if (typeof localStorage !== "undefined") {
-    localStorage.setItem("dbcanon.v3.railCollapsed", state.railCollapsed ? "1" : "0");
+    try { localStorage.setItem("dbcanon.v3.railCollapsed", state.railCollapsed ? "1" : "0"); } catch { undefined; }
   }
 }

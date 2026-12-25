@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import GovSwitch from "../GovSwitch.vue";
 import Icon from "../Icon.vue";
 import SegmentedTabs from "../SegmentedTabs.vue";
+import { downloadBlob } from "../clipboard";
 import {
   applyDocumentAttrs,
   persistPreferences,
@@ -107,7 +108,7 @@ function collectLineageBookmarks(): Record<string, unknown[]> {
 function exportWorkspaceBackup(): void {
   backupError.value = "";
   const payload = {
-    version: "0.1.12",
+    version: "0.1.16",
     exportedAt: new Date().toISOString(),
     preferences: {
       lang: state.lang,
@@ -119,14 +120,11 @@ function exportWorkspaceBackup(): void {
     querySnippets: readJsonStorage<unknown[]>("dbcanon.v3.querySnippets", []),
     lineageBookmarks: collectLineageBookmarks(),
   };
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
   const stamp = new Date().toISOString().slice(0, 10);
-  anchor.href = url;
-  anchor.download = `dbcanon-workspace-backup-${stamp}.json`;
-  anchor.click();
-  URL.revokeObjectURL(url);
+  downloadBlob(
+    new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" }),
+    `dbcanon-workspace-backup-${stamp}.json`,
+  );
   toast(t("settingBackupExported"));
 }
 
@@ -162,18 +160,20 @@ async function onImportBackupFile(event: Event): Promise<void> {
       }
     }
     if (parsed.pinnedTables && typeof parsed.pinnedTables === "object" && !Array.isArray(parsed.pinnedTables)) {
-      localStorage.setItem("dbcanon.v3.pinnedTables", JSON.stringify(parsed.pinnedTables));
+      try { localStorage.setItem("dbcanon.v3.pinnedTables", JSON.stringify(parsed.pinnedTables)); } catch { undefined; }
       window.dispatchEvent(new CustomEvent("dbcanon:pinned-changed"));
     }
     if (Array.isArray(parsed.querySnippets)) {
-      localStorage.setItem("dbcanon.v3.querySnippets", JSON.stringify(parsed.querySnippets));
+      try { localStorage.setItem("dbcanon.v3.querySnippets", JSON.stringify(parsed.querySnippets)); } catch { undefined; }
+      window.dispatchEvent(new CustomEvent("dbcanon:snippets-changed"));
     }
     if (parsed.lineageBookmarks && typeof parsed.lineageBookmarks === "object" && !Array.isArray(parsed.lineageBookmarks)) {
       for (const [key, val] of Object.entries(parsed.lineageBookmarks as Record<string, unknown>)) {
         if (key.startsWith("dbcanon.v3.lineage.bookmarks.") && Array.isArray(val)) {
-          localStorage.setItem(key, JSON.stringify(val));
+          try { localStorage.setItem(key, JSON.stringify(val)); } catch { undefined; }
         }
       }
+      window.dispatchEvent(new CustomEvent("dbcanon:bookmarks-changed"));
     }
     toast(t("settingBackupImported"));
   } catch {
@@ -304,7 +304,7 @@ async function onImportBackupFile(event: Event): Promise<void> {
         type="number"
         step="0.5"
         :value="prefs.editorSize"
-        @change="savePrefs({ editorSize: Number(($event.target as HTMLInputElement).value) || 12.5 })"
+        @change="savePrefs({ editorSize: Math.min(20, Math.max(10, Number(($event.target as HTMLInputElement).value) || 12.5)) })"
       />
     </div>
     <div class="setting-row">
@@ -313,7 +313,7 @@ async function onImportBackupFile(event: Event): Promise<void> {
         class="input"
         type="number"
         :value="prefs.defaultLimit"
-        @change="savePrefs({ defaultLimit: Number(($event.target as HTMLInputElement).value) || 200 })"
+        @change="savePrefs({ defaultLimit: Math.min(10000, Math.max(1, Math.round(Number(($event.target as HTMLInputElement).value) || 200))) })"
       />
     </div>
     <div class="setting-row">
@@ -322,7 +322,7 @@ async function onImportBackupFile(event: Event): Promise<void> {
         class="input"
         type="number"
         :value="prefs.defaultTimeout"
-        @change="savePrefs({ defaultTimeout: Number(($event.target as HTMLInputElement).value) || 30 })"
+        @change="savePrefs({ defaultTimeout: Math.min(600, Math.max(1, Math.round(Number(($event.target as HTMLInputElement).value) || 30))) })"
       />
     </div>
     <div class="setting-row">

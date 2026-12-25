@@ -25,6 +25,7 @@ import { formatDate } from "./time";
 
 const noticeEl = ref<HTMLElement | null>(null);
 const error = ref("");
+const restarting = ref(false);
 let disposed = false;
 let timer: number | null = null;
 
@@ -99,6 +100,18 @@ async function install(): Promise<void> {
   }
 }
 
+async function handleRestart(): Promise<void> {
+  if (restarting.value) return;
+  restarting.value = true;
+  error.value = "";
+  try {
+    await restartApp();
+  } catch (reason) {
+    error.value = String(reason);
+    restarting.value = false;
+  }
+}
+
 onMounted(() => {
   if (prefs.autoUpdateCheck) {
     void autoCheck().finally(() => schedule());
@@ -166,7 +179,7 @@ onBeforeUnmount(() => {
           <button class="btn" :disabled="installing" @click="postpone()">
             {{ t("updateRestartLater") }}
           </button>
-          <button class="btn btn-teal" @click="restartApp()">{{ t("updateRestartNow") }}</button>
+          <button class="btn btn-teal" :disabled="restarting" @click="handleRestart()">{{ t("updateRestartNow") }}</button>
         </div>
         <div v-else class="update-actions">
           <button class="btn" :disabled="installing" @click="ignore()">

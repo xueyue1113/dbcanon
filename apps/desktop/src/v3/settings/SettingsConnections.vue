@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
+import changelogRaw from "../../../../../CHANGELOG.md?raw";
 import GovSwitch from "../GovSwitch.vue";
 import Icon from "../Icon.vue";
 import SegmentedTabs from "../SegmentedTabs.vue";
 import VimViewer from "../VimViewer.vue";
-import { copyText } from "../clipboard";
+import { tryCopyText } from "../clipboard";
 import { useModal } from "../useModal";
 import { updateFlow } from "../UpdateNotice.vue";
 import {
@@ -43,6 +44,7 @@ import {
   state,
   t,
   toast,
+  showToast,
 } from "../state";
 import { formatDate, formatStamp } from "../time";
 
@@ -79,6 +81,76 @@ const agentEnvView = ref<AgentEnvView | null>(null);
 const agentConfigView = ref<AgentConfigView | null>(null);
 const agentBusy = ref(false);
 const agentError = ref("");
+
+type ChangelogSection = { heading: string; items: string[] };
+type ChangelogEntry = { id: string; version: string; date: string; sections: ChangelogSection[] };
+
+function stripInlineMd(line: string): string {
+  return line
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .trim();
+}
+
+function parseChangelog(raw: string): ChangelogEntry[] {
+  const entries: ChangelogEntry[] = [];
+  let current: ChangelogEntry | null = null;
+  let section: ChangelogSection | null = null;
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    const versionMatch = line.match(/^##\s+\[([^\]]+)\](?:\s*-\s*(.+))?$/);
+    if (versionMatch) {
+      current = {
+        id: `${versionMatch[1]}-${entries.length}`,
+        version: versionMatch[1].trim(),
+        date: (versionMatch[2] ?? "").trim(),
+        sections: [],
+      };
+      entries.push(current);
+      section = null;
+      continue;
+    }
+    if (!current) continue;
+    const sectionMatch = line.match(/^###\s+(.+)$/);
+    if (sectionMatch) {
+      section = { heading: sectionMatch[1].trim(), items: [] };
+      current.sections.push(section);
+      continue;
+    }
+    const bulletMatch = line.match(/^\s*-\s+(.+)$/);
+    if (bulletMatch && section) {
+      const cleaned = stripInlineMd(bulletMatch[1]);
+      if (cleaned) section.items.push(cleaned);
+    }
+  }
+  return entries.filter((entry) => entry.sections.some((sec) => sec.items.length > 0));
+}
+
+const changelogEntries = computed(() => parseChangelog(changelogRaw));
+const changelogMode = ref<"structured" | "raw">("structured");
+const changelogOpen = ref<Record<string, boolean>>({});
+
+watch(
+  changelogEntries,
+  (list) => {
+    if (!list.length) return;
+    if (Object.keys(changelogOpen.value).length === 0) {
+      changelogOpen.value = { [list[0].id]: true };
+    }
+  },
+  { immediate: true },
+);
+
+function toggleChangelogEntry(id: string): void {
+  changelogOpen.value = { ...changelogOpen.value, [id]: !changelogOpen.value[id] };
+}
+
+function setAllChangelog(open: boolean): void {
+  const next: Record<string, boolean> = {};
+  for (const entry of changelogEntries.value) next[entry.id] = open;
+  changelogOpen.value = next;
+}
 
 const ABOUT_LINKS = [
   { key: "github", label: "aboutGithub", url: "https://github.com/xueyue1113/dbcanon" },
@@ -141,10 +213,10 @@ async function copySanitizedConnectionsMd(): Promise<void> {
     return `| ${item.name} | ${item.type_key} | ${host} | ${port} | ${db} | ${color} |`;
   });
   try {
-    await copyText([...header, ...body].join("\n"));
+    if (!(await tryCopyText([...header, ...body].join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
     toast(t("settingConnCopiedMarkdown"));
   } catch (reason) {
-    toast(String(reason));
+    showToast(String(reason), { tone: "error" });
   }
 }
 
@@ -182,6 +254,8 @@ const keychainStatus = computed(() => {
 async function loadAgent(): Promise<void> {
   const root = projectRoot.value;
   if (!root) {
+    ++agentSeq;
+    agentBusy.value = false;
     agentEnvView.value = null;
     agentConfigView.value = null;
     return;
@@ -212,9 +286,17 @@ async function loadAgent(): Promise<void> {
   }
 }
 
+function quoteShellArg(raw: string): string {
+  if (!raw) return '""';
+  if (!/[\s"'$`\\]/.test(raw)) return raw;
+  const escaped = raw.replace(/"/g, '\\"').replace(/\\+$/, (m) => m + m);
+  return `"${escaped}"`;
+}
+
 const cliExamples = computed(() => {
-  const bin = agentEnvView.value?.cli_path || "dbcanon";
-  const rootArg = projectRoot.value ? ` --project "${projectRoot.value}"` : "";
+  const binRaw = agentEnvView.value?.cli_path || "dbcanon";
+  const bin = /[\s"'$`]/.test(binRaw) ? quoteShellArg(binRaw) : binRaw;
+  const rootArg = projectRoot.value ? ` --project ${quoteShellArg(projectRoot.value)}` : "";
   const roFlag = agentReadonly.value ? " --allow-readonly-query" : "";
   return [
     { key: "settingAgentCliScan", cmd: `${bin} scan${rootArg}` },
@@ -227,10 +309,10 @@ const cliExamples = computed(() => {
 async function copySnippet(text: string): Promise<void> {
   if (!text) return;
   try {
-    await copyText(text);
+    if (!(await tryCopyText(text))) { showToast(t("copyFailed"), { tone: "error" }); return; }
     toast(t("settingAgentCommandCopied"));
-  } catch {
-    agentError.value = String(t("exportCopy"));
+  } catch (reason) {
+    showToast(String(reason), { tone: "error" });
   }
 }
 
@@ -243,10 +325,10 @@ async function copyAgentConfig(): Promise<void> {
   const config = agentConfigView.value;
   if (!config) return;
   try {
-    await copyText(config.content);
+    if (!(await tryCopyText(config.content))) { showToast(t("copyFailed"), { tone: "error" }); return; }
     toast(t("settingAgentCopied"));
   } catch {
-    agentError.value = String(t("exportCopy"));
+    agentError.value = String(t("copyFailed"));
   }
 }
 
@@ -291,16 +373,19 @@ async function openAboutLink(url: string): Promise<void> {
   try {
     await openUrl(url);
   } catch (reason) {
-    toast(String(reason));
+    showToast(String(reason), { tone: "error" });
   }
 }
 
 async function copyAboutLink(url: string): Promise<void> {
-  await copyText(url);
+  if (!(await tryCopyText(url))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("toastCopied"));
 }
 
+let pathSeq = 0;
+
 async function loadPathSettings(): Promise<void> {
+  const seq = ++pathSeq;
   dataPathError.value = "";
   archivePathError.value = "";
   dataRootDraft.value = projectRoot.value;
@@ -312,9 +397,11 @@ async function loadPathSettings(): Promise<void> {
   }
   try {
     const view = await patrolConfigGet(root);
+    if (seq !== pathSeq) return;
     patrolDraft.value = view;
     archiveDraft.value = view.archive_dir;
   } catch (reason) {
+    if (seq !== pathSeq) return;
     archivePathError.value = String(reason);
   }
 }
@@ -482,7 +569,7 @@ async function copyDiagnostics(): Promise<void> {
     t("aboutDiagDriver", activeConnection.value?.type_key ?? t("aboutDiagNone")),
     t("aboutDiagLog", logPath ? maskHome(logPath) : t("aboutDiagNone")),
   ];
-  await copyText(lines.join("\n"));
+  if (!(await tryCopyText(lines.join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("toastCopied"));
 }
 
@@ -518,7 +605,7 @@ const cacheModal = useModal({
   },
 });
 
-const busy = computed(() => updateFlow.installing.value || dataPathBusy.value);
+const busy = computed(() => updateFlow.installing.value || dataPathBusy.value || archivePathBusy.value);
 
 onMounted(async () => {
   void loadAgent();
@@ -969,6 +1056,77 @@ defineExpose({
           <Icon name="alert" :size="12" />
           <span>{{ updateError }}</span>
         </p>
+      </div>
+
+      <div class="settings-group changelog-group">
+        <div class="changelog-head">
+          <div>
+            <h3 class="settings-group-title">{{ t("settingChangelogTitle") }}</h3>
+            <p class="setting-help">{{ t("settingChangelogHint") }}</p>
+          </div>
+          <div class="changelog-actions">
+            <button
+              v-if="changelogMode === 'structured' && changelogEntries.length > 1"
+              type="button"
+              class="btn btn-sm btn-ghost"
+              @click="setAllChangelog(!changelogEntries.every((item) => changelogOpen[item.id]))"
+            >
+              {{
+                changelogEntries.every((item) => changelogOpen[item.id])
+                  ? t("settingChangelogCollapseAll")
+                  : t("settingChangelogExpandAll")
+              }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              @click="changelogMode = changelogMode === 'structured' ? 'raw' : 'structured'"
+            >
+              {{ changelogMode === "structured" ? t("settingChangelogRaw") : t("settingChangelogStructured") }}
+            </button>
+            <button type="button" class="btn btn-sm" @click="copySnippet(changelogRaw)">
+              <Icon name="copy" :size="12" />
+              <span>{{ t("settingChangelogCopy") }}</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              @click="openAboutLink('https://github.com/xueyue1113/dbcanon/releases')"
+            >
+              <span>{{ t("settingChangelogReleases") }}</span>
+            </button>
+          </div>
+        </div>
+        <div v-if="changelogMode === 'raw'" class="changelog-raw">
+          <VimViewer :text="changelogRaw" filename="CHANGELOG.md" max-height="360px" />
+        </div>
+        <div v-else-if="changelogEntries.length" class="changelog-list">
+          <article v-for="entry in changelogEntries" :key="entry.id" class="changelog-entry">
+            <button
+              type="button"
+              class="changelog-entry-head"
+              :aria-expanded="Boolean(changelogOpen[entry.id])"
+              @click="toggleChangelogEntry(entry.id)"
+            >
+              <span class="changelog-entry-meta">
+                <span class="badge mono changelog-ver">
+                  {{ entry.version.toLowerCase() === "unreleased" ? t("settingChangelogUnreleased") : entry.version }}
+                </span>
+                <span v-if="entry.date" class="mono changelog-date">{{ entry.date }}</span>
+              </span>
+              <span class="changelog-chevron">{{ changelogOpen[entry.id] ? "−" : "+" }}</span>
+            </button>
+            <div v-if="changelogOpen[entry.id]" class="changelog-entry-body">
+              <section v-for="sec in entry.sections" :key="sec.heading" class="changelog-section">
+                <h4 class="changelog-section-title">{{ sec.heading }}</h4>
+                <ul class="changelog-items">
+                  <li v-for="(item, idx) in sec.items" :key="idx">{{ item }}</li>
+                </ul>
+              </section>
+            </div>
+          </article>
+        </div>
+        <p v-else class="section-note">{{ t("settingChangelogEmpty") }}</p>
       </div>
     </template>
 

@@ -128,7 +128,7 @@
 .dc-btn--danger {
   background: var(--dc-danger);
   border-color: var(--dc-danger);
-  color: #fff;
+  color: var(--dc-text-inverse);
 }
 
 .dc-btn--danger:hover:not(:disabled) {
@@ -786,4 +786,10 @@ html, body {
 :root[data-density="compact"] .precision-table td {
   padding-top: var(--dc-cell-py);
   padding-bottom: var(--dc-cell-py);
+}
+
+.dc-ai-tag,
+.dc-badge--mono {
+  white-space: nowrap;
+  flex-shrink: 0;
 }

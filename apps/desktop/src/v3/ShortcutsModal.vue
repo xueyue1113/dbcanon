@@ -48,7 +48,7 @@ const allGroups = computed<ShortcutGroup[]>(() => [
       { keys: [">"], label: t("shortcutsCmdkPrefixActions") },
       { keys: ["@"], label: t("shortcutsCmdkPrefixConnections") },
       { keys: ["#"], label: t("shortcutsCmdkPrefixTables") },
-      { keys: ["Alt", "↑ / ↓"], label: t("shortcutsPaletteMove") },
+      { keys: ["↑ / ↓"], label: t("shortcutsPaletteMove") },
     ],
   },
   {

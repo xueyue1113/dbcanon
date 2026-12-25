@@ -16,7 +16,7 @@ import {
   buildLineageAdjacency, computeLineageLayout, mountLineageViewer,
   traceConnectedChainFromAdj, type LineageNodeMeta, type LineageViewerHandle,
 } from "./lineageViewer";
-import { copyText } from "./clipboard";
+import { downloadBlob, tryCopyText } from "./clipboard";
 import { hasOpenModal } from "./useModal";
 import { useQueryPreset } from "./queryBus";
 import { activeConnection, go, lineageEnabled, lineageFocusTable, loadOverview, openTable, overview, showToast, state, t, toast } from "./state";
@@ -579,7 +579,7 @@ async function copyTopologyAudit(): Promise<void> {
     lines.push("", `## Isolated / Orphan Nodes (${diag.orphans.length})`, diag.orphans.slice(0, 30).map((o) => `- \`${o.name}\``).join("\n"));
   }
   try {
-    await copyText(lines.join("\n"));
+    if (!(await tryCopyText(lines.join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
     toast(t("lineageDiagCopied"));
   } catch {
     toast(t("lineageDiagCopyFailed"));
@@ -648,15 +648,7 @@ function exportRenderedCanvasSvg(): void {
   const rawName = (graph.value?.name || "lineage").replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 40) || "lineage";
   const stamp = new Date().toISOString().slice(0, 10);
   const filename = `dbcanon-lineage-${rawName}-${stamp}.svg`;
-  const blob = new Blob([fullSvg], { type: "image/svg+xml;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadBlob(new Blob([fullSvg], { type: "image/svg+xml;charset=utf-8" }), filename);
   toast(t("lineageDownloadSvgDone", filename));
 }
 
@@ -969,7 +961,17 @@ watch(files, (list) => {
     }
   }
 }, { deep: true });
-watch(root, () => { void initProjectLineage(); });
+watch(root, () => {
+  selectedNodeId.value = "";
+  selectedEdgeId.value = "";
+  selectedFieldId.value = "";
+  pathSourceId.value = "";
+  pathTargetId.value = "";
+  repairCandidates.value = [];
+  feedbackPlan.value = null;
+  nodeRiskFilter.value = "all";
+  void initProjectLineage();
+});
 watch(() => activeConnection.value?.id, () => { loadBookmarks(); });
 watch(lineageFocusTable, () => { void consumeFocusRequest(); });
 const dismissStops = [
@@ -1034,16 +1036,21 @@ async function copyNodeLineageContext(): Promise<void> {
     }
   }
   try {
-    await copyText(lines.join("\n"));
+    if (!(await tryCopyText(lines.join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
     toast(t("lineageNodeContextCopied", node.name));
   } catch {
     toast(t("lineageNodeContextCopyFailed"));
   }
 }
 
+function onBookmarksChanged(): void {
+  loadBookmarks();
+}
+
 onMounted(() => {
   window.addEventListener("click", onDocClick);
   window.addEventListener("keydown", onLineageKey);
+  window.addEventListener("dbcanon:bookmarks-changed", onBookmarksChanged);
   loadBookmarks();
   void initProjectLineage();
 });
@@ -1056,6 +1063,7 @@ onBeforeUnmount(() => {
   for (const stop of dismissStops) stop();
   window.removeEventListener("click", onDocClick);
   window.removeEventListener("keydown", onLineageKey);
+  window.removeEventListener("dbcanon:bookmarks-changed", onBookmarksChanged);
   viewerClosed = true;
   destroyViewer();
 });
@@ -1324,7 +1332,7 @@ onBeforeUnmount(() => {
                     <span>{{ t("lineageStepBackFocus") }}</span>
                   </button>
                 </div>
-                <nav class="lineage-breadcrumbs" aria-label="Lineage focus path">
+                <nav class="lineage-breadcrumbs" :aria-label="t('lineageFocusPathLabel')">
                   <button type="button" class="lineage-crumb" @click="clearLocalFocus">{{ t("lineageBreadcrumbAll") }}</button>
                   <template v-for="(crumb, idx) in focusBreadcrumbs" :key="`${crumb.id}-${idx}`">
                     <span class="lineage-crumb-sep">›</span>
@@ -1402,7 +1410,7 @@ onBeforeUnmount(() => {
                 <template v-else>
                   <span class="badge lineage-chip lineage-path-badge tabular">{{ t("lineagePathHops", shortestPathResult.hops) }}</span>
                   <span v-if="shortestPathResult.reversed" class="badge lineage-chip lineage-chip-warn">{{ t("lineagePathReversed") }}</span>
-                  <nav class="lineage-breadcrumbs lineage-path-crumbs" aria-label="Shortest path hops">
+                  <nav class="lineage-breadcrumbs lineage-path-crumbs" :aria-label="t('lineageShortestPathLabel')">
                     <template v-for="(nid, idx) in shortestPathResult.nodeIds" :key="`${nid}-${idx}`">
                       <span v-if="idx > 0" class="lineage-crumb-sep">→</span>
                       <button type="button" class="lineage-crumb mono lineage-path-crumb" @click="jumpPathNode(nid)">

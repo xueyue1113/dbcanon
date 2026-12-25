@@ -3,13 +3,14 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
 import SegmentedTabs, { type SegmentedTabItem } from "./SegmentedTabs.vue";
-import { copyText } from "./clipboard";
+import { tryCopyText } from "./clipboard";
 import {
   activeConnection,
   detail,
   detailError,
   detailLoading,
   go,
+  lineageEnabled,
   loadOverview,
   loadTable,
   openLineageForTable,
@@ -95,6 +96,7 @@ function resetDrawerResize(): void {
 const table = computed(() => detail.value?.table ?? null);
 const egoLineage = ref<EgoLineageResult | null>(null);
 const egoLineageLoading = ref(false);
+const egoLineageError = ref("");
 let egoLineageSeq = 0;
 
 const probeOpen = ref(false);
@@ -185,6 +187,7 @@ watch(
     probeRunError.value = "";
     const seq = ++egoLineageSeq;
     egoLineage.value = null;
+    egoLineageError.value = "";
     if (!root || !name) {
       egoLineageLoading.value = false;
       return;
@@ -200,9 +203,10 @@ watch(
       if (seq === egoLineageSeq) {
         egoLineage.value = res;
       }
-    } catch {
+    } catch (reason) {
       if (seq === egoLineageSeq) {
         egoLineage.value = null;
+        egoLineageError.value = String(reason);
       }
     } finally {
       if (seq === egoLineageSeq) {
@@ -566,7 +570,7 @@ onBeforeUnmount(() => {
 });
 
 async function copyColumnName(name: string): Promise<void> {
-  await copyText(name);
+  if (!(await tryCopyText(name))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   copiedColName.value = name;
   toast(t("tableColNameCopied", name));
   window.setTimeout(() => {
@@ -624,7 +628,7 @@ function buildRecipePrompt(kind: "join" | "quality" | "doc"): string {
 async function copyAiRecipe(kind: "join" | "quality" | "doc"): Promise<void> {
   const prompt = buildRecipePrompt(kind);
   if (!prompt) return;
-  await copyText(prompt);
+  if (!(await tryCopyText(prompt))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   recipeMenuOpen.value = false;
   toast(t("tableRecipeCopied"));
 }
@@ -654,7 +658,7 @@ async function copyForAi(): Promise<void> {
     lines.push(`- ${row.name} (${row.data_type}, ${nullTag})${piiTag} — ${commentOf(row) || "—"}${note}`);
   }
   const payload = lines.join("\n");
-  await copyText(payload);
+  if (!(await tryCopyText(payload))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   const estTokens = Math.max(1, Math.round(payload.length / 3.5));
   toast(t("aiContextCopied", estTokens));
 }
@@ -691,7 +695,7 @@ async function copySelectTemplate(): Promise<void> {
   const current = table.value;
   if (!current) return;
   const sourceCols = filteredColumns.value.length ? filteredColumns.value : columns.value;
-  await copyText(buildSelectTemplate(current, sourceCols));
+  if (!(await tryCopyText(buildSelectTemplate(current, sourceCols)))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("tableSelectTemplateCopied", sourceCols.length));
 }
 
@@ -774,7 +778,7 @@ const generatedDdl = computed(() => {
 
 async function copyDdl(): Promise<void> {
   if (!generatedDdl.value) return;
-  await copyText(generatedDdl.value);
+  if (!(await tryCopyText(generatedDdl.value))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   ddlCopied.value = true;
   toast(t("tableDdlCopied"));
   window.setTimeout(() => {
@@ -935,7 +939,7 @@ async function copySchemaDiffMarkdown(): Promise<void> {
       return `| \`${row.name}\` | ${diffStatusLabel(row.status)} | ${curDesc} | ${tgtDesc} |`;
     }),
   ];
-  await copyText(lines.join("\n"));
+  if (!(await tryCopyText(lines.join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("tableCompareCopied"));
 }
 
@@ -1007,7 +1011,7 @@ const generatedMigrationDdl = computed(() => {
 
 async function copyMigrationDdl(): Promise<void> {
   if (!generatedMigrationDdl.value) return;
-  await copyText(generatedMigrationDdl.value);
+  if (!(await tryCopyText(generatedMigrationDdl.value))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   compareDdlCopied.value = true;
   toast(t("tableCompareDdlCopied"));
   window.setTimeout(() => {
@@ -1176,7 +1180,7 @@ const generatedEntityCode = computed(() => {
 
 async function copyGeneratedCode(): Promise<void> {
   if (!generatedEntityCode.value) return;
-  await copyText(generatedEntityCode.value);
+  if (!(await tryCopyText(generatedEntityCode.value))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   codegenCopied.value = true;
   toast(t("tableCodegenCopied"));
   window.setTimeout(() => {
@@ -1235,7 +1239,7 @@ async function toggleProbePlan(): Promise<void> {
 async function copyProbeSql(): Promise<void> {
   if (!probePlan.value?.sql) return;
   try {
-    await copyText(probePlan.value.sql);
+    if (!(await tryCopyText(probePlan.value.sql))) { showToast(t("copyFailed"), { tone: "error" }); return; }
     probeCopied.value = true;
     toast(t("tableProbeCopied"));
     window.setTimeout(() => {
@@ -1716,7 +1720,7 @@ function buildMermaidEr(): string {
 async function copyMermaidEr(): Promise<void> {
   const text = buildMermaidEr();
   if (!text) return;
-  await copyText(text);
+  if (!(await tryCopyText(text))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   erCopied.value = true;
   toast(t("tableErCopied"));
   window.setTimeout(() => {
@@ -2056,6 +2060,7 @@ function jumpToErNeighbor(name: string): void {
         <div class="downstream-row">
           <strong>{{ t("tableLineageCardTitle") }}</strong>
           <button
+            v-if="lineageEnabled"
             type="button"
             class="dc-btn dc-btn--sm"
             :disabled="!fullTableName"
@@ -2065,6 +2070,7 @@ function jumpToErNeighbor(name: string): void {
           </button>
         </div>
         <div v-if="egoLineageLoading" class="section-note">{{ t("tableLineageLoading") }}</div>
+        <div v-else-if="egoLineageError" class="section-note">{{ t("tableLineageLoadError") }}</div>
         <template v-else-if="directUpstreamTables.length || directDownstreamTables.length">
           <div class="downstream-row downstream-row-start">
             <span class="downstream-label">{{ t("tableLineageUpstream") }}:</span>
@@ -2799,7 +2805,7 @@ function jumpToErNeighbor(name: string): void {
                 {{ node.nb.shortName.length > 20 ? `${node.nb.shortName.slice(0, 19)}…` : node.nb.shortName }}
               </text>
               <text :x="node.x + 12" :y="node.y + 47" class="er-nb-meta">
-                {{ node.nb.label }} · {{ node.nb.columnCount }} cols
+                {{ node.nb.label }} · {{ t("tableColsShort", node.nb.columnCount) }}
               </text>
             </g>
 
@@ -2817,7 +2823,7 @@ function jumpToErNeighbor(name: string): void {
                 {{ node.nb.shortName.length > 20 ? `${node.nb.shortName.slice(0, 19)}…` : node.nb.shortName }}
               </text>
               <text :x="node.x + 12" :y="node.y + 47" class="er-nb-meta">
-                {{ node.nb.label }} · {{ node.nb.columnCount }} cols
+                {{ node.nb.label }} · {{ t("tableColsShort", node.nb.columnCount) }}
               </text>
             </g>
           </svg>

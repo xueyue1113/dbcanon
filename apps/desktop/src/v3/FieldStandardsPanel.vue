@@ -14,8 +14,8 @@ import {
   type PolicyPreset,
   type PolicyRulesCheckView,
 } from "./api/ai";
-import { copyText } from "./clipboard";
-import { openTable, projectRoot, t, toast } from "./state";
+import { tryCopyText } from "./clipboard";
+import { openTable, projectRoot, t, toast, showToast } from "./state";
 
 const report = ref<FieldStandardReport | null>(null);
 const selectedRule = ref<string>("all");
@@ -76,7 +76,7 @@ async function copyStandardsReport(): Promise<void> {
     "",
     ...list.slice(0, 80).map((item) => `- **[${item.severity}]** \`${item.table}.${item.column}\` (${ruleLabel(item.rule_code)}) — ${item.message ?? ""}`),
   ];
-  await copyText(lines.join("\n"));
+  if (!(await tryCopyText(lines.join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("fsReportCopied", list.length));
 }
 
@@ -102,7 +102,7 @@ async function copyAiFixPrompt(): Promise<void> {
       return `- [${item.severity}] \`${item.table}.${item.column}\` (${item.data_type}) · ${ruleLabel(item.rule_code)}: ${item.message ?? ""}${sug}`;
     }),
   ];
-  await copyText(lines.join("\n"));
+  if (!(await tryCopyText(lines.join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("fsAiPromptCopied", list.length));
 }
 
@@ -149,10 +149,10 @@ async function copyPolicyMarkdown(): Promise<void> {
   const md = policy.value?.markdown ?? "";
   if (!md) return;
   try {
-    await copyText(md);
+    if (!(await tryCopyText(md))) { showToast(t("copyFailed"), { tone: "error" }); return; }
     toast(t("toastCopied"));
   } catch (reason) {
-    toast(String(reason));
+    showToast(String(reason), { tone: "error" });
   }
 }
 
@@ -166,7 +166,7 @@ async function initPolicyPreset(preset: PolicyPreset): Promise<void> {
     toast(t("pcInitDone", t(`pcPreset_${preset}`), count));
     await loadPolicy();
   } catch (reason) {
-    toast(String(reason));
+    showToast(String(reason), { tone: "error" });
   } finally {
     policyInitBusy.value = null;
   }
@@ -202,12 +202,12 @@ async function applySplit(): Promise<void> {
     const res = await governanceSplitApply({ project_root: root });
     const msg = res?.message || t("gsSplitDone", res?.written_files ?? 0, res?.tables_exported ?? 0);
     splitMessage.value = msg;
-    toast(msg);
+    showToast(msg, { tone: "error" });
     await loadSplitStatus();
   } catch (reason) {
     const msg = String(reason);
     splitMessage.value = msg;
-    toast(msg);
+    showToast(msg, { tone: "error" });
   } finally {
     splitBusy.value = null;
   }
@@ -222,12 +222,12 @@ async function applyMerge(): Promise<void> {
     const res = await governanceMergeApply({ project_root: root });
     const msg = res?.message || t("gsMergeDone", res?.merged_tables ?? 0, res?.source_files ?? 0);
     splitMessage.value = msg;
-    toast(msg);
+    showToast(msg, { tone: "error" });
     await loadSplitStatus();
   } catch (reason) {
     const msg = String(reason);
     splitMessage.value = msg;
-    toast(msg);
+    showToast(msg, { tone: "error" });
   } finally {
     splitBusy.value = null;
   }
@@ -267,10 +267,10 @@ async function runAudit(): Promise<void> {
 
 async function copySuggestion(value: string): Promise<void> {
   try {
-    await copyText(value);
+    if (!(await tryCopyText(value))) { showToast(t("copyFailed"), { tone: "error" }); return; }
     toast(t("toastCopied"));
   } catch (reason) {
-    toast(String(reason));
+    showToast(String(reason), { tone: "error" });
   }
 }
 

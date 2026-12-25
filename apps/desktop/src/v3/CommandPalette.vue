@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
+import { tryCopyText } from "./clipboard";
 import { useModal } from "./useModal";
 import { useQueryPreset } from "./queryBus";
 import {
@@ -25,6 +26,7 @@ import {
   t,
   toast,
   toggleRailCollapsed,
+  showToast,
 } from "./state";
 
 const MAX_TABLES = 8;
@@ -114,8 +116,9 @@ async function runScanAction(): Promise<void> {
   await runScan();
 }
 
-function copyText(text: string): void {
-  void navigator.clipboard?.writeText(text).then(() => toast(t("toastCopied")));
+async function copyText(text: string): Promise<void> {
+  if (await tryCopyText(text)) toast(t("toastCopied"));
+  else showToast(t("copyFailed"), { tone: "error" });
 }
 
 const rawQuery = computed(() => query.value.trim());
@@ -294,9 +297,9 @@ const connectionItems = computed<PaletteItem[]>(() => {
       id: `conn-${conn.id}`,
       key: conn.id,
       label: conn.name,
-      badge: conn.id === activeConnectionId.value ? "ACTIVE" : conn.type_key.toUpperCase(),
+      badge: conn.id === activeConnectionId.value ? t("badgeActive") : conn.type_key.toUpperCase(),
       mono: true,
-      run: () => void selectConnection(conn.id),
+      run: () => { if (conn.id !== activeConnectionId.value) selectConnection(conn.id); },
     }));
 });
 
@@ -304,8 +307,36 @@ const actionItems = computed<PaletteItem[]>(() => {
   if (modeFilter.value === "tables" || modeFilter.value === "connections") return [];
   const list: PaletteItem[] = [
     { id: "act-scan", key: "actionScan", label: t("actionScan"), keywords: "scan refresh metadata", run: () => void runScanAction() },
-    { id: "act-pii-triage", key: "actionPiiTriage", label: t("actionPiiTriage"), keywords: "pii sensitive triage privacy", run: () => (state.piiTriageOpen = true) },
-    { id: "act-export", key: "actionExport", label: t("actionExport"), keywords: "export bundle studio markdown", run: () => (state.exportOpen = true) },
+    {
+      id: "act-pii-triage",
+      key: "actionPiiTriage",
+      label: t("actionPiiTriage"),
+      keywords: "pii sensitive triage privacy",
+      run: () => {
+        if (!activeConnection.value) {
+          toast(t("emptyTitle"));
+          state.connEditId = "";
+          state.connOpen = true;
+          return;
+        }
+        state.piiTriageOpen = true;
+      },
+    },
+    {
+      id: "act-export",
+      key: "actionExport",
+      label: t("actionExport"),
+      keywords: "export bundle studio markdown",
+      run: () => {
+        if (!activeConnection.value) {
+          toast(t("emptyTitle"));
+          state.connEditId = "";
+          state.connOpen = true;
+          return;
+        }
+        state.exportOpen = true;
+      },
+    },
     { id: "act-settings", key: "actionSettings", label: t("actionSettings"), keywords: "settings preferences config", run: () => (state.settingsOpen = true) },
     { id: "act-new-conn", key: "actionNewConn", label: t("actionNewConn"), keywords: "connection database new add", run: () => ((state.connEditId = ""), (state.connOpen = true)) },
     { id: "act-shortcuts", key: "actionShortcuts", label: t("actionShortcuts"), keywords: "shortcuts keyboard hotkeys help", run: () => (state.shortcutsOpen = true) },

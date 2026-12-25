@@ -1266,6 +1266,7 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
   min-height: 320px;
   padding: 14px 16px 16px;
   border: 1px solid var(--dc-line-subtle);
@@ -2899,4 +2900,16 @@
 
 .semantic-table-group-name {
   font-weight: var(--dc-fw-semibold);
+}
+
+.semantic-step-badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.semantic-tuning-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }

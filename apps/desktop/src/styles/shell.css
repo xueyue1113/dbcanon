@@ -1768,3 +1768,24 @@ box-shadow:
   background: var(--dc-text-3);
   opacity: 0.55;
 }
+
+.nav-pill,
+.status-pill {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.domain-group-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.autoscan-hud-sep {
+  color: var(--dc-text-3);
+  opacity: 0.6;
+  user-select: none;
+  flex-shrink: 0;
+}

@@ -24,8 +24,8 @@ const SECTIONS: { key: Section; icon: string; label: string; hint: string; manua
     key: "data",
     icon: "scan",
     label: "settingsDataScan",
-    hint: "settingPaneHintAuto",
-    manual: false,
+    hint: "settingPaneHintManual",
+    manual: true,
     keywords: ["data", "scan", "connection", "connections", "directory", "archive", "log", "cache", "keychain", "markdown", "team", "数据", "扫描", "连接", "目录", "留档", "日志", "缓存", "钥匙串", "团队"],
   },
   {

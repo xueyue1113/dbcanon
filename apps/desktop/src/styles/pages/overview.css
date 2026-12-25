@@ -713,7 +713,7 @@
 }
 
 .ov-pii-stat.is-confirmed strong {
-  color: #16a34a;
+  color: var(--dc-ok-ink);
 }
 
 .ov-pii-stat.is-suspected strong {
@@ -741,21 +741,21 @@
 }
 
 .ov-sec-pill.is-l1 {
-  border-color: rgba(100, 116, 139, 0.35);
+  border-color: var(--dc-muted-line);
 }
 
 .ov-sec-pill.is-l2 {
-  border-color: rgba(37, 99, 235, 0.35);
+  border-color: var(--dc-info-line);
   color: var(--dc-info-ink);
 }
 
 .ov-sec-pill.is-l3 {
-  border-color: rgba(217, 119, 6, 0.45);
+  border-color: var(--dc-warn-line);
   color: var(--dc-warn-ink);
 }
 
 .ov-sec-pill.is-l4 {
-  border-color: rgba(220, 38, 38, 0.45);
+  border-color: var(--dc-danger-line);
   color: var(--dc-danger-ink);
 }
 
@@ -796,11 +796,11 @@
 }
 
 .ov-posture-chip.is-pii {
-  border-color: rgba(217, 119, 6, 0.4);
+  border-color: var(--dc-warn-line);
 }
 
 .ov-posture-chip.is-owner {
-  border-color: rgba(220, 38, 38, 0.38);
+  border-color: var(--dc-danger-line);
 }
 
 .ov-posture-drift {
@@ -810,8 +810,8 @@
   gap: 12px;
   padding: 8px 12px;
   border-radius: var(--dc-r-md);
-  border: 1px solid rgba(217, 119, 6, 0.45);
-  background: rgba(217, 119, 6, 0.08);
+  border: 1px solid var(--dc-warn-line);
+  background: var(--dc-warn-soft);
   font-size: var(--dc-fs-sm);
   color: var(--dc-text);
 }
@@ -1797,4 +1797,17 @@ box-shadow: var(--dc-shadow-sm);
 .ov-conflict-table-chip:hover {
   border-color: var(--dc-accent-line);
   background: var(--dc-accent-soft);
+}
+
+.ov-sec-pill,
+.ov-conflict-badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.dict-status-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }

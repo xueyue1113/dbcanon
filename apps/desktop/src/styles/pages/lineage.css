@@ -388,6 +388,8 @@
   border: 1px solid var(--dc-line-subtle);
   background: var(--dc-inset);
   color: var(--dc-text-2);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .lineage-chip-parsed,
@@ -2074,9 +2076,9 @@ html[data-theme="dark"] .lineage-canvas {
   gap: 8px;
   padding: 6px 10px;
   margin-bottom: 8px;
-  border: 1px solid rgba(217, 119, 6, 0.45);
+  border: 1px solid var(--dc-warn-line);
   border-radius: var(--dc-r-sm);
-  background: rgba(217, 119, 6, 0.08);
+  background: var(--dc-warn-soft);
   font-size: var(--dc-fs-xs);
   color: var(--dc-text);
 }
@@ -2987,7 +2989,7 @@ box-shadow: var(--dc-shadow-sm);
   font-weight: 600;
   padding: 1px 6px;
   border-radius: 999px;
-  background: var(--dc-accent-wash, rgba(0, 122, 255, 0.12));
+  background: var(--dc-accent-soft);
   color: var(--dc-accent);
 }
 
@@ -3133,10 +3135,9 @@ box-shadow: var(--dc-shadow-sm);
 }
 
 @media (max-width: 1360px) {
-  .lineage-page .lineage-work {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .lineage-page .lineage-work.detail-collapsed {
+  .lineage-page .lineage-work,
+  .lineage-page .lineage-work.detail-collapsed,
+  .lineage-page .lineage-work.side-collapsed {
     grid-template-columns: minmax(0, 1fr);
   }
   .lineage-unified-toolbar {
@@ -4292,4 +4293,20 @@ box-shadow: var(--dc-shadow-sm);
 
 .lineage-canvas-back-sep {
   color: var(--dc-text-3);
+}
+
+.lineage-problem-badge,
+.lineage-match-badge,
+.lineage-health-pill,
+.lineage-ego-pill-label,
+.lineage-canvas-back-pill {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.dc-empty__hint {
+  margin: 4px 0 0;
+  font-size: var(--dc-fs-12);
+  color: var(--dc-text-3);
+  line-height: 1.5;
 }

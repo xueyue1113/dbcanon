@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import Icon from "./Icon.vue";
-import { copyText } from "./clipboard";
-import { t, toast } from "./state";
+import { tryCopyText } from "./clipboard";
+import { t, toast, showToast } from "./state";
 
 interface Token {
   text: string;
@@ -308,7 +308,7 @@ watch(findQuery, () => {
 async function copyAll(): Promise<void> {
   const text = String(props.text ?? "");
   if (!text) return;
-  await copyText(text);
+  if (!(await tryCopyText(text))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("toastCopied"));
 }
 

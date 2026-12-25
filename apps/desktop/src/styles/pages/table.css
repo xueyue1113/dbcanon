@@ -1009,3 +1009,41 @@ tr:focus-within .col-copy-btn,
   max-height: 460px;
   overflow: auto;
 }
+
+.table-page .table-kind-badge,
+.table-page .comment-draft-badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.table-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.table-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.gov-textarea {
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+}
+
+.table-compare-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table-compare-table td,
+.table-compare-table th {
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}

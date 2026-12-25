@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
-import { copyText } from "./clipboard";
+import { tryCopyText } from "./clipboard";
 import { formatStamp } from "./time";
 import {
   openPath,
@@ -44,6 +44,7 @@ import {
   state,
   t,
   toast,
+  showToast,
 } from "./state";
 import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
 import SegmentedTabs, { type SegmentedTabItem } from "./SegmentedTabs.vue";
@@ -1329,7 +1330,7 @@ async function copyYamlOrTrapFix(row: SemanticCheckRow): Promise<void> {
     row.rule_issues?.length ? `- Rule issues: ${row.rule_issues.join("; ")}` : "",
     "- Guidance: Verify business meaning with table owner and update annotations.yaml before writing SQL filters.",
   );
-  await copyText(lines.filter((line) => line !== "").join("\n"));
+  if (!(await tryCopyText(lines.filter((line) => line !== "").join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("semanticYamlFixCopied", full));
 }
 const batchBusy = ref(false);
@@ -1568,7 +1569,7 @@ async function copyList(): Promise<void> {
   if (!result.value) return;
   const text = await ensureChecklistText();
   if (!text) return;
-  await copyText(text.markdown);
+  if (!(await tryCopyText(text.markdown))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("toastCopied"));
 }
 
@@ -1576,7 +1577,7 @@ async function copyCsv(): Promise<void> {
   if (!result.value) return;
   const text = await ensureChecklistText();
   if (!text) return;
-  await copyText(text.csv);
+  if (!(await tryCopyText(text.csv))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("toastCopied"));
 }
 
@@ -1584,7 +1585,7 @@ async function copyPrompt(): Promise<void> {
   if (!result.value) return;
   const text = await ensureChecklistText();
   if (!text) return;
-  await copyText(text.ai_prompt);
+  if (!(await tryCopyText(text.ai_prompt))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("toastCopied"));
 }
 
@@ -1596,7 +1597,7 @@ async function copyRow(row: SemanticCheckRow): Promise<void> {
     `${t("semanticDeclared")}：${mappingText(row) || "—"}`,
     `${t("semanticObserved")}：${observedText(row)}`,
   ];
-  await copyText(lines.join("\n"));
+  if (!(await tryCopyText(lines.join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("toastCopied"));
 }
 
@@ -1648,7 +1649,7 @@ async function copySemanticMarkdownReport(): Promise<void> {
     const detail = parts.length ? ` — ${parts.join("; ")}` : "";
     lines.push(`- **[${statusLabel(row.status)}]** \`${row.table}.${row.column}\`${detail}`);
   }
-  await copyText(lines.join("\n"));
+  if (!(await tryCopyText(lines.join("\n")))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("semanticReportCopied"));
 }
 
@@ -2364,7 +2365,7 @@ onMounted(() => {
       <span>{{ t("semanticBusyOther") }}</span>
     </section>
 
-    <template v-if="result && !auditing">
+    <template v-else-if="result && !auditing">
       <div class="semantic-result-head">
         <h2 class="semantic-result-title">
           <Icon name="scan" :size="13" />

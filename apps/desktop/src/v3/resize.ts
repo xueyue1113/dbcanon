@@ -23,7 +23,10 @@ function clampResize(value: number, min: number, max: number): number {
   return Math.min(hi, Math.max(min, value));
 }
 
+let activeFinish: (() => void) | null = null;
+
 export function startHorizontalResize(event: PointerEvent, options: DragResizeOptions): void {
+  activeFinish?.();
   event.preventDefault();
   const startX = event.clientX;
   const handle = event.currentTarget as HTMLElement | null;
@@ -49,6 +52,7 @@ export function startHorizontalResize(event: PointerEvent, options: DragResizeOp
   const finish = (endEvent?: PointerEvent | Event): void => {
     if (finished) return;
     finished = true;
+    if (activeFinish === finish) activeFinish = null;
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", finish);
     window.removeEventListener("pointercancel", finish);
@@ -62,9 +66,12 @@ export function startHorizontalResize(event: PointerEvent, options: DragResizeOp
     } catch {
       undefined;
     }
-    const endX = endEvent && "clientX" in endEvent ? (endEvent as PointerEvent).clientX : lastX;
+    const endX = endEvent && endEvent.type === "pointerup" && "clientX" in endEvent
+      ? (endEvent as PointerEvent).clientX
+      : lastX;
     options.onEnd?.(compute(endX));
   };
+  activeFinish = finish;
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", finish);
   window.addEventListener("pointercancel", finish);

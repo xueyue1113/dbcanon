@@ -54,7 +54,11 @@ const filteredConnections = computed(() => {
 });
 
 function toggleSwitcher(): void {
-  if (!connections.value.length) return;
+  if (!connections.value.length) {
+    state.connEditId = "";
+    state.connOpen = true;
+    return;
+  }
   switcherOpen.value = !switcherOpen.value;
   if (switcherOpen.value) switcherQuery.value = "";
 }

@@ -146,8 +146,8 @@ animation: backdrop-in 150ms var(--dc-ease);
       max-width: 540px;
       height: calc(100vh - 20px);
       background: var(--dc-surface);
-      border: 1px solid var(--dc-line-strong);
-      border-radius: var(--dc-r-lg);
+      border: 1px solid var(--dc-line);
+      border-radius: var(--dc-r-xl);
       box-shadow: var(--dc-shadow-modal);
       display: flex;
       flex-direction: column;
@@ -903,4 +903,10 @@ animation: backdrop-in 150ms var(--dc-ease);
   .studio-blocks-grid {
     grid-template-columns: 1fr;
   }
+}
+
+.export-footprint-pill,
+.export-mode-tab {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
