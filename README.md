@@ -4,22 +4,21 @@
 
 # dbcanon
 
-**Local-first, read-only, Git-native database governance and AI data contract workbench.**
+**Lightweight, local-first, read-only, Git-native open-source data governance, SQL lineage, data contract, and AI Studio workbench.**
 
-Connect read-only to your databases, trace deterministic SQL lineage, classify L1–L4 security levels and PII with UTC audit trails, enforce CI gates with SARIF 2.1.0, export ODCS v3.0.2 & dbt `schema.yml` contracts, and serve a zero-credential MCP server for Claude Code, Cursor, Codex, Windsurf, and Antigravity.
+A single pure-Rust binary (zero OpenSSL) that replaces heavy Kafka/Elasticsearch data catalog stacks for solo engineers and teams—featuring column-level SQL lineage, L1–L4 security & PII taint tracking, ODCS v3.0.2 & dbt contracts, CI SARIF gates, BYO remote storage & knowledge base, **39 zero-credential MCP tools**, and an independent **AI Studio** desktop workspace.
 
-![Release](https://img.shields.io/badge/release-v0.1.18-10b981?style=flat-square)
+![Release](https://img.shields.io/badge/release-v0.1.22-10b981?style=flat-square)
 ![License](https://img.shields.io/badge/license-Apache--2.0%20%2B%20NOTICE-2563eb?style=flat-square)
+![MCP](https://img.shields.io/badge/MCP-39%20read--only%20tools-7c3aed?style=flat-square)
 ![TLS](https://img.shields.io/badge/TLS-pure%20Rust%20(zero%20OpenSSL)-0f172a?style=flat-square)
 ![CI](https://img.shields.io/github/actions/workflow/status/xueyue1113/dbcanon/ci.yml?branch=main&style=flat-square&label=CI)
 
-**Apache-2.0 + NOTICE · Local-First · Read-Only by Construction · Low Memory · Zero OpenSSL**
+**Apache-2.0 + NOTICE · Local-First · Read-Only by Construction · Zero OpenSSL · 20 Rust Crates**
 
-~5.6 MB desktop installer · ~0.7 s cold start · < 50 MB RAM · 16,000-field dictionary in ~58 ms
+[English](README.md) · [简体中文](README.zh-CN.md) · [llms.txt](llms.txt) · [Changelog](docs/CHANGELOG-v0.1.22.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md)
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [Changelog](docs/CHANGELOG-v0.1.18.md) · [Roadmap](docs/ROADMAP.md) · [Vision & Trust](docs/VISION-AND-TRUST.md) · [Contributing](CONTRIBUTING.md)
-
-> If dbcanon helps you or your team, please consider giving it a Star ⭐ on GitHub!
+> **If dbcanon saves you time or replaces a heavy catalog stack, please star the repo on GitHub to help others discover it!**
 
 </div>
 
@@ -29,92 +28,67 @@ Connect read-only to your databases, trace deterministic SQL lineage, classify L
 
 ![dbcanon Desktop — Issue Triage Workbench](docs/assets/workbench-issues-en.png)
 
-## Why dbcanon
+## Why dbcanon? (Lightweight Alternative to Heavy Data Catalogs)
 
-Modern data teams face two painful extremes: heavyweight metadata platforms that demand Elasticsearch, Kafka, and gigabytes of RAM before you document a single table—or ad-hoc spreadsheets and AI coding agents guessing from undocumented columns and leaking PII into prompts.
+Most open-source data governance platforms (OpenMetadata, DataHub, Apache Atlas) require **Kubernetes, Elasticsearch, Kafka, and 8–32 GB of RAM** before you can document a single table. Meanwhile, AI coding agents hallucinate SQL against undocumented columns and accidentally leak PII into prompts.
 
-`dbcanon` takes a first-principles approach: **one tiny native Rust binary** that reads metadata only (never business rows), stores every human decision in deterministic Git-friendly YAML, and plugs straight into your existing CI/CD, data contracts, and AI coding workflows.
-
-| Pillar | What `v0.1.18` Delivers |
-| --- | --- |
-| **Read-Only Security by Construction** | Every ad-hoc or MCP query passes the `dbcanon-sql` AST whitelist (single top-level `SELECT` or non-recursive `WITH` only) plus driver-level read-only sessions and query timeouts. Write SQL, DDL, `EXPLAIN`, `SHOW`, `INTO OUTFILE`, and row locks are rejected before reaching any database. Credentials live in the OS keyring. |
-| **5 Native Pure-Rust Drivers** | PostgreSQL, MySQL, Apache Doris, ClickHouse, and SQLite with pure-Rust `rustls` TLS and zero OpenSSL dependency, covering 10+ wire-compatible engines. |
-| **Deterministic SQL Lineage** | Preprocesses scheduler placeholders, parses SQL deterministically into table and column formula chains, reconciles ghost tables, deduplicates issues, and supports batch review plus single-script AI repair. |
-| **L1–L4, Data Owners & PII Audit** | Manage table/column `L1`–`L4` levels, owners, domains, and tags in `governance.yaml`. Three-state PII confirmation (`suspected` → `confirmed` / `dismissed`) records reviewer identity and UTC `reviewed_at` timestamps and automatically masks exports. |
-| **Open Standards & CI Policy Gate** | Export and validate Linux Foundation Bitol **ODCS v3.0.2** YAML (`dbcanon contract --check`) and export **dbt v2 `schema.yml`**. Run `dbcanon gate` & `dbcanon diff --env-from/--env-to --markdown` in CI to emit **SARIF 2.1.0**, GitHub Actions annotations, and Markdown PR scorecards. |
-| **Dual-Theme Design System** | **Apple Liquid Glass** (light) and **Smoked Obsidian** (dark), paired with 4 accent palettes (`emerald`, `sapphire`, `graphite`, `amber`) and 2 density modes (`comfortable`, `compact`). |
-| **Zero-Credential MCP Server** | `dbcanon mcp <dir>` serves **19 read-only/local MCP tools** straight from local Git files—no database credentials required (optional opt-in `query_readonly`). |
-
-## Core Workspaces
-
-`dbcanon` organizes database governance into 8 cohesive desktop workspaces backed by Git-friendly files:
-
-1. **Overview (Today's Action Desk)**: Health metrics, effective meaning coverage, source comment coverage, status/owner filters, and copy-ready PR summaries.
-2. **Tables & Views**: Browsable catalog with ego upstream/downstream lineage cards and Git-persisted field note metadata (`updated_at` / `updated_by`).
-3. **Issue List**: Streaming keyboard-driven triage across conflicts, evidence-backed prefills, and suggestions, with cross-table sync preview and undo.
-4. **Semantic Check**: Sample-based consistency checks with reusable template presets and one-click write-back notes.
-5. **Data Lineage**: Deterministic SQL parser with placeholder preprocessing, ghost-table reconciliation, column formula chains, batch review, and single-script AI repair.
-6. **Patrol & Archives**: Scheduled snapshot archiving, schema drift diffs, Git auto-commit, and downstream DWS/ADS blast-radius linked notifications.
-7. **Read-Only Query Workbench**: Multi-tab SQL console guarded by the `dbcanon-sql` AST whitelist and driver read-only sessions.
-8. **Export Center**: Five flagship export presets with `L1`–`L4` ceiling filtering and `BusinessSafe` masking audience.
-
-## Flagship Export Presets (5 Scenarios)
-
-| Preset | Output Directory | Highlights |
-| --- | --- | --- |
-| **Offline HTML Data Dictionary 2.0** | `report/` (`报告/` in zh) | Single-file offline portal with dual theme, `Cmd/Ctrl+K` quick search, mini-lineage SVG, Business/Dev view toggle, and print stylesheet. |
-| **Obsidian / Wiki Knowledge Base** | `kb-wiki/` | Bi-directional `[[wikilink]]` Markdown vault with YAML frontmatter and structured table dossiers. |
-| **Dify / RAG Vector Knowledge Base** | `kb-rag/` | Chunk-safe Markdown splitting tuned for retrieval pipelines with SHA-256 manifest checksums. |
-| **Feishu / Notion Clean Import** | `kb-feishu-notion/` | Sanitized, import-ready Markdown hierarchy tailored for team wikis and docs platforms. |
-| **Excel CSV Bundle** | `csv-bundle/` | UTF-8 BOM CSV deliverables ready to open directly in Excel without encoding glitches. |
-
-All presets support audience-aware **`BusinessSafe` masking** and `L1`–`L4` security ceiling filtering so sensitive metadata never leaks to unintended readers or RAG indexes.
-
-## Architecture & Ecosystem Comparison
+**dbcanon** solves both with first-principles engineering: **one native Rust binary + compact Tauri 2 desktop app** that reads metadata only (never business rows), commits every standard, classification, and review to deterministic Git-friendly YAML, and serves **39 local zero-credential MCP tools** directly to Claude Code, Cursor, Codex, Windsurf, and Antigravity.
 
 | Capability | **dbcanon** | OpenMetadata | DataHub | dbt Docs | Atlas | SchemaSpy |
 | --- | --- | --- | --- | --- | --- | --- |
-| **Deployment & RAM** | Single Rust binary + ~5.6 MB desktop app (< 50 MB RAM) | JVM + Search + DB + Airflow (4–8+ GB RAM) | Microservices + Kafka + ES + GMS (8–16+ GB RAM) | Python CLI / Cloud (project-scoped) | Single Go binary (schema migrations) | JVM + JDBC JAR |
-| **Read-Only Guarantee** | 3-layer: AST whitelist + read-only session + query timeout | Connector-dependent | Ingestion-dependent | Read/Write transforms | Schema DDL apply tool | JDBC metadata read |
-| **Git-Native & Drift Audit** | `registry.yaml` + `governance.yaml` + stale-entry audit & prune | DB-backed UI state | DB-backed UI state | Git YAML for dbt models only | HCL/SQL migration state | Stateless HTML regen |
-| **PII & L1–L4 Masking** | Built-in L1–L4, Owner, 3-state PII + UTC audit + `BusinessSafe` exports | Enterprise profiler & tags | Tags & glossary | Manual `meta` tags | None | None |
-| **Open Standards** | **ODCS v3.0.2**, **dbt `schema.yml`**, **SARIF 2.1.0**, `llms.txt` | OpenMetadata JSON schema | GraphQL / GMS models | dbt `manifest.json` | HCL / SQL | HTML / XML |
-| **AI & MCP Guardrails** | Zero-credential MCP (19 tools) + `lint_sql_governance` + lineage, impact, feedback & Policy-as-Code tools | Hosted MCP (requires server) | Hosted MCP (requires server) | None built-in | None | None |
-| **Multi-DB Reach** | 5 native engines + 10+ wire-compatible dialects | 90+ connectors (heavy) | 80+ connectors (heavy) | Warehouse adapters | 10+ SQL engines | JDBC drivers |
+| **Deployment & Memory** | **Single Rust binary + ~7 MB desktop app (low RAM)** | JVM + Search + DB + Airflow (4–8+ GB) | Kafka + ES + GMS microservices (8–16+ GB) | Python CLI / Cloud | Go binary (DDL migrations) | JVM + JDBC JAR |
+| **Read-Only Safety** | **3-layer**: SQL AST whitelist + read-only session + timeout | Connector-dependent | Ingestion-dependent | Read/Write transforms | Schema apply tool | JDBC metadata read |
+| **Lineage & Taint** | **Table & column AST lineage + L3/L4 taint propagation + sanitization detection** | Server ingestion | Server ingestion | dbt models only | None | None |
+| **Data Governance & Standards** | **Git-native YAML**: glossary, codesets, metrics, layers, waivers, approval policies | DB-backed UI state | DB-backed UI state | dbt `meta` tags | None | None |
+| **Compliance & Security** | **6 built-in packs** (PIPL, DSL, GDPR, SOC2, PCI-DSS, HIPAA) + SHA-256 evidence bundle | Enterprise addons | Enterprise addons | None | None | None |
+| **BYO Storage & Local KB** | **Local / SFTP / S3 / WebDAV / Git / HTTP VFS + E2EE + CJK BM25/Int8 Hybrid KB** | External DB/Search | External DB/Search | Static site | None | Static HTML |
+| **AI & MCP Integration** | **Built-in AI Studio tab + 39 zero-credential MCP tools + outbound sanitizer** | Hosted MCP server | Hosted MCP server | None built-in | None | None |
+| **Open Standards** | **ODCS v3.0.2**, **dbt `schema.yml`**, **SARIF 2.1.0**, **OpenMetadata JSON**, **DBML**, **PlantUML**, `llms.txt` | OpenMetadata JSON | GraphQL / GMS | `manifest.json` | HCL / SQL | HTML / XML |
 
-## Supported Databases & Wire-Protocol Ecosystem
+## 9 Integrated Desktop Workspaces
 
-`dbcanon` ships 5 native pure-Rust read-only drivers with zero OpenSSL dependencies:
+1. **Overview**: 6-dimension governance scorecard, warehouse layer & bus matrix, AI-Readiness score, FinOps domain attribution, and compliance pack coverage pills.
+2. **Tables & Views**: Searchable catalog, modeling roles & implicit FK confirmation, masking view SQL drafts, What-If column impact, quality rule recommendations, and 5-language entity codegen (Rust / TypeScript / Python / Go / Java).
+3. **Issue List**: Keyboard-driven triage, risk-weighted prioritization, cross-table sync preview, undo, and time-bounded governance waivers.
+4. **Semantic Check**: Sample-based consistency verification, reusable presets, and one-click write-back notes.
+5. **Data Lineage**: Deterministic SQL table/column lineage, placeholder preprocessing, ghost-table reconciliation, batch review, and security taint overlay banner.
+6. **Patrol & Archives**: Scheduled snapshot diffs, Git auto-commit, bloat & shadow table diagnostics, and downstream blast-radius notifications.
+7. **Read-Only Query Workbench**: Multi-tab SQL console guarded by the `dbcanon-sql` AST whitelist with non-destructive L3/L4 display masking (Privacy Demo mode).
+8. **Export Center**: Offline HTML Data Dictionary, Obsidian/Wiki vault, Dify/RAG chunks, Feishu/Notion import pack, Excel UTF-8 BOM CSV, ODCS v3.0.2, dbt `schema.yml`, Great Expectations, SodaCL, and static HTML catalog portal.
+9. **AI Studio (`Ctrl/Cmd+9`)**: Independent 3-column AI workbench with 5 personas, 6 slash commands (`/explain-table`, `/trace-metric`, `/draft-sql`, `/audit-security`, `/review-ddl`, `/diagnose-diff`), `@` asset mention autocomplete, tool-call traces, grounded citations, actionable YAML diff cards, Governance Council mode, Model Arena compare, context pinboard, and outbound privacy verification.
 
-| Native Driver | Cargo Feature | Default Port | Transport & TLS | Compatible Engines (Wire-Protocol) |
-| --- | --- | --- | --- | --- |
-| **SQLite** | `sqlite` (default) | Local file | Embedded `rusqlite` | SQLite 3 |
-| **PostgreSQL** | `postgres` | `5432` | `sqlx` + `rustls` | Amazon Redshift, CockroachDB, Greenplum, KingbaseES, openGauss, Neon, Supabase |
-| **MySQL** | `mysql` | `3306` | `sqlx` + `rustls` | MariaDB, TiDB, OceanBase (MySQL mode), PolarDB, PlanetScale |
-| **Apache Doris** | `doris` | `9030` | `sqlx` + `rustls` | StarRocks |
-| **ClickHouse** | `clickhouse` | `8123` / `8443` | HTTP `JSONCompact` + `rustls` | ClickHouse Cloud, self-hosted ClickHouse |
+## What's New in v0.1.19 – v0.1.22
 
-Want another native driver (DuckDB, Snowflake, BigQuery, Trino, Oracle, SQL Server)? Open a [New Driver Request](.github/ISSUE_TEMPLATE/driver_request.yml) or follow our 5-step driver guide in [CONTRIBUTING.md](CONTRIBUTING.md).
+- **v0.1.19 — Active Security & Column-Level Lineage**: Declarative `masking.yaml`, `quality.yaml`, `sla.yaml`, `retention.yaml`, `lineage-overrides.yaml`, `waivers.yaml`, `project.yaml`; AST column lineage with sanitizer detection; L3/L4 taint propagation; Mod 11-2 / Luhn / USCC check digits; 7 masking algorithms; semantic 3-way YAML merge driver; Great Expectations & SodaCL export.
+- **v0.1.20 — Federation, Compliance Packs & Static Portal**: `federation.yaml`, `approval-policy.yaml`, `profiles/*.yaml`, `detectors/*.yaml`, `consumers.yaml`; 6 built-in compliance packs (PIPL, DSL, GDPR, SOC2, PCI-DSS, HIPAA) with SHA-256 evidence bundles; DSAR data subject map; OLTP-to-ODS parity check; Kahn backfill DAG; AI-Readiness score; zero-backend static catalog portal (`dbcanon portal build`).
+- **v0.1.21 — AI Studio, BYO Storage VFS & Hybrid KB**: Independent 9th tab (`AiWorkspacePage.vue`), `dbcanon-storage` (Local, SFTP, S3-compatible, WebDAV, Git Remote, HTTP read-only + offline cache + ETag conflict guard + optional AES-256-GCM E2EE), `dbcanon-kb` (MD/TXT/CSV/JSON parser, CJK BM25 + Int8 quantized vector RRF fusion, secret scanning, doc-schema drift), `StorageMountModal.vue`, and `size-budget.json` CI gate.
+- **v0.1.22 — Eval Suite, Zero-Trust Plugins & Read-Only Web Portal**: `dbcanon-eval` (golden YAML eval suites, Jaccard semantic query cache, synthetic benchmark), `dbcanon-plugin` (SHA-256 verified declarative rules/detectors, strictly zero disk-write/network/shell permissions, 16 MB memory & step bounds), `.dbcanon/schema-lock.json`, `dbcanon red-team-check`, and zero-dependency `dbcanon serve --readonly`.
 
-## Zero-Credential MCP Server
+## Supported Databases (Pure Rust, Zero OpenSSL)
 
-Start the stdio MCP server straight from your local Git-tracked project directory—no database credentials required:
+| Native Driver | Cargo Feature | Default Port | Compatible Wire-Protocol Engines |
+| --- | --- | --- | --- |
+| **SQLite** | `sqlite` (default) | Local file | SQLite 3 |
+| **PostgreSQL** | `postgres` | `5432` | Redshift, CockroachDB, Greenplum, KingbaseES, openGauss, Neon, Supabase |
+| **MySQL** | `mysql` | `3306` | MariaDB, TiDB, OceanBase (MySQL mode), PolarDB, PlanetScale |
+| **Apache Doris** | `doris` | `9030` | StarRocks |
+| **ClickHouse** | `clickhouse` | `8123` / `8443` | ClickHouse Cloud, self-hosted ClickHouse |
+
+## 39 Zero-Credential MCP Tools
+
+Connect Claude Code, Cursor, Codex, Windsurf, or Antigravity straight to your local Git directory without database credentials:
 
 ```bash
 dbcanon mcp ./demo-project
 ```
 
-`v0.1.15` exposes **20 read-only/local MCP tools** by default (verified against `crates/dbcanon-cli/src/mcp/schema.rs`):
-
-- **Catalog & Semantics**: `list_tables`, `describe_table`, `search_semantics`, `get_traps`, `get_metrics`
-- **Lineage, Impact & Feedback**: `get_table_lineage`, `list_lineage_issues`, `lineage_impact`, `get_column_impact`, `get_lineage_feedback`
-- **AI-to-Human Governance, Rules & Federation**: `request_human_review`, `list_ai_requests`, `audit_field_standards`, `check_custom_rules`, `diff_environments` *(new in v0.1.15)*
-- **AI Governance & KB Guardrails**: `lint_sql_governance`, `find_join_path`, `search_ai_kb`, `explain_metric`, `get_governance_conflicts`
-- **Opt-In Query**: `query_readonly` is exposed **only** when `--allow-readonly-query` is explicitly passed, and remains guarded by the `dbcanon-sql` AST whitelist and row/timeout clamps.
+- **Catalog, Standards & Modeling**: `list_tables`, `describe_table`, `search_semantics`, `get_traps`, `get_metrics`, `lookup_glossary_and_metrics`, `get_warehouse_architecture`, `get_governance_scorecard`, `find_join_path`, `propose_table_model`, `resolve_metric_sql`, `verify_sql_metric_alignment`
+- **Lineage & Impact**: `get_table_lineage`, `list_lineage_issues`, `lineage_impact`, `get_column_impact`, `get_lineage_feedback`, `trace_column_lineage`, `analyze_column_impact`, `plan_backfill_dag`
+- **Security, Compliance & Quality**: `lint_sql_governance`, `audit_sql_security_risk`, `validate_ai_generated_sql`, `lint_ddl_draft`, `check_compliance_gap`, `locate_data_subject_columns`, `get_table_quality_status`, `find_bloat_tables`, `audit_field_standards`, `check_custom_rules`
+- **Federation, Collaboration & Knowledge Base**: `diff_environments`, `audit_oltp_to_ods_parity`, `request_human_review`, `list_ai_requests`, `search_ai_kb`, `explain_metric`, `get_governance_conflicts`, `search_knowledge_base`, `read_knowledge_doc`
+- **Opt-In Query**: `query_readonly` is exposed **only** when `--allow-readonly-query` is explicitly passed and remains guarded by the `dbcanon-sql` AST whitelist.
 
 ## 30-Second Quick Start
-
-### 1. Run on the bundled synthetic demo (no database server needed)
 
 ```bash
 sqlite3 demo.db < fixtures/messy-demo/schema.sql
@@ -122,101 +96,61 @@ sqlite3 demo.db < fixtures/messy-demo/seed.sql
 
 cargo run -p dbcanon-cli -- scan demo.db --project-dir ./demo-project
 cargo run -p dbcanon-cli -- doctor ./demo-project
-cargo run -p dbcanon-cli -- report ./demo-project
+cargo run -p dbcanon-cli -- security audit --project-dir ./demo-project
+cargo run -p dbcanon-cli -- compliance check --project-dir ./demo-project --pack pipl --out-dir ./evidence
+cargo run -p dbcanon-cli -- portal build --project-dir ./demo-project --out ./dist/catalog
+cargo run -p dbcanon-cli -- serve --project-dir ./demo-project --port 8080 --readonly
 ```
 
-### 2. Analyze, check, and export SQL lineage from CLI
-
-```bash
-dbcanon lineage analyze ./demo-project ./sql-scripts
-dbcanon lineage check ./demo-project
-dbcanon lineage export ./demo-project --format mermaid
-```
-
-### 3. Classify L1–L4, confirm PII, and audit drift
-
-```bash
-dbcanon policy set-table ./demo-project --table orders --level L3 --owner data-platform --domain commerce --tags core,revenue
-dbcanon policy confirm-pii ./demo-project --table users --column mobile_phone --category phone --mask partial --by alice
-dbcanon policy audit ./demo-project --strict
-dbcanon policy prune-stale ./demo-project --dry-run
-```
-
-### 4. Enforce CI Gate (SARIF 2.1.0 + PR Scorecard) & Export Contracts
-
-```bash
-dbcanon gate ./demo-project \
-  --min-column-coverage 80 \
-  --max-unconfirmed-pii 0 \
-  --max-unowned-sensitive 0 \
-  --sarif ./governance-gate.sarif \
-  --github-annotations \
-  --markdown
-
-dbcanon contract ./demo-project --format odcs --out ./contracts/odcs
-dbcanon contract ./demo-project --format dbt --out ./contracts/schema.yml
-```
-
-## CLI Command Reference
+## Key CLI Commands
 
 | Command | Purpose |
 | --- | --- |
-| `dbcanon drivers` | List compiled read-only database drivers in this binary |
-| `dbcanon scan` | Scan catalog metadata (and optional aggregate profiles) into a project directory |
-| `dbcanon doctor [DIR]` | Run read-only diagnostics on drivers, snapshot, `governance.yaml`, `gate.json`, and registry |
-| `dbcanon lineage <subcmd>` | Run `analyze`, `check`, or `export` (Mermaid / CSV / Markdown) on SQL lineage graphs |
-| `dbcanon policy <subcmd>` | Manage L1–L4 levels, Data Owners, PII confirmations (`confirm-pii`/`dismiss-pii`), `status`, `audit`, `prune-stale` |
-| `dbcanon gate <DIR>` | Evaluate governance thresholds; export JSON, Markdown scorecard, GitHub annotations, and SARIF 2.1.0 |
-| `dbcanon contract <DIR>` | Export ODCS v3.0.2 YAML contracts or dbt v2 `schema.yml` |
-| `dbcanon report <DIR>` | Build offline `dictionary.html`, `remediation.md`, `llms.txt`, `traps.md`, `schema.json`, and agent rules |
-| `dbcanon mcp <DIR>` | Start stdio read-only MCP server (13 tools by default; opt-in `query_readonly`) |
-| `dbcanon diff` | Compare snapshots or registries to inspect schema drift |
-| `dbcanon patrol` | Archive snapshots, diff against previous runs, retain/prune history, commit to Git, and notify with downstream impact radius |
+| `dbcanon scan` / `doctor` / `report` | Scan metadata, diagnose project health, build offline HTML dictionary & `llms.txt` |
+| `dbcanon standard lint\|init\|mine\|verify-sql` | Manage glossary/codesets/metrics, mine drafts, check SQL metric alignment |
+| `dbcanon model check\|export\|lint-ddl` | Modeling checks, Mermaid/DBML export, shift-left DDL security linting |
+| `dbcanon lineage analyze\|check\|export\|trace\|backfill-plan` | Table & column lineage, sanitization check, topological backfill DAG |
+| `dbcanon security audit` / `red-team-check` | Extended sensitive scan, quasi-identifiers, taint report, automated self-test |
+| `dbcanon compliance check` | Evaluate PIPL/DSL/GDPR/SOC2/PCI-DSS/HIPAA packs with `SHA256SUMS.txt` |
+| `dbcanon quality run` | Evaluate `quality.yaml` and export Great Expectations / SodaCL |
+| `dbcanon gate` / `contract` / `diff` / `patrol` | CI SARIF 2.1.0 gates, ODCS v3.0.2 & dbt contracts, drift diffs, scheduled patrol |
+| `dbcanon federation sync-check` / `pr review-bot` / `team digest` | Cross-DB parity, PR review comments, weekly governance digest |
+| `dbcanon storage status\|test\|sync\|migrate\|export-manifest` | Manage BYO Local/SFTP/S3/WebDAV/Git/HTTP mounts and sanitized manifests |
+| `dbcanon kb-source scan\|index\|doctor` | Secret scan, CJK BM25 indexing, doc-schema drift checks |
+| `dbcanon portal build` / `serve --readonly` | Zero-backend static catalog site & lightweight `GET`/`HEAD`-only HTTP server |
+| `dbcanon eval-suite run` / `benchmark` / `plugin` / `migrate` | AI eval suites, synthetic scaling benchmark, SHA-256 plugins, schema lock |
+| `dbcanon mcp <DIR>` | Start zero-credential stdio MCP server (39 tools by default) |
 
-## Build from Source & Development
+## Frequently Asked Questions (FAQ)
+
+**What is the best lightweight open-source alternative to OpenMetadata or DataHub?**
+If you want governance, lineage, data contracts, PII classification, and AI/MCP integration without deploying Kubernetes, Kafka, or Elasticsearch, **dbcanon** delivers these in a single pure-Rust binary and desktop app with Git-native YAML storage.
+
+**Does dbcanon ever modify my production database or send raw business rows to LLMs?**
+No. All database access passes a strict read-only AST whitelist (`dbcanon-sql`), read-only sessions, and query timeouts. AI Studio includes an outbound secret/PII sanitizer, optional schema pseudonymization (`T_01.C_01`), and an Air-Gapped local-only mode.
+
+**Can I store governance configs and my knowledge base on my own server or S3?**
+Yes. `dbcanon-storage` supports Local, SFTP, S3-compatible (MinIO/OSS/COS/R2), WebDAV, Git Remote, and read-only HTTP backends with offline caching, ETag optimistic locking, and optional AES-256-GCM client-side encryption.
+
+**How does dbcanon work with Claude Code, Cursor, Codex, or Windsurf?**
+Run `dbcanon mcp ./your-project` to expose **39 read-only local MCP tools** straight from Git-tracked YAML and snapshot metadata—zero database credentials required.
+
+## Build from Source
 
 ```bash
 cargo test --workspace --exclude dbcanon-desktop
 cargo test -p dbcanon-cli --all-features
-cargo test -p dbcanon-desktop
-
-cd apps/desktop
-npm install
-npm run typecheck
-npm test
-npm run build
+cd apps/desktop && npm install && npm run typecheck && npm test && npm run build
 ```
-
-For Windows non-ASCII checkout paths, build the desktop bundle via:
-
-```bash
-bash scripts/build-app.sh
-bash scripts/package-app.sh --release
-```
-
-## Community & Co-Creation
-
-`dbcanon` is built in the open for data engineers, DBAs, analytics engineers, and AI platform teams worldwide.
-
-- **Changelog**: See [docs/CHANGELOG-v0.1.2.md](docs/CHANGELOG-v0.1.2.md) (and [v0.1.1](docs/CHANGELOG-v0.1.1.md), [v0.1.0](docs/CHANGELOG-v0.1.0.md)).
-- **Roadmap**: See [ROADMAP.md](ROADMAP.md) for milestones and open co-creation tracks.
-- **Contributing**: Read [CONTRIBUTING.md](CONTRIBUTING.md) for workspace architecture, the 5-step driver guide, and PR checklist.
-- **Good First Issues**: Check [Good First Issues](.github/ISSUE_TEMPLATE/good_first_issue.md) or browse issues labeled `good first issue` and `help wanted`.
-- **Security**: Report vulnerabilities privately via [SECURITY.md](SECURITY.md).
-- **Code of Conduct**: All contributors participate under [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## License & Commercial Attribution
 
-`dbcanon` is licensed under the **Apache License 2.0 + `NOTICE` mandatory attribution**.
-
-- Commercial use, redistribution, and derivative works are permitted under Apache-2.0, **provided that author attribution (`薛岳`) and the `NOTICE` file are retained**.
-- For commercial white-labeling (removing UI attribution) or enterprise collaboration, please contact the author directly.
-- See [LICENSE](LICENSE), [NOTICE](NOTICE), and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for details.
+`dbcanon` is licensed under **Apache License 2.0 + `NOTICE` mandatory attribution**. Commercial use, redistribution, and derivative works are permitted provided that author attribution (`薛岳`) and `NOTICE` are retained. See [LICENSE](LICENSE), [NOTICE](NOTICE), and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ---
 
 <div align="center">
 
-**If dbcanon helps you or your team, please consider giving it a Star ⭐ on GitHub!**
+**If dbcanon helps you or your team, please give it a Star ⭐ on GitHub — every star helps more engineers discover lightweight, local-first data governance!**
 
 </div>

@@ -4,22 +4,21 @@
 
 # dbcanon
 
-**本地优先、构造级只读、Git 原生的数据库治理与 AI 数据契约工作台。**
+**轻量化、本地优先、构造级只读、Git 原生的开源数据治理、列级血缘、数据契约与 AI Studio 工作台。**
 
-只读连接存量数据库，确定性解析 SQL 血缘，完成 L1–L4 资产密级与 PII 人工确认（带 UTC 审计时间），在 CI 中输出 SARIF 2.1.0 门禁与 PR 评分卡，一键导出 ODCS v3.0.2 与 dbt `schema.yml` 数据契约，并为 Claude Code、Cursor、Codex、Windsurf 与 Antigravity 提供零凭据 MCP 服务。
+单个纯 Rust 二进制（零 OpenSSL）即可替代笨重的 Kafka/Elasticsearch 数据目录架构——内置列级 SQL 血缘与 L3/L4 污点传播、6 套法规合规包、ODCS v3.0.2 & dbt 契约、CI SARIF 门禁、自有远端存储与知识库（BYO Storage & KB）、**39 个零凭据 MCP 工具**，以及独立的 **AI Studio** 第 9 工作区。
 
-![Release](https://img.shields.io/badge/release-v0.1.18-10b981?style=flat-square)
+![Release](https://img.shields.io/badge/release-v0.1.22-10b981?style=flat-square)
 ![License](https://img.shields.io/badge/license-Apache--2.0%20%2B%20NOTICE-2563eb?style=flat-square)
+![MCP](https://img.shields.io/badge/MCP-39%20read--only%20tools-7c3aed?style=flat-square)
 ![TLS](https://img.shields.io/badge/TLS-pure%20Rust%20(zero%20OpenSSL)-0f172a?style=flat-square)
 ![CI](https://img.shields.io/github/actions/workflow/status/xueyue1113/dbcanon/ci.yml?branch=main&style=flat-square&label=CI)
 
-**Apache-2.0 + NOTICE · 本地优先 · 构造级只读 · 低内存占用 · 零 OpenSSL**
+**Apache-2.0 + NOTICE · 本地优先 · 构造级只读 · 零 OpenSSL · 20 个 Rust Crate**
 
-安装包约 5.6 MB · 冷启动约 0.7 秒 · 内存 < 50 MB · 1.6 万字段离线字典约 58 毫秒
+[English](README.md) · [简体中文](README.zh-CN.md) · [llms.txt](llms.txt) · [更新日志](docs/CHANGELOG-v0.1.22.md) · [路线图](ROADMAP.md) · [参与贡献](CONTRIBUTING.md)
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [更新日志](docs/CHANGELOG-v0.1.18.md) · [路线图](docs/ROADMAP.md) · [愿景与信任](docs/VISION-AND-TRUST.md) · [参与贡献](CONTRIBUTING.md)
-
-> 如果 dbcanon 对你有帮助，请帮忙点个 Star ⭐，这是项目持续迭代的最大动力！
+> **如果 dbcanon 帮你省下了重型平台部署成本，欢迎点一个 Star ⭐，让更多工程师看到轻量化、本地优先的开源数据治理！**
 
 </div>
 
@@ -29,86 +28,62 @@
 
 ![dbcanon 桌面端 — 问题清单](docs/assets/workbench-issues-zh.png)
 
-## 为什么选择 dbcanon
+## 为什么选择 dbcanon？（DataHub / OpenMetadata 的轻量开源替代）
 
-现代数据团队常被困在两个极端：要么部署需要 Elasticsearch、Kafka 与数十 GB 内存的重型元数据平台，要么靠零散文档与表格维护，导致 AI 编程助手在同名异义字段、无主敏感表与未脱敏 PII 上频繁出错。
+传统开源数据治理平台（OpenMetadata、DataHub、Apache Atlas）通常需要 **K8s、Elasticsearch、Kafka 与 8–32 GB 内存**才能跑起来；而 AI 编程助手在缺少规范元数据与脱敏护栏时，又频频编造口径甚至泄露敏感字段。
 
-`dbcanon` 从第一性原理出发：**单个原生 Rust 二进制文件**，只读元数据与聚合画像（不碰业务行），将所有人工治理决策沉淀为确定性的 Git 友好 YAML，直接融入 CI/CD、开放数据契约与 AI 编码工作流。
-
-| 核心支柱 | `v0.1.18` 能力 |
-| --- | --- |
-| **构造级只读安全** | 任意即席查询与 MCP 查询均先过 `dbcanon-sql` AST 白名单（仅允许单条顶层 `SELECT` 或非递归 `WITH`），叠加驱动级只读会话与超时保护；写 SQL、DDL、`EXPLAIN`、`SHOW`、`INTO OUTFILE` 与行锁在到达数据库前一律拦截。凭据仅存系统钥匙串。 |
-| **5 大纯 Rust 原生驱动** | PostgreSQL、MySQL、Apache Doris、ClickHouse、SQLite，全部采用纯 Rust `rustls` TLS，零 OpenSSL 依赖，覆盖 10+ 线协议兼容引擎。 |
-| **确定性 SQL 血缘** | 内置调度占位符预处理与确定性 SQL 解析器，支持幽灵表对账、字段公式链追踪、问题去重、批量审核与单脚本 AI 修复。 |
-| **L1–L4 密级与 PII 审计** | 在 `governance.yaml` 中管理表/字段级 `L1`–`L4` 密级、Data Owner、业务域与有序标签；三态 PII 审核（`suspected` → `confirmed` / `dismissed`）自动记录审核人与 UTC `reviewed_at` 时间戳，并联动导出自动脱敏。 |
-| **开放标准与 CI 门禁** | 一键导出并校验 Linux Foundation Bitol **ODCS v3.0.2** YAML（`dbcanon contract --check`）与 **dbt v2 `schema.yml`**；`dbcanon gate` 与 `dbcanon diff --env-from/--env-to --markdown` 输出 **SARIF 2.1.0**、GitHub Actions 注解与 Markdown PR 评分卡。 |
-| **双主题视觉系统** | **Apple Liquid Glass**（浅色）& **Smoked Obsidian**（深色），搭配 4 套强调色（`emerald` 翠绿 / `sapphire` 宝石蓝 / `graphite` 石墨 / `amber` 琥珀）与 2 套密度（`comfortable` / `compact`）。 |
-| **零凭据 MCP 服务** | `dbcanon mcp <dir>` 默认直接读取本地 Git 上下文（无需数据库凭据），暴露 **19 个 MCP 工具**（含自定义规则校验、血缘影响与反哺、AI 找人治理工单与字段规范体检；可选显式开启 `query_readonly`）。 |
-
-## 核心工作区
-
-`dbcanon` 将数据库治理收束为 8 个紧密联动、全部落盘到 Git 的桌面端工作区：
-
-1. **总览（今日行动台）**：资产健康度、有效口径覆盖率、源库注释率、状态/负责人筛选与一键复制 PR 摘要。
-2. **数据表与视图**：可检索目录，内嵌上下游血缘卡片，并将字段备注的 `updated_at` / `updated_by` 持久化到 Git。
-3. **问题清单**：流式键盘裁决（冲突 / 有依据预填 / 建议），支持跨表同步预览、批量采纳与撤销。
-4. **语义检查**：采样一致性检查，内置模板预设与一键回写说明。
-5. **数据血缘**：确定性 SQL 解析器 + 占位符预处理 + 幽灵表对账 + 字段公式链 + 批量审核 + 单脚本 AI 修复。
-6. **巡检与留档**：快照归档、变更 Diff、Git 自动提交，并联动下游 DWS/ADS 影响半径通知。
-7. **只读查询台**：多标签 SQL 查询台，全程受 `dbcanon-sql` AST 白名单与只读会话保护。
-8. **导出中心**：5 大旗舰导出预设，支持 `L1`–`L4` 最高密级裁剪与 `BusinessSafe` 脱敏受众。
-
-## 5 大旗舰导出预设
-
-| 导出预设 | 输出目录 | 核心亮点 |
-| --- | --- | --- |
-| **离线 HTML 数据字典 2.0** | `报告/`（英文 `report/`） | 单文件离线门户，支持双主题、`Cmd/Ctrl+K` 全局速查、迷你血缘 SVG、业务/研发视图切换与打印排版。 |
-| **Obsidian / Wiki 双链知识库** | `kb-wiki/` | 含 YAML frontmatter 与 `[[双链]]` 的结构化知识库，开箱接入团队 Wiki。 |
-| **Dify / RAG 向量知识库** | `kb-rag/` | Chunk-Safe 安全分块 + SHA-256 清单校验，专为 RAG 检索管道优化。 |
-| **飞书 / Notion 纯净导入包** | `kb-feishu-notion/` | 专为文档协同平台清洗的导入级 Markdown 层级结构。 |
-| **Excel CSV 包** | `csv-bundle/` | UTF-8 BOM 编码，双击直接在 Excel 中打开无乱码。 |
-
-所有预设均支持 **`BusinessSafe` 脱敏受众** 与 `L1`–`L4` 密级上限控制，防止敏感字段与样本泄露至对外文档或向量索引。
-
-## 架构与生态对比
+**dbcanon** 采用第一性原理：**单个原生 Rust 二进制 + 轻量 Tauri 2 桌面端**，默认只读元数据（不碰生产业务行），将所有标准、分级与审阅沉淀为确定性 Git YAML，并为 Claude Code、Cursor、Codex、Windsurf、Antigravity 提供 **39 个本地零凭据 MCP 工具**。
 
 | 维度 | **dbcanon** | OpenMetadata | DataHub | dbt Docs | Atlas | SchemaSpy |
 | --- | --- | --- | --- | --- | --- | --- |
-| **部署与内存** | 单 Rust 二进制 + ~5.6 MB 桌面端（< 50 MB 内存） | JVM + 搜索 + DB + Airflow（4–8+ GB） | 微服务 + Kafka + ES + GMS（8–16+ GB） | Python CLI / Cloud（项目级） | 单 Go 二进制（迁移工具） | JVM + JDBC JAR |
-| **只读安全保障** | 三层构造级只读：AST 白名单 + 只读会话 + 超时保护 | 依赖连接器权限 | 依赖采集器权限 | 读写转换工具 | DDL 变更执行工具 | JDBC 元数据读取 |
-| **Git 原生与漂移审计** | `registry.yaml` + `governance.yaml` + 僵尸规则审计与清理 | 数据库 UI 状态 | 数据库 UI 状态 | 仅 dbt 模型 YAML | HCL/SQL 迁移状态 | 每次无状态重写 HTML |
-| **L1–L4 / PII 与脱敏** | 原生 L1–L4、Owner、三态 PII + UTC 审计 + `BusinessSafe` 脱敏 | 企业画像与标签 | 标签与术语表 | 手工 `meta` 字段 | 无 | 无 |
-| **开放标准生态** | **ODCS v3.0.2**、**dbt `schema.yml`**、**SARIF 2.1.0**、`llms.txt` | OpenMetadata JSON | GraphQL / GMS | dbt `manifest.json` | HCL / SQL | HTML / XML |
-| **AI 与 MCP 护栏** | 零凭据 MCP（19 工具）+ `lint_sql_governance` + 血缘反哺与规则包工具 | 需部署服务端 MCP | 需部署服务端 MCP | 无内置 | 无 | 无 |
-| **多库覆盖** | 5 大原生引擎 + 10+ 线协议兼容方言 | 90+ 连接器（重） | 80+ 连接器（重） | 数仓适配器 | 10+ SQL 引擎 | JDBC 驱动 |
+| **部署与内存** | **单 Rust 二进制 + 轻量桌面端** | JVM + 搜索 + DB + Airflow（4–8+ GB） | Kafka + ES + GMS 微服务（8–16+ GB） | Python CLI / Cloud | 单 Go 二进制（迁移） | JVM + JDBC JAR |
+| **只读安全保障** | **三层防线**：AST 白名单 + 只读会话 + 超时保护 | 依赖连接器权限 | 依赖采集器权限 | 读写转换工具 | DDL 执行工具 | JDBC 读取 |
+| **血缘与污点传播** | **表级 + 列级 AST 血缘 + L3/L4 污点追踪与脱敏净化识别** | 服务端采集 | 服务端采集 | 仅 dbt 模型 | 无 | 无 |
+| **治理与数据标准** | **Git 原生 YAML**：术语、码表、指标、分层、豁免、审批策略 | 数据库 UI 状态 | 数据库 UI 状态 | dbt `meta` 标签 | 无 | 无 |
+| **法规合规包** | **内置 6 套**：PIPL、数据安全法、GDPR、SOC2、PCI-DSS、HIPAA + SHA-256 举证包 | 商业插件 | 商业插件 | 无 | 无 | 无 |
+| **自有存储与知识库** | **Local / SFTP / S3 / WebDAV / Git / HTTP VFS + E2EE + CJK BM25/Int8 混合知识库** | 外置 DB/搜索 | 外置 DB/搜索 | 静态站 | 无 | 静态 HTML |
+| **AI 与 MCP 集成** | **独立 AI Studio Tab + 39 零凭据 MCP 工具 + 出站脱敏拦截** | 需部署服务端 MCP | 需部署服务端 MCP | 无内置 | 无 | 无 |
+| **开放标准** | **ODCS v3.0.2**、**dbt `schema.yml`**、**SARIF 2.1.0**、**OpenMetadata JSON**、**DBML**、**PlantUML**、`llms.txt` | OpenMetadata JSON | GraphQL / GMS | `manifest.json` | HCL / SQL | HTML / XML |
 
-## 支持的数据库与线协议生态
+## 9 大桌面端工作区
 
-| 原生驱动 | Cargo Feature | 默认端口 | 传输与 TLS | 线协议兼容引擎 |
-| --- | --- | --- | --- | --- |
-| **SQLite** | `sqlite`（默认） | 本地文件 | 嵌入式 `rusqlite` | SQLite 3 |
-| **PostgreSQL** | `postgres` | `5432` | `sqlx` + `rustls` | Amazon Redshift、CockroachDB、Greenplum、人大金仓 KingbaseES、openGauss、Neon、Supabase |
-| **MySQL** | `mysql` | `3306` | `sqlx` + `rustls` | MariaDB、TiDB、OceanBase（MySQL 模式）、PolarDB、PlanetScale |
-| **Apache Doris** | `doris` | `9030` | `sqlx` + `rustls` | StarRocks |
-| **ClickHouse** | `clickhouse` | `8123` / `8443` | HTTP `JSONCompact` + `rustls` | ClickHouse Cloud、自建 ClickHouse |
+1. **总览**：六维治理评分卡、数仓分层与总线矩阵、AI-Readiness 评分、FinOps 域级成本桶与合规包覆盖率胶囊。
+2. **数据表与视图**：目录检索、建模角色与逻辑外键确认、脱敏视图 SQL 草案、列变更 What-If 影响、质量规则推荐与 5 语言实体代码生成（Rust / TS / Python / Go / Java）。
+3. **问题清单**：键盘流裁决、风险权重排序、跨表同步预览、撤销与期限豁免管理。
+4. **语义检查**：采样一致性验证、可复用规则预设与一键回写说明。
+5. **数据血缘**：确定性 SQL 表/列级血缘、占位符预处理、幽灵表对账、批量审阅与安全污点叠加状态栏。
+6. **巡检与留档**：定时快照 Diff、Git 自动提交、膨胀表/备份副本诊断与下游影响半径通知。
+7. **只读查询台**：多标签 SQL 查询台，受 AST 白名单保护，内置非破坏性 L3/L4 展示脱敏（隐私演示模式）。
+8. **导出中心**：离线 HTML 数据字典、Obsidian/Wiki 双链库、Dify/RAG 分块、飞书/Notion 导入包、Excel UTF-8 BOM CSV、ODCS v3.0.2、dbt `schema.yml`、Great Expectations、SodaCL 与静态目录门户。
+9. **AI Studio（`Ctrl/Cmd+9`）**：独立三栏 AI 工作台，支持 5 种角色、6 大 `/` 指令、8 类 `@` 精准引用、工具调用追踪、可点击引用芯片、可审批 YAML Diff 卡片、只读 SQL 沙箱、4 专家会诊、双模型 A/B 对比、上下文钉板与出站隐私校验。
 
-需要更多原生只读驱动（DuckDB、Snowflake、BigQuery、Trino、Oracle、SQL Server）？欢迎提交 [新驱动共创申请](.github/ISSUE_TEMPLATE/driver_request.yml) 或参考 [CONTRIBUTING.md](CONTRIBUTING.md) 的 5 步驱动开发指南。
+## v0.1.19 – v0.1.22 核心演进
 
-## 零凭据 MCP 服务
+- **v0.1.19（主动安全与列级血缘）**：`masking.yaml`、`quality.yaml`、`sla.yaml`、`retention.yaml`、`lineage-overrides.yaml`、`waivers.yaml`、`project.yaml`；列级 AST 血缘与脱敏净化识别；L3/L4 污点追踪；Mod 11-2 / Luhn / USCC 校验位；7 类确定性脱敏算法；语义三方 YAML 合并；Great Expectations 与 SodaCL 导出。
+- **v0.1.20（联邦目录、合规举证与静态门户）**：`federation.yaml`、`approval-policy.yaml`、`profiles/*.yaml`、`detectors/*.yaml`、`consumers.yaml`；内置 6 套合规包（PIPL/DSL/GDPR/SOC2/PCI-DSS/HIPAA）及 SHA-256 举证包；DSAR 个人数据地图；OLTP→ODS 一致性审计；回刷拓扑 DAG；AI-Readiness 评分；零后端静态目录门户 `dbcanon portal build`。
+- **v0.1.21（AI Studio、BYO 存储与混合知识库）**：独立第 9 Tab（`AiWorkspacePage.vue`）、`dbcanon-storage`（Local / SFTP / S3 兼容 / WebDAV / Git / 只读 HTTP + 离线热缓存 + ETag 乐观锁 + 可选 AES-256-GCM E2EE）、`dbcanon-kb`（MD/TXT/CSV/JSON 解析、CJK BM25 + Int8 向量 RRF 融合、凭证扫描、文档漂移检测）、`StorageMountModal.vue` 与 `size-budget.json` 体积门禁。
+- **v0.1.22（评测基准、零信任插件与极简门户）**：`dbcanon-eval`（黄金评测集、Jaccard 语义查询缓存、合成压测）、`dbcanon-plugin`（SHA-256 验签声明式规则/检测器，严禁写盘/联网/Shell 权限，16 MB 内存与步数熔断）、`.dbcanon/schema-lock.json`、`dbcanon red-team-check` 与零依赖 `dbcanon serve --readonly`。
 
-在本地 Git 项目目录下直接启动 stdio MCP 服务，默认无需任何数据库凭据：
+## 39 个零凭据 MCP 工具
+
+无需数据库密码，直接从本地 Git 仓库启动 MCP 服务：
 
 ```bash
 dbcanon mcp ./demo-project
 ```
 
-`v0.1.15` 默认暴露 **20 个零凭据 MCP 工具**（与 `crates/dbcanon-cli/src/mcp/schema.rs` 严格一致）：
+涵盖目录与建模（`list_tables`、`describe_table`、`lookup_glossary_and_metrics`、`get_warehouse_architecture`、`get_governance_scorecard`、`propose_table_model` 等）、表/列血缘与回刷（`trace_column_lineage`、`analyze_column_impact`、`plan_backfill_dag` 等）、安全合规与质量（`lint_sql_governance`、`audit_sql_security_risk`、`validate_ai_generated_sql`、`check_compliance_gap`、`locate_data_subject_columns`、`find_bloat_tables` 等）、联邦协同与自有知识库（`diff_environments`、`audit_oltp_to_ods_parity`、`search_knowledge_base`、`read_knowledge_doc` 等）。仅显式传入 `--allow-readonly-query` 时才开放 `query_readonly`。
 
-- **目录与语义**：`list_tables`、`describe_table`、`search_semantics`、`get_traps`、`get_metrics`
-- **血缘、影响与反哺**：`get_table_lineage`、`list_lineage_issues`、`lineage_impact`、`get_column_impact`、`get_lineage_feedback`
-- **AI 找人治理、规则与联邦**：`request_human_review`、`list_ai_requests`、`audit_field_standards`、`check_custom_rules`、`diff_environments`（*v0.1.15 新增*）
-- **AI 治理与知识库护栏**：`lint_sql_governance`、`find_join_path`、`search_ai_kb`、`explain_metric`、`get_governance_conflicts`
-- **可选只读查询**：仅在显式传入 `--allow-readonly-query` 时才暴露 `query_readonly`，且同样受 `dbcanon-sql` AST 白名单与行数/超时上限保护。
+## 常见问题（FAQ）
+
+**有没有不用部署 K8s / Kafka / Elasticsearch 的开源数据治理平台？**
+**dbcanon** 是专为轻量化场景打造的纯 Rust 本地优先开源替代方案，单二进制即可提供数据目录、列级血缘、敏感分级、合规举证、数据契约与 MCP 服务。
+
+**dbcanon 会修改生产库或把业务明文发给大模型吗？**
+不会。所有查询强制经过 `dbcanon-sql` AST 白名单、只读会话与超时保护；AI Studio 内置出站敏感拦截、可选 `T_01.C_01` 语义混淆与纯离线模式。
+
+**可以把治理配置和知识库放在自己的服务器或 S3/MinIO 上吗？**
+可以。`dbcanon-storage` 原生支持本地、SFTP、S3 兼容（MinIO/OSS/COS/R2）、WebDAV、Git 远端与只读 HTTP 挂载，带离线缓存、ETag 乐观锁与可选 AES-256-GCM 端到端加密。
 
 ## 30 秒快速上手
 
@@ -118,55 +93,20 @@ sqlite3 demo.db < fixtures/messy-demo/seed.sql
 
 cargo run -p dbcanon-cli -- scan demo.db --project-dir ./demo-project
 cargo run -p dbcanon-cli -- doctor ./demo-project
-cargo run -p dbcanon-cli -- report ./demo-project
-
-dbcanon lineage analyze ./demo-project ./sql-scripts
-dbcanon lineage check ./demo-project
-dbcanon lineage export ./demo-project --format mermaid
-
-dbcanon policy audit ./demo-project
-dbcanon gate ./demo-project --sarif ./governance-gate.sarif --markdown
-dbcanon contract ./demo-project --format odcs --out ./contracts/odcs
-dbcanon contract ./demo-project --format dbt --out ./contracts/schema.yml
-dbcanon mcp ./demo-project
+cargo run -p dbcanon-cli -- security audit --project-dir ./demo-project
+cargo run -p dbcanon-cli -- compliance check --project-dir ./demo-project --pack pipl --out-dir ./evidence
+cargo run -p dbcanon-cli -- portal build --project-dir ./demo-project --out ./dist/catalog
+cargo run -p dbcanon-cli -- serve --project-dir ./demo-project --port 8080 --readonly
 ```
-
-## CLI 常用命令速查
-
-| 命令 | 用途 |
-| --- | --- |
-| `dbcanon drivers` | 列出当前二进制编译包含的只读数据库驱动 |
-| `dbcanon scan` | 扫描库表元数据与可选聚合画像到项目目录 |
-| `dbcanon doctor [DIR]` | 一键体检驱动、快照、`governance.yaml`、`gate.json` 与 `registry.yaml` |
-| `dbcanon lineage <subcmd>` | 执行血缘 `analyze`、`check` 与 `export`（Mermaid / CSV / Markdown） |
-| `dbcanon policy <subcmd>` | 管理 L1–L4 密级、Data Owner、PII 确认/排除、`status`、`audit` 与 `prune-stale` |
-| `dbcanon gate <DIR>` | 校验治理门禁阈值，输出 JSON、Markdown 评分卡、GitHub 注解与 SARIF 2.1.0 |
-| `dbcanon contract <DIR>` | 导出 ODCS v3.0.2 YAML 契约或 dbt v2 `schema.yml` |
-| `dbcanon report <DIR>` | 生成离线 `dictionary.html`、`remediation.md`、`llms.txt`、`traps.md`、`schema.json` 与 Agent 规则 |
-| `dbcanon mcp <DIR>` | 启动 stdio 只读 MCP 服务（默认 13 工具，可选开启 `query_readonly`） |
-| `dbcanon diff` | 对比快照或注册表以检查结构漂移 |
-| `dbcanon patrol` | 归档快照、Diff、保留/清理历史、Git 自动提交与下游影响半径联动通知 |
-
-## 社区共创与参与贡献
-
-- **更新日志**：查看 [docs/CHANGELOG-v0.1.2.md](docs/CHANGELOG-v0.1.2.md)（及 [v0.1.1](docs/CHANGELOG-v0.1.1.md)、[v0.1.0](docs/CHANGELOG-v0.1.0.md)）。
-- **公开路线图**：查看 [ROADMAP.md](ROADMAP.md) 了解里程碑与开放共创赛道。
-- **贡献指南**：阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 了解架构边界、5 步驱动开发与 PR 核对清单。
-- **新手任务**：查看 [Good First Issues](.github/ISSUE_TEMPLATE/good_first_issue.md) 认领首个 PR。
-- **安全与准则**：安全漏洞请通过 [SECURITY.md](SECURITY.md) 私密上报；所有参与者遵循 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
 
 ## 许可证与商业署名
 
-`dbcanon` 采用 **Apache License 2.0 + `NOTICE` 强制署名** 协议发布。
-
-- 允许商用、再分发与衍生作品，**但必须保留作者 `薛岳` 与 `NOTICE` 文件中的署名声明**。
-- 如需商业界面去署名或企业定制合作，请联系作者。
-- 详见 [LICENSE](LICENSE)、[NOTICE](NOTICE) 与 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+`dbcanon` 采用 **Apache License 2.0 + `NOTICE` 强制署名** 协议。允许商用、再分发与衍生作品，但必须保留作者 **`薛岳`** 与 `NOTICE` 文件署名。详见 [LICENSE](LICENSE)、[NOTICE](NOTICE) 与 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
 
 ---
 
 <div align="center">
 
-**如果 dbcanon 对你有帮助，请帮忙点个 Star ⭐，这是项目持续迭代的最大动力！**
+**如果 dbcanon 对你有帮助，请点个 Star ⭐ 支持我们持续打磨世界级轻量化开源数据治理工具！**
 
 </div>
