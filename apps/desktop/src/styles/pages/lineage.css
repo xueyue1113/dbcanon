@@ -44,6 +44,7 @@
   flex-direction: column;
   gap: 10px;
   min-width: 0;
+  overflow: hidden;
   padding: 14px 16px;
   border: 1px solid var(--dc-line-subtle);
   border-radius: var(--dc-r-lg);
@@ -62,6 +63,12 @@
   flex-wrap: wrap;
 }
 
+.lineage-card-head > div {
+  min-width: 0;
+  max-width: 100%;
+  flex: 1 1 200px;
+}
+
 .lineage-card-head .section-title {
   margin: 0 0 3px;
 }
@@ -69,6 +76,8 @@
 .lineage-card-head p {
   margin: 0;
   line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .lineage-file-actions {
@@ -2443,6 +2452,13 @@ html[data-theme="dark"] .lineage-canvas {
   min-width: 0;
   gap: var(--dc-s2);
 }
+
+.lineage-inspector-strip { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: var(--dc-r-md); border: 1px solid var(--dc-line-subtle); background: var(--dc-inset); }
+.lineage-inspector-pill { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border: 0; border-radius: calc(var(--dc-r-md) - 2px); background: transparent; color: var(--dc-text-2); font-size: var(--dc-fs-xs); font-weight: 500; white-space: nowrap; cursor: pointer; }
+.lineage-inspector-pill:hover { color: var(--dc-text); background: var(--dc-hover); }
+.lineage-inspector-pill.active { color: var(--dc-text); background: var(--dc-raised); box-shadow: var(--dc-shadow-pill); }
+.lineage-inspector-pill.is-problem-chip:not(.active) { color: var(--dc-danger-ink); }
+.lineage-inspector-taint { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 0; }
 
 .lineage-branch-select {
   max-width: 220px;

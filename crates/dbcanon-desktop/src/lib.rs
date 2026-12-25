@@ -34,13 +34,13 @@ use tauri::Manager;
 use crate::active_cmd::{
     active_bloat_diagnostics, active_column_impact, active_masking_view_sql, active_merge_preview,
     active_quality_recommend, active_quality_save_rules, active_security_audit, active_waiver_add,
-    active_waivers_list,
+    active_waiver_remove, active_waivers_list,
 };
 use crate::agent::{agent_config, agent_env};
 use crate::ai::{
     ai_config_get, ai_config_save, ai_draft_accept, ai_draft_accept_batch, ai_draft_comments,
     ai_draft_reject, ai_explain_issue, ai_lineage_analyze, ai_models, ai_models_draft, ai_probe,
-    ai_probe_draft,
+    ai_probe_draft, ai_sql_assist, ai_studio_chat,
 };
 use crate::ai_requests_cmd::{
     ai_request_dismiss, ai_request_resolve, ai_requests_list, field_standards_audit,
@@ -54,7 +54,9 @@ use crate::collab_cmd::{
     policy_init_rules,
 };
 pub(crate) use crate::connections::app_data_dir;
-use crate::connections::{connection_meta_list, connection_meta_save, connection_test_draft};
+use crate::connections::{
+    connection_meta_list, connection_meta_save, connection_test_draft, default_project_dir,
+};
 use crate::demo::{bootstrap_demo, context_preview};
 use crate::enterprise_cmd::{
     enterprise_ai_readiness, enterprise_backfill_plan, enterprise_compliance_check,
@@ -95,8 +97,9 @@ use crate::standards_cmd::{
     save_glossary,
 };
 use crate::studio_cmd::{
-    studio_benchmark, studio_kb_search, studio_plugins_list, studio_sanitize_outbound,
-    studio_schema_lock_check, studio_storage_health, studio_tool_count,
+    studio_benchmark, studio_kb_search, studio_kb_sources_save, studio_plugins_list,
+    studio_sanitize_outbound, studio_schema_lock_check, studio_storage_health, studio_storage_save,
+    studio_tool_count,
 };
 pub(crate) use crate::system_cmd::command_result;
 use crate::system_cmd::{
@@ -177,6 +180,7 @@ pub fn run() {
             connection_test,
             connection_test_draft,
             connection_import_legacy,
+            default_project_dir,
             assets_load,
             open_path,
             open_url,
@@ -258,6 +262,8 @@ pub fn run() {
             ai_draft_accept,
             ai_draft_accept_batch,
             ai_draft_reject,
+            ai_studio_chat,
+            ai_sql_assist,
             patrol_config_get,
             patrol_config_save,
             patrol_run_now,
@@ -305,6 +311,7 @@ pub fn run() {
             active_quality_save_rules,
             active_waivers_list,
             active_waiver_add,
+            active_waiver_remove,
             active_bloat_diagnostics,
             active_security_audit,
             active_merge_preview,
@@ -319,7 +326,9 @@ pub fn run() {
             studio_tool_count,
             studio_sanitize_outbound,
             studio_kb_search,
+            studio_kb_sources_save,
             studio_storage_health,
+            studio_storage_save,
             studio_plugins_list,
             studio_schema_lock_check,
             studio_benchmark

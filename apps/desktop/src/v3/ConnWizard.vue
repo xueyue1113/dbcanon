@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, reactive, ref } from "vue";
 import Icon from "./Icon.vue";
 import { tryCopyText } from "./clipboard";
 import { connectionCatalog, connectionList, connectionSave, connectionTestDraft, pathCheck } from "../api";
+import { invoke } from "../tauri";
 import type { ConnectionForm, ConnectionTestResult, ConnectionTypeDescriptor } from "../ipc";
 import { connectionMetaSave } from "./api";
 import { CONNECTION_COLOR_SWATCH, CONNECTION_COLORS, maskedConnectionUrl, parseConnectionUrl, parseSmartQueryJson } from "./connUrl";
@@ -31,6 +32,7 @@ const parsedPassword = ref("");
 const saveWarn = ref(false);
 const rootCheck = ref<{ ok: boolean; message: string } | null>(null);
 const rootBusy = ref(false);
+const autoRootBusy = ref(false);
 
 const form = reactive<ConnectionForm>({
   project_root: "",
@@ -248,6 +250,7 @@ function next(): void {
   if (!chosen.value && !editing.value) return;
   step.value = 2;
   if (!name.value) name.value = chosenEngine.value?.label ?? chosen.value?.label ?? t("connEditTitle");
+  void ensureDefaultRoot();
 }
 
 function syncEngineFromId(engineId: string | undefined, driverKey: string): void {
@@ -318,7 +321,10 @@ function applyPaste(): void {
     if (parsed.name && !name.value) name.value = parsed.name;
     syncEngineFromId(parsed.engineId, form.driver);
     paste.value = "";
-    if (form.driver) step.value = 2;
+    if (form.driver) {
+      step.value = 2;
+      void ensureDefaultRoot();
+    }
     toast(t("connPasteSuccess", form.driver || "db", form.host || form.sqlite_path || "local"));
     return;
   }
@@ -340,6 +346,7 @@ function applyPaste(): void {
   if (descriptor && !form.port && descriptor.default_port) form.port = descriptor.default_port;
   paste.value = "";
   step.value = 2;
+  void ensureDefaultRoot();
   toast(t("connPasteSuccess", parsed.driver, parsed.host || parsed.sqlitePath || "local"));
 }
 
@@ -374,6 +381,26 @@ function validate(): boolean {
   }
   if (!ok) error.value = t("connRequired");
   return ok;
+}
+
+async function ensureDefaultRoot(force = false): Promise<void> {
+  if (!force && (editing.value || form.project_root.trim())) return;
+  if (autoRootBusy.value) return;
+  autoRootBusy.value = true;
+  try {
+    const dir = await invoke<string>("default_project_dir", {
+      name: name.value.trim() || form.driver || null,
+    });
+    if (typeof dir === "string" && dir.trim()) {
+      form.project_root = dir.trim();
+      clearFieldError("project_root");
+      rootCheck.value = null;
+    }
+  } catch {
+    if (force) rootCheck.value = { ok: false, message: t("connRootMissing") };
+  } finally {
+    autoRootBusy.value = false;
+  }
 }
 
 async function checkRoot(): Promise<void> {
@@ -423,6 +450,9 @@ async function test(): Promise<void> {
 
 async function save(): Promise<void> {
   error.value = "";
+  if (!editing.value && !form.project_root.trim()) {
+    await ensureDefaultRoot();
+  }
   if (!validate()) return;
   if (probe.value && !probe.value.ok && !saveWarn.value) {
     saveWarn.value = true;
@@ -664,6 +694,9 @@ onMounted(async () => {
                   :aria-describedby="fieldErrors.project_root ? 'cw-root-error' : undefined"
                   @input="onRootInput()"
                 />
+                <button type="button" class="btn btn-sm" :disabled="autoRootBusy" @click="ensureDefaultRoot(true)">
+                  {{ state.lang === "zh" ? "自动目录" : "Auto Workspace" }}
+                </button>
                 <button class="btn btn-sm" :disabled="rootBusy || !form.project_root.trim()" @click="checkRoot()">
                   {{ t("connRootCheck") }}
                 </button>

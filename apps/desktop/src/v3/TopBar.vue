@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick } from "vue";
 import Icon from "./Icon.vue";
 import { CONNECTION_COLOR_SWATCH } from "./connUrl";
 import {
@@ -15,7 +15,6 @@ import {
   resolvedTheme,
   runScan,
   scanProgress,
-  selectConnection,
   setTheme,
   state,
   toggleRailCollapsed,
@@ -23,7 +22,6 @@ import {
   toast,
 } from "./state";
 import { formatStamp } from "./time";
-import { registerDismissable } from "./useModal";
 
 const crumb = computed(() => {
   if (state.surface === "table") return state.table;
@@ -36,57 +34,26 @@ const crumb = computed(() => {
   return t("navOverview");
 });
 
-const switcherOpen = ref(false);
-const switcherQuery = ref("");
-const switcherWrap = ref<HTMLElement | null>(null);
-
 function connDotColor(id: string): string {
   const key = connectionMeta.value[id]?.color ?? "teal";
   return CONNECTION_COLOR_SWATCH[key] ?? "var(--dc-accent)";
 }
 
-const filteredConnections = computed(() => {
-  const q = switcherQuery.value.trim().toLowerCase();
-  if (!q) return connections.value;
-  return connections.value.filter((c) => {
-    const group = connectionMeta.value[c.id]?.group ?? "";
-    return `${c.name} ${c.type_key} ${group}`.toLowerCase().includes(q);
-  });
-});
-
-function toggleSwitcher(): void {
+function onConnectionCrumbClick(): void {
   if (!connections.value.length) {
     state.connEditId = "";
     state.connOpen = true;
     return;
   }
-  switcherOpen.value = !switcherOpen.value;
-  if (switcherOpen.value) switcherQuery.value = "";
-}
-
-function pickConnection(id: string): void {
-  switcherOpen.value = false;
-  switcherQuery.value = "";
-  if (id !== activeConnection.value?.id) selectConnection(id);
-}
-
-function onDocClick(event: MouseEvent): void {
-  if (!switcherOpen.value) return;
-  if (switcherWrap.value && !switcherWrap.value.contains(event.target as Node)) {
-    switcherOpen.value = false;
+  if (state.railCollapsed) {
+    toggleRailCollapsed();
   }
+  state.railOpen = true;
+  void nextTick(() => {
+    const railConn = document.querySelector<HTMLElement>(".rail .conn-btn");
+    railConn?.focus();
+  });
 }
-
-registerDismissable({
-  active: () => switcherOpen.value,
-  priority: 30,
-  onDismiss: () => {
-    switcherOpen.value = false;
-  },
-});
-
-onMounted(() => window.addEventListener("mousedown", onDocClick));
-onBeforeUnmount(() => window.removeEventListener("mousedown", onDocClick));
 
 const SCAN_STALE_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -175,12 +142,12 @@ const scanPercent = computed(() => scanProgress.value?.percent ?? 0);
           <Icon name="arrowRight" :size="14" />
         </button>
       </div>
-      <div ref="switcherWrap" class="breadcrumb topbar-switcher-wrap">
+      <nav class="breadcrumb topbar-crumb-pill" aria-label="Breadcrumb">
         <button
           type="button"
-          class="topbar-conn-btn mono"
-          :aria-expanded="switcherOpen"
-          @click="toggleSwitcher()"
+          class="topbar-crumb-conn mono"
+          :title="activeConnection ? activeConnection.name : t('emptyTitle')"
+          @click="onConnectionCrumbClick()"
         >
           <span
             v-if="activeConnection"
@@ -188,38 +155,12 @@ const scanPercent = computed(() => scanProgress.value?.percent ?? 0);
             :style="{ background: connDotColor(activeConnection.id) }"
           ></span>
           <span>{{ activeConnection?.name ?? t("emptyTitle") }}</span>
-          <Icon v-if="connections.length > 1" name="chevronDown" :size="12" />
         </button>
-        <div v-if="switcherOpen" class="topbar-conn-menu" role="menu">
-          <input
-            v-if="connections.length > 1"
-            v-model="switcherQuery"
-            type="search"
-            class="topbar-conn-search"
-            :placeholder="t('connSwitchPlaceholder')"
-            :aria-label="t('connSwitchPlaceholder')"
-            @keydown.esc.stop="switcherOpen = false"
-          />
-          <button
-            v-for="conn in filteredConnections"
-            :key="conn.id"
-            type="button"
-            role="menuitem"
-            class="topbar-conn-item"
-            :class="{ active: conn.id === activeConnection?.id }"
-            @click="pickConnection(conn.id)"
-          >
-            <span class="topbar-env-dot" :style="{ background: connDotColor(conn.id) }"></span>
-            <span class="topbar-conn-item-name mono">{{ conn.name }}</span>
-            <span class="topbar-conn-item-meta mono">{{ conn.type_key }}</span>
-          </button>
-          <div v-if="!filteredConnections.length" class="topbar-conn-empty">
-            {{ t("connSwitchEmpty") }}
-          </div>
-        </div>
-        <span class="breadcrumb-sep">/</span>
+        <span class="breadcrumb-sep topbar-crumb-sep" aria-hidden="true">
+          <Icon name="chevronRight" :size="11" />
+        </span>
         <span class="breadcrumb-current" :class="{ mono: state.surface === 'table' }">{{ crumb }}</span>
-      </div>
+      </nav>
       <span
         v-if="scanStamp"
         class="scan-meta scan-chip"
@@ -254,6 +195,15 @@ const scanPercent = computed(() => scanProgress.value?.percent ?? 0);
         @click="toggleTheme()"
       >
         <Icon :name="resolvedTheme === 'dark' ? 'sun' : 'moon'" :size="14" />
+      </button>
+      <button
+        type="button"
+        class="btn btn-ghost"
+        :title="t('settings')"
+        :aria-label="t('settings')"
+        @click="state.settingsOpen = true"
+      >
+        <Icon name="settings" :size="14" />
       </button>
       <button
         class="btn topbar-scan-btn"
@@ -297,3 +247,61 @@ const scanPercent = computed(() => scanProgress.value?.percent ?? 0);
     <span class="mono tabular scan-progress-percent">{{ scanProgress.percent }}%</span>
   </div>
 </template>
+
+<style scoped>
+.topbar-crumb-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  padding: 0 10px 0 4px;
+  border: 1px solid var(--dc-line-subtle);
+  border-radius: var(--dc-r-pill);
+  background: var(--dc-inset);
+  max-width: min(440px, 46vw);
+  min-width: 0;
+}
+
+.topbar-crumb-conn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 210px;
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--dc-r-pill);
+  background: transparent;
+  color: var(--dc-text-2);
+  font-size: var(--dc-fs-sm);
+  cursor: pointer;
+  transition: background var(--dc-dur-fast) var(--dc-ease), color var(--dc-dur-fast) var(--dc-ease);
+}
+
+.topbar-crumb-conn > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topbar-crumb-conn:hover {
+  background: var(--dc-hover);
+  color: var(--dc-text);
+}
+
+.topbar-crumb-sep {
+  display: inline-flex;
+  align-items: center;
+  color: var(--dc-text-3);
+  flex-shrink: 0;
+}
+
+.topbar-env-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--dc-r-pill);
+  flex-shrink: 0;
+}
+</style>

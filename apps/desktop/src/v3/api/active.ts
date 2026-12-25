@@ -207,6 +207,16 @@ export function activeWaiverAdd(
   });
 }
 
+export function activeWaiverRemove(
+  projectDir: string,
+  waiverId: string,
+): Promise<WaiverSpecView> {
+  return invoke<WaiverSpecView>("active_waiver_remove", {
+    projectDir,
+    waiverId,
+  });
+}
+
 export function activeBloatDiagnostics(
   projectDir: string,
 ): Promise<BloatDiagnosticsPayloadView> {

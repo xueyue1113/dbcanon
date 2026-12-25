@@ -1609,6 +1609,540 @@ pub fn ai_draft_reject(input: AiDraftTargetInput) -> Result<usize, String> {
     })
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct AiStudioHistoryMsg {
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AiStudioChatInput {
+    #[serde(default)]
+    pub project_root: String,
+    #[serde(default)]
+    pub persona: String,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub history: Vec<AiStudioHistoryMsg>,
+    #[serde(default)]
+    pub pinned_tables: Vec<String>,
+    #[serde(default)]
+    pub allow_kb_search: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AiStudioCitation {
+    pub label: String,
+    pub target: String,
+    pub ref_id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AiStudioKbHit {
+    pub source_path: String,
+    pub title: String,
+    pub snippet: String,
+    pub score: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AiStudioChatView {
+    pub reply: String,
+    pub provider: String,
+    pub model: String,
+    pub redactions_count: usize,
+    pub citations: Vec<AiStudioCitation>,
+    pub kb_hits: Vec<AiStudioKbHit>,
+    pub sql_draft: Option<String>,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AiSqlAssistInput {
+    #[serde(default)]
+    pub project_root: String,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub current_sql: String,
+    #[serde(default)]
+    pub error_message: String,
+    #[serde(default)]
+    pub dialect: String,
+    #[serde(default)]
+    pub focus_table: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AiSqlAssistView {
+    pub sql: String,
+    pub explanation: String,
+    pub provider: String,
+    pub model: String,
+}
+
+#[cfg(feature = "ai")]
+fn persona_system_prompt(persona: &str) -> &'static str {
+    match persona.trim().to_ascii_lowercase().as_str() {
+        "architect" => "You are a senior data warehouse architect specializing in modeling, naming standards, layering, and lineage governance.",
+        "dba" => "You are a senior DBA specializing in SQL performance, indexing, partitioning, schema safety, and read-only diagnostics.",
+        "dpo" => "You are a data protection officer specializing in PII classification, masking, compliance risk, and outbound privacy.",
+        "analyst" => "You are a BI and metrics analyst specializing in clear business definitions, join keys, and accurate read-only SQL.",
+        "reviewer" => "You are a strict data governance reviewer focused on contract drift, quality gaps, and concrete remediation steps.",
+        _ => "You are a helpful data governance copilot grounded in the workspace catalog and knowledge base.",
+    }
+}
+
+#[cfg(feature = "ai")]
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let single_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    for (idx, ch) in single_line.chars().enumerate() {
+        if idx >= max_chars {
+            out.push_str("...");
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+#[cfg(feature = "ai")]
+fn table_matches_name(table_name: &str, target: &str) -> bool {
+    let cleaned = target.trim().trim_start_matches("@table:").trim();
+    if cleaned.is_empty() {
+        return false;
+    }
+    if table_name.eq_ignore_ascii_case(cleaned) {
+        return true;
+    }
+    if let Some((_, bare)) = table_name.rsplit_once('.') {
+        return bare.eq_ignore_ascii_case(cleaned);
+    }
+    false
+}
+
+#[cfg(feature = "ai")]
+fn build_schema_context(
+    catalog: &dbcanon_types::Catalog,
+    prioritized: &[String],
+    query_text: &str,
+    max_tables: usize,
+    max_cols_per_table: usize,
+) -> (String, Vec<AiStudioCitation>) {
+    let lower_query = query_text.to_ascii_lowercase();
+    let mut selected_indices = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for (idx, table) in catalog.tables.iter().enumerate() {
+        if prioritized
+            .iter()
+            .any(|name| table_matches_name(&table.name, name))
+            && seen.insert(idx)
+        {
+            selected_indices.push(idx);
+        }
+    }
+
+    for (idx, table) in catalog.tables.iter().enumerate() {
+        if selected_indices.len() >= max_tables {
+            break;
+        }
+        let lower_name = table.name.to_ascii_lowercase();
+        let bare = lower_name
+            .rsplit_once('.')
+            .map(|(_, b)| b)
+            .unwrap_or(&lower_name);
+        let at_ref = format!("@table:{lower_name}");
+        let bare_ref = format!("@table:{bare}");
+        let mentioned = lower_query.contains(&at_ref)
+            || lower_query.contains(&bare_ref)
+            || (lower_name.len() >= 3 && lower_query.contains(&lower_name))
+            || (bare.len() >= 3 && lower_query.contains(bare));
+        if mentioned && seen.insert(idx) {
+            selected_indices.push(idx);
+        }
+    }
+
+    for (idx, _) in catalog.tables.iter().enumerate() {
+        if selected_indices.len() >= max_tables {
+            break;
+        }
+        if seen.insert(idx) {
+            selected_indices.push(idx);
+        }
+    }
+
+    let mut lines = Vec::new();
+    let mut citations = Vec::new();
+    for idx in selected_indices.into_iter().take(max_tables) {
+        let table = &catalog.tables[idx];
+        citations.push(AiStudioCitation {
+            label: table.name.clone(),
+            target: "table".to_string(),
+            ref_id: table.name.clone(),
+        });
+        let cols = table
+            .columns
+            .iter()
+            .take(max_cols_per_table)
+            .map(|col| {
+                let mut part = format!("{} {}", col.name, col.data_type);
+                if col.primary_key {
+                    part.push_str(" PK");
+                }
+                if let Some(comment) = col
+                    .comment
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty())
+                {
+                    part.push_str(" (");
+                    part.push_str(&truncate_chars(comment, 40));
+                    part.push(')');
+                }
+                part
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let table_comment = table
+            .comment
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(|c| format!(" [{}]", truncate_chars(c, 60)))
+            .unwrap_or_default();
+        lines.push(format!("- {}{}: {}", table.name, table_comment, cols));
+    }
+    (lines.join("\n"), citations)
+}
+
+#[cfg(feature = "ai")]
+fn extract_fenced_sql(text: &str) -> Option<(String, String)> {
+    let mut search_from = 0usize;
+    let mut first_generic: Option<(usize, usize, String)> = None;
+    while let Some(rel_start) = text[search_from..].find("```") {
+        let fence_start = search_from + rel_start;
+        let after_ticks = fence_start + 3;
+        let line_end_rel = text[after_ticks..]
+            .find('\n')
+            .unwrap_or(text.len() - after_ticks);
+        let info = text[after_ticks..after_ticks + line_end_rel]
+            .trim()
+            .to_ascii_lowercase();
+        let content_start = (after_ticks + line_end_rel + 1).min(text.len());
+        let Some(rel_close) = text[content_start..].find("```") else {
+            break;
+        };
+        let content_end = content_start + rel_close;
+        let fence_end = content_end + 3;
+        let body = text[content_start..content_end].trim().to_string();
+        if info == "sql" {
+            let mut rest = String::new();
+            rest.push_str(text[..fence_start].trim());
+            let tail = text[fence_end..].trim();
+            if !tail.is_empty() {
+                if !rest.is_empty() {
+                    rest.push('\n');
+                }
+                rest.push_str(tail);
+            }
+            return Some((body, rest));
+        }
+        if first_generic.is_none() && !body.is_empty() {
+            first_generic = Some((fence_start, fence_end, body));
+        }
+        search_from = fence_end;
+    }
+    first_generic.map(|(fence_start, fence_end, body)| {
+        let mut rest = String::new();
+        rest.push_str(text[..fence_start].trim());
+        let tail = text[fence_end..].trim();
+        if !tail.is_empty() {
+            if !rest.is_empty() {
+                rest.push('\n');
+            }
+            rest.push_str(tail);
+        }
+        (body, rest)
+    })
+}
+
+#[cfg(feature = "ai")]
+fn is_readonly_select_or_with(sql: &str) -> bool {
+    let first = sql
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(first.as_str(), "select" | "with")
+}
+
+#[cfg(feature = "ai")]
+fn extract_sql_draft(text: &str) -> Option<String> {
+    extract_fenced_sql(text)
+        .map(|(sql, _)| sql)
+        .filter(|sql| is_readonly_select_or_with(sql))
+}
+
+#[cfg(feature = "ai")]
+fn split_sql_and_explanation(text: &str) -> (String, String) {
+    if let Some((sql, rest)) = extract_fenced_sql(text) {
+        return (sql, rest);
+    }
+    let trimmed = text.trim();
+    let first = trimmed
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(
+        first.as_str(),
+        "select" | "with" | "show" | "explain" | "describe" | "pragma"
+    ) {
+        (trimmed.to_string(), String::new())
+    } else {
+        (String::new(), trimmed.to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn ai_studio_chat(input: AiStudioChatInput) -> Result<AiStudioChatView, String> {
+    payload_result(run_studio_chat(input).await)
+}
+
+async fn run_studio_chat(input: AiStudioChatInput) -> Result<AiStudioChatView, AiErrorPayload> {
+    let prompt = input.prompt.trim();
+    if prompt.is_empty() {
+        return Err(AiErrorPayload::new(
+            error_code::INVALID_INPUT,
+            "prompt is required",
+            "",
+        ));
+    }
+    #[cfg(feature = "ai")]
+    {
+        use dbcanon_ai::chat::{ChatMessage, ChatRequest};
+        use dbcanon_ai::privacy::OutboundSanitizer;
+
+        let started = std::time::Instant::now();
+        let sanitizer = OutboundSanitizer::new();
+        let sanitized = sanitizer.sanitize(prompt);
+        let mut redactions_count = sanitized.redactions_count;
+        let sanitized_prompt = sanitized.text;
+
+        let root_str = input.project_root.trim();
+        let mut citations = Vec::new();
+        let mut schema_block = String::new();
+        if !root_str.is_empty() {
+            if let Ok(snapshot) = annotated_snapshot(Path::new(root_str)) {
+                let (raw_schema, found_citations) = build_schema_context(
+                    &snapshot.catalog,
+                    &input.pinned_tables,
+                    &sanitized_prompt,
+                    12,
+                    24,
+                );
+                let san_schema = sanitizer.sanitize(&raw_schema);
+                redactions_count += san_schema.redactions_count;
+                schema_block = san_schema.text;
+                citations = found_citations;
+            }
+        }
+
+        let mut kb_hits = Vec::new();
+        let mut kb_block = String::new();
+        if input.allow_kb_search && !root_str.is_empty() {
+            let hits = crate::studio_cmd::studio_kb_search(
+                root_str.to_string(),
+                sanitized_prompt.clone(),
+                Some(4),
+            )
+            .unwrap_or_default();
+            let mut kb_lines = Vec::new();
+            for hit in hits {
+                let san_snippet = sanitizer.sanitize(&hit.snippet);
+                redactions_count += san_snippet.redactions_count;
+                kb_lines.push(format!(
+                    "- [{}] {}: {}",
+                    hit.source_path,
+                    hit.title,
+                    truncate_chars(&san_snippet.text, 240)
+                ));
+                kb_hits.push(AiStudioKbHit {
+                    source_path: hit.source_path,
+                    title: hit.title,
+                    snippet: hit.snippet,
+                    score: f64::from(hit.score),
+                });
+            }
+            kb_block = kb_lines.join("\n");
+        }
+
+        let mut system_parts = vec![
+            persona_system_prompt(&input.persona).to_string(),
+            "Rules: provide read-only governance guidance only. Cite real table names from the schema context. If proposing a read-only SELECT or WITH query, put it in a single ```sql fenced block. Never fabricate tables or emit destructive DML/DDL.".to_string(),
+        ];
+        if !schema_block.is_empty() {
+            system_parts.push(format!("Workspace schema:\n{schema_block}"));
+        }
+        if !kb_block.is_empty() {
+            system_parts.push(format!("Knowledge base snippets:\n{kb_block}"));
+        }
+
+        let mut messages = vec![ChatMessage::system(system_parts.join("\n\n"))];
+        let history_skip = input.history.len().saturating_sub(10);
+        for item in input.history.iter().skip(history_skip) {
+            let trimmed = item.content.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let san_item = sanitizer.sanitize(trimmed);
+            redactions_count += san_item.redactions_count;
+            if item.role.trim().eq_ignore_ascii_case("assistant") {
+                messages.push(ChatMessage::assistant(san_item.text));
+            } else {
+                messages.push(ChatMessage::user(san_item.text));
+            }
+        }
+        messages.push(ChatMessage::user(sanitized_prompt));
+
+        let client = stored_client()?;
+        let identity = client.identity().clone();
+        let provider = identity.kind.code().to_string();
+        let model = identity.model;
+        let request = ChatRequest::new(messages);
+        let response = model_call(EXPLAIN_DEADLINE_SECS, async move {
+            client.complete(&request).await
+        })
+        .await?;
+        let reply = response.content.trim().to_string();
+        let sql_draft = extract_sql_draft(&reply);
+        let elapsed_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+        Ok(AiStudioChatView {
+            reply,
+            provider,
+            model,
+            redactions_count,
+            citations,
+            kb_hits,
+            sql_draft,
+            elapsed_ms,
+        })
+    }
+    #[cfg(not(feature = "ai"))]
+    {
+        let _ = (
+            &input.project_root,
+            &input.persona,
+            &input.history,
+            &input.pinned_tables,
+            input.allow_kb_search,
+        );
+        Err(feature_disabled())
+    }
+}
+
+#[tauri::command]
+pub async fn ai_sql_assist(input: AiSqlAssistInput) -> Result<AiSqlAssistView, String> {
+    payload_result(run_sql_assist(input).await)
+}
+
+async fn run_sql_assist(input: AiSqlAssistInput) -> Result<AiSqlAssistView, AiErrorPayload> {
+    let prompt = input.prompt.trim();
+    let error_message = input.error_message.trim();
+    if prompt.is_empty() && error_message.is_empty() {
+        return Err(AiErrorPayload::new(
+            error_code::INVALID_INPUT,
+            "prompt or error_message is required",
+            "",
+        ));
+    }
+    #[cfg(feature = "ai")]
+    {
+        use dbcanon_ai::chat::ChatRequest;
+        use dbcanon_ai::privacy::OutboundSanitizer;
+
+        let sanitizer = OutboundSanitizer::new();
+        let san_prompt = sanitizer.sanitize(prompt).text;
+        let san_current = sanitizer.sanitize(input.current_sql.trim()).text;
+        let san_error = sanitizer.sanitize(error_message).text;
+        let dialect = if input.dialect.trim().is_empty() {
+            "sql"
+        } else {
+            input.dialect.trim()
+        };
+
+        let mut schema_block = String::new();
+        let root_str = input.project_root.trim();
+        if !root_str.is_empty() {
+            if let Ok(snapshot) = annotated_snapshot(Path::new(root_str)) {
+                let prioritized = if input.focus_table.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    vec![input.focus_table.trim().to_string()]
+                };
+                let query_text = format!("{san_prompt} {san_current} {san_error}");
+                let (raw_schema, _) =
+                    build_schema_context(&snapshot.catalog, &prioritized, &query_text, 15, 32);
+                schema_block = sanitizer.sanitize(&raw_schema).text;
+            }
+        }
+
+        let mut system = format!(
+            "You are a SQL assistant for dialect '{dialect}'. Output exactly one read-only SQL query (SELECT, WITH, SHOW, or EXPLAIN) inside a ```sql fenced block, followed by a 1-2 sentence plain explanation."
+        );
+        if !schema_block.is_empty() {
+            system.push_str("\n\nAvailable schema:\n");
+            system.push_str(&schema_block);
+        }
+
+        let mut user_parts = Vec::new();
+        if !san_prompt.is_empty() {
+            user_parts.push(format!("Request: {san_prompt}"));
+        }
+        if !san_current.is_empty() {
+            user_parts.push(format!("Current SQL:\n{san_current}"));
+        }
+        if !san_error.is_empty() {
+            user_parts.push(format!("Database error to fix:\n{san_error}"));
+        }
+        if !input.focus_table.trim().is_empty() {
+            user_parts.push(format!("Focus table: {}", input.focus_table.trim()));
+        }
+
+        let client = stored_client()?;
+        let identity = client.identity().clone();
+        let provider = identity.kind.code().to_string();
+        let model = identity.model;
+        let request = ChatRequest::exchange(system, user_parts.join("\n\n"));
+        let response = model_call(EXPLAIN_DEADLINE_SECS, async move {
+            client.complete(&request).await
+        })
+        .await?;
+        let (sql, explanation) = split_sql_and_explanation(&response.content);
+        Ok(AiSqlAssistView {
+            sql,
+            explanation,
+            provider,
+            model,
+        })
+    }
+    #[cfg(not(feature = "ai"))]
+    {
+        let _ = (
+            &input.project_root,
+            &input.current_sql,
+            &input.dialect,
+            &input.focus_table,
+        );
+        Err(feature_disabled())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -545,3 +545,32 @@ export function federationDiffEnvs(input: {
     },
   });
 }
+
+export interface AiSqlAssistInput {
+  project_root: string;
+  prompt?: string;
+  current_sql?: string;
+  error_message?: string;
+  dialect?: string;
+  focus_table?: string;
+}
+
+export interface AiSqlAssistView {
+  sql: string;
+  explanation: string;
+  provider: string;
+  model: string;
+}
+
+export function aiSqlAssist(input: AiSqlAssistInput): Promise<AiSqlAssistView> {
+  return invoke<AiSqlAssistView>("ai_sql_assist", {
+    input: {
+      project_root: input.project_root,
+      prompt: input.prompt ?? "",
+      current_sql: input.current_sql ?? "",
+      error_message: input.error_message ?? "",
+      dialect: input.dialect ?? "",
+      focus_table: input.focus_table ?? "",
+    },
+  });
+}

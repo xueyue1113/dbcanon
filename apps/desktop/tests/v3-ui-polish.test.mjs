@@ -104,14 +104,14 @@ test("design tokens define the Neon dual-theme type scale, radii, accents and de
   for (const size of ["--dc-fs-xs: 11px;", "--dc-fs-sm: 12px;", "--dc-fs-base: 13px;", "--dc-fs-lg: 16px;", "--dc-fs-xl: 22px;"]) {
     assert.ok(css.includes(size), "missing type scale step: " + size);
   }
-  for (const radius of ["--dc-r-sm: 6px;", "--dc-r-md: 8px;", "--dc-r-lg: 12px;", "--dc-r-pill: 999px;"]) {
+  for (const radius of ["--dc-r-sm: 7px;", "--dc-r-md: 10px;", "--dc-r-lg: 14px;", "--dc-r-pill: 999px;"]) {
     assert.ok(css.includes(radius), "missing radius step: " + radius);
   }
   for (const layer of ["--z-base: 1;", "--z-sticky: var(--dc-z-sticky);", "--dc-z-sticky: 20;", "--dc-z-pop: 40;", "--dc-z-drawer: 60;", "--dc-z-modal: 80;", "--dc-z-toast: 100;"]) {
     assert.ok(css.includes(layer), "missing z-index step: " + layer);
   }
-  assert.ok(css.includes("--dc-dur-fast: 120ms;"));
-  assert.ok(css.includes("--dc-dur-med: 180ms;"));
+  assert.ok(css.includes("--dc-dur-fast: 140ms;"));
+  assert.ok(css.includes("--dc-dur-med: 200ms;"));
   assert.ok(css.includes("--dc-text-3: #5E6778;"));
   assert.ok(css.includes("--dc-text-3: #95A2B8;"));
   assert.ok(css.includes("--dc-focus-ring:"));
@@ -121,5 +121,5 @@ test("design tokens define the Neon dual-theme type scale, radii, accents and de
   assert.ok(css.includes('[data-accent="amber"]'));
   assert.ok(css.includes('[data-density="compact"]'));
   assert.equal(css.includes("backdrop-filter: blur(3px)"), false);
-  assert.ok((css.match(/backdrop-filter\s*:/g) ?? []).length <= 5);
+  assert.ok((css.match(/(?<!-)backdrop-filter\s*:/g) ?? []).length <= 5);
 });

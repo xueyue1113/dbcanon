@@ -51,6 +51,8 @@ const props = defineProps<{
   originLabel: (value: string) => string;
   repairBusy?: boolean;
   repairError?: string;
+  repairNeedSql?: boolean;
+  repairDirty?: boolean;
   repairCandidates?: LineageAiRepairCandidate[];
   repairQuarantined?: number;
   repairCompleted?: boolean;
@@ -78,9 +80,11 @@ const emit = defineEmits<{
   openTable: [tableName: string];
   verifyInQuery: [tableName: string];
   copyNodeContext: [];
-  requestRepair: [edge: LineageEdge];
+  requestRepair: [edge: LineageEdge, overrideSql?: string];
   acceptRepair: [candidate: LineageAiRepairCandidate];
   rejectRepair: [candidate: LineageAiRepairCandidate];
+  requestSave: [];
+  saveRepaired: [];
 }>();
 
 function isRepairCandidateEdge(edge: LineageEdge): boolean {
@@ -103,7 +107,15 @@ function stepLocation(step: ColumnFormulaStep): string {
 
 const impactReport = ref<ColumnImpactReport | null>(null);
 const impactLoading = ref(false);
+const repairSqlDraft = ref("");
 let impactRequestSeq = 0;
+
+watch(
+  () => props.selectedEdge?.id ?? "",
+  () => {
+    repairSqlDraft.value = "";
+  },
+);
 
 watch(
   () => [props.root, props.selectedNode?.name ?? "", props.selectedField?.name ?? ""] as const,
@@ -319,6 +331,38 @@ async function copyBlastBrief(): Promise<void> {
           </button>
         </div>
         <p v-if="repairError" class="section-note setting-inline-error" role="alert">{{ repairError }}</p>
+        <div v-if="repairNeedSql" class="lineage-paste" style="margin-top:6px;">
+          <textarea
+            v-model="repairSqlDraft"
+            class="input lineage-paste-area"
+            rows="4"
+            :placeholder="t('lineageRepairSqlPlaceholder')"
+            :aria-label="t('lineageRepairSqlPlaceholder')"
+            :disabled="repairBusy"
+          ></textarea>
+          <div class="lineage-detail-actions">
+            <button
+              class="btn btn-sm btn-primary"
+              type="button"
+              :disabled="repairBusy || !repairSqlDraft.trim()"
+              @click="emit('requestRepair', selectedEdge, repairSqlDraft)"
+            >
+              <Icon name="sparkle" :size="12" />
+              <span>{{ repairBusy ? t("lineageRepairBusy") : t("lineageRepairRetryWithSql") }}</span>
+            </button>
+          </div>
+        </div>
+        <div v-if="repairDirty" class="lineage-detail-actions" style="margin-top:6px;">
+          <button
+            class="btn btn-sm btn-primary"
+            type="button"
+            :disabled="busy"
+            @click="emit('saveRepaired')"
+          >
+            <Icon name="archive" :size="12" />
+            <span>{{ t("lineageSaveRepaired") }}</span>
+          </button>
+        </div>
         <p v-if="repairQuarantined && repairQuarantined > 0" class="section-note">
           {{ t("lineageRepairQuarantined", repairQuarantined) }}
         </p>
@@ -365,7 +409,13 @@ async function copyBlastBrief(): Promise<void> {
           :disabled="reviewBusy"
           @input="emit('update:actor', ($event.target as HTMLInputElement).value)"
         />
-        <p v-if="!canReview" class="section-note lineage-hint">{{ t("lineageReviewNeedSave") }}</p>
+        <div v-if="!canReview" class="lineage-detail-actions">
+          <p class="section-note lineage-hint">{{ t("lineageReviewNeedSave") }}</p>
+          <button class="btn btn-sm btn-primary" type="button" :disabled="busy" @click="emit('requestSave')">
+            <Icon name="archive" :size="12" />
+            <span>{{ t("lineageSaveResultNow") }}</span>
+          </button>
+        </div>
         <div class="lineage-detail-actions">
           <button
             v-if="selectedEdge.verification_status !== 'accepted'"
@@ -464,6 +514,124 @@ async function copyBlastBrief(): Promise<void> {
         </div>
       </div>
 
+      <section v-if="selectedNode.fields.length" class="lineage-detail-block">
+        <div class="lineage-detail-pair" style="margin-bottom:6px;">
+          <h3 class="lineage-block-title">{{ t("lineageFieldTitle") }}</h3>
+          <span class="section-note tabular">{{ selectedNode.fields.length }}</span>
+        </div>
+        <label class="section-note lineage-actor-label" for="lineage-col-select">{{ t("lineageColumnSelectLabel") }}</label>
+        <select
+          id="lineage-col-select"
+          class="input"
+          :value="selectedFieldId"
+          @change="emit('update:selectedFieldId', ($event.target as HTMLSelectElement).value)"
+        >
+          <option value="">{{ t("lineageColumnSelectPlaceholder") }}</option>
+          <option v-for="field in selectedNode.fields" :key="field.id" :value="field.id">
+            {{ field.name }}{{ field.data_type ? ` (${field.data_type})` : "" }}
+          </option>
+        </select>
+
+        <template v-if="selectedField">
+          <div class="lineage-detail-pair" style="margin-top:8px;">
+            <strong class="mono">{{ selectedField.name }}</strong>
+            <span v-if="selectedField.data_type" class="mono section-note">{{ selectedField.data_type }}</span>
+          </div>
+          <p v-if="selectedField.description" class="section-note">{{ selectedField.description }}</p>
+          <div class="lineage-field-flows">
+            <span class="badge lineage-chip lineage-chip-parsed">
+              <Icon name="arrowLeft" :size="12" />
+              <span>{{ t("lineageFieldUpstream", fieldFlows.upstream) }}</span>
+            </span>
+            <span class="badge lineage-chip lineage-chip-parsed">
+              <Icon name="arrowRight" :size="12" />
+              <span>{{ t("lineageFieldDownstream", fieldFlows.downstream) }}</span>
+            </span>
+          </div>
+
+          <div class="lineage-formula-section">
+            <h4 class="lineage-block-title">{{ t("lineageFormulaTitle") }}</h4>
+            <p v-if="!upstreamFormula.length && !downstreamFormula.length" class="section-note">
+              {{ t("lineageFormulaEmpty") }}
+            </p>
+            <div v-if="upstreamFormula.length" class="lineage-formula-group">
+              <div class="lineage-formula-group-title">{{ t("lineageFormulaUpstream") }} ({{ upstreamFormula.length }})</div>
+              <ol class="lineage-formula-list">
+                <li v-for="(step, idx) in upstreamFormula" :key="`up-${idx}`" class="lineage-formula-step">
+                  <span class="lineage-formula-hop tabular">{{ t("lineageFormulaHop", step.depth) }}</span>
+                  <span class="lineage-formula-path mono">{{ step.sourceTable }}.{{ step.sourceColumn }} → {{ step.targetTable }}.{{ step.targetColumn }}</span>
+                  <code v-if="step.transform" class="lineage-formula-expr mono">{{ step.transform }}</code>
+                  <span v-if="stepLocation(step)" class="lineage-formula-meta mono">{{ stepLocation(step) }}</span>
+                </li>
+              </ol>
+            </div>
+            <div v-if="downstreamFormula.length" class="lineage-formula-group">
+              <div class="lineage-formula-group-title">{{ t("lineageFormulaDownstream") }} ({{ downstreamFormula.length }})</div>
+              <ol class="lineage-formula-list">
+                <li v-for="(step, idx) in downstreamFormula" :key="`down-${idx}`" class="lineage-formula-step">
+                  <span class="lineage-formula-hop tabular">{{ t("lineageFormulaHop", step.depth) }}</span>
+                  <span class="lineage-formula-path mono">{{ step.sourceTable }}.{{ step.sourceColumn }} → {{ step.targetTable }}.{{ step.targetColumn }}</span>
+                  <code v-if="step.transform" class="lineage-formula-expr mono">{{ step.transform }}</code>
+                  <span v-if="stepLocation(step)" class="lineage-formula-meta mono">{{ stepLocation(step) }}</span>
+                </li>
+              </ol>
+            </div>
+          </div>
+
+          <div v-if="impactLoading || impactReport" class="lineage-impact-card">
+            <div class="lineage-impact-head">
+              <h4 class="lineage-block-title">{{ t("lineageImpactTitle") }}</h4>
+              <span v-if="impactReport && impactReport.sensitive_count > 0" class="lineage-impact-pii">
+                <Icon name="alert" :size="11" />
+                <span>{{ t("lineageImpactPiiBadge", impactReport.sensitive_count) }}</span>
+              </span>
+            </div>
+            <p v-if="impactLoading" class="section-note">{{ t("lineageImpactLoading") }}</p>
+            <template v-else-if="impactReport">
+              <div class="lineage-impact-badges">
+                <span class="lineage-impact-stat tabular">
+                  {{ t("lineageImpactTables", impactTableCount) }}
+                </span>
+                <span v-if="impactReport.dws_ads_count > 0" class="lineage-impact-stat lineage-impact-layer tabular">
+                  {{ t("lineageImpactDwsAds", impactReport.dws_ads_count) }}
+                </span>
+                <span v-if="impactMaxHop > 0" class="lineage-impact-stat tabular">
+                  {{ t("lineageImpactMaxHop", impactMaxHop) }}
+                </span>
+              </div>
+              <p v-if="!visibleImpactNodes.length" class="section-note">{{ t("lineageImpactEmpty") }}</p>
+              <ul v-else class="lineage-impact-list">
+                <li
+                  v-for="(node, idx) in visibleImpactNodes"
+                  :key="`${node.table}-${node.column}-${idx}`"
+                  class="lineage-impact-item"
+                  :title="node.path.join(' → ')"
+                >
+                  <div class="lineage-impact-row">
+                    <button
+                      type="button"
+                      class="lineage-impact-target mono"
+                      @click="emit('openTable', node.table)"
+                    >
+                      {{ node.table }}.{{ node.column }}
+                    </button>
+                    <span v-if="node.layer" class="lineage-impact-tag mono">{{ impactLayerLabel(node.layer) }}</span>
+                    <span class="lineage-impact-hop tabular">{{ t("lineageImpactHop", node.hops) }}</span>
+                  </div>
+                  <div v-if="node.sensitive_propagation || impactNodeLocation(node)" class="lineage-impact-meta">
+                    <span v-if="node.sensitive_propagation" class="lineage-impact-node-pii">{{ t("lineageImpactNodePii") }}</span>
+                    <span v-if="impactNodeLocation(node)" class="lineage-impact-loc mono">{{ impactNodeLocation(node) }}</span>
+                  </div>
+                </li>
+              </ul>
+              <p v-if="hiddenImpactCount > 0" class="section-note">
+                {{ t("lineageImpactMore", hiddenImpactCount) }}
+              </p>
+            </template>
+          </div>
+        </template>
+      </section>
+
       <section v-if="nodeImpact" class="lineage-detail-block lineage-blast-card">
         <div class="lineage-blast-head">
           <h3 class="lineage-block-title">{{ t("lineageBlastTitle") }}</h3>
@@ -497,106 +665,6 @@ async function copyBlastBrief(): Promise<void> {
           <Icon :name="blastBriefCopied ? 'check' : 'copy'" :size="12" />
           <span>{{ blastBriefCopied ? t("lineageBlastBriefCopied") : t("lineageBlastCopyBrief") }}</span>
         </button>
-      </section>
-
-      <section v-if="selectedField" class="lineage-detail-block">
-        <h3 class="lineage-block-title">{{ t("lineageFieldTitle") }}</h3>
-        <div class="lineage-detail-pair">
-          <strong class="mono">{{ selectedField.name }}</strong>
-          <span v-if="selectedField.data_type" class="mono section-note">{{ selectedField.data_type }}</span>
-        </div>
-        <p v-if="selectedField.description" class="section-note">{{ selectedField.description }}</p>
-        <div class="lineage-field-flows">
-          <span class="badge lineage-chip lineage-chip-parsed">
-            <Icon name="arrowLeft" :size="12" />
-            <span>{{ t("lineageFieldUpstream", fieldFlows.upstream) }}</span>
-          </span>
-          <span class="badge lineage-chip lineage-chip-parsed">
-            <Icon name="arrowRight" :size="12" />
-            <span>{{ t("lineageFieldDownstream", fieldFlows.downstream) }}</span>
-          </span>
-        </div>
-
-        <div class="lineage-formula-section">
-          <h4 class="lineage-block-title">{{ t("lineageFormulaTitle") }}</h4>
-          <p v-if="!upstreamFormula.length && !downstreamFormula.length" class="section-note">
-            {{ t("lineageFormulaEmpty") }}
-          </p>
-          <div v-if="upstreamFormula.length" class="lineage-formula-group">
-            <div class="lineage-formula-group-title">{{ t("lineageFormulaUpstream") }} ({{ upstreamFormula.length }})</div>
-            <ol class="lineage-formula-list">
-              <li v-for="(step, idx) in upstreamFormula" :key="`up-${idx}`" class="lineage-formula-step">
-                <span class="lineage-formula-hop tabular">{{ t("lineageFormulaHop", step.depth) }}</span>
-                <span class="lineage-formula-path mono">{{ step.sourceTable }}.{{ step.sourceColumn }} → {{ step.targetTable }}.{{ step.targetColumn }}</span>
-                <code v-if="step.transform" class="lineage-formula-expr mono">{{ step.transform }}</code>
-                <span v-if="stepLocation(step)" class="lineage-formula-meta mono">{{ stepLocation(step) }}</span>
-              </li>
-            </ol>
-          </div>
-          <div v-if="downstreamFormula.length" class="lineage-formula-group">
-            <div class="lineage-formula-group-title">{{ t("lineageFormulaDownstream") }} ({{ downstreamFormula.length }})</div>
-            <ol class="lineage-formula-list">
-              <li v-for="(step, idx) in downstreamFormula" :key="`down-${idx}`" class="lineage-formula-step">
-                <span class="lineage-formula-hop tabular">{{ t("lineageFormulaHop", step.depth) }}</span>
-                <span class="lineage-formula-path mono">{{ step.sourceTable }}.{{ step.sourceColumn }} → {{ step.targetTable }}.{{ step.targetColumn }}</span>
-                <code v-if="step.transform" class="lineage-formula-expr mono">{{ step.transform }}</code>
-                <span v-if="stepLocation(step)" class="lineage-formula-meta mono">{{ stepLocation(step) }}</span>
-              </li>
-            </ol>
-          </div>
-        </div>
-
-        <div v-if="impactLoading || impactReport" class="lineage-impact-card">
-          <div class="lineage-impact-head">
-            <h4 class="lineage-block-title">{{ t("lineageImpactTitle") }}</h4>
-            <span v-if="impactReport && impactReport.sensitive_count > 0" class="lineage-impact-pii">
-              <Icon name="alert" :size="11" />
-              <span>{{ t("lineageImpactPiiBadge", impactReport.sensitive_count) }}</span>
-            </span>
-          </div>
-          <p v-if="impactLoading" class="section-note">{{ t("lineageImpactLoading") }}</p>
-          <template v-else-if="impactReport">
-            <div class="lineage-impact-badges">
-              <span class="lineage-impact-stat tabular">
-                {{ t("lineageImpactTables", impactTableCount) }}
-              </span>
-              <span v-if="impactReport.dws_ads_count > 0" class="lineage-impact-stat lineage-impact-layer tabular">
-                {{ t("lineageImpactDwsAds", impactReport.dws_ads_count) }}
-              </span>
-              <span v-if="impactMaxHop > 0" class="lineage-impact-stat tabular">
-                {{ t("lineageImpactMaxHop", impactMaxHop) }}
-              </span>
-            </div>
-            <p v-if="!visibleImpactNodes.length" class="section-note">{{ t("lineageImpactEmpty") }}</p>
-            <ul v-else class="lineage-impact-list">
-              <li
-                v-for="(node, idx) in visibleImpactNodes"
-                :key="`${node.table}-${node.column}-${idx}`"
-                class="lineage-impact-item"
-                :title="node.path.join(' → ')"
-              >
-                <div class="lineage-impact-row">
-                  <button
-                    type="button"
-                    class="lineage-impact-target mono"
-                    @click="emit('openTable', node.table)"
-                  >
-                    {{ node.table }}.{{ node.column }}
-                  </button>
-                  <span v-if="node.layer" class="lineage-impact-tag mono">{{ impactLayerLabel(node.layer) }}</span>
-                  <span class="lineage-impact-hop tabular">{{ t("lineageImpactHop", node.hops) }}</span>
-                </div>
-                <div v-if="node.sensitive_propagation || impactNodeLocation(node)" class="lineage-impact-meta">
-                  <span v-if="node.sensitive_propagation" class="lineage-impact-node-pii">{{ t("lineageImpactNodePii") }}</span>
-                  <span v-if="impactNodeLocation(node)" class="lineage-impact-loc mono">{{ impactNodeLocation(node) }}</span>
-                </div>
-              </li>
-            </ul>
-            <p v-if="hiddenImpactCount > 0" class="section-note">
-              {{ t("lineageImpactMore", hiddenImpactCount) }}
-            </p>
-          </template>
-        </div>
       </section>
 
       <section class="lineage-detail-block">

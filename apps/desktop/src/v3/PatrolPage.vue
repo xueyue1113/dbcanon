@@ -26,7 +26,7 @@ import {
 } from "./api";
 import { federationDiffEnvs, type FederationEnvDiffView } from "./api/ai";
 import { activeBloatDiagnostics, type BloatDiagnosticsPayloadView } from "./api/active";
-import { activeConnection, go, loadLedger, openTable, projectRoot, showToast, state, t, toast } from "./state";
+import { activeConnection, connections, go, loadLedger, openTable, projectRoot, showToast, state, t, toast } from "./state";
 import { useQueryPreset } from "./queryBus";
 import { patrolDecisionLabel, patrolGitLabel } from "./i18n";
 import { formatStamp } from "./time";
@@ -73,9 +73,25 @@ const diffFrom = ref("");
 const diffTo = ref("");
 const preview = ref<DigestPreviewView | null>(null);
 const fedOpen = ref(false);
+const fedTargetConnId = ref("");
 const fedTargetRoot = ref("");
 const fedFromLabel = ref("Dev");
 const fedToLabel = ref("Prod");
+
+const fedConnectionOptions = computed(() => {
+  const currentId = activeConnection.value?.id ?? "";
+  const withRoot = connections.value.filter((item) => Boolean(item.project_root?.trim()));
+  const others = withRoot.filter((item) => item.id !== currentId);
+  return others.length ? others : withRoot;
+});
+
+function onPickFedConnection(connId: string): void {
+  fedTargetConnId.value = connId;
+  const target = fedConnectionOptions.value.find((item) => item.id === connId);
+  if (!target) return;
+  fedTargetRoot.value = target.project_root ?? "";
+  if (target.name) fedToLabel.value = target.name;
+}
 const fedBusy = ref(false);
 const fedError = ref("");
 const fedResult = ref<FederationEnvDiffView | null>(null);
@@ -898,6 +914,19 @@ onMounted(() => {
         <div v-if="fedOpen" style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
           <p class="section-note" style="margin:0;">{{ t("fedHint") }}</p>
           <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+            <select
+              v-if="fedConnectionOptions.length"
+              :value="fedTargetConnId"
+              class="input"
+              style="flex:0 1 220px;"
+              :aria-label="t('fedTargetConnLabel')"
+              @change="onPickFedConnection(($event.target as HTMLSelectElement).value)"
+            >
+              <option value="">{{ t("fedTargetConnPlaceholder") }}</option>
+              <option v-for="conn in fedConnectionOptions" :key="conn.id" :value="conn.id">
+                {{ conn.name }}
+              </option>
+            </select>
             <input
               v-model="fedTargetRoot"
               type="text"
@@ -1100,8 +1129,36 @@ onMounted(() => {
         </div>
         <div v-if="bloatDiag?.bloat_findings.length" class="patrol-impact-groups">
           <div v-for="item in bloatDiag.bloat_findings.slice(0, 8)" :key="`${item.table}-${item.reason}`" class="patrol-impact-group">
-            <strong class="mono">{{ item.table }}</strong>
+            <button type="button" class="patrol-impact-source-btn mono" @click="openTable(item.table)">
+              {{ item.table }}
+            </button>
             <span class="section-note">{{ item.reason }} ({{ item.column_count }})</span>
+          </div>
+        </div>
+        <div v-if="bloatDiag?.shadow_copies.length" class="patrol-impact-groups">
+          <div class="section-note" style="font-weight:600;">{{ t("patrolBloatShadowsTitle") }}</div>
+          <div
+            v-for="group in bloatDiag.shadow_copies.slice(0, 8)"
+            :key="`${group.primary_table}-${group.copies.join(',')}`"
+            class="patrol-impact-group"
+            style="flex-wrap:wrap;"
+          >
+            <button type="button" class="patrol-impact-source-btn mono" @click="openTable(group.primary_table)">
+              {{ group.primary_table }}
+            </button>
+            <span class="patrol-delta-pill tabular">{{ t("patrolBloatSimilarity", Math.round(group.max_similarity * 100)) }}</span>
+            <span class="section-note">{{ group.reason }}</span>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;">
+              <button
+                v-for="copyName in group.copies"
+                :key="copyName"
+                type="button"
+                class="btn btn-sm mono"
+                @click="openTable(copyName)"
+              >
+                {{ copyName }}
+              </button>
+            </div>
           </div>
         </div>
       </section>

@@ -77,7 +77,8 @@ const aiRef = ref<InstanceType<typeof SettingsAi> | null>(null);
 const notifyRef = ref<InstanceType<typeof SettingsNotify> | null>(null);
 const connRef = ref<InstanceType<typeof SettingsConnections> | null>(null);
 
-const active = ref<Section>("general");
+const initialSection = SECTIONS.find((item) => item.key === state.settingsSection)?.key ?? "general";
+const active = ref<Section>(initialSection);
 const search = ref("");
 const discardPending = ref(false);
 
@@ -202,11 +203,13 @@ function requestClose(): void {
     discardPending.value = true;
     return;
   }
+  state.settingsSection = "";
   state.settingsOpen = false;
 }
 
 function discardAndClose(): void {
   discardPending.value = false;
+  state.settingsSection = "";
   state.settingsOpen = false;
 }
 

@@ -1,14 +1,14 @@
 <script setup lang="ts">
-import { defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import TopBar from "./TopBar.vue";
 import SideRail from "./SideRail.vue";
 import StatusBar from "./StatusBar.vue";
 import { governanceAudit, type GovernanceAuditReport } from "./api";
 import UpdateNotice from "./UpdateNotice.vue";
 import AutoScan from "./AutoScan.vue";
-import OverviewPage from "./OverviewPage.vue";
 import Icon from "./Icon.vue";
 
+const OverviewPage = defineAsyncComponent(() => import("./OverviewPage.vue"));
 const CommandPalette = defineAsyncComponent(() => import("./CommandPalette.vue"));
 const ShortcutsModal = defineAsyncComponent(() => import("./ShortcutsModal.vue"));
 const ConnWizard = defineAsyncComponent(() => import("./ConnWizard.vue"));
@@ -23,6 +23,7 @@ const LineagePage = defineAsyncComponent(() => import("./LineagePage.vue"));
 const PatrolPage = defineAsyncComponent(() => import("./PatrolPage.vue"));
 const AiWorkspacePage = defineAsyncComponent(() => import("./AiWorkspacePage.vue"));
 import {
+  activeConnectionId,
   applyDocumentAttrs,
   applyPrefs,
   canGoBack,
@@ -172,6 +173,26 @@ watch(projectRoot, () => {
   globalPiiAudit.value = null;
 });
 
+const SURFACE_COMPONENTS = {
+  overview: OverviewPage,
+  table: TablePage,
+  query: QueryPage,
+  issues: IssuesPage,
+  semantic: SemanticPage,
+  lineage: LineagePage,
+  ai: AiWorkspacePage,
+  patrol: PatrolPage,
+} as const;
+
+const activeSurfaceComponent = computed(() => SURFACE_COMPONENTS[state.surface] ?? PatrolPage);
+
+const surfaceKey = computed(() => {
+  if (state.surface === 'ai') return "ai";
+  const conn = activeConnectionId.value || "none";
+  if (state.surface === "table") return `${conn}:table:${state.table}`;
+  return `${conn}:${state.surface}`;
+});
+
 watch(resolvedTheme, () => applyDocumentAttrs());
 </script>
 
@@ -183,53 +204,64 @@ watch(resolvedTheme, () => applyDocumentAttrs());
         <div class="workspace-sheet">
           <TopBar />
           <main class="main-scroll">
-            <OverviewPage v-if="state.surface === 'overview'" />
-            <TablePage v-else-if="state.surface === 'table'" />
-            <QueryPage v-else-if="state.surface === 'query'" />
-            <IssuesPage v-else-if="state.surface === 'issues'" />
-            <SemanticPage v-else-if="state.surface === 'semantic'" />
-            <LineagePage v-else-if="state.surface === 'lineage'" />
-            <AiWorkspacePage v-else-if="state.surface === 'ai'" />
-            <PatrolPage v-else />
+            <Transition name="dc-page" mode="out-in">
+              <KeepAlive :max="6" :exclude="['TablePage']">
+                <component :is="activeSurfaceComponent" :key="surfaceKey" />
+              </KeepAlive>
+            </Transition>
           </main>
           <StatusBar />
         </div>
       </div>
     </div>
   </div>
-  <CommandPalette v-if="state.cmdkOpen" />
-  <ShortcutsModal v-if="state.shortcutsOpen" />
-  <SettingsSheet v-if="state.settingsOpen" />
-  <ExportSheet v-if="state.exportOpen" />
-  <ConnWizard v-if="state.connOpen" />
-  <PiiTriageDrawer
-    v-if="state.piiTriageOpen && globalPiiAudit && projectRoot"
-    :project-root="projectRoot"
-    :audit="globalPiiAudit"
-    @close="state.piiTriageOpen = false"
-    @updated="onGlobalPiiUpdated"
-    @open-table="(tbl) => { state.piiTriageOpen = false; openTable(tbl); }"
-  />
+  <Transition name="dc-modal">
+    <CommandPalette v-if="state.cmdkOpen" />
+  </Transition>
+  <Transition name="dc-modal">
+    <ShortcutsModal v-if="state.shortcutsOpen" />
+  </Transition>
+  <Transition name="dc-modal">
+    <SettingsSheet v-if="state.settingsOpen" />
+  </Transition>
+  <Transition name="dc-modal">
+    <ExportSheet v-if="state.exportOpen" />
+  </Transition>
+  <Transition name="dc-modal">
+    <ConnWizard v-if="state.connOpen" />
+  </Transition>
+  <Transition name="dc-drawer">
+    <PiiTriageDrawer
+      v-if="state.piiTriageOpen && globalPiiAudit && projectRoot"
+      :project-root="projectRoot"
+      :audit="globalPiiAudit"
+      @close="state.piiTriageOpen = false"
+      @updated="onGlobalPiiUpdated"
+      @open-table="(tbl) => { state.piiTriageOpen = false; openTable(tbl); }"
+    />
+  </Transition>
   <UpdateNotice />
   <AutoScan />
-  <div
-    v-if="state.toastState"
-    class="toast dc-pill-toast"
-    :role="state.toastState.tone === 'error' ? 'alert' : 'status'"
-    @mouseenter="pauseToast"
-    @mouseleave="resumeToast"
-  >
-    <span class="badge" :class="toneBadge(state.toastState.tone)">
-      <Icon :name="toneIcon(state.toastState.tone)" :size="12" />
-    </span>
-    <span>{{ state.toastState.message }}</span>
-    <button
-      v-if="state.toastState.action"
-      type="button"
-      class="btn btn-sm"
-      @click="runToastAction"
+  <Transition name="dc-toast">
+    <div
+      v-if="state.toastState"
+      class="toast dc-pill-toast"
+      :role="state.toastState.tone === 'error' ? 'alert' : 'status'"
+      @mouseenter="pauseToast"
+      @mouseleave="resumeToast"
     >
-      {{ state.toastState.action.label }}
-    </button>
-  </div>
+      <span class="badge" :class="toneBadge(state.toastState.tone)">
+        <Icon :name="toneIcon(state.toastState.tone)" :size="12" />
+      </span>
+      <span>{{ state.toastState.message }}</span>
+      <button
+        v-if="state.toastState.action"
+        type="button"
+        class="btn btn-sm"
+        @click="runToastAction"
+      >
+        {{ state.toastState.action.label }}
+      </button>
+    </div>
+  </Transition>
 </template>

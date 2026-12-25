@@ -98,7 +98,19 @@
 .ov-page {
   display: flex;
   flex-direction: column;
-  gap: var(--dc-s6);
+  gap: var(--dc-s3);
+}
+
+.ov-insights-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dc-s3);
+}
+
+.ov-header-actions .dc-btn--ghost.is-active {
+  background: var(--dc-accent-soft);
+  border-color: var(--dc-accent-line);
+  color: var(--dc-accent-ink);
 }
 
 .ov-page .page-title-row {
@@ -113,7 +125,7 @@
 .ov-page .overview-summary {
   display: flex;
   flex-direction: column;
-  gap: var(--dc-s4);
+  gap: var(--dc-s3);
   padding: 0;
   margin: 0;
   border-bottom: 0;
@@ -130,9 +142,9 @@
 .ov-page .gate-strip {
   display: flex;
   align-items: center;
-  gap: var(--dc-s6);
+  gap: var(--dc-s4);
   margin: 0;
-  padding: var(--dc-s4) var(--dc-s6);
+  padding: var(--dc-s2) var(--dc-s4);
   border: 1px solid var(--dc-line-subtle);
   border-radius: var(--dc-r-lg);
   background: var(--dc-surface);

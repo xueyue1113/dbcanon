@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 
 use dbcanon_eval::benchmark::{run_synthetic_benchmark, BenchmarkReport};
 use dbcanon_kb::chunker::{chunk_document, ChunkOptions};
-use dbcanon_kb::config::{load_kb_config, SourceKind};
+use dbcanon_kb::config::{
+    load_kb_config, save_kb_config, KnowledgeSource, KnowledgeSourcesConfig, SecurityLevel,
+    SourceKind,
+};
 use dbcanon_kb::index::{Bm25Index, SearchHit};
 use dbcanon_kb::parser::parse_document;
 use dbcanon_plugin::manifest::{load_plugins_config, PluginsConfig};
@@ -12,7 +15,8 @@ use dbcanon_plugin::schema_lock::{
     check_schema_compatibility, generate_default_schema_lock, load_schema_lock, SchemaCompatReport,
 };
 use dbcanon_storage::config::{
-    load_storage_config, validate_config_security, SecurityFinding, SecuritySeverity, StorageKind,
+    load_storage_config, save_storage_config, validate_config_security, SecurityFinding,
+    SecuritySeverity, StorageConfig, StorageKind, StorageMount,
 };
 use serde::{Deserialize, Serialize};
 
@@ -55,6 +59,50 @@ pub struct StudioStorageHealthPayload {
     pub mounts: Vec<StudioMountHealth>,
     pub security_findings: Vec<SecurityFinding>,
     pub healthy: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct StudioMountWriteItem {
+    #[serde(default)]
+    pub id: String,
+    pub kind: StorageKind,
+    pub uri: String,
+    #[serde(default)]
+    pub base_path: String,
+    #[serde(default)]
+    pub credential_ref: Option<String>,
+    #[serde(default)]
+    pub readonly: bool,
+    #[serde(default)]
+    pub e2ee_enabled: bool,
+    #[serde(default)]
+    pub allow_insecure_http: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct StudioKbSourceWriteItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    pub kind: SourceKind,
+    pub uri: String,
+    #[serde(default)]
+    pub classification: SecurityLevel,
+    #[serde(default = "default_true")]
+    pub readonly: bool,
+    #[serde(default)]
+    pub include_globs: Vec<String>,
+    #[serde(default)]
+    pub exclude_globs: Vec<String>,
+    #[serde(default)]
+    pub credential_ref: Option<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
 fn require_project_dir(raw: &str) -> Result<PathBuf, String> {
@@ -592,4 +640,262 @@ pub fn studio_benchmark(tables: usize, cols_per_table: usize) -> Result<Benchmar
     let capped_tables = tables.min(MAX_BENCHMARK_TABLES);
     let capped_cols = cols_per_table.min(MAX_BENCHMARK_COLS_PER_TABLE);
     Ok(run_synthetic_benchmark(capped_tables, capped_cols))
+}
+
+#[tauri::command]
+pub fn studio_storage_save(
+    project_dir: String,
+    mounts: Vec<StudioMountWriteItem>,
+    air_gapped: bool,
+) -> Result<StudioStorageHealthPayload, String> {
+    let root = require_project_dir(&project_dir)?;
+    let mut normalized = Vec::with_capacity(mounts.len());
+    let mut seen_ids = std::collections::HashSet::new();
+
+    for (idx, item) in mounts.into_iter().enumerate() {
+        let uri = item.uri.trim().to_string();
+        if uri.is_empty() {
+            return Err(format!("mount #{} uri is required", idx + 1));
+        }
+        let id = if item.id.trim().is_empty() {
+            format!("mount-{}", idx + 1)
+        } else {
+            item.id.trim().to_string()
+        };
+        if !seen_ids.insert(id.clone()) {
+            return Err(format!("duplicate mount id '{id}'"));
+        }
+        if air_gapped && item.kind != StorageKind::Local {
+            return Err(format!(
+                "air-gapped mode forbids non-local storage mount '{id}'"
+            ));
+        }
+        let credential_ref = item
+            .credential_ref
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        normalized.push(StorageMount {
+            id,
+            kind: item.kind,
+            uri,
+            base_path: item.base_path.trim().to_string(),
+            credential_ref,
+            readonly: item.readonly,
+            e2ee_enabled: item.e2ee_enabled,
+            proxy_jump: None,
+            ssh_key_path: None,
+            region: None,
+            bucket: None,
+            branch: None,
+            allow_insecure_http: item.allow_insecure_http,
+            extra: BTreeMap::new(),
+        });
+    }
+
+    let config_path = root.join(".dbcanon").join("storage.yaml");
+    let existing = if config_path.exists() {
+        load_storage_config(&config_path).ok()
+    } else {
+        None
+    };
+    let routes = existing
+        .as_ref()
+        .map(|cfg| {
+            cfg.routes
+                .iter()
+                .filter(|r| seen_ids.contains(&r.mount_id))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let default_mount = existing
+        .as_ref()
+        .and_then(|cfg| cfg.default_mount.clone())
+        .filter(|id| seen_ids.contains(id))
+        .or_else(|| normalized.first().map(|m| m.id.clone()));
+
+    let config = StorageConfig {
+        version: 1,
+        mounts: normalized,
+        routes,
+        default_mount,
+    };
+    save_storage_config(&config_path, &config).map_err(|e| e.to_string())?;
+    studio_storage_health(project_dir)
+}
+
+#[tauri::command]
+pub fn studio_kb_sources_save(
+    project_dir: String,
+    sources: Vec<StudioKbSourceWriteItem>,
+) -> Result<usize, String> {
+    let root = require_project_dir(&project_dir)?;
+    let mut normalized = Vec::with_capacity(sources.len());
+    let mut seen_ids = std::collections::HashSet::new();
+
+    for (idx, item) in sources.into_iter().enumerate() {
+        let uri = item.uri.trim().to_string();
+        if uri.is_empty() {
+            return Err(format!("kb source #{} uri is required", idx + 1));
+        }
+        let id = if item.id.trim().is_empty() {
+            format!("kb-{}", idx + 1)
+        } else {
+            item.id.trim().to_string()
+        };
+        if !seen_ids.insert(id.clone()) {
+            return Err(format!("duplicate kb source id '{id}'"));
+        }
+        let name = if item.name.trim().is_empty() {
+            id.clone()
+        } else {
+            item.name.trim().to_string()
+        };
+        let credential_ref = item
+            .credential_ref
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        let include_globs = item
+            .include_globs
+            .into_iter()
+            .map(|g| g.trim().to_string())
+            .filter(|g| !g.is_empty())
+            .collect();
+        let exclude_globs = item
+            .exclude_globs
+            .into_iter()
+            .map(|g| g.trim().to_string())
+            .filter(|g| !g.is_empty())
+            .collect();
+        normalized.push(KnowledgeSource {
+            id,
+            name,
+            kind: item.kind,
+            uri,
+            classification: item.classification,
+            readonly: item.readonly,
+            include_globs,
+            exclude_globs,
+            credential_ref,
+            enabled: item.enabled,
+        });
+    }
+
+    let config = KnowledgeSourcesConfig {
+        version: 1,
+        sources: normalized,
+    };
+    let count = config.sources.len();
+    let config_path = root.join(".dbcanon").join("knowledge-sources.yaml");
+    save_kb_config(&config_path, &config).map_err(|e| e.to_string())?;
+    Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "dbcanon-studio-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn studio_storage_save_persists_local_mount_and_checks_health() {
+        let root = temp_root("storage-save");
+        let vault = root.join("vault");
+        fs::create_dir_all(&vault).unwrap();
+        let payload = studio_storage_save(
+            root.to_string_lossy().to_string(),
+            vec![StudioMountWriteItem {
+                id: "local-main".to_string(),
+                kind: StorageKind::Local,
+                uri: vault.to_string_lossy().to_string(),
+                base_path: String::new(),
+                credential_ref: None,
+                readonly: false,
+                e2ee_enabled: false,
+                allow_insecure_http: false,
+            }],
+            true,
+        )
+        .unwrap();
+        assert!(payload.configured);
+        assert!(payload.healthy);
+        assert_eq!(payload.mount_count, 1);
+        assert!(root.join(".dbcanon").join("storage.yaml").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn studio_storage_save_rejects_remote_mount_when_air_gapped() {
+        let root = temp_root("storage-airgap");
+        let err = studio_storage_save(
+            root.to_string_lossy().to_string(),
+            vec![StudioMountWriteItem {
+                id: "remote-s3".to_string(),
+                kind: StorageKind::S3Compat,
+                uri: "https://example.com/bucket".to_string(),
+                base_path: String::new(),
+                credential_ref: None,
+                readonly: true,
+                e2ee_enabled: false,
+                allow_insecure_http: false,
+            }],
+            true,
+        )
+        .unwrap_err();
+        assert!(err.contains("air-gapped"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn studio_kb_sources_save_persists_and_enables_search() {
+        let root = temp_root("kb-save");
+        let docs = root.join("docs");
+        fs::create_dir_all(&docs).unwrap();
+        fs::write(
+            docs.join("orders.md"),
+            "# Orders Governance\nThe orders table stores finalized customer purchases.\n",
+        )
+        .unwrap();
+        let count = studio_kb_sources_save(
+            root.to_string_lossy().to_string(),
+            vec![StudioKbSourceWriteItem {
+                id: "local-docs".to_string(),
+                name: "Local Docs".to_string(),
+                kind: SourceKind::LocalDir,
+                uri: "docs".to_string(),
+                classification: SecurityLevel::L2,
+                readonly: true,
+                include_globs: vec!["*.md".to_string()],
+                exclude_globs: Vec::new(),
+                credential_ref: None,
+                enabled: true,
+            }],
+        )
+        .unwrap();
+        assert_eq!(count, 1);
+        assert!(root
+            .join(".dbcanon")
+            .join("knowledge-sources.yaml")
+            .exists());
+        let hits = studio_kb_search(
+            root.to_string_lossy().to_string(),
+            "orders".to_string(),
+            Some(5),
+        )
+        .unwrap();
+        assert!(!hits.is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

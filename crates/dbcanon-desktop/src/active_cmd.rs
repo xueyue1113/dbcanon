@@ -329,6 +329,30 @@ pub fn active_waiver_add(
 }
 
 #[tauri::command]
+pub fn active_waiver_remove(project_dir: String, waiver_id: String) -> Result<WaiverSpec, String> {
+    command_result(|| {
+        let root = require_project_dir(&project_dir)?;
+        let id = waiver_id.trim();
+        if id.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "waiver_id is required".to_string(),
+            ));
+        }
+        let mut spec = load_waiver_spec(&root)?;
+        let before = spec.waivers.len();
+        spec.waivers.retain(|w| w.id != id);
+        if spec.waivers.len() == before {
+            return Err(DbCanonError::InvalidInput(format!(
+                "waiver '{id}' not found"
+            )));
+        }
+        spec.normalize_sorted();
+        save_waiver_spec(&root, &spec)?;
+        Ok(spec)
+    })
+}
+
+#[tauri::command]
 pub fn active_bloat_diagnostics(
     cache: State<'_, AppCache>,
     project_dir: String,
@@ -425,4 +449,60 @@ pub fn active_merge_preview(
     theirs_yaml: String,
 ) -> Result<SemanticMergeResult, String> {
     Ok(merge_governance_yaml(&base_yaml, &ours_yaml, &theirs_yaml))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "dbcanon-active-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn sample_waiver(id: &str) -> GovernanceWaiver {
+        GovernanceWaiver {
+            id: id.to_string(),
+            rule_id: "R001".to_string(),
+            target: "orders.phone".to_string(),
+            reason: "legacy".to_string(),
+            approved_by: "owner".to_string(),
+            expires_at: "2099-12-31".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn active_waiver_remove_deletes_matching_entry() {
+        let root = temp_root("waiver-rm");
+        let dir = root.to_string_lossy().to_string();
+        active_waiver_add(dir.clone(), sample_waiver("wv-a")).unwrap();
+        active_waiver_add(dir.clone(), sample_waiver("wv-b")).unwrap();
+        let updated = active_waiver_remove(dir.clone(), "wv-a".to_string()).unwrap();
+        assert_eq!(updated.waivers.len(), 1);
+        assert_eq!(updated.waivers[0].id, "wv-b");
+        let reloaded = load_waiver_spec(&root).unwrap();
+        assert_eq!(reloaded.waivers.len(), 1);
+        assert_eq!(reloaded.waivers[0].id, "wv-b");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn active_waiver_remove_rejects_empty_or_missing_id() {
+        let root = temp_root("waiver-rm-err");
+        let dir = root.to_string_lossy().to_string();
+        active_waiver_add(dir.clone(), sample_waiver("wv-a")).unwrap();
+        assert!(active_waiver_remove(dir.clone(), "   ".to_string()).is_err());
+        assert!(active_waiver_remove(dir, "wv-missing".to_string()).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

@@ -11,6 +11,7 @@ import { useQueryPreset } from "./queryBus";
 import {
   activeConnection,
   activeConnectionId,
+  aiConfig,
   connectionMeta,
   connections,
   expandedGroups,
@@ -181,6 +182,7 @@ onBeforeUnmount(() => {
 });
 
 const issueCount = computed(() => overview.value?.counts.issues ?? 0);
+const aiReady = computed(() => aiConfig.value?.feature_enabled === true);
 const pendingAiCount = ref(0);
 let aiReqSeq = 0;
 
@@ -527,6 +529,7 @@ function iconFor(kind: string): string {
         </button>
         <button class="nav-item" :class="{ active: state.surface === 'ai' }" :data-tip="t('navAiStudio')" :title="t('navAiStudio')" @click="go('ai')">
           <span class="nav-item-left"><Icon name="sparkles" :size="15" /><span>{{ t("navAiStudio") }}</span></span>
+          <span v-if="aiReady" class="nav-ai-dot" aria-hidden="true"></span>
         </button>
       </div>
     </nav>
@@ -861,6 +864,15 @@ function iconFor(kind: string): string {
   background: var(--dc-accent-soft);
   color: var(--dc-accent);
   border: 1px solid var(--dc-accent-line);
+}
+
+.nav-ai-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--dc-r-pill);
+  background: var(--dc-accent);
+  flex-shrink: 0;
+  opacity: 0.85;
 }
 
 .tree-search-kbd {

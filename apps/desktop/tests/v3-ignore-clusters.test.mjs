@@ -314,7 +314,13 @@ test("missing-comment groups can be ignored one by one or in batch and restored 
     await waitFor(() => invoke.ignored.has("note"));
     await waitFor(() => ui.host.querySelectorAll(".triage-item").length === 2);
 
-    const batchButton = [...ui.host.querySelectorAll("button")].find((node) =>
+    const moreBtn = [...ui.host.querySelectorAll(".triage-more-wrap button")].find((node) =>
+      node.getAttribute("aria-expanded") !== null,
+    );
+    assert.ok(moreBtn);
+    moreBtn.click();
+    await waitFor(() => ui.host.querySelector(".triage-more-pop") !== null);
+    const batchButton = [...ui.host.querySelectorAll(".triage-more-pop button")].find((node) =>
       node.textContent.includes("批量忽略缺注释"),
     );
     assert.ok(batchButton);
@@ -344,13 +350,19 @@ test("missing-comment groups can be ignored one by one or in batch and restored 
     assert.ok(restore);
     restore.click();
     await waitFor(() => invoke.ignored.size === 2);
+    const restoreMoreBtn = [...ui.host.querySelectorAll(".triage-more-wrap button")].find((node) =>
+      node.getAttribute("aria-expanded") !== null,
+    );
+    assert.ok(restoreMoreBtn);
+    restoreMoreBtn.click();
+    await waitFor(() => ui.host.querySelector(".triage-more-pop") !== null);
     await waitFor(() => {
-      const node = [...ui.host.querySelectorAll("button")].find((item) =>
+      const node = [...ui.host.querySelectorAll(".triage-more-pop button")].find((item) =>
         item.textContent.includes("全部恢复"),
       );
       return Boolean(node) && !node.disabled;
     });
-    const restoreAll = [...ui.host.querySelectorAll("button")].find((node) =>
+    const restoreAll = [...ui.host.querySelectorAll(".triage-more-pop button")].find((node) =>
       node.textContent.includes("全部恢复"),
     );
     restoreAll.click();
@@ -371,7 +383,13 @@ test("similar missing-comment fields are clustered and a cluster can be ignored 
   try {
     await openIssues(ui, "无依据");
     await waitFor(() => ui.host.querySelectorAll(".triage-item").length === 3);
-    const toggle = [...ui.host.querySelectorAll("button")].find((node) =>
+    const moreBtn = [...ui.host.querySelectorAll(".triage-more-wrap button")].find((node) =>
+      node.getAttribute("aria-expanded") !== null,
+    );
+    assert.ok(moreBtn);
+    moreBtn.click();
+    await waitFor(() => ui.host.querySelector(".triage-more-pop") !== null);
+    const toggle = [...ui.host.querySelectorAll(".triage-more-pop button")].find((node) =>
       node.textContent.includes("相似字段归堆"),
     );
     assert.ok(toggle);

@@ -676,28 +676,83 @@
 }
 
 .issues-page .query-toolbar,
+.issues-page .query-toolbar.triage-toolbar,
 .issues-page .triage-toolbar {
   display: flex;
   flex-direction: column;
-  gap: var(--dc-s3);
-  margin: var(--dc-s4) 0 0;
-  padding: var(--dc-s3) var(--dc-s4);
+  align-items: stretch;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 10px 12px;
   border: 1px solid var(--dc-line-subtle);
   border-radius: var(--dc-r-lg);
   background: var(--dc-surface);
 }
 
 .issues-page .triage-toolbar-row {
-  gap: var(--dc-s3);
+  width: 100%;
+  gap: 8px 12px;
+}
+
+.issues-page .triage-toolbar-secondary {
+  padding-top: 8px;
+  border-top: 1px solid var(--dc-line-subtle);
 }
 
 .issues-page .triage-toolbar-group {
-  gap: var(--dc-s2);
+  gap: 6px;
+}
+
+.issues-page .triage-toolbar-right {
+  flex: 1 1 280px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.issues-page .triage-toolbar-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.issues-page .triage-view-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 8px;
+  margin-left: 4px;
+  border-left: 1px solid var(--dc-line-subtle);
+}
+
+.issues-page .triage-progress-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  height: 28px;
+  border-radius: var(--dc-r-md);
+  background: var(--dc-inset);
+  border: 1px solid var(--dc-line-subtle);
+}
+
+.issues-page .triage-progress-stat {
+  font-size: var(--dc-fs-11);
+  color: var(--dc-text-2);
+  white-space: nowrap;
+}
+
+.issues-page .triage-progress-inline .triage-progress-track {
+  width: 84px;
+  flex: none;
 }
 
 .issues-page .triage-search {
-  width: 240px;
-  max-width: 100%;
+  flex: 1 1 180px;
+  min-width: 160px;
+  max-width: 320px;
+  width: auto;
 }
 
 .issues-page .triage-search .input {
@@ -1352,10 +1407,12 @@
 }
 
 .issues-page .ai-explain-head {
-  gap: var(--dc-s3);
+  flex-wrap: wrap;
+  gap: var(--dc-s2) var(--dc-s3);
 }
 
 .issues-page .ai-explain-head .section-note {
+  flex: 1 1 180px;
   font-size: var(--dc-fs-11);
   color: var(--dc-ai-ink);
 }
@@ -2780,8 +2837,9 @@ box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.08);
   align-items: center;
   flex-wrap: wrap;
   gap: var(--dc-s2) var(--dc-s4);
-  padding-top: var(--dc-s2);
-  border-top: 1px solid var(--dc-line-subtle);
+  padding-bottom: var(--dc-s2);
+  margin-bottom: var(--dc-s2);
+  border-bottom: 1px solid var(--dc-line-subtle);
   font-size: var(--dc-fs-11);
   color: var(--dc-text-3);
 }

@@ -312,6 +312,12 @@ export const ZH_TABLE = {
   entCodegenCopied: "已复制实体代码",
   entCodegenLangLabel: "目标语言",
   entCodegenFailed: "生成实体代码失败",
+  tableModelingToggle: "建模与关系",
+  tableNextMissingBtn: (n: number) => `下一个缺注释 (${n})`,
+  tableAiDraftMissingBtn: "AI 补全缺失",
+  tableAiDraftingBtn: "补全中…",
+  tableAiDraftDone: (n: number) => `已为本表生成 ${n} 条建议`,
+  tableAiDraftEmpty: "本表暂无可补全的缺失字段",
 };
 
 export const EN_TABLE = {
@@ -628,4 +634,10 @@ export const EN_TABLE = {
   entCodegenCopied: "Entity code copied",
   entCodegenLangLabel: "Language",
   entCodegenFailed: "Failed to generate entity code",
+  tableModelingToggle: "Modeling & Relations",
+  tableNextMissingBtn: (n: number) => `Next missing (${n})`,
+  tableAiDraftMissingBtn: "AI Draft Missing",
+  tableAiDraftingBtn: "Drafting…",
+  tableAiDraftDone: (n: number) => `Generated ${n} suggestion(s)`,
+  tableAiDraftEmpty: "No missing columns to draft",
 };

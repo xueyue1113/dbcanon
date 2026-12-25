@@ -33,17 +33,6 @@ const ACCENT_THEME_SWATCHES: { id: AccentPreset; hex: string; labelKey: string }
   { id: "amber", hex: "#d97706", labelKey: "settingAccentAmber" },
 ];
 
-const ACCENT_PRESETS = [
-  { id: "default", hex: "", label: "Default" },
-  { id: "blue", hex: "#007aff", label: "Apple Blue" },
-  { id: "indigo", hex: "#5e6ad2", label: "Linear Indigo" },
-  { id: "teal", hex: "#0d9488", label: "Teal" },
-  { id: "emerald", hex: "#10b981", label: "Emerald" },
-  { id: "amber", hex: "#d97706", label: "Amber" },
-  { id: "rose", hex: "#e11d48", label: "Rose" },
-  { id: "graphite", hex: "#64748b", label: "Graphite" },
-];
-
 const THEME_ITEMS = computed<TabItem[]>(() => [
   { value: "light", label: t("settingThemeLight") },
   { value: "dark", label: t("settingThemeDark") },
@@ -260,24 +249,13 @@ async function onImportBackupFile(event: Event): Promise<void> {
           :aria-pressed="prefs.accent === swatch.id && !prefs.accentColor"
           @click="applyAccentPreset(swatch.id)"
         ></button>
-      </div>
-    </div>
-    <div class="setting-row">
-      <div>
-        <div class="setting-label">{{ t("settingAccentColor") }}</div>
-        <div class="setting-help">{{ t("settingAccentColorHint") }}</div>
-      </div>
-      <div class="accent-picker">
         <button
-          v-for="swatch in ACCENT_PRESETS"
-          :key="swatch.id"
+          v-if="prefs.accentColor"
           type="button"
-          class="accent-dot"
-          :class="{ active: (prefs.accentColor || '').toLowerCase() === swatch.hex, default: !swatch.hex }"
-          :style="swatch.hex ? { '--swatch': swatch.hex } : undefined"
-          :title="swatch.hex ? swatch.label : t('settingAccentDefault')"
-          :aria-label="swatch.hex ? swatch.label : t('settingAccentDefault')"
-          @click="applyAccentColor(swatch.hex)"
+          class="accent-dot default"
+          :title="t('settingAccentDefault')"
+          :aria-label="t('settingAccentDefault')"
+          @click="applyAccentColor('')"
         ></button>
         <label class="accent-custom" :title="t('settingAccentCustom')">
           <input

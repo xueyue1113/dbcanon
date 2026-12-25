@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
 import { tryCopyText } from "./clipboard";
@@ -203,7 +203,50 @@ const scanning = computed(() => rescanning.value || state.busy === "scan");
 const SEMANTIC_MIN = 320;
 const SEMANTIC_MAX_LIMIT = 760;
 const SEMANTIC_DEFAULT = 440;
-const configCollapsed = ref(false);
+const configCollapsed = ref(true);
+const openRowMenuKey = ref("");
+
+const quickPresetSummary = computed(() => {
+  const scope =
+    scopeMode.value === "all"
+      ? t("semanticQuickScopeAll", tables.value.length)
+      : t("semanticQuickScopePick", selectedCount.value);
+  const rows =
+    sampleRows.value === FULL_TABLE_SAMPLE
+      ? t("semanticQuickRowsFull")
+      : t("semanticQuickRowsCount", sampleRows.value);
+  const mode =
+    concurrency.value === 1
+      ? t("semanticQuickModeSafe")
+      : concurrency.value === 2
+        ? t("semanticQuickModeBalanced")
+        : t("semanticQuickModeFast");
+  return `${scope} · ${rows} · ${mode}`;
+});
+
+function toggleRowMenu(row: SemanticCheckRow): void {
+  const key = rowKey(row);
+  openRowMenuKey.value = openRowMenuKey.value === key ? "" : key;
+}
+
+function closeRowMenu(): void {
+  openRowMenuKey.value = "";
+}
+
+function runRowMenuAction(action: () => void): void {
+  closeRowMenu();
+  action();
+}
+
+function onRowMenuDocClick(event: MouseEvent): void {
+  if (!openRowMenuKey.value) return;
+  const target = event.target as HTMLElement | null;
+  if (!target?.closest(".semantic-row-menu-wrap")) closeRowMenu();
+}
+
+function onRowMenuKeydown(event: KeyboardEvent): void {
+  if (event.key === "Escape" && openRowMenuKey.value) closeRowMenu();
+}
 const semanticLeft = ref(prefs.semanticLeft);
 
 watch(
@@ -1696,7 +1739,10 @@ watch(filter, () => {
 });
 
 watch(scopeMode, (mode) => {
-  if (mode === "pick") ensureFields();
+  if (mode === "pick") {
+    ensureFields();
+    if (!restoringScope) configCollapsed.value = false;
+  }
 });
 
 watch([fieldTypeOptions, fieldRuleOptions], () => {
@@ -1773,14 +1819,41 @@ watch(connectionKey, () => {
   if (activeConnection.value) void loadPersisted();
 });
 
+let rowMenuListenersBound = false;
+
+function bindRowMenuListeners(): void {
+  if (rowMenuListenersBound) return;
+  document.addEventListener("click", onRowMenuDocClick);
+  document.addEventListener("keydown", onRowMenuKeydown);
+  rowMenuListenersBound = true;
+}
+
+function unbindRowMenuListeners(): void {
+  if (!rowMenuListenersBound) return;
+  document.removeEventListener("click", onRowMenuDocClick);
+  document.removeEventListener("keydown", onRowMenuKeydown);
+  rowMenuListenersBound = false;
+}
+
 onBeforeUnmount(() => {
+  unbindRowMenuListeners();
   if (activeProgressTimer !== null) {
     window.clearInterval(activeProgressTimer);
     activeProgressTimer = null;
   }
 });
 
+onActivated(() => {
+  bindRowMenuListeners();
+});
+
+onDeactivated(() => {
+  unbindRowMenuListeners();
+  openRowMenuKey.value = "";
+});
+
 onMounted(() => {
+  bindRowMenuListeners();
   if (overview.value && tables.value.length) restoreScope();
   else if (activeConnection.value) pendingScopeRestore = true;
   if (!overview.value && !overviewLoading.value && activeConnection.value) void loadOverview();
@@ -1819,20 +1892,69 @@ onMounted(() => {
         <p class="page-subtitle">{{ t("semanticDesc") }}</p>
       </div>
       <div class="title-actions">
-        <span v-if="configCollapsed && estimateLabel" class="semantic-collapsed-summary tabular">
-          {{ estimateLabel }}
-        </span>
         <button
           class="btn btn-sm btn-quiet"
           type="button"
-          :aria-pressed="!configCollapsed"
-          @click="configCollapsed = !configCollapsed"
+          :title="t('semanticGlossaryLinkHint')"
+          @click="go('issues')"
         >
-          <Icon name="settings" :size="12" />
-          <span>{{ configCollapsed ? t("semanticToggleConfigShow") : t("semanticToggleConfigHide") }}</span>
+          <Icon name="issues" :size="12" />
+          <span>{{ t("semanticGlossaryLink") }}</span>
+          <Icon name="arrowUpRight" :size="11" />
         </button>
       </div>
     </div>
+
+    <section class="well semantic-quick-card" :aria-label="t('semanticQuickTitle')">
+      <div class="semantic-quick-main">
+        <div class="semantic-quick-heading">
+          <strong class="semantic-quick-title">{{ t("semanticQuickTitle") }}</strong>
+          <span class="semantic-quick-badge tabular">{{ quickPresetSummary }}</span>
+          <span v-if="estimateLabel" class="section-note tabular">{{ estimateLabel }}</span>
+        </div>
+        <p class="section-note semantic-quick-hint">{{ t("semanticGlossaryLinkHint") }}</p>
+      </div>
+      <div class="semantic-quick-actions">
+        <button
+          type="button"
+          class="btn btn-sm"
+          :aria-expanded="!configCollapsed"
+          @click="configCollapsed = !configCollapsed"
+        >
+          <Icon :name="configCollapsed ? 'chevronRight' : 'chevronDown'" :size="12" />
+          <span>{{ configCollapsed ? t("semanticCustomizeToggleShow") : t("semanticCustomizeToggleHide") }}</span>
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm btn-teal"
+          :disabled="
+            busy ||
+            !activeConnection ||
+            !tables.length ||
+            (scopeMode === 'pick' &&
+              (selectedCount === 0 || (selectedFieldsKnown && activeFieldCount === 0)))
+          "
+          @click="run()"
+        >
+          <Icon :name="auditing ? 'scan' : 'play'" :size="13" />
+          <span>
+            {{
+              auditing
+                ? t("semanticChecking")
+                : busy
+                  ? t("semanticBusyOther")
+                  : result
+                    ? t("semanticRerun")
+                    : t("semanticRun")
+            }}
+          </span>
+        </button>
+      </div>
+    </section>
+    <p v-if="configCollapsed && cancelNotice" class="section-note semantic-info-note" role="status">
+      {{ cancelNotice }}
+    </p>
+    <ErrorBanner v-if="configCollapsed && error" :summary="error" />
 
     <nav class="semantic-stepper" :aria-label="t('semanticStepperAria')">
       <button
@@ -2592,7 +2714,7 @@ onMounted(() => {
                       <span class="status-mark" :class="markClass(row.status)">{{ statusLabel(row.status) }}</span>
                     </td>
                     <td class="semantic-cell-actions">
-                      <div class="semantic-row-actions">
+                      <div class="semantic-row-primary-bar">
                         <template v-if="!row.resolved">
                           <button type="button" class="btn btn-sm" :disabled="busy" @click="resolveRow(row, 'confirmed')">
                             {{ t("semanticMarkConfirmed") }}
@@ -2604,20 +2726,63 @@ onMounted(() => {
                         <button v-else type="button" class="btn btn-sm" :disabled="busy" @click="reopenRow(row)">
                           {{ t("semanticReopen") }}
                         </button>
-                      </div>
-                      <div v-if="isAbnormalRow(row)" class="semantic-row-fix">
-                        <button type="button" class="btn btn-sm btn-quiet" @click="copyYamlOrTrapFix(row)">
-                          <Icon name="copy" :size="12" />
-                          <span>{{ t("semanticCopyYamlFix") }}</span>
-                        </button>
-                        <button type="button" class="btn btn-sm btn-quiet" :disabled="busy" @click="openFieldInDictionary(row)">
-                          <Icon name="pencil" :size="12" />
-                          <span>{{ t("semanticFixInDictionary") }}</span>
-                        </button>
-                        <button type="button" class="btn btn-sm btn-quiet" @click="verifyRowInQuery(row)">
-                          <Icon name="query" :size="12" />
-                          <span>{{ t("semanticVerifyQuery") }}</span>
-                        </button>
+                        <div class="semantic-row-menu-wrap" :class="{ 'is-open': openRowMenuKey === rowKey(row) }">
+                          <button
+                            type="button"
+                            class="btn btn-sm btn-quiet semantic-row-more-btn"
+                            :aria-label="`${t('semanticRowMoreAria')} ${row.table}.${row.column}`"
+                            :aria-expanded="openRowMenuKey === rowKey(row)"
+                            aria-haspopup="menu"
+                            @click.stop="toggleRowMenu(row)"
+                          >
+                            <span aria-hidden="true">⋯</span>
+                          </button>
+                          <div v-if="openRowMenuKey === rowKey(row)" class="semantic-row-menu" role="menu">
+                            <button type="button" class="semantic-row-menu-item" role="menuitem" @click="runRowMenuAction(() => openRowTable(row))">
+                              <Icon name="table" :size="12" />
+                              <span>{{ t("semanticRowMenuOpen") }}</span>
+                            </button>
+                            <button type="button" class="semantic-row-menu-item" role="menuitem" @click="runRowMenuAction(() => copyRow(row))">
+                              <Icon name="copy" :size="12" />
+                              <span>{{ t("semanticRowMenuCopy") }}</span>
+                            </button>
+                            <template v-if="isAbnormalRow(row)">
+                              <div class="semantic-row-menu-sep" role="separator"></div>
+                              <button type="button" class="semantic-row-menu-item" role="menuitem" @click="runRowMenuAction(() => copyYamlOrTrapFix(row))">
+                                <Icon name="copy" :size="12" />
+                                <span>{{ t("semanticRowMenuYaml") }}</span>
+                              </button>
+                              <button
+                                type="button"
+                                class="semantic-row-menu-item"
+                                role="menuitem"
+                                :disabled="busy || appendingNoteKey === rowKey(row)"
+                                @click="runRowMenuAction(() => appendFindingToNote(row))"
+                              >
+                                <Icon name="file" :size="12" />
+                                <span>{{ t("semanticRowMenuNote") }}</span>
+                              </button>
+                              <button
+                                type="button"
+                                class="semantic-row-menu-item"
+                                role="menuitem"
+                                :disabled="busy"
+                                @click="runRowMenuAction(() => openFieldInDictionary(row))"
+                              >
+                                <Icon name="pencil" :size="12" />
+                                <span>{{ t("semanticRowMenuDict") }}</span>
+                              </button>
+                              <button type="button" class="semantic-row-menu-item" role="menuitem" @click="runRowMenuAction(() => openRowTable(row))">
+                                <Icon name="schema" :size="12" />
+                                <span>{{ t("semanticRowMenuVerifySchema") }}</span>
+                              </button>
+                              <button type="button" class="semantic-row-menu-item" role="menuitem" @click="runRowMenuAction(() => verifyRowInQuery(row))">
+                                <Icon name="query" :size="12" />
+                                <span>{{ t("semanticRowMenuVerifyQuery") }}</span>
+                              </button>
+                            </template>
+                          </div>
+                        </div>
                       </div>
                     </td>
                   </tr>
@@ -2689,102 +2854,93 @@ onMounted(() => {
                   <span class="status-mark" :class="markClass(row.status)">{{ statusLabel(row.status) }}</span>
                 </td>
                 <td class="semantic-cell-actions">
-                  <div class="semantic-row-actions">
-                    <button
-                      type="button"
-                      class="btn btn-sm btn-quiet"
-                      :title="t('semanticOpenTable')"
-                      :aria-label="`${t('semanticOpenTable')} ${row.table}`"
-                      @click="openRowTable(row)"
-                    >
-                      <Icon name="table" :size="12" />
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-sm btn-quiet"
-                      :title="t('semanticCopyRow')"
-                      :aria-label="`${t('semanticCopyRow')} ${row.table}.${row.column}`"
-                      @click="copyRow(row)"
-                    >
-                      <Icon name="copy" :size="12" />
-                    </button>
-                  </div>
-                  <div v-if="row.status === 'mismatch'" class="semantic-row-resolve">
-                    <template v-if="!row.resolved">
+                  <div class="semantic-row-primary-bar">
+                    <template v-if="row.status === 'mismatch'">
+                      <template v-if="!row.resolved">
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          :disabled="busy"
+                          @click="resolveRow(row, 'confirmed')"
+                        >
+                          {{ t("semanticMarkConfirmed") }}
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          :disabled="busy"
+                          @click="resolveRow(row, 'ignored')"
+                        >
+                          {{ t("semanticMarkIgnored") }}
+                        </button>
+                      </template>
                       <button
+                        v-else
                         type="button"
                         class="btn btn-sm"
                         :disabled="busy"
-                        @click="resolveRow(row, 'confirmed')"
+                        @click="reopenRow(row)"
                       >
-                        {{ t("semanticMarkConfirmed") }}
-                      </button>
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        :disabled="busy"
-                        @click="resolveRow(row, 'ignored')"
-                      >
-                        {{ t("semanticMarkIgnored") }}
+                        {{ t("semanticReopen") }}
                       </button>
                     </template>
-                    <button
-                      v-else
-                      type="button"
-                      class="btn btn-sm"
-                      :disabled="busy"
-                      @click="reopenRow(row)"
-                    >
-                      {{ t("semanticReopen") }}
-                    </button>
-                  </div>
-                  <div v-if="isAbnormalRow(row)" class="semantic-row-fix">
-                    <button
-                      type="button"
-                      class="btn btn-sm btn-quiet"
-                      :aria-label="`${t('semanticCopyYamlFix')} ${row.table}.${row.column}`"
-                      @click="copyYamlOrTrapFix(row)"
-                    >
-                      <Icon name="copy" :size="12" />
-                      <span>{{ t("semanticCopyYamlFix") }}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-sm btn-quiet"
-                      :disabled="busy || appendingNoteKey === rowKey(row)"
-                      :aria-label="`${t('semanticAppendNoteBtn')} ${row.table}.${row.column}`"
-                      @click="appendFindingToNote(row)"
-                    >
-                      <span>{{ t("semanticAppendNoteBtn") }}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-sm btn-quiet"
-                      :disabled="busy"
-                      :aria-label="`${t('semanticFixInDictionary')} ${row.table}.${row.column}`"
-                      @click="openFieldInDictionary(row)"
-                    >
-                      <Icon name="pencil" :size="12" />
-                      <span>{{ t("semanticFixInDictionary") }}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-sm btn-quiet"
-                      :aria-label="`${t('semanticVerifySchema')} ${row.table}`"
-                      @click="openRowTable(row)"
-                    >
-                      <Icon name="table" :size="12" />
-                      <span>{{ t("semanticVerifySchema") }}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-sm btn-quiet"
-                      :aria-label="`${t('semanticVerifyQuery')} ${row.table}.${row.column}`"
-                      @click="verifyRowInQuery(row)"
-                    >
-                      <Icon name="query" :size="12" />
-                      <span>{{ t("semanticVerifyQuery") }}</span>
-                    </button>
+                    <div class="semantic-row-menu-wrap" :class="{ 'is-open': openRowMenuKey === rowKey(row) }">
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-quiet semantic-row-more-btn"
+                        :aria-label="`${t('semanticRowMoreAria')} ${row.table}.${row.column}`"
+                        :aria-expanded="openRowMenuKey === rowKey(row)"
+                        aria-haspopup="menu"
+                        @click.stop="toggleRowMenu(row)"
+                      >
+                        <span aria-hidden="true">⋯</span>
+                      </button>
+                      <div v-if="openRowMenuKey === rowKey(row)" class="semantic-row-menu" role="menu">
+                        <button type="button" class="semantic-row-menu-item" role="menuitem" @click="runRowMenuAction(() => openRowTable(row))">
+                          <Icon name="table" :size="12" />
+                          <span>{{ t("semanticRowMenuOpen") }}</span>
+                        </button>
+                        <button type="button" class="semantic-row-menu-item" role="menuitem" @click="runRowMenuAction(() => copyRow(row))">
+                          <Icon name="copy" :size="12" />
+                          <span>{{ t("semanticRowMenuCopy") }}</span>
+                        </button>
+                        <template v-if="isAbnormalRow(row)">
+                          <div class="semantic-row-menu-sep" role="separator"></div>
+                          <button type="button" class="semantic-row-menu-item" role="menuitem" @click="runRowMenuAction(() => copyYamlOrTrapFix(row))">
+                            <Icon name="copy" :size="12" />
+                            <span>{{ t("semanticRowMenuYaml") }}</span>
+                          </button>
+                          <button
+                            type="button"
+                            class="semantic-row-menu-item"
+                            role="menuitem"
+                            :disabled="busy || appendingNoteKey === rowKey(row)"
+                            @click="runRowMenuAction(() => appendFindingToNote(row))"
+                          >
+                            <Icon name="file" :size="12" />
+                            <span>{{ t("semanticRowMenuNote") }}</span>
+                          </button>
+                          <button
+                            type="button"
+                            class="semantic-row-menu-item"
+                            role="menuitem"
+                            :disabled="busy"
+                            @click="runRowMenuAction(() => openFieldInDictionary(row))"
+                          >
+                            <Icon name="pencil" :size="12" />
+                            <span>{{ t("semanticRowMenuDict") }}</span>
+                          </button>
+                          <button type="button" class="semantic-row-menu-item" role="menuitem" @click="runRowMenuAction(() => openRowTable(row))">
+                            <Icon name="schema" :size="12" />
+                            <span>{{ t("semanticRowMenuVerifySchema") }}</span>
+                          </button>
+                          <button type="button" class="semantic-row-menu-item" role="menuitem" @click="runRowMenuAction(() => verifyRowInQuery(row))">
+                            <Icon name="query" :size="12" />
+                            <span>{{ t("semanticRowMenuVerifyQuery") }}</span>
+                          </button>
+                        </template>
+                      </div>
+                    </div>
                   </div>
                 </td>
               </tr>

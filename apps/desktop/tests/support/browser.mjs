@@ -53,6 +53,7 @@ export async function mountApp(invoke) {
 
   const window = testWindow;
   window.__TAURI_INTERNALS__ = { invoke };
+  const frames = new Set();
   const globals = {
     HTMLElement: window.HTMLElement,
     HTMLInputElement: window.HTMLInputElement,
@@ -63,8 +64,18 @@ export async function mountApp(invoke) {
     Event: window.Event,
     KeyboardEvent: window.KeyboardEvent,
     MouseEvent: window.MouseEvent,
-    requestAnimationFrame: (callback) => setTimeout(callback, 0),
-    cancelAnimationFrame: (id) => clearTimeout(id),
+    requestAnimationFrame: (callback) => {
+      const id = setTimeout(() => {
+        frames.delete(id);
+        callback(Date.now());
+      }, 0);
+      frames.add(id);
+      return id;
+    },
+    cancelAnimationFrame: (id) => {
+      frames.delete(id);
+      clearTimeout(id);
+    },
   };
   const previous = new Map();
   for (const [key, value] of Object.entries(globals)) {
@@ -94,6 +105,8 @@ export async function mountApp(invoke) {
     async cleanup() {
       app.unmount();
       host.remove();
+      for (const id of frames) clearTimeout(id);
+      frames.clear();
       for (const [key, value] of previous) {
         if (value === undefined) delete globalThis[key];
         else globalThis[key] = value;

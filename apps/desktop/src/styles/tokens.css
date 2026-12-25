@@ -2,19 +2,18 @@
 :root[data-theme="light"] {
   color-scheme: light;
 
-  --dc-canvas: #ECF1F7;
+  --dc-canvas: #F5F5F7;
   --dc-backdrop-mesh:
-    radial-gradient(720px 560px at 8% 10%, rgba(147, 197, 253, 0.30), transparent 60%),
-    radial-gradient(620px 520px at 18% 90%, rgba(167, 243, 208, 0.28), transparent 62%),
-    radial-gradient(640px 480px at 90% 8%, rgba(199, 210, 254, 0.26), transparent 58%),
-    linear-gradient(150deg, #E8EFF7 0%, #F1F5FA 52%, #EBF2F1 100%);
+    radial-gradient(960px 440px at 14% 0%, rgba(148, 163, 184, 0.08), transparent 62%),
+    linear-gradient(180deg, #F7F7F9 0%, #F3F4F6 100%);
 
-  --dc-canvas-sheet: rgba(244, 248, 253, 0.56);
-  --dc-glass-sidebar: rgba(248, 251, 255, 0.68);
-  --dc-glass-bar: rgba(252, 254, 255, 0.74);
-  --dc-glass-pill: rgba(255, 255, 255, 0.82);
-  --dc-glass-blur: blur(24px) saturate(180%);
+  --dc-canvas-sheet: rgba(245, 245, 247, 0.68);
+  --dc-glass-sidebar: rgba(248, 249, 252, 0.80);
+  --dc-glass-bar: rgba(255, 255, 255, 0.80);
+  --dc-glass-pill: rgba(255, 255, 255, 0.92);
+  --dc-glass-blur: blur(26px) saturate(185%);
   --dc-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.90), inset -1px 0 0 rgba(255, 255, 255, 0.64);
+  --dc-card-rim: inset 0 1px 0 rgba(255, 255, 255, 0.85);
 
   --dc-surface: #FFFFFF;
   --dc-raised: rgba(255, 255, 255, 0.94);
@@ -85,7 +84,7 @@
   --dc-info-line: rgba(29, 91, 214, 0.26);
   --dc-info-ink: #1A4FB8;
 
-  --dc-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 18px -8px rgba(15, 23, 42, 0.08);
+  --dc-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.03), 0 6px 18px -8px rgba(15, 23, 42, 0.07), var(--dc-card-rim);
   --dc-shadow-pop: 0 10px 28px -6px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
   --dc-shadow-modal: 0 24px 64px -14px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(15, 23, 42, 0.08);
 
@@ -107,19 +106,20 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --dc-canvas: #0B0E14;
+  --dc-canvas: #0B0D12;
   --dc-backdrop-mesh:
-    radial-gradient(720px 540px at 8% 12%, rgba(56, 189, 248, 0.10), transparent 58%),
-    radial-gradient(640px 520px at 18% 92%, rgba(16, 185, 129, 0.10), transparent 60%),
-    linear-gradient(155deg, #0B0E14 0%, #0F141E 54%, #0B0F16 100%);
+    radial-gradient(720px 540px at 8% 12%, rgba(56, 189, 248, 0.08), transparent 58%),
+    radial-gradient(640px 520px at 18% 92%, rgba(16, 185, 129, 0.08), transparent 60%),
+    linear-gradient(155deg, #0B0D12 0%, #0E121B 54%, #0B0E14 100%);
 
-  --dc-canvas-sheet: rgba(11, 14, 20, 0.56);
-  --dc-glass-sidebar: rgba(17, 22, 31, 0.72);
-  --dc-glass-bar: rgba(17, 22, 31, 0.78);
+  --dc-canvas-sheet: rgba(11, 13, 18, 0.56);
+  --dc-glass-sidebar: rgba(18, 22, 31, 0.76);
+  --dc-glass-bar: rgba(18, 22, 31, 0.78);
   --dc-glass-pill: rgba(255, 255, 255, 0.07);
   --dc-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.10), inset -1px 0 0 rgba(255, 255, 255, 0.06);
+  --dc-card-rim: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 
-  --dc-surface: #161C26;
+  --dc-surface: #161B25;
   --dc-raised: #1E2533;
   --dc-inset: rgba(9, 12, 18, 0.56);
   --dc-inset-2: rgba(17, 22, 31, 0.78);
@@ -188,7 +188,7 @@
   --dc-info-line: rgba(96, 165, 250, 0.28);
   --dc-info-ink: #93C5FD;
 
-  --dc-shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 8px 24px -10px rgba(4, 7, 13, 0.56);
+  --dc-shadow-card: var(--dc-card-rim), 0 8px 24px -10px rgba(4, 7, 13, 0.54);
   --dc-shadow-pop: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 14px 36px -10px rgba(4, 7, 13, 0.68);
   --dc-shadow-modal: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 0 0 1px rgba(255, 255, 255, 0.10), 0 28px 72px -16px rgba(4, 7, 13, 0.78);
 
@@ -364,20 +364,23 @@
   --dc-s10: 56px;
 
   --dc-r-xs: 4px;
-  --dc-r-sm: 6px;
-  --dc-r-md: 8px;
-  --dc-r-lg: 12px;
-  --dc-r-xl: 14px;
+  --dc-r-sm: 7px;
+  --dc-r-md: 10px;
+  --dc-r-lg: 14px;
+  --dc-r-xl: 18px;
   --dc-r-pill: 999px;
 
   --dc-rail-w: 232px;
   --dc-topbar-h: 48px;
   --dc-statusbar-h: 32px;
 
-  --dc-dur-fast: 120ms;
-  --dc-dur-med: 180ms;
+  --dc-dur-fast: 140ms;
+  --dc-dur-med: 200ms;
+  --dc-dur-slow: 280ms;
   --dc-dur: var(--dc-dur-med);
-  --dc-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --dc-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --dc-ease-ios: cubic-bezier(0.32, 0.72, 0, 1);
+  --dc-ease: var(--dc-ease-spring);
 
   --dc-z-sticky: 20;
   --dc-z-pop: 40;

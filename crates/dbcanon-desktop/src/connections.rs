@@ -283,6 +283,46 @@ pub fn app_data_dir() -> PathBuf {
     PathBuf::from(".dbcanon")
 }
 
+fn sanitize_workspace_slug(raw: Option<&str>) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+    if let Some(text) = raw {
+        for ch in text.trim().chars() {
+            if slug.len() >= 48 {
+                break;
+            }
+            if ch.is_ascii_alphanumeric() {
+                slug.push(ch.to_ascii_lowercase());
+                last_dash = false;
+            } else if matches!(ch, '-' | '_' | ' ' | '.') && !slug.is_empty() && !last_dash {
+                slug.push('-');
+                last_dash = true;
+            }
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        "workspace".to_string()
+    } else {
+        slug
+    }
+}
+
+fn create_default_project_dir(data_dir: &Path, name: Option<&str>) -> Result<PathBuf, String> {
+    let slug = sanitize_workspace_slug(name);
+    let dir = data_dir.join("workspaces").join(slug);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("failed to create project dir: {e}"))?;
+    Ok(dir)
+}
+
+#[tauri::command]
+pub fn default_project_dir(name: Option<String>) -> Result<String, String> {
+    let dir = create_default_project_dir(&app_data_dir(), name.as_deref())?;
+    Ok(dir.to_string_lossy().to_string())
+}
+
 fn now_millis() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1570,6 +1610,32 @@ mod tests {
         assert!(profiles[0].has_password);
         let again = migrate_legacy_connections(&data_dir).unwrap();
         assert_eq!(again, 0);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn sanitize_workspace_slug_handles_empty_and_symbols() {
+        assert_eq!(sanitize_workspace_slug(None), "workspace");
+        assert_eq!(sanitize_workspace_slug(Some("   ")), "workspace");
+        assert_eq!(
+            sanitize_workspace_slug(Some("My_Project v1.2!")),
+            "my-project-v1-2"
+        );
+        assert_eq!(sanitize_workspace_slug(Some("中文项目")), "workspace");
+        assert!(sanitize_workspace_slug(Some(&"a".repeat(80))).len() <= 48);
+    }
+
+    #[test]
+    fn create_default_project_dir_creates_workspace_folder() {
+        let root = std::env::temp_dir().join(format!(
+            "dbcanon-default-proj-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = create_default_project_dir(&root, Some("Analytics Demo")).unwrap();
+        assert!(dir.is_dir());
+        assert!(dir.ends_with(Path::new("workspaces").join("analytics-demo")));
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

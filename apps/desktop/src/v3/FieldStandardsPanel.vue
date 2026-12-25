@@ -53,6 +53,12 @@ const splitMessage = ref("");
 const POLICY_PRESETS: PolicyPreset[] = ["dw", "finance", "ecommerce", "pii"];
 const STANDARDS_PACKS = ["warehouse", "finance", "ecommerce", "saas"] as const;
 type StandardsPack = (typeof STANDARDS_PACKS)[number];
+const PACK_TO_POLICY: Record<StandardsPack, PolicyPreset> = {
+  warehouse: "dw",
+  finance: "finance",
+  ecommerce: "ecommerce",
+  saas: "pii",
+};
 type PanelTab = "checks" | "glossary" | "codesets";
 
 const panelTab = ref<PanelTab>("checks");
@@ -82,6 +88,16 @@ const panelTabItems = computed<SegmentedTabItem[]>(() => [
 const visibleRoots = computed(() => filterRoots(stdRoots.value, glossaryQuery.value));
 const visibleTerms = computed(() => filterTerms(stdTerms.value, glossaryQuery.value));
 const visibleCodesets = computed(() => filterCodesets(stdCodesets.value, codesetQuery.value));
+const showUnifiedStarter = computed(
+  () =>
+    Boolean(projectRoot.value) &&
+    !stdLoading.value &&
+    !policyLoading.value &&
+    !stdRoots.value.length &&
+    !stdTerms.value.length &&
+    !stdCodesets.value.length &&
+    (!policy.value || !policy.value.found),
+);
 
 function packLabel(pack: StandardsPack): string {
   if (pack === "warehouse") return t("stdPackWarehouse");
@@ -131,12 +147,38 @@ async function handleInitStandardsPack(pack: StandardsPack): Promise<void> {
     const files = await initStandardsPack(root, pack);
     toast(t("stdPackInitDone", packLabel(pack), files.length));
     await loadStandardsBundle();
+    void runAudit();
   } catch (reason) {
     const msg = String(reason);
     stdError.value = msg;
     showToast(msg, { tone: "error" });
   } finally {
     stdPackBusy.value = null;
+  }
+}
+
+async function handleUnifiedStarterPack(pack: StandardsPack): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || stdPackBusy.value || policyInitBusy.value) return;
+  const preset = PACK_TO_POLICY[pack];
+  stdPackBusy.value = pack;
+  policyInitBusy.value = preset;
+  stdError.value = "";
+  try {
+    const [stdFiles, policyRes] = await Promise.all([
+      initStandardsPack(root, pack),
+      policyInitRules({ project_root: root, preset, overwrite: false }),
+    ]);
+    const policyCount = (policyRes?.created_files?.length ?? 0) + (policyRes?.overwritten_files?.length ?? 0);
+    toast(t("fsStarterDone", packLabel(pack), stdFiles.length + policyCount));
+    await Promise.all([loadStandardsBundle(), loadPolicy(), runAudit()]);
+  } catch (reason) {
+    const msg = String(reason);
+    stdError.value = msg;
+    showToast(msg, { tone: "error" });
+  } finally {
+    stdPackBusy.value = null;
+    policyInitBusy.value = null;
   }
 }
 
@@ -543,7 +585,12 @@ async function copySuggestion(value: string): Promise<void> {
   }
 }
 
-watch(panelTab, (next) => {
+watch(panelTab, (next, prev) => {
+  if (prev === "glossary" && stdGlossaryDirty.value) {
+    showToast(t("stdUnsavedSwitchWarn"), { tone: "warn" });
+  } else if (prev === "codesets" && stdCodesetsDirty.value) {
+    showToast(t("stdUnsavedSwitchWarn"), { tone: "warn" });
+  }
   if ((next === "glossary" || next === "codesets") && !stdRoots.value.length && !stdTerms.value.length && !stdCodesets.value.length && projectRoot.value) {
     void loadStandardsBundle();
   }
@@ -551,11 +598,12 @@ watch(panelTab, (next) => {
 
 watch(projectRoot, () => {
   void runAudit();
-  if (panelTab.value !== "checks") void loadStandardsBundle();
+  void loadStandardsBundle();
 });
 
 onMounted(() => {
   void runAudit();
+  void loadStandardsBundle();
 });
 </script>
 
@@ -566,6 +614,28 @@ onMounted(() => {
     </div>
 
     <template v-if="panelTab === 'checks'">
+    <section v-if="showUnifiedStarter" class="pc-section" :aria-label="t('fsStarterTitle')">
+      <div class="pc-head">
+        <div>
+          <div class="pc-title">{{ t("fsStarterTitle") }}</div>
+          <p class="pc-hint">{{ t("fsStarterHint") }}</p>
+        </div>
+      </div>
+      <div class="std-pack-row">
+        <button
+          v-for="pack in STANDARDS_PACKS"
+          :key="pack"
+          type="button"
+          class="btn btn-sm"
+          :class="{ 'btn-primary': pack === 'warehouse' }"
+          :disabled="stdPackBusy !== null || policyInitBusy !== null"
+          @click="handleUnifiedStarterPack(pack)"
+        >
+          {{ packLabel(pack) }}
+        </button>
+      </div>
+    </section>
+
     <div class="fs-score-card">
       <div class="fs-score-main">
         <div class="fs-score-value dc-num" :class="scoreTone">{{ report ? `${scorePct}%` : "—" }}</div>
@@ -895,7 +965,6 @@ onMounted(() => {
               <span class="dc-search__icon"><Icon name="search" :size="12" /></span>
               <input v-model="glossaryQuery" class="input" type="text" :placeholder="t('stdSearchGlossaryPlaceholder')" />
             </div>
-            <span v-if="stdGlossaryDirty" class="pc-badge is-warning">{{ t("stdDirtyBadge") }}</span>
           </div>
           <div class="pc-head-actions">
             <button type="button" class="btn btn-sm" :disabled="stdLoading || !projectRoot" @click="loadStandardsBundle()">
@@ -909,6 +978,7 @@ onMounted(() => {
               <Icon name="plus" :size="12" />
               <span>{{ t("stdAddTerm") }}</span>
             </button>
+            <span v-if="stdGlossaryDirty" class="pc-badge is-warning">{{ t("stdDirtyBadge") }}</span>
             <button
               type="button"
               class="dc-btn dc-btn--sm dc-btn--primary"
@@ -1089,7 +1159,6 @@ onMounted(() => {
               <span class="dc-search__icon"><Icon name="search" :size="12" /></span>
               <input v-model="codesetQuery" class="input" type="text" :placeholder="t('stdSearchCodesetPlaceholder')" />
             </div>
-            <span v-if="stdCodesetsDirty" class="pc-badge is-warning">{{ t("stdDirtyBadge") }}</span>
           </div>
           <div class="pc-head-actions">
             <button type="button" class="btn btn-sm" :disabled="stdLoading || !projectRoot" @click="loadStandardsBundle()">
@@ -1099,6 +1168,7 @@ onMounted(() => {
               <Icon name="plus" :size="12" />
               <span>{{ t("stdAddCodeset") }}</span>
             </button>
+            <span v-if="stdCodesetsDirty" class="pc-badge is-warning">{{ t("stdDirtyBadge") }}</span>
             <button
               type="button"
               class="dc-btn dc-btn--sm dc-btn--primary"

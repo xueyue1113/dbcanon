@@ -81,7 +81,7 @@ function toggleDensity(): void {
     <div class="statusbar-group">
       <button
         type="button"
-        class="status-pill status-link"
+        class="status-pill status-link tabular"
         :class="{ alert: decideGroups > 0 }"
         :aria-label="t('statusDecideGroups', decideGroups)"
         @click="go('issues')"
@@ -118,3 +118,20 @@ function toggleDensity(): void {
     </div>
   </footer>
 </template>
+
+<style scoped>
+.dc-statusbar {
+  font-variant-numeric: tabular-nums;
+}
+
+.status-pill {
+  transition: background var(--dc-dur-fast) var(--dc-ease), color var(--dc-dur-fast) var(--dc-ease);
+}
+
+.topbar-env-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--dc-r-pill);
+  flex-shrink: 0;
+}
+</style>

@@ -143,7 +143,7 @@ tabStore.activeId = activeId.value;
 </script>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, watch } from "vue";
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, watch } from "vue";
 import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
 import { downloadBlob, tryCopyText } from "./clipboard";
@@ -151,7 +151,8 @@ import { tauriQueryBackend } from "../api/query-backend";
 import { validateSql } from "../ipc";
 import type { ConnectionTarget, QueryHistoryListResult, SavedSqlEntry, TruncationReason } from "../types";
 import { catalogFields, tableDetail, type CatalogColumn } from "./api";
-import { maskDisplayCellValue } from "./activeMask";
+import { aiSqlAssist, parseAiError, type AiSqlAssistView } from "./api/ai";
+import { maskCellValue, maskDisplayCellValue } from "./activeMask";
 import {
   activeConnection,
   detail,
@@ -949,13 +950,74 @@ function syncEditorScroll(): void {
 }
 
 const presets = computed(() => {
-  const table = state.table || "orders";
+  const table = state.table || overview.value?.tables?.[0]?.name || "orders";
+  const lowerTable = table.toLowerCase();
+  const shortTable = lowerTable.split(".").pop() ?? lowerTable;
+  const matchTable = (col: { table: string }) => {
+    const colTable = col.table.toLowerCase();
+    return colTable === lowerTable || (colTable.split(".").pop() ?? colTable) === shortTable;
+  };
+  const loadedMatches = loadedColumns.value.filter(matchTable);
+  const cols = (loadedMatches.length ? loadedMatches : (detail.value?.columns ?? []).filter(matchTable)).slice(0, 6);
+  const nullRateSql = cols.length
+    ? `SELECT COUNT(*) AS total_rows, ${cols.map((col) => `SUM(CASE WHEN ${col.name} IS NULL THEN 1 ELSE 0 END) AS ${col.name.replace(/[^A-Za-z0-9_]/g, "_")}_nulls`).join(", ")} FROM ${table}`
+    : `SELECT COUNT(*) AS total_rows FROM ${table}`;
   return [
     { key: "presetTableStat", sql: `select * from ${table} limit 50` },
-    { key: "presetNullRate", sql: `select count(*) as total from ${table}` },
+    { key: "presetNullRate", sql: nullRateSql },
     { key: "presetRecentRows", sql: `select * from ${table} order by 1 desc limit 50` },
   ];
 });
+
+const aiPrompt = ref("");
+const aiBusy = ref(false);
+const aiResult = ref<AiSqlAssistView | null>(null);
+const aiError = ref("");
+
+async function runAiSqlAssist(mode: "generate" | "fix"): Promise<void> {
+  const tab = active.value;
+  if (!tab || aiBusy.value) return;
+  const promptText = aiPrompt.value.trim();
+  const errText = mode === "fix" ? (error.value?.message ?? "") : "";
+  if (mode === "generate" && !promptText) return;
+  aiBusy.value = true;
+  aiError.value = "";
+  try {
+    const res = await aiSqlAssist({
+      project_root: projectRoot.value,
+      prompt: promptText || (mode === "fix" ? qText("修复当前 SQL 错误", "Fix the current SQL error") : ""),
+      current_sql: tab.sql ?? "",
+      error_message: errText,
+      dialect: activeConnection.value?.type_key ?? "",
+      focus_table: state.table || referencedTables.value[0]?.name || overview.value?.tables?.[0]?.name || "",
+    });
+    if (res.sql && res.sql.trim()) {
+      tab.sql = res.sql.trim();
+      caretPos.value = tab.sql.length;
+    }
+    aiResult.value = res;
+  } catch (reason) {
+    const parsed = parseAiError(reason);
+    const code = parsed?.code ?? "";
+    if (code === "not_configured" || code === "unauthorized" || code === "feature_disabled") {
+      aiError.value = t("queryAiNotConfigured");
+      showToast(t("queryAiNotConfigured"), {
+        tone: "warn",
+        action: {
+          label: t("queryAiOpenSettings"),
+          onClick: () => {
+            state.settingsSection = "ai";
+            state.settingsOpen = true;
+          },
+        },
+      });
+    } else {
+      aiError.value = parsed?.message || String(reason);
+    }
+  } finally {
+    aiBusy.value = false;
+  }
+}
 
 function target(): ConnectionTarget {
   const connection = activeConnection.value;
@@ -1262,10 +1324,33 @@ function rawCell(value: unknown): string {
 
 const privacyDemoMask = ref(false);
 
-function displayCell(value: unknown): string {
+const sensitiveMaskColumns = computed<Set<string>>(() => {
+  const set = new Set<string>();
+  for (const col of [...loadedColumns.value, ...(detail.value?.columns ?? [])]) {
+    if (!isSensitiveColumn(col)) continue;
+    const lower = col.name.trim().toLowerCase();
+    if (!lower) continue;
+    set.add(lower);
+    set.add(lower.split(".").pop() ?? lower);
+  }
+  return set;
+});
+
+watch(privacyDemoMask, () => {
+  cellPopover.value = null;
+});
+
+function displayCell(value: unknown, colName?: string): string {
   if (isNullCell(value)) return t("queryCellNull");
   const raw = rawCell(value);
-  return privacyDemoMask.value ? maskDisplayCellValue(raw) : raw;
+  if (!privacyDemoMask.value) return raw;
+  return colName ? maskCellValue(raw, colName, sensitiveMaskColumns.value) : maskDisplayCellValue(raw);
+}
+
+function exportCellText(value: unknown, colName: string): string {
+  if (isNullCell(value)) return "";
+  const raw = rawCell(value);
+  return privacyDemoMask.value ? maskCellValue(raw, colName, sensitiveMaskColumns.value) : raw;
 }
 
 function mdCell(text: string): string {
@@ -1286,7 +1371,7 @@ function markdown(): string {
   const head = `| ${cols.map((column) => mdCell(column.name)).join(" | ")} |`;
   const sep = `| ${cols.map(() => "---").join(" | ")} |`;
   const body = displayResultRows.value.map(
-    ({ row }) => `| ${cols.map((column) => mdCell(rawCell(row[column.index]))).join(" | ")} |`,
+    ({ row }) => `| ${cols.map((column) => mdCell(exportCellText(row[column.index], column.name))).join(" | ")} |`,
   );
   return [head, sep, ...body].join("\n");
 }
@@ -1305,7 +1390,7 @@ function buildCsvText(): string {
   if (!cols.length) return "";
   const lines = [cols.map((column) => csvCell(column.name)).join(",")];
   for (const { row } of displayResultRows.value) {
-    lines.push(cols.map((column) => csvCell(rawCell(row[column.index]))).join(","));
+    lines.push(cols.map((column) => csvCell(exportCellText(row[column.index], column.name))).join(","));
   }
   return lines.join("\n");
 }
@@ -1347,7 +1432,12 @@ function buildRowObject(row: unknown[], columns: { name: string }[]): Record<str
   const keys = uniqueColumnKeys(columns);
   const record: Record<string, unknown> = {};
   for (let i = 0; i < keys.length; i++) {
-    record[keys[i]] = typedCellValue(row[i]);
+    const val = row[i];
+    if (privacyDemoMask.value && !isNullCell(val)) {
+      record[keys[i]] = maskCellValue(rawCell(val), columns[i]?.name, sensitiveMaskColumns.value);
+    } else {
+      record[keys[i]] = typedCellValue(val);
+    }
   }
   return record;
 }
@@ -1705,14 +1795,15 @@ const inspectedRowFields = computed(() => {
     .map((column, colIndex) => {
       const raw = row[colIndex];
       const isNull = isNullCell(raw);
-      const text = isNull ? t("queryCellNull") : rawCell(raw);
+      const masked = isNull ? "" : exportCellText(raw, column.name);
+      const text = isNull ? t("queryCellNull") : masked;
       return {
         key: `${colIndex}-${column.name}`,
         name: column.name,
         dataType: column.data_type,
         isNull,
         text,
-        copyValue: isNull ? "" : rawCell(raw),
+        copyValue: masked,
       };
     })
     .filter((item) => !needle || item.name.toLowerCase().includes(needle) || item.text.toLowerCase().includes(needle));
@@ -2509,21 +2600,24 @@ function openCellPopover(event: MouseEvent, rowIndex: number, colIndex: number):
   const col = result.columns[colIndex];
   const cell = result.rows[rowIndex][colIndex];
   const isNull = isNullCell(cell);
-  const raw = isNull ? "" : rawCell(cell);
-  const prettyJson = isNull ? "" : detectCellJson(raw);
+  const raw = isNull ? "" : exportCellText(cell, col.name);
+  const rawPretty = isNull ? "" : detectCellJson(rawCell(cell));
+  const prettyJson = isNull || !rawPretty ? "" : privacyDemoMask.value ? maskCellValue(rawPretty, col.name, sensitiveMaskColumns.value) : rawPretty;
   const typed = typedCellValue(cell);
   const valueKind = isNull
     ? "NULL"
     : prettyJson
       ? "JSON"
-      : typeof typed === "number" || (/int|num|dec|float|double|real|bigint/i.test(col.data_type || "") && raw.trim() !== "" && Number.isFinite(Number(raw)))
+      : typeof typed === "number" || (/int|num|dec|float|double|real|bigint/i.test(col.data_type || "") && rawCell(cell).trim() !== "" && Number.isFinite(Number(rawCell(cell))))
         ? "NUMBER"
         : typeof typed === "boolean"
           ? "BOOL"
           : "TEXT";
   const whereClause = isNull
     ? `WHERE ${col.name} IS NULL`
-    : `WHERE ${col.name} = ${sqlLiteralForCell(cell, col.data_type)}`;
+    : privacyDemoMask.value
+      ? ""
+      : `WHERE ${col.name} = ${sqlLiteralForCell(cell, col.data_type)}`;
   const maxW = typeof window !== "undefined" ? window.innerWidth : 1200;
   const maxH = typeof window !== "undefined" ? window.innerHeight : 800;
   const x = Math.max(12, Math.min(event.clientX + 10, maxW - 380));
@@ -2555,6 +2649,11 @@ async function copyCellPopoverValue(): Promise<void> {
 
 async function copyCellPopoverWhere(): Promise<void> {
   if (!cellPopover.value) return;
+  if (privacyDemoMask.value && !cellPopover.value.isNull) {
+    showToast(t("queryPrivacyCopyBlocked"), { tone: "warn" });
+    return;
+  }
+  if (!cellPopover.value.whereClause) return;
   if (!(await tryCopyText(cellPopover.value.whereClause))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(qText("已复制 WHERE 条件", "Copied WHERE clause"));
 }
@@ -2587,12 +2686,27 @@ interface TabToolState {
 const tabToolStates = new Map<string, TabToolState>();
 const exportMenuOpen = ref(false);
 const exportMenuRef = ref<HTMLElement | null>(null);
+const resultToolsOpen = ref(false);
+const resultToolsRef = ref<HTMLElement | null>(null);
+const quickLibraryOpen = ref(false);
+const quickLibraryTab = ref<"saved" | "history">("saved");
+const quickLibraryCount = computed(
+  () => saved.value.length + localSnippets.value.length + (history.value?.entries?.length ?? 0),
+);
 
 function onExportMenuDocClick(event: MouseEvent): void {
   if (!exportMenuOpen.value) return;
   const target = event.target as Node | null;
   if (exportMenuRef.value && target && !exportMenuRef.value.contains(target)) {
     exportMenuOpen.value = false;
+  }
+}
+
+function onResultToolsDocClick(event: MouseEvent): void {
+  if (!resultToolsOpen.value) return;
+  const target = event.target as Node | null;
+  if (resultToolsRef.value && target && !resultToolsRef.value.contains(target)) {
+    resultToolsOpen.value = false;
   }
 }
 
@@ -2605,10 +2719,26 @@ registerDismissable({
 });
 
 registerDismissable({
+  active: () => resultToolsOpen.value,
+  priority: 45,
+  onDismiss: () => {
+    resultToolsOpen.value = false;
+  },
+});
+
+registerDismissable({
   active: () => exportMenuOpen.value,
   priority: 45,
   onDismiss: () => {
     exportMenuOpen.value = false;
+  },
+});
+
+registerDismissable({
+  active: () => quickLibraryOpen.value,
+  priority: 40,
+  onDismiss: () => {
+    quickLibraryOpen.value = false;
   },
 });
 
@@ -2620,6 +2750,7 @@ function resetResultTools(): void {
   hiddenCols.value = new Set();
   pinnedCols.value = [];
   colPickerOpen.value = false;
+  resultToolsOpen.value = false;
   exportMenuOpen.value = false;
   cellPopover.value = null;
   chartHoverIdx.value = null;
@@ -2653,6 +2784,7 @@ function restoreTabToolState(tabId: string): void {
   hiddenCols.value = new Set(savedState.hiddenCols);
   pinnedCols.value = [...savedState.pinnedCols];
   colPickerOpen.value = false;
+  resultToolsOpen.value = false;
   exportMenuOpen.value = false;
   cellPopover.value = null;
   chartHoverIdx.value = null;
@@ -2693,17 +2825,41 @@ onBeforeUnmount(() => {
     persistTabs();
   }
   window.removeEventListener("dbcanon:snippets-changed", onSnippetsChanged);
-  window.removeEventListener("keydown", onInspectorKey);
+  unbindInspectorKey();
   window.removeEventListener("click", onColPickerDocClick);
+  window.removeEventListener("click", onResultToolsDocClick);
   window.removeEventListener("click", onExportMenuDocClick);
   window.removeEventListener("click", onCellPopoverDocClick);
+});
+
+let inspectorKeyBound = false;
+
+function bindInspectorKey(): void {
+  if (inspectorKeyBound) return;
+  window.addEventListener("keydown", onInspectorKey);
+  inspectorKeyBound = true;
+}
+
+function unbindInspectorKey(): void {
+  if (!inspectorKeyBound) return;
+  window.removeEventListener("keydown", onInspectorKey);
+  inspectorKeyBound = false;
+}
+
+onActivated(() => {
+  bindInspectorKey();
+});
+
+onDeactivated(() => {
+  unbindInspectorKey();
 });
 
 onMounted(() => {
   syncTabScope(tabScopeKey.value);
   window.addEventListener("dbcanon:snippets-changed", onSnippetsChanged);
-  window.addEventListener("keydown", onInspectorKey);
+  bindInspectorKey();
   window.addEventListener("click", onColPickerDocClick);
+  window.addEventListener("click", onResultToolsDocClick);
   window.addEventListener("click", onExportMenuDocClick);
   window.addEventListener("click", onCellPopoverDocClick);
   if (pendingQueryIntent.value) {
@@ -2856,6 +3012,17 @@ onMounted(() => {
             <button
               type="button"
               class="btn btn-sm"
+              :class="quickLibraryOpen ? 'btn-primary' : 'btn-quiet'"
+              :aria-expanded="quickLibraryOpen"
+              @click="quickLibraryOpen = !quickLibraryOpen"
+            >
+              <Icon name="list" :size="12" />
+              <span>{{ t("queryQuickLibrary") }}</span>
+              <span v-if="quickLibraryCount" class="mono tabular">{{ quickLibraryCount }}</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
               :class="builderOpen ? 'btn-primary' : 'btn-quiet'"
               :aria-expanded="builderOpen"
               @click="toggleBuilderOpen()"
@@ -2887,6 +3054,112 @@ onMounted(() => {
             >
               <Icon name="play" :size="12" />
               <span>{{ t("runQuery") }}</span>
+            </button>
+          </div>
+        </div>
+        <div
+          v-if="quickLibraryOpen"
+          class="well"
+          style="display:flex;flex-direction:column;gap:8px;padding:8px 12px;border-radius:0;border-left:0;border-right:0;border-top:0;"
+        >
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div class="seg-tabs sm" role="tablist">
+              <button
+                type="button"
+                class="seg-tab"
+                :class="{ active: quickLibraryTab === 'saved' }"
+                :aria-selected="quickLibraryTab === 'saved'"
+                role="tab"
+                @click="quickLibraryTab = 'saved'"
+              >
+                {{ t("queryQuickSavedTab") }} ({{ saved.length + localSnippets.length }})
+              </button>
+              <button
+                type="button"
+                class="seg-tab"
+                :class="{ active: quickLibraryTab === 'history' }"
+                :aria-selected="quickLibraryTab === 'history'"
+                role="tab"
+                @click="quickLibraryTab = 'history'"
+              >
+                {{ t("queryQuickHistoryTab") }} ({{ (history?.entries ?? []).length }})
+              </button>
+            </div>
+            <button type="button" class="btn btn-sm btn-ghost" :aria-label="t('close')" @click="quickLibraryOpen = false">
+              <Icon name="close" :size="12" />
+            </button>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px;max-height:200px;overflow-y:auto;">
+            <template v-if="quickLibraryTab === 'saved'">
+              <div v-if="!saved.length && !localSnippets.length" class="section-note">{{ t("savedEmpty") }}</div>
+              <button
+                v-for="entry in saved"
+                :key="`ql-s-${entry.path}`"
+                type="button"
+                class="export-file-btn query-history-row"
+                @click="openSaved(entry.path); quickLibraryOpen = false"
+              >
+                <span class="mono query-saved-title">{{ entry.title }}</span>
+                <span class="section-note query-saved-time">{{ formatStamp(entry.updated_at, state.lang) }}</span>
+              </button>
+              <button
+                v-for="snip in localSnippets"
+                :key="`ql-n-${snip.id}`"
+                type="button"
+                class="export-file-btn query-history-row"
+                :title="snip.sql"
+                @click="loadSqlSafely(snip.sql, snip.title); quickLibraryOpen = false"
+              >
+                <span class="mono query-saved-title">{{ snip.title }}</span>
+                <span class="mono query-history-sql">{{ snip.sql.slice(0, 60) }}</span>
+              </button>
+            </template>
+            <template v-else>
+              <div v-if="!(history?.entries ?? []).length" class="section-note">{{ t("historyEmpty") }}</div>
+              <button
+                v-for="entry in history?.entries ?? []"
+                :key="`ql-h-${entry.id}`"
+                type="button"
+                class="export-file-btn query-history-row"
+                @click="loadSqlSafely(entry.sql); quickLibraryOpen = false"
+              >
+                <span class="mono query-history-time">{{ formatStamp(entry.executed_at, state.lang) }}</span>
+                <span class="query-history-mark" :class="entry.success ? 'ok' : 'fail'">{{ entry.success ? "✓" : "✕" }}</span>
+                <span class="mono query-history-sql">{{ entry.sql.slice(0, 72) }}</span>
+              </button>
+            </template>
+          </div>
+        </div>
+        <div class="query-ai-bar" style="display:flex;flex-direction:column;gap:6px;padding:8px 12px;border-bottom:1px solid var(--dc-border);">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <Icon name="sparkles" :size="13" />
+            <input
+              v-model="aiPrompt"
+              type="text"
+              class="input"
+              style="flex:1 1 auto;min-width:0;"
+              :placeholder="t('queryAiPlaceholder')"
+              :aria-label="t('queryAiPlaceholder')"
+              :disabled="aiBusy"
+              @keydown.enter.prevent="runAiSqlAssist('generate')"
+            />
+            <button
+              type="button"
+              class="btn btn-sm btn-primary"
+              :disabled="aiBusy || !aiPrompt.trim()"
+              @click="runAiSqlAssist('generate')"
+            >
+              {{ aiBusy ? t("queryAiWorking") : t("queryAiGenerate") }}
+            </button>
+          </div>
+          <div v-if="aiResult || aiError" style="display:flex;align-items:center;gap:8px;justify-content:space-between;">
+            <span v-if="aiError" class="section-note" style="color:var(--dc-danger,#c0392b);margin:0;">{{ aiError }}</span>
+            <div v-else-if="aiResult" style="display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap;">
+              <span class="section-note" style="margin:0;">{{ aiResult.explanation }}</span>
+              <span class="dc-badge mono">{{ aiResult.model || aiResult.provider }}</span>
+            </div>
+            <button type="button" class="btn btn-sm btn-ghost" :aria-label="t('close')" @click="aiResult = null; aiError = ''">
+              <Icon name="close" :size="11" />
             </button>
           </div>
         </div>
@@ -3148,6 +3421,17 @@ onMounted(() => {
           :summary="errorHint || error.message"
           :detail="!errorIsLimitInSubquery && errorHint ? error.message : undefined"
         />
+        <div style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+          <button
+            type="button"
+            class="btn btn-sm btn-primary"
+            :disabled="aiBusy"
+            @click="runAiSqlAssist('fix')"
+          >
+            <Icon name="sparkles" :size="12" />
+            <span>{{ aiBusy ? t("queryAiWorking") : t("queryAiFixBtn") }}</span>
+          </button>
+        </div>
         <pre v-if="errorSuggestion" class="query-error-suggestion"><code>{{ errorSuggestion }}</code></pre>
       </div>
 
@@ -3208,18 +3492,70 @@ onMounted(() => {
               {{ t("queryResultFilteredCount", displayResultRows.length, (resultView()?.rows ?? []).length) }}
             </span>
             <span v-if="resultView() && (resultView()?.rows ?? []).length && !resultQuery.trim()" class="section-note query-result-hint">{{ t("queryRowInspectorHint") }}</span>
-            <div v-if="resultView()" ref="colPickerRef" class="query-col-picker-wrap">
+            <span v-if="snapshotDiff.active" class="query-snapshot-delta mono tabular">
+              {{ t("querySnapshotSummary", snapshotDiff.added, snapshotDiff.changed, snapshotDiff.removed) }}
+            </span>
+            <button
+              v-if="resultView()"
+              type="button"
+              class="btn btn-sm"
+              :class="{ 'btn-primary': privacyDemoMask }"
+              :title="t('queryPrivacyDemoActive')"
+              @click="privacyDemoMask = !privacyDemoMask"
+            >
+              <span>{{ t("queryPrivacyDemo") }}</span>
+            </button>
+            <div v-if="resultView()" ref="resultToolsRef" class="query-col-picker-wrap">
               <button
                 type="button"
                 class="btn btn-sm"
-                :aria-expanded="colPickerOpen"
-                @click.stop="colPickerOpen = !colPickerOpen"
+                :aria-expanded="resultToolsOpen || colPickerOpen"
+                @click.stop="resultToolsOpen = !resultToolsOpen; colPickerOpen = false; exportMenuOpen = false"
               >
-                <Icon name="filter" :size="11" />
-                <span>{{ t("queryColumnsBtn") }}</span>
-                <span v-if="hiddenCols.size" class="mono tabular">({{ visibleColumnIndices.length }}/{{ (resultView()?.columns ?? []).length }})</span>
+                <span>⋯ {{ t("queryResultTools") }}</span>
               </button>
-              <div v-if="colPickerOpen" class="query-col-picker-pop" role="menu">
+              <div v-if="resultToolsOpen" class="query-col-picker-pop row-more-menu" role="menu">
+                <button
+                  type="button"
+                  class="row-more-item"
+                  role="menuitem"
+                  @click.stop="resultToolsOpen = false; colPickerOpen = true"
+                >
+                  <Icon name="filter" :size="12" />
+                  <span>{{ t("queryColumnsBtn") }}</span>
+                  <span v-if="hiddenCols.size" class="mono tabular">({{ visibleColumnIndices.length }}/{{ (resultView()?.columns ?? []).length }})</span>
+                </button>
+                <button
+                  type="button"
+                  class="row-more-item"
+                  role="menuitem"
+                  @click="resultToolsOpen = false; pinSnapshot()"
+                >
+                  <Icon name="lock" :size="12" />
+                  <span>{{ snapshot ? t("querySnapshotPinned") : t("querySnapshotPin") }}</span>
+                </button>
+                <button
+                  v-if="snapshot"
+                  type="button"
+                  class="row-more-item"
+                  role="menuitem"
+                  @click="resultToolsOpen = false; toggleCompareSnapshot()"
+                >
+                  <Icon name="layers" :size="12" />
+                  <span>{{ t("querySnapshotCompare") }}</span>
+                </button>
+                <button
+                  v-if="snapshot"
+                  type="button"
+                  class="row-more-item danger"
+                  role="menuitem"
+                  @click="resultToolsOpen = false; clearSnapshot()"
+                >
+                  <Icon name="close" :size="12" />
+                  <span>{{ t("querySnapshotClear") }}</span>
+                </button>
+              </div>
+              <div v-if="colPickerOpen" ref="colPickerRef" class="query-col-picker-pop" role="menu">
                 <div class="query-col-picker-head">
                   <span>{{ t("queryColumnsTitle") }}</span>
                   <button type="button" class="btn btn-sm btn-ghost" @click="showAllColumns()">{{ t("queryColumnsShowAll") }}</button>
@@ -3238,53 +3574,12 @@ onMounted(() => {
                 </label>
               </div>
             </div>
-            <button
-              v-if="resultView()"
-              type="button"
-              class="btn btn-sm"
-              @click="pinSnapshot()"
-            >
-              <Icon name="lock" :size="11" />
-              <span>{{ snapshot ? t("querySnapshotPinned") : t("querySnapshotPin") }}</span>
-            </button>
-            <button
-              v-if="resultView() && snapshot"
-              type="button"
-              class="btn btn-sm"
-              :class="{ 'btn-primary': compareSnapshot && snapshotCompatible }"
-              @click="toggleCompareSnapshot()"
-            >
-              <span>{{ t("querySnapshotCompare") }}</span>
-            </button>
-            <span v-if="snapshotDiff.active" class="query-snapshot-delta mono tabular">
-              {{ t("querySnapshotSummary", snapshotDiff.added, snapshotDiff.changed, snapshotDiff.removed) }}
-            </span>
-            <button
-              v-if="snapshot"
-              type="button"
-              class="btn btn-sm btn-ghost"
-              :aria-label="t('querySnapshotClear')"
-              :title="t('querySnapshotClear')"
-              @click="clearSnapshot()"
-            >
-              <Icon name="close" :size="11" />
-            </button>
-            <button
-              v-if="resultView()"
-              type="button"
-              class="btn btn-sm"
-              :class="{ 'btn-primary': privacyDemoMask }"
-              :title="t('queryPrivacyDemoActive')"
-              @click="privacyDemoMask = !privacyDemoMask"
-            >
-              <span>{{ t("queryPrivacyDemo") }}</span>
-            </button>
             <div v-if="resultView()" ref="exportMenuRef" class="query-col-picker-wrap">
               <button
                 type="button"
                 class="btn btn-sm"
                 :aria-expanded="exportMenuOpen"
-                @click.stop="exportMenuOpen = !exportMenuOpen"
+                @click.stop="exportMenuOpen = !exportMenuOpen; resultToolsOpen = false; colPickerOpen = false"
               >
                 <Icon name="export" :size="11" />
                 <span>{{ t("export") }}</span>
@@ -3754,7 +4049,7 @@ onMounted(() => {
                   @dblclick.stop="openCellPopover($event, item.origIndex, cellIndex)"
                 >
                   <span class="query-cell-inner">
-                    <span class="query-cell-text">{{ displayCell(item.row[cellIndex]) }}</span>
+                    <span class="query-cell-text">{{ displayCell(item.row[cellIndex], resultView()?.columns[cellIndex]?.name) }}</span>
                     <button
                       type="button"
                       class="query-cell-inspect-btn"

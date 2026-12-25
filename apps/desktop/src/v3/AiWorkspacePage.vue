@@ -5,25 +5,44 @@ import { consumePendingAiContext, formatContextPrompt, pendingAiContext } from "
 import {
   SLASH_COMMANDS,
   STUDIO_PERSONAS,
-  buildLocalAssistantReply,
+  aiStudioChat,
+  archiveStudioSession,
+  clearStudioSessionMessages,
   createStudioSession,
+  deleteStudioSession,
   estimateSessionTokens,
   exportSessionMarkdown,
   extractMentionToken,
   extractSlashToken,
   filterMentionCandidates,
   forkStudioSession,
+  hasTauriIpc,
   loadStorageSettings,
   loadStudioSessions,
+  renameStudioSession,
   sanitizeOutboundText,
   saveStudioSessions,
+  studioKbSearch,
+  type AiStudioHistoryItem,
+  type AiStudioKbHit,
   type MentionCandidate,
   type StudioCitation,
   type StudioPersonaId,
   type StudioSession,
   type YamlDiffCard,
 } from "./api/studio";
-import { go, openLineageForTable, openTable, overview, showToast, t } from "./state";
+import { useQueryPreset } from "./queryBus";
+import {
+  aiConfig,
+  go,
+  openLineageForTable,
+  openTable,
+  overview,
+  projectRoot,
+  showToast,
+  state,
+  t,
+} from "./state";
 
 const TOKEN_BUDGET_MAX = 16000;
 
@@ -33,14 +52,23 @@ if (!sessions.value.length) {
   saveStudioSessions(sessions.value);
 }
 
-const activeSessionId = ref(sessions.value[0].id);
+const activeSessionId = ref(
+  (sessions.value.find((s) => !s.archived) ?? sessions.value[0]).id,
+);
+const sessionFilter = ref<"active" | "archived">("active");
 const sessionSearch = ref("");
+const renamingSessionId = ref("");
+const renamingTitle = ref("");
+const confirmDeleteId = ref("");
 const draft = ref("");
 const sending = ref(false);
 const editingDiffId = ref("");
 const editingDiffText = ref("");
 const storageSettings = ref(loadStorageSettings());
-let replyTimer: number | null = null;
+let requestSeq = 0;
+
+const activeSessionCount = computed(() => sessions.value.filter((s) => !s.archived).length);
+const archivedSessionCount = computed(() => sessions.value.filter((s) => Boolean(s.archived)).length);
 
 const activeSession = computed<StudioSession>(
   () => sessions.value.find((s) => s.id === activeSessionId.value) ?? sessions.value[0],
@@ -48,8 +76,12 @@ const activeSession = computed<StudioSession>(
 
 const filteredSessions = computed(() => {
   const q = sessionSearch.value.trim().toLowerCase();
-  if (!q) return sessions.value;
-  return sessions.value.filter((s) => s.title.toLowerCase().includes(q));
+  return sessions.value.filter((s) => {
+    const matchesTab = sessionFilter.value === "archived" ? Boolean(s.archived) : !s.archived;
+    if (!matchesTab) return false;
+    if (!q) return true;
+    return s.title.toLowerCase().includes(q);
+  });
 });
 
 const tableNames = computed<string[]>(() => {
@@ -57,20 +89,20 @@ const tableNames = computed<string[]>(() => {
   return rows.map((row) => row.name).filter(Boolean);
 });
 
+const isAiConfigured = computed(() => {
+  const cfg = aiConfig.value;
+  if (!cfg || !cfg.feature_enabled) return false;
+  if (!cfg.kind || cfg.kind === "disabled") return false;
+  return Boolean(cfg.has_key || cfg.kind === "ollama" || cfg.base_url);
+});
+
 const mentionCandidates = computed<MentionCandidate[]>(() => {
   const items: MentionCandidate[] = [];
-  for (const name of tableNames.value.slice(0, 40)) {
+  for (const name of tableNames.value.slice(0, 60)) {
     items.push({ kind: "table", value: name, label: `@table:${name}`, detail: "table" });
     items.push({ kind: "lineage", value: name, label: `@lineage:${name}`, detail: "lineage" });
   }
-  items.push(
-    { kind: "metric", value: "gmv_daily", label: "@metric:gmv_daily", detail: "metric" },
-    { kind: "glossary", value: "customer_id", label: "@glossary:customer_id", detail: "glossary" },
-    { kind: "domain", value: "commerce", label: "@domain:commerce", detail: "domain" },
-    { kind: "kb", value: "governance-sop", label: "@kb:governance-sop", detail: "kb" },
-    { kind: "patrol", value: "latest", label: "@patrol:latest", detail: "patrol" },
-    { kind: "snippet", value: "readonly-select", label: "@snippet:readonly-select", detail: "snippet" },
-  );
+  items.push({ kind: "patrol", value: "latest", label: "@patrol:latest", detail: "patrol" });
   return items;
 });
 
@@ -103,21 +135,92 @@ function persist(): void {
   saveStudioSessions(sessions.value);
 }
 
+function ensureActiveSessionExists(): void {
+  if (!sessions.value.some((s) => !s.archived)) {
+    const created = createStudioSession(t("studioDefaultSession"), "architect");
+    sessions.value.unshift(created);
+    activeSessionId.value = created.id;
+    sessionFilter.value = "active";
+  } else if (!sessions.value.some((s) => s.id === activeSessionId.value)) {
+    const fallback = sessions.value.find((s) => !s.archived) ?? sessions.value[0];
+    activeSessionId.value = fallback.id;
+  }
+}
+
 function createNewSession(): void {
   const created = createStudioSession(
     `${t("studioDefaultSession")} ${sessions.value.length + 1}`,
     activeSession.value.persona,
   );
   sessions.value.unshift(created);
+  sessionFilter.value = "active";
   activeSessionId.value = created.id;
+  confirmDeleteId.value = "";
   persist();
 }
 
 function forkActiveSession(): void {
   const forked = forkStudioSession(activeSession.value, t("studioForkSession"));
   sessions.value.unshift(forked);
+  sessionFilter.value = "active";
   activeSessionId.value = forked.id;
   persist();
+}
+
+function startRenameSession(session: StudioSession): void {
+  renamingSessionId.value = session.id;
+  renamingTitle.value = session.title;
+  confirmDeleteId.value = "";
+}
+
+function commitRenameSession(id: string): void {
+  if (renamingSessionId.value !== id) return;
+  sessions.value = renameStudioSession(sessions.value, id, renamingTitle.value);
+  renamingSessionId.value = "";
+  renamingTitle.value = "";
+  saveStudioSessions(sessions.value);
+}
+
+function cancelRenameSession(): void {
+  renamingSessionId.value = "";
+  renamingTitle.value = "";
+}
+
+function toggleArchiveSession(session: StudioSession): void {
+  const nextArchived = !session.archived;
+  sessions.value = archiveStudioSession(sessions.value, session.id, nextArchived);
+  confirmDeleteId.value = "";
+  if (nextArchived && activeSessionId.value === session.id) {
+    ensureActiveSessionExists();
+  }
+  saveStudioSessions(sessions.value);
+  showToast(
+    nextArchived ? t("studioSessionArchivedToast") : t("studioSessionRestoredToast"),
+    { tone: "info" },
+  );
+}
+
+function requestDeleteSession(id: string): void {
+  if (confirmDeleteId.value !== id) {
+    confirmDeleteId.value = id;
+    return;
+  }
+  if (activeSessionId.value === id) {
+    stopGeneration();
+  }
+  sessions.value = deleteStudioSession(sessions.value, id);
+  confirmDeleteId.value = "";
+  ensureActiveSessionExists();
+  saveStudioSessions(sessions.value);
+  showToast(t("studioSessionDeletedToast"), { tone: "info" });
+}
+
+function clearActiveMessages(): void {
+  if (!activeSession.value.messages.length) return;
+  stopGeneration();
+  sessions.value = clearStudioSessionMessages(sessions.value, activeSession.value.id);
+  saveStudioSessions(sessions.value);
+  showToast(t("studioSessionClearedToast"), { tone: "info" });
 }
 
 async function copySessionMarkdown(): Promise<void> {
@@ -135,8 +238,24 @@ function setPersona(id: StudioPersonaId): void {
   persist();
 }
 
+const starterPrompts = computed(() => {
+  const sample = tableNames.value[0];
+  const target = sample ? `@table:${sample}` : "";
+  return [
+    { id: "explain", labelKey: "studioStarterExplain", prompt: `/explain ${target}`.trim() },
+    { id: "trace", labelKey: "studioStarterTrace", prompt: `/trace ${target}`.trim() },
+    { id: "sql", labelKey: "studioStarterSql", prompt: `/draft-sql ${target}`.trim() },
+    { id: "audit", labelKey: "studioStarterAudit", prompt: `/audit ${target}`.trim() },
+  ];
+});
+
 function applySlashCommand(template: string): void {
   draft.value = template;
+}
+
+function runStarterPrompt(promptText: string): void {
+  draft.value = promptText;
+  sendPrompt();
 }
 
 function insertMention(item: MentionCandidate): void {
@@ -173,18 +292,109 @@ function removePin(id: string): void {
 }
 
 function stopGeneration(): void {
-  if (replyTimer !== null) {
-    window.clearTimeout(replyTimer);
-    replyTimer = null;
-  }
+  requestSeq += 1;
   sending.value = false;
 }
 
-function sendPrompt(): void {
+function openAiSettings(): void {
+  state.settingsSection = "ai";
+  state.settingsOpen = true;
+}
+
+function openSqlInQuery(sql: string): void {
+  useQueryPreset(sql, "AI Draft");
+  showToast(t("studioSqlDraftSent"), { tone: "info" });
+  go("query");
+}
+
+function matchLocalTables(query: string): string[] {
+  const tokens = query
+    .toLowerCase()
+    .split(/[^a-z0-9_\u4e00-\u9fff]+/)
+    .filter((tok) => tok.length >= 2 && !tok.startsWith("table"));
+  if (!tokens.length) return tableNames.value.slice(0, 5);
+  return tableNames.value
+    .filter((name) => {
+      const lower = name.toLowerCase();
+      return tokens.some((tok) => lower.includes(tok));
+    })
+    .slice(0, 8);
+}
+
+async function runLocalFallbackSearch(
+  session: StudioSession,
+  prompt: string,
+  seq: number,
+  note?: string,
+): Promise<void> {
+  const matchedTables = matchLocalTables(prompt);
+  let kbHits: AiStudioKbHit[] = [];
+  if (hasTauriIpc() && projectRoot.value) {
+    try {
+      const hits = await studioKbSearch(projectRoot.value, prompt, 5);
+      kbHits = hits.map((hit) => ({
+        source_path: hit.source_path,
+        title: hit.title,
+        snippet: hit.snippet,
+        score: hit.score,
+      }));
+    } catch {
+      kbHits = [];
+    }
+  }
+  if (seq !== requestSeq) return;
+  const lines: string[] = [];
+  if (note) lines.push(note);
+  lines.push(t("studioLocalSearchReplyIntro"));
+  if (matchedTables.length) {
+    lines.push(`${t("studioLocalSearchTablesTitle")}: ${matchedTables.join(", ")}`);
+  }
+  if (kbHits.length) {
+    lines.push(`${t("studioLocalSearchKbTitle")}: ${kbHits.length}`);
+  }
+  if (!matchedTables.length && !kbHits.length) {
+    lines.push(t("studioLocalSearchNoHits"));
+  }
+  const citations: StudioCitation[] = matchedTables.map((name) => ({
+    id: `cit-tbl-${name}-${Date.now().toString(36)}`,
+    label: `@table:${name}`,
+    target: "table",
+    ref: name,
+  }));
+  session.messages.push({
+    id: `a-${Date.now().toString(36)}`,
+    role: "assistant",
+    content: lines.join("\n"),
+    createdAt: new Date().toISOString(),
+    persona: session.persona,
+    traces: [],
+    citations,
+    diffCard: null,
+    sqlCard: null,
+    council: [],
+    arena: null,
+    redactionCount: 0,
+    provider: "local-search",
+    model: "catalog+kb",
+    kbHits,
+  });
+  session.plan = session.plan.map((step) => ({ ...step, status: "done" }));
+  sending.value = false;
+  persist();
+}
+
+async function sendPrompt(): Promise<void> {
   const raw = draft.value.trim();
   if (!raw || sending.value) return;
   const session = activeSession.value;
   const sanitized = sanitizeOutboundText(raw);
+  const history: AiStudioHistoryItem[] = session.messages.slice(-10).map((msg) => ({
+    role: msg.role,
+    content: msg.content,
+  }));
+  const pinnedTables = session.pins
+    .filter((p) => p.kind === "table" || p.kind === "lineage")
+    .map((p) => p.value);
   session.messages.push({
     id: `u-${Date.now().toString(36)}`,
     role: "user",
@@ -201,15 +411,83 @@ function sendPrompt(): void {
   });
   draft.value = "";
   sending.value = true;
+  const seq = ++requestSeq;
   persist();
-  replyTimer = window.setTimeout(() => {
-    const reply = buildLocalAssistantReply(session, sanitized.sanitized, tableNames.value);
-    session.messages.push(reply);
+
+  if (storageSettings.value.airGappedMode || !isAiConfigured.value || !hasTauriIpc()) {
+    await runLocalFallbackSearch(session, sanitized.sanitized, seq);
+    return;
+  }
+
+  try {
+    const res = await aiStudioChat({
+      project_root: projectRoot.value,
+      persona: session.persona,
+      prompt: sanitized.sanitized,
+      history,
+      pinned_tables: pinnedTables,
+      allow_kb_search: true,
+    });
+    if (seq !== requestSeq) return;
+    const citations: StudioCitation[] = res.citations.map((c, idx) => ({
+      id: `cit-${Date.now().toString(36)}-${idx}`,
+      label: c.label,
+      target: c.target,
+      ref: c.ref_id,
+    }));
+    const sqlDraft = res.sql_draft ? res.sql_draft.trim() : "";
+    session.messages.push({
+      id: `a-${Date.now().toString(36)}`,
+      role: "assistant",
+      content: res.reply,
+      createdAt: new Date().toISOString(),
+      persona: session.persona,
+      traces: [],
+      citations,
+      diffCard: null,
+      sqlCard: sqlDraft
+        ? {
+            id: `sql-${Date.now().toString(36)}`,
+            sql: sqlDraft,
+            readonlyVerified: true,
+            note: "",
+          }
+        : null,
+      council: [],
+      arena: null,
+      redactionCount: res.redactions_count,
+      provider: res.provider,
+      model: res.model,
+      elapsedMs: res.elapsed_ms,
+      kbHits: res.kb_hits,
+    });
     session.plan = session.plan.map((step) => ({ ...step, status: "done" }));
     sending.value = false;
-    replyTimer = null;
     persist();
-  }, 160);
+  } catch (err) {
+    if (seq !== requestSeq) return;
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.includes("NOT_CONFIGURED") || message.includes("FEATURE_DISABLED")) {
+      await runLocalFallbackSearch(session, sanitized.sanitized, seq, t("studioConfigBannerUnconfigured"));
+      return;
+    }
+    session.messages.push({
+      id: `a-${Date.now().toString(36)}`,
+      role: "assistant",
+      content: `${t("studioProviderErrorPrefix")}${message}`,
+      createdAt: new Date().toISOString(),
+      persona: session.persona,
+      traces: [],
+      citations: [],
+      diffCard: null,
+      sqlCard: null,
+      council: [],
+      arena: null,
+      redactionCount: 0,
+    });
+    sending.value = false;
+    persist();
+  }
 }
 
 function openCitation(citation: StudioCitation): void {
@@ -271,6 +549,26 @@ onMounted(() => {
 watch(pendingAiContext, (next) => {
   if (next) applyIncomingContext();
 });
+
+function planStepLabel(step: { id: string; role: string; title: string }): string {
+  if (step.id === "p1" && step.title === "Lock schema scope & verify privacy") {
+    return `${t("studioPlanStep1Role")}: ${t("studioPlanStep1Title")}`;
+  }
+  if (step.id === "p2" && step.title === "Inspect dictionary & lineage context") {
+    return `${t("studioPlanStep2Role")}: ${t("studioPlanStep2Title")}`;
+  }
+  if (step.id === "p3" && step.title === "Draft grounded response & YAML diff") {
+    return `${t("studioPlanStep3Role")}: ${t("studioPlanStep3Title")}`;
+  }
+  return `${step.role}: ${step.title}`;
+}
+
+watch(
+  () => state.settingsOpen,
+  (open) => {
+    if (!open) storageSettings.value = loadStorageSettings();
+  },
+);
 </script>
 
 <template>
@@ -291,17 +589,90 @@ watch(pendingAiContext, (next) => {
           :placeholder="t('studioSearchSessions')"
         />
 
-        <div class="studio-session-list">
+        <div class="studio-session-tabs" role="tablist">
           <button
+            type="button"
+            role="tab"
+            class="studio-session-tab"
+            :class="{ active: sessionFilter === 'active' }"
+            :aria-selected="sessionFilter === 'active'"
+            @click="sessionFilter = 'active'; confirmDeleteId = ''"
+          >
+            <span>{{ t("studioTabActive") }}</span>
+            <span class="tabular">{{ activeSessionCount }}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="studio-session-tab"
+            :class="{ active: sessionFilter === 'archived' }"
+            :aria-selected="sessionFilter === 'archived'"
+            @click="sessionFilter = 'archived'; confirmDeleteId = ''"
+          >
+            <span>{{ t("studioTabArchived") }}</span>
+            <span class="tabular">{{ archivedSessionCount }}</span>
+          </button>
+        </div>
+
+        <div class="studio-session-list">
+          <div v-if="!filteredSessions.length" class="studio-popup-detail studio-session-empty">
+            {{ t("studioNoSessionsInTab") }}
+          </div>
+          <div
             v-for="session in filteredSessions"
             :key="session.id"
-            type="button"
-            class="studio-session-item"
+            class="studio-session-row"
             :class="{ active: session.id === activeSession.id }"
-            @click="activeSessionId = session.id"
           >
-            <span class="studio-session-name">{{ session.title }}</span>
-          </button>
+            <input
+              v-if="renamingSessionId === session.id"
+              v-model="renamingTitle"
+              type="text"
+              class="studio-rename-input"
+              @keydown.enter.prevent="commitRenameSession(session.id)"
+              @keydown.esc.prevent="cancelRenameSession()"
+              @blur="commitRenameSession(session.id)"
+            />
+            <button
+              v-else
+              type="button"
+              class="studio-session-select"
+              @click="activeSessionId = session.id; confirmDeleteId = ''"
+            >
+              <span class="studio-session-name">{{ session.title }}</span>
+            </button>
+            <div v-if="renamingSessionId !== session.id" class="studio-session-actions">
+              <button
+                type="button"
+                class="studio-icon-btn"
+                :title="t('studioSessionRename')"
+                :aria-label="t('studioSessionRename')"
+                @click.stop="startRenameSession(session)"
+              >
+                <Icon name="pencil" :size="12" />
+              </button>
+              <button
+                type="button"
+                class="studio-icon-btn"
+                :title="session.archived ? t('studioSessionRestore') : t('studioSessionArchive')"
+                :aria-label="session.archived ? t('studioSessionRestore') : t('studioSessionArchive')"
+                @click.stop="toggleArchiveSession(session)"
+              >
+                <Icon :name="session.archived ? 'arrowLeft' : 'archive'" :size="12" />
+              </button>
+              <button
+                type="button"
+                class="studio-icon-btn"
+                :class="{ danger: confirmDeleteId === session.id }"
+                :title="confirmDeleteId === session.id ? t('studioSessionDeleteConfirm') : t('studioSessionDelete')"
+                :aria-label="confirmDeleteId === session.id ? t('studioSessionDeleteConfirm') : t('studioSessionDelete')"
+                @click.stop="requestDeleteSession(session.id)"
+              >
+                <span v-if="confirmDeleteId === session.id" class="studio-del-confirm">{{ t("studioSessionDeleteConfirm") }}</span>
+                <Icon v-else name="trash" :size="12" />
+              </button>
+            </div>
+          </div>
         </div>
 
         <div class="studio-card-actions">
@@ -342,17 +713,6 @@ watch(pendingAiContext, (next) => {
             </button>
           </div>
         </div>
-
-        <div class="studio-section-block">
-          <label class="studio-toggle-row">
-            <span>{{ t("studioCouncilToggle") }}</span>
-            <input v-model="activeSession.councilEnabled" type="checkbox" @change="persist" />
-          </label>
-          <label class="studio-toggle-row">
-            <span>{{ t("studioArenaToggle") }}</span>
-            <input v-model="activeSession.arenaEnabled" type="checkbox" @change="persist" />
-          </label>
-        </div>
       </div>
     </aside>
 
@@ -361,14 +721,15 @@ watch(pendingAiContext, (next) => {
         <div class="studio-badges">
           <button
             type="button"
-            class="studio-badge"
+            class="studio-badge studio-badge-btn"
             :class="{ ok: activeSession.scopeLock.enabled }"
+            :title="activeSession.scopeLock.enabled ? t('studioScopeLockedHint') : t('studioScopeOpenHint')"
             @click="activeSession.scopeLock.enabled = !activeSession.scopeLock.enabled; persist()"
           >
             <Icon name="lock" :size="11" />
             <span>{{ activeSession.scopeLock.enabled ? t("studioScopeLocked") : t("studioScopeOpen") }}</span>
           </button>
-          <span class="studio-badge" :class="totalRedacted > 0 ? 'warn' : 'ok'">
+          <span class="studio-badge" :class="totalRedacted > 0 ? 'warn' : 'ok'" :title="t('studioPrivacyHint')">
             <Icon name="shield" :size="11" />
             <span>{{ totalRedacted > 0 ? t("studioPrivacyRedacted", totalRedacted) : t("studioPrivacyVerified") }}</span>
           </span>
@@ -381,13 +742,45 @@ watch(pendingAiContext, (next) => {
           <span class="studio-budget-track">
             <span class="studio-budget-fill" :style="{ width: `${budgetPct}%` }"></span>
           </span>
+          <button type="button" class="btn btn-sm btn-quiet" @click="go('issues')">
+            {{ t("studioJumpAiRequests") }}
+          </button>
+          <button
+            v-if="activeSession.messages.length"
+            type="button"
+            class="btn btn-sm btn-quiet"
+            @click="clearActiveMessages"
+          >
+            {{ t("studioSessionClear") }}
+          </button>
         </div>
+      </div>
+
+      <div v-if="storageSettings.airGappedMode || !isAiConfigured" class="studio-notice-banner">
+        <span class="studio-notice-text">
+          {{ storageSettings.airGappedMode ? t("studioConfigBannerAirGapped") : t("studioConfigBannerUnconfigured") }}
+        </span>
+        <button type="button" class="btn btn-sm" @click="openAiSettings">
+          {{ t("studioOpenAiSettings") }}
+        </button>
       </div>
 
       <div class="studio-stream">
         <div v-if="!activeSession.messages.length" class="studio-empty">
           <div class="studio-empty-title">{{ t("studioEmptyTitle") }}</div>
           <div class="studio-empty-desc">{{ t("studioEmptyDesc") }}</div>
+          <div class="studio-starter-grid">
+            <button
+              v-for="item in starterPrompts"
+              :key="item.id"
+              type="button"
+              class="studio-starter-card"
+              @click="runStarterPrompt(item.prompt)"
+            >
+              <span class="studio-starter-title">{{ t(item.labelKey) }}</span>
+              <span class="studio-starter-cmd mono">{{ item.prompt }}</span>
+            </button>
+          </div>
         </div>
 
         <article
@@ -397,10 +790,29 @@ watch(pendingAiContext, (next) => {
           :class="msg.role"
         >
           <div class="studio-msg-head">
-            <span>{{ msg.role === "user" ? "User" : t("studioTitle") }} · {{ msg.persona }}</span>
-            <span v-if="msg.redactionCount > 0">{{ t("studioPrivacyRedacted", msg.redactionCount) }}</span>
+            <span>{{ msg.role === "user" ? t("studioRoleUser") : t("studioTitle") }} · {{ msg.persona }}</span>
+            <div class="studio-badges">
+              <span v-if="msg.provider || msg.model" class="studio-badge ai mono">
+                {{ [msg.provider, msg.model].filter(Boolean).join(" / ") }}
+              </span>
+              <span v-if="msg.elapsedMs" class="tabular">{{ msg.elapsedMs }}ms</span>
+              <span v-if="msg.redactionCount > 0">{{ t("studioPrivacyRedacted", msg.redactionCount) }}</span>
+            </div>
           </div>
           <div class="studio-msg-body">{{ msg.content }}</div>
+
+          <div v-if="msg.kbHits && msg.kbHits.length" class="studio-card">
+            <div class="studio-card-head">{{ t("studioKbHitsTitle") }} ({{ msg.kbHits.length }})</div>
+            <div class="studio-kb-list">
+              <div v-for="(hit, idx) in msg.kbHits" :key="`${hit.source_path}-${idx}`" class="studio-kb-item">
+                <div class="studio-kb-meta">
+                  <span class="studio-kb-title">{{ hit.title || hit.source_path }}</span>
+                  <span class="mono">{{ hit.source_path }} · {{ hit.score.toFixed(2) }}</span>
+                </div>
+                <div class="studio-kb-snippet">{{ hit.snippet }}</div>
+              </div>
+            </div>
+          </div>
 
           <details v-if="msg.traces.length" class="studio-trace-box">
             <summary class="studio-trace-summary">{{ t("studioTracesTitle") }} ({{ msg.traces.length }})</summary>
@@ -478,7 +890,7 @@ watch(pendingAiContext, (next) => {
             </div>
             <pre class="studio-pre">{{ msg.sqlCard.sql }}</pre>
             <div class="studio-card-actions">
-              <button type="button" class="btn btn-sm" @click="go('query')">
+              <button type="button" class="btn btn-sm" @click="openSqlInQuery(msg.sqlCard.sql)">
                 {{ t("studioSqlOpenQuery") }}
               </button>
             </div>
@@ -541,6 +953,7 @@ watch(pendingAiContext, (next) => {
             {{ t("studioSend") }}
           </button>
         </div>
+        <div class="studio-composer-foot">{{ t("studioComposerHint") }}</div>
       </div>
     </div>
 
@@ -580,7 +993,7 @@ watch(pendingAiContext, (next) => {
             :class="step.status"
           >
             <span class="studio-plan-dot"></span>
-            <span>{{ step.role }}: {{ step.title }}</span>
+            <span>{{ planStepLabel(step) }}</span>
           </div>
         </div>
       </div>

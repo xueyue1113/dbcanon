@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, toRef } from "vue";
+import GovSwitch from "../GovSwitch.vue";
 import Icon from "../Icon.vue";
 import { tryCopyText } from "../clipboard";
 import type { LineageFeedbackPlan, LineageIndexEntry, LineageReviewAction } from "../api";
@@ -346,24 +347,18 @@ const canConfirmFeedback = computed(() =>
             />
           </div>
           <div class="feedback-toggles">
-            <label class="feedback-toggle">
-              <input
-                type="checkbox"
-                :checked="applyComments"
-                :disabled="feedbackBusy || !feedbackPlan.comment_suggestions.length"
-                @change="emit('update:applyComments', ($event.target as HTMLInputElement).checked)"
-              />
-              <span>{{ t("lineageFeedbackToggleComments") }}</span>
-            </label>
-            <label class="feedback-toggle">
-              <input
-                type="checkbox"
-                :checked="applySensitivity"
-                :disabled="feedbackBusy || !feedbackPlan.sensitivity_suggestions.length"
-                @change="emit('update:applySensitivity', ($event.target as HTMLInputElement).checked)"
-              />
-              <span>{{ t("lineageFeedbackToggleSensitivity") }}</span>
-            </label>
+            <GovSwitch
+              :model-value="applyComments"
+              :disabled="feedbackBusy || !feedbackPlan.comment_suggestions.length"
+              :label="t('lineageFeedbackToggleComments')"
+              @update:model-value="emit('update:applyComments', $event)"
+            />
+            <GovSwitch
+              :model-value="applySensitivity"
+              :disabled="feedbackBusy || !feedbackPlan.sensitivity_suggestions.length"
+              :label="t('lineageFeedbackToggleSensitivity')"
+              @update:model-value="emit('update:applySensitivity', $event)"
+            />
           </div>
 
           <section class="feedback-section">

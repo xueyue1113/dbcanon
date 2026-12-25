@@ -67,6 +67,7 @@ const emit = defineEmits<{
   clearFiles: [];
   removeFile: [id: number];
   addPasted: [];
+  analyzePasted: [];
   analyze: [];
   searchSaved: [];
   openSaved: [entry: LineageIndexEntry];
@@ -422,6 +423,10 @@ async function copySqlSnippet(file: LineageInputFile): Promise<void> {
             @input="emit('update:pasteContent', ($event.target as HTMLTextAreaElement).value)"
           ></textarea>
           <div class="lineage-paste-foot">
+            <button class="btn btn-sm btn-primary" type="button" :disabled="busy || !pasteContent.trim()" @click="emit('analyzePasted')">
+              <Icon :name="busy ? 'scan' : 'play'" :size="12" />
+              <span>{{ busy ? t("lineageAnalyzingShort") : t("lineageAnalyzePasted") }}</span>
+            </button>
             <button class="btn btn-sm" type="button" :disabled="busy || !pasteContent.trim()" @click="emit('addPasted')">
               {{ t("lineageAddPaste") }}
             </button>
@@ -440,7 +445,10 @@ async function copySqlSnippet(file: LineageInputFile): Promise<void> {
         <p class="section-note">{{ providerReady ? t("lineageAiOnHint") : t("lineageAiNoProviderHint") }}</p>
 
         <div class="lineage-run-bar">
-          <span class="lineage-run-hint">{{ runHint }}</span>
+          <span class="lineage-run-hint">
+            <span v-if="files.length" class="badge lineage-chip lineage-chip-parsed">{{ t("lineageAnalyzeCount", files.length) }}</span>
+            <span v-else>{{ runHint }}</span>
+          </span>
           <button class="btn btn-primary" type="button" :disabled="busy || !files.length" @click="emit('analyze')">
             <Icon :name="busy ? 'scan' : 'play'" :size="13" />
             <span>{{ busy ? t("lineageAnalyzingShort") : t("lineageAnalyze") }}</span>

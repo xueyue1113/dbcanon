@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 export interface SegmentedTabItem {
   value: string;
@@ -22,8 +22,67 @@ const props = withDefaults(
 const emit = defineEmits<{ "update:modelValue": [value: string] }>();
 
 const root = ref<HTMLElement | null>(null);
+const thumbLeft = ref(0);
+const thumbWidth = ref(0);
+const thumbReady = ref(false);
+let resizeObserver: ResizeObserver | null = null;
 
 const hasActive = computed(() => props.items.some((item) => item.value === props.modelValue));
+const thumbStyle = computed(() => ({
+  transform: `translateX(${thumbLeft.value}px)`,
+  width: `${thumbWidth.value}px`,
+}));
+
+function updateThumb(): void {
+  const container = root.value;
+  if (!container) {
+    thumbReady.value = false;
+    return;
+  }
+  const buttons = container.querySelectorAll<HTMLElement>("button[data-value]");
+  let activeButton: HTMLElement | null = null;
+  for (const button of buttons) {
+    if (button.dataset.value === props.modelValue) {
+      activeButton = button;
+      break;
+    }
+  }
+  if (!activeButton) {
+    thumbReady.value = false;
+    return;
+  }
+  const width = activeButton.offsetWidth;
+  if (width <= 0) {
+    thumbReady.value = false;
+    return;
+  }
+  thumbLeft.value = activeButton.offsetLeft;
+  thumbWidth.value = width;
+  thumbReady.value = true;
+}
+
+watch(
+  [() => props.modelValue, () => props.items],
+  () => {
+    void nextTick(updateThumb);
+  },
+  { deep: true },
+);
+
+onMounted(() => {
+  void nextTick(updateThumb);
+  if (typeof ResizeObserver !== "undefined" && root.value) {
+    resizeObserver = new ResizeObserver(() => {
+      updateThumb();
+    });
+    resizeObserver.observe(root.value);
+  }
+});
+
+onBeforeUnmount(() => {
+  resizeObserver?.disconnect();
+  resizeObserver = null;
+});
 
 function tabindexOf(item: SegmentedTabItem): number {
   if (props.mode !== "tabs" || !hasActive.value) return 0;
@@ -68,11 +127,13 @@ function onKeydown(event: KeyboardEvent): void {
   <div
     ref="root"
     class="seg-tabs"
+    :class="{ 'has-thumb': thumbReady }"
     :data-size="size"
     :role="mode === 'tabs' ? 'tablist' : undefined"
     :aria-label="ariaLabel || undefined"
     @keydown="onKeydown"
   >
+    <span v-if="thumbReady" class="seg-thumb" aria-hidden="true" :style="thumbStyle"></span>
     <button
       v-for="item in items"
       :key="item.value"
@@ -92,3 +153,44 @@ function onKeydown(event: KeyboardEvent): void {
     </button>
   </div>
 </template>
+
+<style scoped>
+.seg-tabs {
+  position: relative;
+}
+
+.seg-thumb {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 0;
+  border-radius: calc(var(--dc-r-sm) - 1px);
+  background: var(--dc-surface);
+  border: 1px solid var(--dc-line-subtle);
+  box-shadow: var(--dc-shadow-pill);
+  pointer-events: none;
+  z-index: 0;
+  transition:
+    transform 240ms cubic-bezier(0.32, 0.72, 0, 1),
+    width 240ms cubic-bezier(0.32, 0.72, 0, 1);
+  will-change: transform, width;
+}
+
+.seg-tab {
+  position: relative;
+  z-index: 1;
+  transition: color var(--dc-dur-fast) var(--dc-ease);
+}
+
+.seg-tabs.has-thumb .seg-tab.active {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .seg-thumb {
+    transition: none;
+  }
+}
+</style>

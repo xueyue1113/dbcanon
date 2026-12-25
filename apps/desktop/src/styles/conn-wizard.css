@@ -287,12 +287,12 @@
     }
 
 .cw-driver-card {
-  transition: border-color 130ms var(--dc-ease), background 130ms var(--dc-ease), transform 130ms var(--dc-ease);
+  transition: border-color 130ms var(--dc-ease), background 130ms var(--dc-ease), box-shadow 130ms var(--dc-ease);
 }
 
 .cw-driver-card:hover:not(.planned) {
-  transform: translateY(-2px);
   border-color: var(--dc-brand-line);
+  box-shadow: var(--dc-shadow-xs);
 }
 
 .cw-driver-card.selected {
@@ -838,9 +838,8 @@
 }
 
 .cw-driver-card:hover {
-  transform: translateY(-1px);
   border-color: var(--dc-accent);
-  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
+  box-shadow: var(--dc-shadow-sm);
 }
 
 .cw-driver-card.active {
@@ -959,9 +958,10 @@
   flex-shrink: 0;
 }
 
-.cw-v2-paste-drawer {
+.conn-wizard-scope .cw-row.cw-v2-paste-drawer {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: 8px;
   padding: 12px 14px;
   border-radius: 10px;
@@ -1035,10 +1035,9 @@
 }
 
 .cw-v2-card:hover:not(:disabled) {
-  transform: translateY(-1px);
   border-color: var(--dc-brand-line);
   background: var(--dc-hover);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--dc-shadow-sm);
 }
 
 .cw-v2-card.selected {

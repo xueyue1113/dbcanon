@@ -602,6 +602,13 @@ export const ZH_ISSUES = {
   waiverEmpty: "当前分组暂无豁免记录。",
   waiverRequiredHint: "请填写规则 ID 与目标对象",
   waiverAdded: "已添加限时豁免",
+  waiverRemove: "撤销",
+  waiverRemoved: "已撤销豁免",
+  batchConfirmSelected: (n: number) => `确认所选 (${n})`,
+  batchConfirmSelectedDone: (done: number, skipped: number) =>
+    skipped > 0 ? `已确认 ${done} 组，跳过 ${skipped} 组（无唯一推荐含义）` : `已确认所选 ${done} 组`,
+  issueMoreActions: "更多",
+  issueOpenAiStudio: "打开 AI 工作台",
 };
 
 export const EN_ISSUES = {
@@ -1208,4 +1215,11 @@ export const EN_ISSUES = {
   waiverEmpty: "No waivers in this group.",
   waiverRequiredHint: "Rule ID and target are required",
   waiverAdded: "Waiver added",
+  waiverRemove: "Revoke",
+  waiverRemoved: "Waiver revoked",
+  batchConfirmSelected: (n: number) => `Confirm Selected (${n})`,
+  batchConfirmSelectedDone: (done: number, skipped: number) =>
+    skipped > 0 ? `Confirmed ${done} groups, skipped ${skipped} without a clear recommendation` : `Confirmed ${done} selected groups`,
+  issueMoreActions: "More",
+  issueOpenAiStudio: "Open AI Studio",
 };

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import VimViewer from "./VimViewer.vue";
 import SegmentedTabs, { type SegmentedTabItem } from "./SegmentedTabs.vue";
@@ -9,6 +9,7 @@ import FieldStandardsPanel from "./FieldStandardsPanel.vue";
 import { aiRequestsList, type AiRequestCounts } from "./api/ai";
 import {
   activeWaiverAdd,
+  activeWaiverRemove,
   activeWaiversList,
   type WaiverSummaryView,
 } from "./api/active";
@@ -35,6 +36,7 @@ import {
   go,
   loadOverview,
   openTable,
+  overview,
   prefs,
   projectRoot,
   savePrefs,
@@ -235,6 +237,8 @@ const confirmedViewModel = computed({
 const caseSensitive = ref(false);
 const guideSeen = ref(localStorage.getItem("dbcanon.v3.guideSeen") === "1");
 const facetGuideOpen = ref(false);
+const triageMoreOpen = ref(false);
+const triageMoreRef = ref<HTMLElement | null>(null);
 const summary = ref<RegistrySummary | null>(null);
 const rows = ref<RegistryRow[]>([]);
 const matched = ref(0);
@@ -283,6 +287,55 @@ const waiverVisibleList = computed(() => {
   if (waiverTab.value === "expired") return waiverSummary.value.expired;
   return waiverSummary.value.active;
 });
+
+const KNOWN_WAIVER_RULES = [
+  "not_null",
+  "unique",
+  "range",
+  "enum_check",
+  "regex",
+  "row_count_band",
+  "freshness",
+  "missing_comment",
+  "naming_convention",
+  "pii_unmasked",
+  "conflict_meaning",
+];
+
+const waiverTargetOptions = computed(() => {
+  const names = new Set<string>();
+  for (const tbl of overview.value?.tables ?? []) {
+    if (tbl.name) names.add(tbl.name);
+  }
+  return Array.from(names).sort();
+});
+
+const waiverRuleOptions = computed(() => {
+  const rules = new Set<string>(KNOWN_WAIVER_RULES);
+  const sum = waiverSummary.value;
+  if (sum) {
+    for (const item of [...sum.active, ...sum.expiring_within_7d, ...sum.expired]) {
+      if (item.rule_id) rules.add(item.rule_id);
+    }
+  }
+  return Array.from(rules).sort();
+});
+
+async function removeWaiver(waiverId: string): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || !waiverId) return;
+  waiverBusy.value = true;
+  waiverError.value = "";
+  try {
+    await activeWaiverRemove(root, waiverId);
+    waiverSummary.value = await activeWaiversList(root);
+    showToast(t("waiverRemoved"));
+  } catch (err) {
+    waiverError.value = err instanceof Error ? err.message : t("stdSaveFailed");
+  } finally {
+    waiverBusy.value = false;
+  }
+}
 
 async function openWaiverPanel(): Promise<void> {
   waiverOpen.value = true;
@@ -1416,6 +1469,59 @@ function selectAllVisibleGroups(): void {
   checkedGroups.value = queueEntries.value.map((entry) => entry.name);
 }
 
+const batchConfirmBusy = ref(false);
+
+function clearRecommendedMeaning(row: RegistryRow): string {
+  const forms = row.meaning_forms ?? [];
+  if (forms.length === 1) {
+    const val = forms[0]?.forms?.[0]?.trim() ?? "";
+    if (val) return val;
+  }
+  if (forms.length > 1) return "";
+  return (row.draft?.comment ?? row.recommendation ?? row.suggestion ?? "").trim();
+}
+
+const checkedConfirmableEntries = computed(() => {
+  if (queue.value !== "prefill" && queue.value !== "suggest") return [];
+  const selectedSet = checkedGroupSet.value;
+  const result: { name: string; meaning: string }[] = [];
+  for (const entry of queueEntries.value) {
+    if (!selectedSet.has(entry.name)) continue;
+    const meaning = clearRecommendedMeaning(entry.row);
+    if (meaning) result.push({ name: entry.name, meaning });
+  }
+  return result;
+});
+
+async function applyBatchConfirmChecked(): Promise<void> {
+  const root = projectRoot.value;
+  const targets = checkedConfirmableEntries.value.slice();
+  if (!root || !targets.length || batchConfirmBusy.value) return;
+  const totalChecked = checkedGroups.value.length;
+  rememberActor();
+  batchConfirmBusy.value = true;
+  let done = 0;
+  try {
+    for (const item of targets) {
+      summary.value = await confirmGroup(root, item.name, item.meaning, actor.value.trim());
+      done += 1;
+    }
+    clearCheckedGroups();
+    selected.value = null;
+    await loadSummary();
+    await loadPage(true);
+    void loadOverview();
+    toast(t("batchConfirmSelectedDone", done, Math.max(0, totalChecked - done)));
+  } catch (reason) {
+    error.value = String(reason);
+    await loadSummary();
+    await loadPage(true);
+    void loadOverview();
+  } finally {
+    batchConfirmBusy.value = false;
+  }
+}
+
 async function applyBatchIgnoreChecked(): Promise<void> {
   const names = checkedGroups.value.slice();
   if (!names.length || ignoreBusy.value) return;
@@ -1586,7 +1692,20 @@ function skipCurrentIssue(): void {
   toast(t("issueSkippedToast"));
 }
 
+function onTriageMoreDocClick(event: MouseEvent): void {
+  if (!triageMoreOpen.value) return;
+  const target = event.target as Node | null;
+  if (triageMoreRef.value && target && !triageMoreRef.value.contains(target)) {
+    triageMoreOpen.value = false;
+  }
+}
+
 function onKey(event: KeyboardEvent): void {
+  if (event.key === "Escape" && triageMoreOpen.value) {
+    event.preventDefault();
+    triageMoreOpen.value = false;
+    return;
+  }
   if (event.defaultPrevented || event.isComposing) return;
   if (hasOpenModal()) return;
   if (batchOpen.value || ignoreConfirmOpen.value) return;
@@ -1673,6 +1792,7 @@ function onKey(event: KeyboardEvent): void {
 
 watch(queue, () => {
   quickChip.value = "all";
+  triageMoreOpen.value = false;
   selected.value = null;
   rawLoaded.value = 0;
   if (queue.value !== "none") clustersMode.value = false;
@@ -1708,15 +1828,43 @@ watch(projectRoot, () => {
   void loadAiRequestCount();
 });
 
-onMounted(() => {
+watch(tab, () => {
+  triageMoreOpen.value = false;
+});
+
+let keydownBound = false;
+
+function bindKeydown(): void {
+  if (keydownBound) return;
   window.addEventListener("keydown", onKey);
+  window.addEventListener("click", onTriageMoreDocClick);
+  keydownBound = true;
+}
+
+function unbindKeydown(): void {
+  if (!keydownBound) return;
+  window.removeEventListener("keydown", onKey);
+  window.removeEventListener("click", onTriageMoreDocClick);
+  keydownBound = false;
+}
+
+onMounted(() => {
+  bindKeydown();
   void loadSummary();
   void loadPage(true);
   void loadAiRequestCount();
 });
 
+onActivated(() => {
+  bindKeydown();
+});
+
+onDeactivated(() => {
+  unbindKeydown();
+});
+
 onBeforeUnmount(() => {
-  window.removeEventListener("keydown", onKey);
+  unbindKeydown();
   if (searchTimer !== undefined) {
     window.clearTimeout(searchTimer);
     searchTimer = undefined;
@@ -1747,6 +1895,15 @@ onBeforeUnmount(() => {
         <p class="page-subtitle">{{ t("issueDesc") }}</p>
       </div>
       <div class="title-actions">
+        <button
+          v-if="tab === 'ai_requests'"
+          type="button"
+          class="btn btn-sm btn-primary"
+          @click="go('ai')"
+        >
+          <Icon name="sparkles" :size="12" />
+          <span>{{ t("issueOpenAiStudio") }}</span>
+        </button>
         <button class="btn btn-sm" @click="openWaiverPanel()">
           {{ t("waiverBtn") }}
         </button>
@@ -1798,17 +1955,31 @@ onBeforeUnmount(() => {
               <span class="mono">{{ item.target }}</span>
               <span class="section-note">{{ item.expires_at }}</span>
               <span v-if="item.approved_by" class="section-note">{{ item.approved_by }}</span>
+              <button
+                type="button"
+                class="btn btn-sm btn-ghost"
+                :disabled="waiverBusy"
+                @click="removeWaiver(item.id)"
+              >
+                {{ t("waiverRemove") }}
+              </button>
             </div>
           </div>
           <div class="waiver-form">
             <div class="waiver-form-title">{{ t("waiverAddTitle") }}</div>
             <div class="waiver-form-grid">
-              <input v-model="waiverRuleId" class="input mono" type="text" :placeholder="t('waiverRuleId')" />
-              <input v-model="waiverTarget" class="input mono" type="text" :placeholder="t('waiverTarget')" />
-              <input v-model="waiverExpiresAt" class="input mono" type="text" :placeholder="t('waiverExpiresAt')" />
+              <input v-model="waiverRuleId" class="input mono" type="text" list="waiver-rules" :placeholder="t('waiverRuleId')" />
+              <input v-model="waiverTarget" class="input mono" type="text" list="waiver-targets" :placeholder="t('waiverTarget')" />
+              <input v-model="waiverExpiresAt" class="input mono" type="date" :aria-label="t('waiverExpiresAt')" />
               <input v-model="waiverApprovedBy" class="input" type="text" :placeholder="t('waiverApprovedBy')" />
               <input v-model="waiverReason" class="input" type="text" :placeholder="t('waiverReason')" />
             </div>
+            <datalist id="waiver-rules">
+              <option v-for="rule in waiverRuleOptions" :key="rule" :value="rule" />
+            </datalist>
+            <datalist id="waiver-targets">
+              <option v-for="tbl in waiverTargetOptions" :key="tbl" :value="tbl" />
+            </datalist>
             <button type="button" class="btn btn-sm btn-primary" :disabled="waiverBusy" @click="submitNewWaiver()">
               {{ t("waiverSubmit") }}
             </button>
@@ -1819,33 +1990,30 @@ onBeforeUnmount(() => {
 
     <template v-if="tab === 'open'">
       <div class="query-toolbar triage-toolbar">
-        <div v-if="triageProgress" class="triage-progress">
-          <div class="triage-progress-head">
-            <span class="tabular">{{ t("issueProgressLabel", triageProgress.resolved, triageProgress.total, triageProgress.pct) }}</span>
-            <span class="tabular">{{ t("issueProgressOpen", triageProgress.open) }}</span>
-          </div>
-          <div class="triage-progress-track">
-            <button v-if="triageProgress.confirmed" type="button" class="triage-progress-seg seg-confirmed" :style="{ width: triageProgress.confirmedPct }" :title="t('queueConfirmed')" @click="queue = 'confirmed'" />
-            <button v-if="triageProgress.ignored" type="button" class="triage-progress-seg seg-ignored" :style="{ width: triageProgress.ignoredPct }" :title="t('queueIgnored')" @click="queue = 'ignored'" />
-            <button v-if="triageProgress.conflict" type="button" class="triage-progress-seg seg-conflict" :style="{ width: triageProgress.conflictPct }" :title="t('queueConflict')" @click="queue = 'conflict'" />
-            <button v-if="triageProgress.prefill" type="button" class="triage-progress-seg seg-prefill" :style="{ width: triageProgress.prefillPct }" :title="t('queuePrefill')" @click="queue = 'prefill'" />
-            <button v-if="triageProgress.suggest" type="button" class="triage-progress-seg seg-suggest" :style="{ width: triageProgress.suggestPct }" :title="t('queueSuggest')" @click="queue = 'suggest'" />
-            <button v-if="triageProgress.none" type="button" class="triage-progress-seg seg-none" :style="{ width: triageProgress.nonePct }" :title="t('queueNone')" @click="queue = 'none'" />
-          </div>
-        </div>
-        <div class="triage-toolbar-row">
+        <div class="triage-toolbar-row triage-toolbar-primary">
           <div class="triage-toolbar-group">
             <SegmentedTabs v-model="queueModel" :items="queueItems" :aria-label="t('issueTitle')" />
           </div>
-          <div class="triage-toolbar-group">
+          <div class="triage-toolbar-group triage-toolbar-right">
+            <div v-if="triageProgress" class="triage-progress-inline" :title="t('issueProgressOpen', triageProgress.open)">
+              <span class="triage-progress-stat tabular">{{ t("issueProgressLabel", triageProgress.resolved, triageProgress.total, triageProgress.pct) }}</span>
+              <div class="triage-progress-track">
+                <button v-if="triageProgress.confirmed" type="button" class="triage-progress-seg seg-confirmed" :style="{ width: triageProgress.confirmedPct }" :title="t('queueConfirmed')" @click="queue = 'confirmed'" />
+                <button v-if="triageProgress.ignored" type="button" class="triage-progress-seg seg-ignored" :style="{ width: triageProgress.ignoredPct }" :title="t('queueIgnored')" @click="queue = 'ignored'" />
+                <button v-if="triageProgress.conflict" type="button" class="triage-progress-seg seg-conflict" :style="{ width: triageProgress.conflictPct }" :title="t('queueConflict')" @click="queue = 'conflict'" />
+                <button v-if="triageProgress.prefill" type="button" class="triage-progress-seg seg-prefill" :style="{ width: triageProgress.prefillPct }" :title="t('queuePrefill')" @click="queue = 'prefill'" />
+                <button v-if="triageProgress.suggest" type="button" class="triage-progress-seg seg-suggest" :style="{ width: triageProgress.suggestPct }" :title="t('queueSuggest')" @click="queue = 'suggest'" />
+                <button v-if="triageProgress.none" type="button" class="triage-progress-seg seg-none" :style="{ width: triageProgress.nonePct }" :title="t('queueNone')" @click="queue = 'none'" />
+              </div>
+            </div>
             <div class="dc-search triage-search">
               <span class="dc-search__icon"><Icon name="search" :size="13" /></span>
               <input ref="searchInputEl" v-model="search" class="input" type="text" :placeholder="t('searchShortcut')" @keydown.esc="searchInputEl?.blur()" />
             </div>
             <GovSwitch v-model="caseSensitive" :label="t('queueCaseToggle')" />
-            </div>
+          </div>
         </div>
-        <div class="triage-toolbar-row">
+        <div class="triage-toolbar-row triage-toolbar-secondary">
           <div class="triage-toolbar-group">
             <button
               v-if="canBatch"
@@ -1855,47 +2023,20 @@ onBeforeUnmount(() => {
             >
               {{ t("facetBatch") }}
             </button>
-            <button
-              v-if="queue === 'none' && facetCount('none') > 0"
-              class="btn btn-sm"
-              :disabled="ignoreBusy"
-              @click="ignoreConfirmOpen = true"
-            >
-              {{ t("facetIgnoreAll") }}
-            </button>
-            <button
-              v-if="queue === 'none'"
-              class="btn btn-sm"
-              :class="{ 'btn-teal-soft': clustersMode }"
-              :aria-pressed="clustersMode"
-              @click="toggleClusters()"
-            >
-              {{ clustersMode ? t("clusterToggleOff") : t("clusterToggle") }}
-            </button>
-            <button
-              v-if="queue === 'ignored' && facetCount('ignored') > 0"
-              class="btn btn-sm"
-              :disabled="ignoreBusy"
-              @click="restoreAllIgnored()"
-            >
-              {{ t("facetRestoreAll") }}
-            </button>
-          </div>
-          <div class="triage-quick-chips">
-            <button type="button" class="triage-chip" :class="{ active: quickChip === 'all' }" @click="quickChip = 'all'">
-              {{ t("issueChipAll") }} <span class="tabular">{{ quickChipCounts.all }}</span>
-            </button>
-            <button type="button" class="triage-chip" :class="{ active: quickChip === 'multi_table' }" @click="quickChip = 'multi_table'">
-              {{ t("issueChipMultiTable") }} <span class="tabular">{{ quickChipCounts.multiTable }}</span>
-            </button>
-            <button type="button" class="triage-chip" :class="{ active: quickChip === 'multi_meaning' }" @click="quickChip = 'multi_meaning'">
-              {{ t("issueChipMultiMeaning") }} <span class="tabular">{{ quickChipCounts.multiMeaning }}</span>
-            </button>
-            <button type="button" class="triage-chip" :class="{ active: quickChip === 'single_table' }" @click="quickChip = 'single_table'">
-              {{ t("issueChipSingleTable") }} <span class="tabular">{{ quickChipCounts.singleTable }}</span>
-            </button>
-          </div>
-          <div class="triage-toolbar-meta">
+            <div class="triage-quick-chips">
+              <button type="button" class="triage-chip" :class="{ active: quickChip === 'all' }" @click="quickChip = 'all'">
+                {{ t("issueChipAll") }} <span class="tabular">{{ quickChipCounts.all }}</span>
+              </button>
+              <button type="button" class="triage-chip" :class="{ active: quickChip === 'multi_table' }" @click="quickChip = 'multi_table'">
+                {{ t("issueChipMultiTable") }} <span class="tabular">{{ quickChipCounts.multiTable }}</span>
+              </button>
+              <button type="button" class="triage-chip" :class="{ active: quickChip === 'multi_meaning' }" @click="quickChip = 'multi_meaning'">
+                {{ t("issueChipMultiMeaning") }} <span class="tabular">{{ quickChipCounts.multiMeaning }}</span>
+              </button>
+              <button type="button" class="triage-chip" :class="{ active: quickChip === 'single_table' }" @click="quickChip = 'single_table'">
+                {{ t("issueChipSingleTable") }} <span class="tabular">{{ quickChipCounts.singleTable }}</span>
+              </button>
+            </div>
             <div class="triage-view-toggle" role="group">
               <button type="button" class="triage-chip" :class="{ active: viewMode === 'flat' }" @click="viewMode = 'flat'">
                 {{ t("issueViewFlat") }}
@@ -1907,17 +2048,75 @@ onBeforeUnmount(() => {
                 {{ t("issueViewByCategory") }}
               </button>
             </div>
+          </div>
+          <div class="triage-toolbar-meta">
             <span class="mono tabular triage-count">
               {{ t("issueQueue") }} {{ queueTotal }} {{ t("issueGroups") }}
             </span>
-            <button type="button" class="btn btn-sm" :disabled="!queueEntries.length" @click="copyRemediationPlan()">
-              <Icon name="export" :size="12" />
-              <span>{{ t("issueCopyRemediationPlan") }}</span>
-            </button>
-            <button type="button" class="btn btn-sm" :disabled="!queueEntries.length" @click="copyTriageDigest(false)">
-              <Icon name="copy" :size="12" />
-              <span>{{ t("issueCopyDigest") }}</span>
-            </button>
+            <div ref="triageMoreRef" class="triage-more-wrap">
+              <button
+                type="button"
+                class="btn btn-sm"
+                :aria-expanded="triageMoreOpen"
+                @click.stop="triageMoreOpen = !triageMoreOpen"
+              >
+                <span>⋯ {{ t("issueMoreActions") }}</span>
+              </button>
+              <div v-if="triageMoreOpen" class="row-more-menu triage-more-pop" role="menu">
+                <button
+                  v-if="queue === 'none'"
+                  type="button"
+                  class="row-more-item"
+                  role="menuitem"
+                  @click="triageMoreOpen = false; toggleClusters()"
+                >
+                  <Icon name="layers" :size="12" />
+                  <span>{{ clustersMode ? t("clusterToggleOff") : t("clusterToggle") }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="row-more-item"
+                  role="menuitem"
+                  :disabled="!queueEntries.length"
+                  @click="triageMoreOpen = false; copyRemediationPlan()"
+                >
+                  <Icon name="export" :size="12" />
+                  <span>{{ t("issueCopyRemediationPlan") }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="row-more-item"
+                  role="menuitem"
+                  :disabled="!queueEntries.length"
+                  @click="triageMoreOpen = false; copyTriageDigest(false)"
+                >
+                  <Icon name="copy" :size="12" />
+                  <span>{{ t("issueCopyDigest") }}</span>
+                </button>
+                <button
+                  v-if="queue === 'none' && facetCount('none') > 0"
+                  type="button"
+                  class="row-more-item danger"
+                  role="menuitem"
+                  :disabled="ignoreBusy"
+                  @click="triageMoreOpen = false; ignoreConfirmOpen = true"
+                >
+                  <Icon name="close" :size="12" />
+                  <span>{{ t("facetIgnoreAll") }}</span>
+                </button>
+                <button
+                  v-if="queue === 'ignored' && facetCount('ignored') > 0"
+                  type="button"
+                  class="row-more-item"
+                  role="menuitem"
+                  :disabled="ignoreBusy"
+                  @click="triageMoreOpen = false; restoreAllIgnored()"
+                >
+                  <Icon name="check" :size="12" />
+                  <span>{{ t("facetRestoreAll") }}</span>
+                </button>
+              </div>
+            </div>
             <button
               type="button"
               class="btn btn-sm btn-quiet facet-guide-trigger"
@@ -1929,6 +2128,9 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </div>
+      </div>
+
+      <div v-if="facetGuideOpen" class="facet-guide">
         <div class="triage-shortcut-strip">
           <span class="triage-kbd-item"><kbd class="triage-kbd">J</kbd><kbd class="triage-kbd">K</kbd> {{ t("issueKbdNav") }}</span>
           <span class="triage-kbd-item"><kbd class="triage-kbd">Enter</kbd> {{ t("issueKbdFocus") }}</span>
@@ -1937,12 +2139,6 @@ onBeforeUnmount(() => {
           <span class="triage-kbd-item"><kbd class="triage-kbd">S</kbd> {{ t("issueKbdSkip") }}</span>
           <span class="triage-kbd-item"><kbd class="triage-kbd">X</kbd> {{ t("issueKbdIgnore") }}</span>
           <span class="triage-kbd-item"><kbd class="triage-kbd">/</kbd> {{ t("issueKbdSearch") }}</span>
-        </div>
-      </div>
-
-      <div v-if="facetGuideOpen" class="facet-guide">
-        <div class="facet-guide-kbd">
-          <span class="triage-kbd-hint">{{ t("issueKbdHint") }}</span>
         </div>
         <div class="facet-guide-body">
           <div class="facet-guide-item">
@@ -2217,14 +2413,23 @@ onBeforeUnmount(() => {
           <div v-if="checkedGroups.length" class="triage-batch-bar" role="region" :aria-label="t('batchSelectedCount', checkedGroups.length)">
             <span class="mono tabular triage-batch-count">{{ t("batchSelectedCount", checkedGroups.length) }}</span>
             <div class="triage-batch-actions">
-              <button type="button" class="btn btn-sm" :disabled="ignoreBusy" @click="copyTriageDigest(true)">
+              <button
+                v-if="(queue === 'prefill' || queue === 'suggest') && checkedConfirmableEntries.length"
+                type="button"
+                class="btn btn-sm btn-primary"
+                :disabled="batchConfirmBusy || ignoreBusy"
+                @click="applyBatchConfirmChecked()"
+              >
+                {{ t("batchConfirmSelected", checkedConfirmableEntries.length) }}
+              </button>
+              <button type="button" class="btn btn-sm" :disabled="ignoreBusy || batchConfirmBusy" @click="copyTriageDigest(true)">
                 <Icon name="copy" :size="12" />
                 <span>{{ t("issueCopySelectedDigest") }}</span>
               </button>
-              <button type="button" class="btn btn-sm btn-primary" :disabled="ignoreBusy" @click="applyBatchIgnoreChecked()">
+              <button type="button" class="btn btn-sm" :class="{ 'btn-primary': !(queue === 'prefill' || queue === 'suggest') || !checkedConfirmableEntries.length }" :disabled="ignoreBusy || batchConfirmBusy" @click="applyBatchIgnoreChecked()">
                 {{ queue === "ignored" ? t("batchRestoreSelected") : t("batchIgnoreSelected") }}
               </button>
-              <button type="button" class="btn btn-sm" :disabled="ignoreBusy" @click="clearCheckedGroups()">
+              <button type="button" class="btn btn-sm" :disabled="ignoreBusy || batchConfirmBusy" @click="clearCheckedGroups()">
                 {{ t("batchClearSelection") }}
               </button>
             </div>
@@ -2832,5 +3037,14 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
   gap: 6px;
+}
+.triage-more-wrap {
+  position: relative;
+}
+.triage-more-pop {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 190px;
 }
 </style>

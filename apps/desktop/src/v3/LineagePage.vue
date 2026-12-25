@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
 import {
@@ -45,14 +45,14 @@ const {
 
 const graph = ref<LineageGraph | null>(null);
 const selectedEdgeId = ref("");
-const taintOverlayOpen = ref(false);
+type LineageInspector = "" | "path" | "bookmarks" | "topology" | "taint" | "prompt";
+const activeInspector = ref<LineageInspector>("");
 const taintBusy = ref(false);
 const taintAudit = ref<ActiveSecurityAuditPayloadView | null>(null);
 const taintError = ref("");
 
-async function toggleTaintOverlay(): Promise<void> {
-  taintOverlayOpen.value = !taintOverlayOpen.value;
-  if (!taintOverlayOpen.value || !root.value) return;
+async function loadTaintAudit(): Promise<void> {
+  if (!root.value) return;
   taintBusy.value = true;
   taintError.value = "";
   try {
@@ -62,6 +62,12 @@ async function toggleTaintOverlay(): Promise<void> {
   } finally {
     taintBusy.value = false;
   }
+}
+
+function toggleInspector(tab: Exclude<LineageInspector, "">): void {
+  const next: LineageInspector = activeInspector.value === tab ? "" : tab;
+  activeInspector.value = next;
+  if (next === "taint") void loadTaintAudit();
 }
 const selectedNodeId = ref("");
 const selectedFieldId = ref("");
@@ -75,11 +81,11 @@ const zoomLevel = ref(1);
 const legendOpen = ref(false);
 const hoveredNodeId = ref<string | null>(null);
 const nodeRiskFilter = ref<"all" | "pii" | "risk">("all");
-const aiPanelOpen = ref(false);
 const sideCollapsed = ref(typeof window !== "undefined" && window.innerWidth <= 1360);
 const detailCollapsed = ref(true);
 const repairBusy = ref(false);
 const repairError = ref("");
+const repairNeedSql = ref(false);
 const repairCandidates = ref<LineageAiRepairCandidate[]>([]);
 const repairQuarantined = ref(0);
 const repairCompleted = ref(false);
@@ -147,8 +153,9 @@ async function confirmFeedback(): Promise<void> {
   }
 }
 
-async function requestRepair(edge: LineageEdge): Promise<void> {
+async function requestRepair(edge: LineageEdge, overrideSql?: string): Promise<void> {
   repairError.value = "";
+  repairNeedSql.value = false;
   repairCandidates.value = [];
   repairQuarantined.value = 0;
   repairCompleted.value = false;
@@ -158,8 +165,17 @@ async function requestRepair(edge: LineageEdge): Promise<void> {
     ? (files.value.find((f) => f.name === fileMeta.name) ??
       files.value.find((f) => f.name.endsWith(fileMeta.name)))
     : undefined;
-  const sqlText = matchedInput?.content ?? "";
+  const edgeExtra = edge as unknown as Record<string, unknown>;
+  const edgeInlineSql = [
+    edgeExtra.sql,
+    edgeExtra.snippet,
+    edgeExtra.transform,
+    edgeExtra.raw_sql,
+    edge.source_expression,
+  ].find((item): item is string => typeof item === "string" && item.trim().length > 0) ?? "";
+  const sqlText = (overrideSql ?? "").trim() || matchedInput?.content || edgeInlineSql;
   if (!sqlText.trim()) {
+    repairNeedSql.value = true;
     repairError.value = t("lineageRepairNoSql");
     return;
   }
@@ -182,6 +198,7 @@ async function requestRepair(edge: LineageEdge): Promise<void> {
 }
 
 function acceptRepair(candidate: LineageAiRepairCandidate): void {
+  const wasSaved = Boolean(graph.value?.id);
   if (graph.value) {
     const nextEdges = graph.value.edges.slice();
     const idx = nextEdges.findIndex((item) => item.id === candidate.edge.id);
@@ -196,7 +213,29 @@ function acceptRepair(candidate: LineageAiRepairCandidate): void {
   repairCandidates.value = repairCandidates.value.filter(
     (item) => item.edge.id !== candidate.edge.id,
   );
-  toast(t("lineageRepairAccepted"));
+  if (wasSaved) {
+    showToast(t("lineageRepairAcceptedUnsaved"), { tone: "warn" });
+  } else {
+    toast(t("lineageRepairAccepted"));
+  }
+}
+
+async function saveRepairedGraph(): Promise<void> {
+  if (!graph.value) return;
+  if (graph.value.id && (saveName.value.trim() || graph.value.name.trim())) {
+    if (!saveName.value.trim()) saveName.value = graph.value.name.trim();
+    await confirmSave();
+    return;
+  }
+  requestSave();
+}
+
+function analyzePasted(): void {
+  const before = files.value.length;
+  addPasted();
+  if (files.value.length > before) {
+    void analyze();
+  }
 }
 
 function rejectRepair(candidate: LineageAiRepairCandidate): void {
@@ -350,7 +389,6 @@ const selectedNodeImpactDetails = computed(() => {
   return { directUpNames, directDownNames, downstreamByHop, adsDwsAffected };
 });
 
-const pathFinderOpen = ref(false);
 const pathSourceId = ref("");
 const pathTargetId = ref("");
 
@@ -463,8 +501,6 @@ function jumpPathNode(nodeId: string): void {
   selectedFieldId.value = "";
   if (canvasMode.value === "table") canvasMode.value = lastGraphLayout.value;
 }
-
-const diagOpen = ref(false);
 
 const topologyDiagnostics = computed(() => {
   const g = graph.value;
@@ -686,7 +722,6 @@ interface LineageBookmark {
   createdAt: number;
 }
 
-const bookmarkOpen = ref(false);
 const bookmarkName = ref("");
 const bookmarks = ref<LineageBookmark[]>([]);
 
@@ -988,6 +1023,8 @@ watch(root, () => {
   pathSourceId.value = "";
   pathTargetId.value = "";
   repairCandidates.value = [];
+  repairNeedSql.value = false;
+  repairError.value = "";
   feedbackPlan.value = null;
   nodeRiskFilter.value = "all";
   void initProjectLineage();
@@ -996,10 +1033,7 @@ watch(() => activeConnection.value?.id, () => { loadBookmarks(); });
 watch(lineageFocusTable, () => { void consumeFocusRequest(); });
 const dismissStops = [
   registerDismissable({ active: () => moreOpen.value, priority: 120, onDismiss: () => { moreOpen.value = false; } }),
-  registerDismissable({ active: () => bookmarkOpen.value, priority: 115, onDismiss: () => { bookmarkOpen.value = false; } }),
-  registerDismissable({ active: () => diagOpen.value, priority: 112, onDismiss: () => { diagOpen.value = false; } }),
-  registerDismissable({ active: () => aiPanelOpen.value, priority: 110, onDismiss: () => { aiPanelOpen.value = false; } }),
-  registerDismissable({ active: () => pathFinderOpen.value, priority: 108, onDismiss: () => { pathFinderOpen.value = false; } }),
+  registerDismissable({ active: () => activeInspector.value !== "", priority: 115, onDismiss: () => { activeInspector.value = ""; } }),
   registerDismissable({ active: () => qualityOpen.value, priority: 105, onDismiss: () => { qualityOpen.value = false; } }),
   registerDismissable({ active: () => Boolean(focusNodeId.value), priority: 90, onDismiss: () => { stepBackFocus(); } }),
   registerDismissable({ active: () => Boolean(activeEgo.value), priority: 88, onDismiss: () => { exitEgoGraph(); } }),
@@ -1067,13 +1101,36 @@ function onBookmarksChanged(): void {
   loadBookmarks();
 }
 
+let lineageKeyBound = false;
+
+function bindLineageKey(): void {
+  if (lineageKeyBound) return;
+  window.addEventListener("keydown", onLineageKey);
+  lineageKeyBound = true;
+}
+
+function unbindLineageKey(): void {
+  if (!lineageKeyBound) return;
+  window.removeEventListener("keydown", onLineageKey);
+  lineageKeyBound = false;
+}
+
 onMounted(() => {
   window.addEventListener("click", onDocClick);
-  window.addEventListener("keydown", onLineageKey);
+  bindLineageKey();
   window.addEventListener("dbcanon:bookmarks-changed", onBookmarksChanged);
   loadBookmarks();
   void initProjectLineage();
 });
+
+onActivated(() => {
+  bindLineageKey();
+});
+
+onDeactivated(() => {
+  unbindLineageKey();
+});
+
 watch([files, graph, currentId, activeEgo, focusNodeId], () => {
   persistSession(focusNodeId.value, focusHistory.value);
 });
@@ -1082,7 +1139,7 @@ onBeforeUnmount(() => {
   persistSession(focusNodeId.value, focusHistory.value);
   for (const stop of dismissStops) stop();
   window.removeEventListener("click", onDocClick);
-  window.removeEventListener("keydown", onLineageKey);
+  unbindLineageKey();
   window.removeEventListener("dbcanon:bookmarks-changed", onBookmarksChanged);
   viewerClosed = true;
   destroyViewer();
@@ -1186,15 +1243,6 @@ onBeforeUnmount(() => {
             <Icon name="search" :size="12" />
             <span>{{ t("lineageDetailToggleShort") }}</span>
           </button>
-          <button
-            class="btn btn-sm btn-quiet"
-            :class="{ 'btn-primary': taintOverlayOpen }"
-            type="button"
-            @click="toggleTaintOverlay()"
-          >
-            <Icon name="alert" :size="12" />
-            <span>{{ t("lineageTaintToggle") }}</span>
-          </button>
           <div class="lineage-more-wrap" @click.stop>
             <button class="btn btn-sm btn-quiet" type="button" :aria-expanded="moreOpen" @click="moreOpen = !moreOpen">
               <span>{{ t("lineageMoreActions") }} ⋯</span>
@@ -1214,15 +1262,7 @@ onBeforeUnmount(() => {
                 <Icon name="sparkles" :size="13" />
                 <span>{{ t("lineageFeedbackBtn") }}</span>
               </button>
-              <button type="button" class="lineage-more-item" :disabled="!graph" @click="moreOpen = false; copyMermaid()">
-                <Icon name="copy" :size="13" />
-                <span>{{ mermaidCopied ? t("lineageExportCopied") : t("lineageExportMermaid") }}</span>
-              </button>
-              <button type="button" class="lineage-more-item" :disabled="!graph" @click="moreOpen = false; exportRenderedCanvasSvg()">
-                <Icon name="download" :size="13" />
-                <span>{{ t("lineageExportSvg") }}</span>
-              </button>
-              <button type="button" class="lineage-more-item" :disabled="!graph" @click="moreOpen = false; aiPanelOpen = !aiPanelOpen">
+              <button type="button" class="lineage-more-item" :disabled="!graph" @click="moreOpen = false; toggleInspector('prompt')">
                 <Icon name="sparkles" :size="13" />
                 <span>{{ t("lineageAiOpen") }}</span>
               </button>
@@ -1251,27 +1291,6 @@ onBeforeUnmount(() => {
 
       <ErrorBanner v-if="error" :summary="error" />
 
-      <section v-if="taintOverlayOpen" class="lineage-report lineage-report-compact" role="status">
-        <ErrorBanner v-if="taintError" :summary="taintError" />
-        <div v-else-if="taintAudit" class="lineage-report-chips">
-          <span class="badge lineage-chip lineage-chip-warn">
-            <span>{{ t("lineageTaintHits", taintAudit.extended_hits.length) }}</span>
-          </span>
-          <span class="badge lineage-chip">
-            <span>{{ t("lineageTaintQuasi", taintAudit.quasi_identifiers.length) }}</span>
-          </span>
-          <span
-            class="badge lineage-chip"
-            :class="taintAudit.taint.unsanitized_leaks.length ? 'lineage-chip-warn' : 'lineage-chip-parsed'"
-          >
-            <span>{{ t("lineageTaintLeaks", taintAudit.taint.unsanitized_leaks.length) }}</span>
-          </span>
-          <span v-if="!taintAudit.taint.unsanitized_leaks.length" class="section-note">
-            {{ t("lineageTaintClean") }}
-          </span>
-        </div>
-      </section>
-
       <section v-if="currentStale" class="lineage-stale" role="status">
         <div class="lineage-stale-main">
           <strong class="lineage-stale-title"><Icon name="alert" :size="13" /><span>{{ t("lineageStaleTitle") }}</span></strong>
@@ -1296,7 +1315,7 @@ onBeforeUnmount(() => {
           :ego-history="egoHistory" :active-ego="activeEgo" :filtered-hub-tables="filteredHubTables" :lang="state.lang"
           @pick-files="onPick" @drop-files="onDropFilesFromSide" @clear-files="files.length && (clearOpen = true)"
           @remove-file="files = files.filter((f) => f.id !== $event)"
-          @add-pasted="addPasted" @analyze="analyze()" @search-saved="runSearch" @open-saved="openSaved"
+          @add-pasted="addPasted" @analyze-pasted="analyzePasted" @analyze="analyze()" @search-saved="runSearch" @open-saved="openSaved"
           @delete-saved="(entry) => { deleteTarget = entry; deleteOpen = true; }" @refresh-catalog="refreshCatalogOverview"
           @open-ego="openEgoGraph" @update-csv-mapping="updateCsvMapping"
         />
@@ -1354,23 +1373,6 @@ onBeforeUnmount(() => {
               </button>
             </div>
 
-            <div v-if="aiPanelOpen" class="lineage-ai-panel">
-              <div class="lineage-ai-head">
-                <strong>{{ t("lineageAiTitle") }}</strong>
-                <div class="lineage-head-actions">
-                  <button v-if="activeEgo?.focus_table" class="btn btn-sm" type="button" @click="openTable(activeEgo.focus_table)">{{ t("lineageOpenFocusTable") }}</button>
-                  <button class="btn btn-sm btn-primary" type="button" @click="copyAiPrompt"><span>{{ aiPromptCopied ? t("lineageAiCopied") : t("lineageAiCopy") }}</span></button>
-                  <button class="btn btn-sm btn-quiet" type="button" @click="aiPanelOpen = false"><Icon name="close" :size="12" /></button>
-                </div>
-              </div>
-              <div v-if="activeEgo" class="lineage-ai-scope mono">{{ t("lineageAiScopeSummary", activeEgo.focus_table, activeEgo.graph.nodes.length, activeEgo.graph.edges.length, egoDepth, activeEgo.pii_alerts?.length ?? 0) }}</div>
-              <div class="lineage-ai-chips">
-                <button v-for="k in ['lineageAiPresetImpact', 'lineageAiPresetPii', 'lineageAiPresetCycle', 'lineageAiPresetChecklist']" :key="k" type="button" class="export-aikb-pill" @click="aiQuestion = t(k)">{{ t(k) }}</button>
-              </div>
-              <input v-model="aiQuestion" class="input" type="text" :placeholder="t('lineageAiPlaceholder')" />
-              <pre class="lineage-ai-preview mono">{{ aiPromptText }}</pre>
-            </div>
-
             <div v-if="focusedStats" class="lineage-focus-bar">
               <div class="lineage-focus-bar-left">
                 <div class="lineage-focus-actions">
@@ -1410,22 +1412,62 @@ onBeforeUnmount(() => {
                 <button v-if="hasCatalog" type="button" class="lineage-history-chip" :class="{ active: issueFilter === 'unmatched', 'is-ghost-chip': filterCounts.unmatched > 0 }" @click="issueFilter = 'unmatched'">{{ t("lineageFilterUnmatched", filterCounts.unmatched) }}</button>
                 <button v-if="isGraphView" type="button" class="lineage-history-chip" :class="{ active: nodeRiskFilter === 'risk' }" @click="nodeRiskFilter = nodeRiskFilter === 'risk' ? 'all' : 'risk'">{{ t("lineageQuickFilterRisk") }}</button>
                 <button v-if="hasScriptNodes" type="button" class="lineage-history-chip" :class="{ active: hideScriptNodes }" @click="hideScriptNodes = !hideScriptNodes">{{ t("lineageHideScriptNodes") }}</button>
-                <button type="button" class="lineage-history-chip lineage-pf-toggle" :class="{ active: pathFinderOpen || Boolean(pathHighlightNodeIds) }" @click="pathFinderOpen = !pathFinderOpen">
+              </div>
+              <div class="lineage-inspector-strip" role="group" :aria-label="t('lineageInspectorGroup')">
+                <button
+                  type="button"
+                  class="lineage-inspector-pill lineage-pf-toggle"
+                  :class="{ active: activeInspector === 'path' }"
+                  :aria-pressed="activeInspector === 'path'"
+                  :title="t('lineagePathToggle')"
+                  @click="toggleInspector('path')"
+                >
                   <Icon name="link" :size="11" />
-                  <span>{{ t("lineagePathToggle") }}</span>
-                </button>
-                <button type="button" class="lineage-history-chip lineage-bm-toggle" :class="{ active: bookmarkOpen }" @click="bookmarkOpen = !bookmarkOpen">
-                  <Icon name="archive" :size="11" />
-                  <span>{{ t("lineageBookmarkToggle") }}<template v-if="bookmarks.length"> ({{ bookmarks.length }})</template></span>
+                  <span>{{ t("lineageInspectorPath") }}</span>
                 </button>
                 <button
                   type="button"
-                  class="lineage-history-chip lineage-diag-toggle"
-                  :class="{ active: diagOpen, 'is-problem-chip': Boolean(topologyDiagnostics && topologyDiagnostics.cycles.length > 0) }"
-                  @click="diagOpen = !diagOpen"
+                  class="lineage-inspector-pill lineage-bm-toggle"
+                  :class="{ active: activeInspector === 'bookmarks' }"
+                  :aria-pressed="activeInspector === 'bookmarks'"
+                  :title="t('lineageBookmarkToggle')"
+                  @click="toggleInspector('bookmarks')"
+                >
+                  <Icon name="archive" :size="11" />
+                  <span>{{ t("lineageInspectorBookmarks") }}<template v-if="bookmarks.length"> ({{ bookmarks.length }})</template></span>
+                </button>
+                <button
+                  type="button"
+                  class="lineage-inspector-pill lineage-diag-toggle"
+                  :class="{ active: activeInspector === 'topology', 'is-problem-chip': Boolean(topologyDiagnostics && topologyDiagnostics.cycles.length > 0) }"
+                  :aria-pressed="activeInspector === 'topology'"
+                  :title="t('lineageDiagToggle')"
+                  @click="toggleInspector('topology')"
                 >
                   <Icon name="shield" :size="11" />
-                  <span>{{ t("lineageDiagToggle") }}<template v-if="topologyDiagnostics && topologyDiagnostics.cycles.length"> ({{ topologyDiagnostics.cycles.length }})</template></span>
+                  <span>{{ t("lineageInspectorTopology") }}<template v-if="topologyDiagnostics && topologyDiagnostics.cycles.length"> ({{ topologyDiagnostics.cycles.length }})</template></span>
+                </button>
+                <button
+                  type="button"
+                  class="lineage-inspector-pill lineage-taint-toggle"
+                  :class="{ active: activeInspector === 'taint', 'is-problem-chip': Boolean(taintAudit && taintAudit.taint.unsanitized_leaks.length > 0) }"
+                  :aria-pressed="activeInspector === 'taint'"
+                  :title="t('lineageTaintToggle')"
+                  @click="toggleInspector('taint')"
+                >
+                  <Icon name="alert" :size="11" />
+                  <span>{{ t("lineageInspectorTaint") }}<template v-if="taintAudit && taintAudit.taint.unsanitized_leaks.length"> ({{ taintAudit.taint.unsanitized_leaks.length }})</template></span>
+                </button>
+                <button
+                  type="button"
+                  class="lineage-inspector-pill lineage-prompt-toggle"
+                  :class="{ active: activeInspector === 'prompt' }"
+                  :aria-pressed="activeInspector === 'prompt'"
+                  :title="t('lineageAiTitle')"
+                  @click="toggleInspector('prompt')"
+                >
+                  <Icon name="sparkles" :size="11" />
+                  <span>{{ t("lineageInspectorPrompt") }}</span>
                 </button>
               </div>
               <div class="lineage-search-group">
@@ -1437,7 +1479,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <div v-if="pathFinderOpen" class="lineage-path-bar" role="region" :aria-label="t('lineagePathToggle')">
+            <div v-if="activeInspector === 'path'" class="lineage-path-bar" role="region" :aria-label="t('lineagePathToggle')">
               <div class="lineage-path-controls">
                 <select v-model="pathSourceId" class="select lineage-path-select" :aria-label="t('lineagePathSource')">
                   <option value="">{{ t("lineagePathSource") }}: {{ t("lineagePathPlaceholder") }}</option>
@@ -1472,7 +1514,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <div v-if="bookmarkOpen" class="lineage-bookmark-bar" role="region" :aria-label="t('lineageBookmarkToggle')">
+            <div v-else-if="activeInspector === 'bookmarks'" class="lineage-bookmark-bar" role="region" :aria-label="t('lineageBookmarkToggle')">
               <div class="lineage-bookmark-save-row">
                 <input
                   v-model="bookmarkName"
@@ -1505,7 +1547,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <div v-if="diagOpen && topologyDiagnostics" class="lineage-diag-panel" role="region" :aria-label="t('lineageDiagTitle')">
+            <div v-else-if="activeInspector === 'topology' && topologyDiagnostics" class="lineage-diag-panel" role="region" :aria-label="t('lineageDiagTitle')">
               <div class="lineage-diag-head">
                 <div class="lineage-diag-head-left">
                   <strong class="lineage-diag-title">
@@ -1519,7 +1561,7 @@ onBeforeUnmount(() => {
                     <Icon name="copy" :size="12" />
                     <span>{{ t("lineageDiagCopyMd") }}</span>
                   </button>
-                  <button type="button" class="btn btn-sm btn-quiet" :aria-label="t('cancel')" @click="diagOpen = false">
+                  <button type="button" class="btn btn-sm btn-quiet" :aria-label="t('cancel')" @click="activeInspector = ''">
                     <Icon name="close" :size="12" />
                   </button>
                 </div>
@@ -1654,6 +1696,46 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
+            <section v-else-if="activeInspector === 'taint'" class="lineage-report lineage-report-compact lineage-inspector-taint" role="status">
+              <ErrorBanner v-if="taintError" :summary="taintError" />
+              <span v-else-if="taintBusy && !taintAudit" class="section-note">{{ t("loading") }}</span>
+              <div v-else-if="taintAudit" class="lineage-report-chips">
+                <span class="badge lineage-chip lineage-chip-warn">
+                  <span>{{ t("lineageTaintHits", taintAudit.extended_hits.length) }}</span>
+                </span>
+                <span class="badge lineage-chip">
+                  <span>{{ t("lineageTaintQuasi", taintAudit.quasi_identifiers.length) }}</span>
+                </span>
+                <span
+                  class="badge lineage-chip"
+                  :class="taintAudit.taint.unsanitized_leaks.length ? 'lineage-chip-warn' : 'lineage-chip-parsed'"
+                >
+                  <span>{{ t("lineageTaintLeaks", taintAudit.taint.unsanitized_leaks.length) }}</span>
+                </span>
+                <span v-if="!taintAudit.taint.unsanitized_leaks.length" class="section-note">
+                  {{ t("lineageTaintClean") }}
+                </span>
+              </div>
+              <button class="btn btn-sm btn-quiet" type="button" :aria-label="t('cancel')" @click="activeInspector = ''"><Icon name="close" :size="12" /></button>
+            </section>
+
+            <div v-else-if="activeInspector === 'prompt'" class="lineage-ai-panel">
+              <div class="lineage-ai-head">
+                <strong>{{ t("lineageAiTitle") }}</strong>
+                <div class="lineage-head-actions">
+                  <button v-if="activeEgo?.focus_table" class="btn btn-sm" type="button" @click="openTable(activeEgo.focus_table)">{{ t("lineageOpenFocusTable") }}</button>
+                  <button class="btn btn-sm btn-primary" type="button" @click="copyAiPrompt"><span>{{ aiPromptCopied ? t("lineageAiCopied") : t("lineageAiCopy") }}</span></button>
+                  <button class="btn btn-sm btn-quiet" type="button" :aria-label="t('cancel')" @click="activeInspector = ''"><Icon name="close" :size="12" /></button>
+                </div>
+              </div>
+              <div v-if="activeEgo" class="lineage-ai-scope mono">{{ t("lineageAiScopeSummary", activeEgo.focus_table, activeEgo.graph.nodes.length, activeEgo.graph.edges.length, egoDepth, activeEgo.pii_alerts?.length ?? 0) }}</div>
+              <div class="lineage-ai-chips">
+                <button v-for="k in ['lineageAiPresetImpact', 'lineageAiPresetPii', 'lineageAiPresetCycle', 'lineageAiPresetChecklist']" :key="k" type="button" class="export-aikb-pill" @click="aiQuestion = t(k)">{{ t(k) }}</button>
+              </div>
+              <input v-model="aiQuestion" class="input" type="text" :placeholder="t('lineageAiPlaceholder')" />
+              <pre class="lineage-ai-preview mono">{{ aiPromptText }}</pre>
+            </div>
+
             <div v-if="issueFilter === 'problems' && visibleIssues.length > 0" class="lineage-issues-strip">
               <div class="lineage-issues-strip-head"><Icon name="alert" :size="13" /><span>{{ t("lineageIssuesStripTitle", visibleIssues.length) }}</span></div>
               <div class="lineage-issues-strip-list">
@@ -1728,11 +1810,13 @@ onBeforeUnmount(() => {
           :edge-end-label="edgeEndLabel" :evidence-ref-label="evidenceRefLabel" :relation-label="relationLabel"
           :transform-label="transformLabel" :evidence-label="evidenceLabel" :confidence-label="confidenceLabel"
           :status-label="statusLabel" :status-icon="statusIcon" :kind-label="kindLabel" :origin-label="originLabel"
-          :repair-busy="repairBusy" :repair-error="repairError" :repair-candidates="repairCandidates"
+          :repair-busy="repairBusy" :repair-error="repairError" :repair-need-sql="repairNeedSql"
+          :repair-dirty="graphDirty && Boolean(graph?.id)" :repair-candidates="repairCandidates"
           :repair-quarantined="repairQuarantined" :repair-completed="repairCompleted"
           @request-review="requestReview" @open-ego="openEgoGraph" @open-table="openTable"
           @verify-in-query="verifyNodeInQuery" @copy-node-context="copyNodeLineageContext"
           @request-repair="requestRepair" @accept-repair="acceptRepair" @reject-repair="rejectRepair"
+          @request-save="requestSave" @save-repaired="saveRepairedGraph"
         />
       </div>
     </template>

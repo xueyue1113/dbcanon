@@ -661,15 +661,15 @@ html[data-theme="dark"] .sql-tok-function {
 .query-page {
   display: flex;
   flex-direction: column;
-  gap: var(--dc-s5);
+  gap: var(--dc-s3);
 }
 
 .query-page .page-title-row {
   align-items: flex-end;
-  gap: var(--dc-s5);
+  gap: var(--dc-s4);
   margin-bottom: 0;
-  padding-bottom: var(--dc-s4);
-  border-bottom: 1px solid var(--dc-line);
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--dc-line-subtle);
 }
 
 .query-page .page-h1 {

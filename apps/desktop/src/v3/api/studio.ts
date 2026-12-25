@@ -49,7 +49,7 @@ export interface ToolTraceItem {
   summary: string;
 }
 
-export type CitationTarget = "table" | "lineage" | "query" | "issues" | "semantic" | "patrol";
+export type CitationTarget = "table" | "lineage" | "query" | "issues" | "semantic" | "patrol" | "overview";
 
 export interface StudioCitation {
   id: string;
@@ -106,6 +106,10 @@ export interface StudioMessage {
   council: CouncilOpinion[];
   arena: ArenaComparison | null;
   redactionCount: number;
+  provider?: string;
+  model?: string;
+  elapsedMs?: number;
+  kbHits?: AiStudioKbHit[];
 }
 
 export interface ContextPin {
@@ -132,6 +136,7 @@ export interface StudioSession {
   plan: PlanStep[];
   messages: StudioMessage[];
   updatedAt: string;
+  archived?: boolean;
 }
 
 export interface RedactionHit {
@@ -616,10 +621,39 @@ export function loadStudioSessions(): StudioSession[] {
 
 export function saveStudioSessions(sessions: StudioSession[]): void {
   try {
-    localStorage.setItem(SESSIONS_KEY, JSON.stringify(sessions.slice(0, 30)));
+    localStorage.setItem(SESSIONS_KEY, JSON.stringify(sessions.slice(0, 50)));
   } catch {
     undefined;
   }
+}
+
+export function archiveStudioSession(
+  sessions: StudioSession[],
+  id: string,
+  archived: boolean,
+): StudioSession[] {
+  const now = new Date().toISOString();
+  return sessions.map((s) => (s.id === id ? { ...s, archived, updatedAt: now } : s));
+}
+
+export function deleteStudioSession(sessions: StudioSession[], id: string): StudioSession[] {
+  return sessions.filter((s) => s.id !== id);
+}
+
+export function renameStudioSession(
+  sessions: StudioSession[],
+  id: string,
+  title: string,
+): StudioSession[] {
+  const clean = title.trim();
+  if (!clean) return sessions;
+  const now = new Date().toISOString();
+  return sessions.map((s) => (s.id === id ? { ...s, title: clean, updatedAt: now } : s));
+}
+
+export function clearStudioSessionMessages(sessions: StudioSession[], id: string): StudioSession[] {
+  const now = new Date().toISOString();
+  return sessions.map((s) => (s.id === id ? { ...s, messages: [], updatedAt: now } : s));
 }
 
 export function defaultStorageSettings(): StorageWorkspaceSettings {
@@ -836,5 +870,122 @@ export function studioBenchmark(
   return invoke<StudioBenchmarkReport>("studio_benchmark", {
     tables,
     colsPerTable,
+  });
+}
+
+export interface AiStudioHistoryItem {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface AiStudioCitation {
+  label: string;
+  target: "table" | "lineage" | "issues" | "semantic" | "overview";
+  ref_id: string;
+}
+
+export interface AiStudioKbHit {
+  source_path: string;
+  title: string;
+  snippet: string;
+  score: number;
+}
+
+export interface AiStudioChatInput {
+  project_root: string;
+  persona: string;
+  prompt: string;
+  history: AiStudioHistoryItem[];
+  pinned_tables: string[];
+  allow_kb_search: boolean;
+}
+
+export interface AiStudioChatOutput {
+  reply: string;
+  provider: string;
+  model: string;
+  redactions_count: number;
+  citations: AiStudioCitation[];
+  kb_hits: AiStudioKbHit[];
+  sql_draft: string | null;
+  elapsed_ms: number;
+}
+
+export interface StudioStorageMountInput {
+  id: string;
+  kind: string;
+  uri: string;
+  base_path: string;
+  readonly: boolean;
+}
+
+export interface StudioKbSourceInput {
+  id: string;
+  name?: string;
+  kind: string;
+  uri: string;
+  enabled: boolean;
+}
+
+export function hasTauriIpc(): boolean {
+  if (typeof window === "undefined") return false;
+  const win = window as unknown as {
+    __TAURI_INTERNALS__?: { invoke?: unknown };
+    __DBCANON_INVOKE__?: unknown;
+    __GOV_INVOKE__?: unknown;
+  };
+  return Boolean(win.__TAURI_INTERNALS__?.invoke || win.__DBCANON_INVOKE__ || win.__GOV_INVOKE__);
+}
+
+export function isRemoteMountKind(kind: StorageMountKind): boolean {
+  return kind !== "Local";
+}
+
+export function isRemoteKbKind(kind: KbSourceKind): boolean {
+  return kind !== "LocalDir" && kind !== "Obsidian";
+}
+
+export function mapMountKindToBackend(kind: StorageMountKind): string {
+  if (kind === "Local") return "local";
+  if (kind === "SFTP") return "sftp";
+  if (kind === "S3Compat") return "s3-compat";
+  if (kind === "WebDav") return "webdav";
+  if (kind === "GitRemote") return "git-remote";
+  return "http-readonly";
+}
+
+export function mapKbKindToBackend(kind: KbSourceKind): string {
+  if (kind === "LocalDir") return "local-dir";
+  if (kind === "Obsidian") return "obsidian";
+  if (kind === "Confluence") return "confluence";
+  if (kind === "Feishu") return "feishu";
+  if (kind === "Yuque") return "yuque";
+  if (kind === "Notion") return "notion";
+  return "external-rag";
+}
+
+export function aiStudioChat(input: AiStudioChatInput): Promise<AiStudioChatOutput> {
+  return invoke<AiStudioChatOutput>("ai_studio_chat", { input });
+}
+
+export function studioStorageSave(
+  projectDir: string,
+  mounts: StudioStorageMountInput[],
+  airGapped: boolean,
+): Promise<StudioStorageHealthPayload> {
+  return invoke<StudioStorageHealthPayload>("studio_storage_save", {
+    projectDir,
+    mounts,
+    airGapped,
+  });
+}
+
+export function studioKbSourcesSave(
+  projectDir: string,
+  sources: StudioKbSourceInput[],
+): Promise<number> {
+  return invoke<number>("studio_kb_sources_save", {
+    projectDir,
+    sources,
   });
 }

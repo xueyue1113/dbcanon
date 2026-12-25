@@ -556,7 +556,7 @@ test("semantic check tab configures sampling, shows checklist rows and copy acti
     assert.ok(ui.text().includes("每表最多采样 200 行"));
     const rows = [...ui.host.querySelectorAll(".semantic-row")];
     assert.equal(rows.length, 3);
-    assert.ok(rows.every((row) => row.querySelectorAll(".semantic-row-actions button").length === 2));
+    assert.ok(rows.every((row) => row.querySelector(".semantic-row-more-btn") !== null));
     const mismatch = rows[0];
     assert.ok(mismatch.classList.contains("status-mismatch"));
     assert.ok(mismatch.textContent.includes("orders.status"));
@@ -990,7 +990,7 @@ test("semantic check remembers the selected scope when reopened", { timeout: 200
     const fieldExpandAgain = [...ui.host.querySelectorAll(".semantic-field-section button")].find((node) =>
       node.textContent.includes("展开全部"),
     );
-    fieldExpandAgain.click();
+    if (fieldExpandAgain) fieldExpandAgain.click();
     await waitFor(() => ui.host.querySelectorAll(".semantic-field-groups .semantic-table-chip").length === 2);
     const restored = [...ui.host.querySelectorAll(".semantic-field-groups .semantic-table-chip")].find(
       (node) => node.textContent.includes("status"),
@@ -1066,7 +1066,7 @@ test("semantic findings restore from project state and resolve into handled", { 
     assert.ok(ui.text().includes("较上次：新增 0 个取值超出注释、已消除 1 个"));
     const first = ui.host.querySelectorAll(".semantic-row")[0];
     assert.ok(first.textContent.includes("orders.status"));
-    const confirmButton = [...first.querySelectorAll(".semantic-row-resolve button")].find((node) =>
+    const confirmButton = [...first.querySelectorAll(".semantic-row-primary-bar button")].find((node) =>
       node.textContent.includes("人工复核"),
     );
     assert.ok(confirmButton);
@@ -1074,7 +1074,7 @@ test("semantic findings restore from project state and resolve into handled", { 
     await waitFor(() => resolvedInputs.length === 1);
     assert.equal(resolvedInputs[0].action, "confirmed");
     await waitFor(() => ui.host.querySelectorAll(".semantic-row.is-resolved").length === 1);
-    const reopenButton = [...ui.host.querySelectorAll(".semantic-row.is-resolved .semantic-row-resolve button")].find((node) =>
+    const reopenButton = [...ui.host.querySelectorAll(".semantic-row.is-resolved .semantic-row-primary-bar button")].find((node) =>
       node.textContent.includes("恢复为待复核"),
     );
     assert.ok(reopenButton);

@@ -49,6 +49,7 @@ export interface ShellState {
   railOpen: boolean;
   railCollapsed: boolean;
   settingsOpen: boolean;
+  settingsSection: string;
   exportOpen: boolean;
   connOpen: boolean;
   piiTriageOpen: boolean;
@@ -267,6 +268,7 @@ export const state = reactive<ShellState>({
   railOpen: false,
   railCollapsed: typeof localStorage !== "undefined" && localStorage.getItem("dbcanon.v3.railCollapsed") === "1",
   settingsOpen: false,
+  settingsSection: "",
   exportOpen: false,
   connOpen: false,
   piiTriageOpen: false,

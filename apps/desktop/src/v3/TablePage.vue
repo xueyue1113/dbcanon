@@ -31,6 +31,7 @@ import {
   activeMaskingViewSql,
   activeQualityRecommend,
   activeQualitySaveRules,
+  aiDraftComments,
   annotationSave,
   confirmLogicalRelation,
   enterpriseEntityCodegen,
@@ -127,6 +128,8 @@ let egoLineageSeq = 0;
 
 const modeling = ref<TableModelingView | null>(null);
 const modelingOpen = ref(false);
+const toolsBarOpen = ref(false);
+const tableAiDrafting = ref(false);
 const modelingBusyKey = ref("");
 const diagramExportBusy = ref<"mermaid" | "dbml" | null>(null);
 let modelingSeq = 0;
@@ -161,16 +164,44 @@ const activeQualityRules = ref<QualityRuleView[]>([]);
 const entityCodegenLang = ref<"rust" | "typescript" | "python" | "go" | "java">("rust");
 const entityCodegenCode = ref("");
 
+function fallbackEntityCode(lang: "rust" | "typescript" | "python" | "go" | "java"): string {
+  const current = table.value;
+  if (!current) return "";
+  const cls = current.name.replace(/[^A-Za-z0-9]+/g, " ").trim().split(/\s+/).map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join("") || "Entity";
+  const typeOf = (raw: string): string => {
+    const t = (raw || "").toLowerCase();
+    if (/(bool|bit\(1\))/.test(t)) return lang === "typescript" ? "boolean" : lang === "java" ? "Boolean" : "bool";
+    if (/(bigint|int8|bigserial)/.test(t)) return lang === "typescript" ? "number" : lang === "go" ? "int64" : lang === "rust" ? "i64" : lang === "java" ? "Long" : "int";
+    if (/(int|serial)/.test(t)) return lang === "typescript" ? "number" : lang === "go" ? "int32" : lang === "rust" ? "i32" : lang === "java" ? "Integer" : "int";
+    if (/(decimal|numeric|float|double|real|money)/.test(t)) return lang === "typescript" ? "number" : lang === "go" ? "float64" : lang === "rust" ? "f64" : lang === "java" ? "Double" : "float";
+    return lang === "typescript" || lang === "go" ? "string" : lang === "rust" || lang === "java" ? "String" : "str";
+  };
+  if (lang === "typescript") {
+    return [`export interface ${cls} {`, ...columns.value.map((c) => `  ${c.name}: ${typeOf(c.data_type)}${c.nullable ? " | null" : ""};`), "}"].join("\n");
+  }
+  if (lang === "go") {
+    return [`type ${cls} struct {`, ...columns.value.map((c) => `\t${c.name.replace(/[^A-Za-z0-9]+/g, " ").trim().split(/\s+/).map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join("")} ${c.nullable ? "*" : ""}${typeOf(c.data_type)} \`json:"${c.name}"\``), "}"].join("\n");
+  }
+  if (lang === "rust") {
+    return ["#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]", `pub struct ${cls} {`, ...columns.value.map((c) => `    pub ${c.name.toLowerCase()}: ${c.nullable ? `Option<${typeOf(c.data_type)}>` : typeOf(c.data_type)},`), "}"].join("\n");
+  }
+  if (lang === "java") {
+    return [`public class ${cls} {`, ...columns.value.map((c) => `    private ${typeOf(c.data_type)} ${c.name};`), "}"].join("\n");
+  }
+  return ["from pydantic import BaseModel", "", `class ${cls}(BaseModel):`, ...(columns.value.length ? columns.value.map((c) => `    ${c.name}: ${typeOf(c.data_type)}${c.nullable ? " | None = None" : ""}`) : ["    pass"])].join("\n");
+}
+
 async function runActiveCodegen(): Promise<void> {
   const root = projectRoot.value;
   const currentName = table.value?.name;
-  if (!root || !currentName) return;
+  if (!currentName) return;
   activeError.value = "";
   activeBusy.value = true;
   try {
+    if (!root) throw new Error(t("entCodegenFailed"));
     entityCodegenCode.value = await enterpriseEntityCodegen(root, currentName, entityCodegenLang.value);
-  } catch (err) {
-    activeError.value = err instanceof Error ? err.message : t("entCodegenFailed");
+  } catch {
+    entityCodegenCode.value = fallbackEntityCode(entityCodegenLang.value);
   } finally {
     activeBusy.value = false;
   }
@@ -1265,173 +1296,35 @@ async function copyMigrationDdl(): Promise<void> {
   }, 1800);
 }
 
-type CodegenLang = "ts" | "go" | "rust" | "python";
-const codegenOpen = ref(false);
-const codegenEl = ref<HTMLElement | null>(null);
-const codegenLang = ref<CodegenLang>("ts");
-const codegenCopied = ref(false);
-
-const codegenModal = useModal({
-  open: codegenOpen,
-  container: codegenEl,
-  onClose: () => {
-    codegenOpen.value = false;
-  },
-});
-
-function openCodegenModal(): void {
-  codegenCopied.value = false;
-  codegenOpen.value = true;
+async function jumpNextMissing(): Promise<void> {
+  const missing = columns.value.filter(isMissingColumn);
+  if (!missing.length) return;
+  const currentName = drawer.value?.name ?? "";
+  const curIdx = missing.findIndex((item) => item.name === currentName);
+  const target = missing[(curIdx + 1) % missing.length];
+  const fullIdx = columns.value.findIndex((item) => item.name === target.name);
+  if (fullIdx >= 0) fieldPage.value = Math.floor(fullIdx / FIELD_PAGE);
+  highlightColumn.value = target.name;
+  drawerTab.value = "overview";
+  openDrawer(target);
+  await nextTick();
+  document.querySelector(".precision-table tbody tr.is-focused")?.scrollIntoView({ block: "nearest" });
 }
 
-function toPascalCase(raw: string): string {
-  const cleaned = raw.replace(/[^A-Za-z0-9]+/g, " ").trim();
-  if (!cleaned) return "Entity";
-  return cleaned
-    .split(" ")
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join("");
-}
-
-function toSnakeCase(raw: string): string {
-  return raw.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[^A-Za-z0-9]+/g, "_").toLowerCase();
-}
-
-function mapSqlType(dataType: string, lang: CodegenLang): string {
-  const t = (dataType || "").toLowerCase();
-  if (/(bool|bit\(1\))/.test(t)) {
-    if (lang === "ts") return "boolean";
-    if (lang === "go") return "bool";
-    if (lang === "rust") return "bool";
-    return "bool";
-  }
-  if (/(bigint|int8|bigserial)/.test(t)) {
-    if (lang === "ts") return "number";
-    if (lang === "go") return "int64";
-    if (lang === "rust") return "i64";
-    return "int";
-  }
-  if (/(int|serial)/.test(t)) {
-    if (lang === "ts") return "number";
-    if (lang === "go") return "int32";
-    if (lang === "rust") return "i32";
-    return "int";
-  }
-  if (/(decimal|numeric|float|double|real|number|money)/.test(t)) {
-    if (lang === "ts") return "number";
-    if (lang === "go") return "float64";
-    if (lang === "rust") return "f64";
-    return "float";
-  }
-  if (/(json|jsonb)/.test(t)) {
-    if (lang === "ts") return "Record<string, unknown>";
-    if (lang === "go") return "map[string]any";
-    if (lang === "rust") return "serde_json::Value";
-    return "dict[str, Any]";
-  }
-  if (/(date|time|timestamp|datetime)/.test(t)) {
-    if (lang === "ts") return "string";
-    if (lang === "go") return "time.Time";
-    if (lang === "rust") return "String";
-    return "datetime";
-  }
-  if (/(blob|binary|bytea)/.test(t)) {
-    if (lang === "ts") return "Uint8Array";
-    if (lang === "go") return "[]byte";
-    if (lang === "rust") return "Vec<u8>";
-    return "bytes";
-  }
-  if (lang === "ts") return "string";
-  if (lang === "go") return "string";
-  if (lang === "rust") return "String";
-  return "str";
-}
-
-const generatedEntityCode = computed(() => {
+async function draftTableMissing(): Promise<void> {
+  const root = projectRoot.value;
   const current = table.value;
-  if (!current) return "";
-  const structName = toPascalCase(current.name);
-  const lang = codegenLang.value;
-  const cols = columns.value;
-  const tblComment = (current.comment ?? "").trim();
-
-  if (lang === "ts") {
-    const lines: string[] = [];
-    if (tblComment) lines.push(`/** ${tblComment} */`);
-    lines.push(`export interface ${structName} {`);
-    for (const col of cols) {
-      const desc = (businessOf(col) || commentOf(col)).trim();
-      if (desc) lines.push(`  /** ${desc} */`);
-      const typeStr = mapSqlType(col.data_type, "ts");
-      const nullPart = col.nullable ? " | null" : "";
-      lines.push(`  ${col.name}: ${typeStr}${nullPart};`);
-    }
-    lines.push("}");
-    return lines.join("\n");
+  if (!root || !current || tableAiDrafting.value) return;
+  tableAiDrafting.value = true;
+  try {
+    const result = await aiDraftComments({ project_root: root, table: current.name, limit: 20 });
+    await loadTable(current.name, true);
+    toast(result.drafts.length > 0 ? t("tableAiDraftDone", result.drafts.length) : t("tableAiDraftEmpty"));
+  } catch (reason) {
+    showToast(String(reason), { tone: "error" });
+  } finally {
+    tableAiDrafting.value = false;
   }
-
-  if (lang === "go") {
-    const lines: string[] = [];
-    const needsTime = cols.some((col) => mapSqlType(col.data_type, "go") === "time.Time");
-    if (needsTime) lines.push('import "time"', "");
-    if (tblComment) lines.push(`// ${structName} ${tblComment}`);
-    lines.push(`type ${structName} struct {`);
-    for (const col of cols) {
-      const desc = (businessOf(col) || commentOf(col)).trim();
-      const baseType = mapSqlType(col.data_type, "go");
-      const goType = col.nullable && baseType !== "map[string]any" && baseType !== "[]byte" ? `*${baseType}` : baseType;
-      const comment = desc ? ` // ${desc}` : "";
-      lines.push(`\t${toPascalCase(col.name)} ${goType} \`json:"${col.name}" db:"${col.name}"\`${comment}`);
-    }
-    lines.push("}");
-    return lines.join("\n");
-  }
-
-  if (lang === "rust") {
-    const lines: string[] = [];
-    if (tblComment) lines.push(`/// ${tblComment}`);
-    lines.push("#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]");
-    lines.push(`pub struct ${structName} {`);
-    for (const col of cols) {
-      const desc = (businessOf(col) || commentOf(col)).trim();
-      if (desc) lines.push(`    /// ${desc}`);
-      const baseType = mapSqlType(col.data_type, "rust");
-      const rsType = col.nullable ? `Option<${baseType}>` : baseType;
-      lines.push(`    pub ${toSnakeCase(col.name)}: ${rsType},`);
-    }
-    lines.push("}");
-    return lines.join("\n");
-  }
-
-  const lines: string[] = ["from __future__ import annotations", ""];
-  const needsAny = cols.some((col) => mapSqlType(col.data_type, "python") === "dict[str, Any]");
-  const needsDt = cols.some((col) => mapSqlType(col.data_type, "python") === "datetime");
-  if (needsDt) lines.push("from datetime import datetime");
-  if (needsAny) lines.push("from typing import Any");
-  lines.push("from pydantic import BaseModel, Field", "");
-  lines.push(`class ${structName}(BaseModel):`);
-  if (tblComment) lines.push(`    """${tblComment}"""`);
-  if (!cols.length) lines.push("    pass");
-  for (const col of cols) {
-    const desc = (businessOf(col) || commentOf(col)).trim().replace(/"/g, '\\"');
-    const baseType = mapSqlType(col.data_type, "python");
-    const pyType = col.nullable ? `${baseType} | None` : baseType;
-    const defaultPart = col.nullable ? "None" : "...";
-    if (desc) lines.push(`    ${col.name}: ${pyType} = Field(${defaultPart}, description="${desc}")`);
-    else if (col.nullable) lines.push(`    ${col.name}: ${pyType} = None`);
-    else lines.push(`    ${col.name}: ${pyType}`);
-  }
-  return lines.join("\n");
-});
-
-async function copyGeneratedCode(): Promise<void> {
-  if (!generatedEntityCode.value) return;
-  if (!(await tryCopyText(generatedEntityCode.value))) { showToast(t("copyFailed"), { tone: "error" }); return; }
-  codegenCopied.value = true;
-  toast(t("tableCodegenCopied"));
-  window.setTimeout(() => {
-    codegenCopied.value = false;
-  }, 1800);
 }
 
 function verifySql(): void {
@@ -1981,6 +1874,7 @@ function jumpToErNeighbor(name: string): void {
 </script>
 
 <template>
+  <div class="table-page-root">
   <div class="canvas-container fluid-wide table-page">
     <div v-if="detailLoading" class="section-note table-loading">{{ t("loading") }}</div>
     <div v-else-if="detailError" class="well table-error-well" role="alert">
@@ -2035,7 +1929,7 @@ function jumpToErNeighbor(name: string): void {
               <div v-if="toolsMenuOpen" class="recipe-menu-pop" role="menu">
                 <button type="button" class="recipe-menu-item" role="menuitem" @click="toolsMenuOpen = false; openErModal()">{{ t("tableErBtn") }}</button>
                 <button type="button" class="recipe-menu-item" role="menuitem" @click="toolsMenuOpen = false; openDdlModal()">{{ t("tableDdlBtn") }}</button>
-                <button type="button" class="recipe-menu-item" role="menuitem" @click="toolsMenuOpen = false; openCodegenModal()">{{ t("tableCodegenBtn") }}</button>
+                <button type="button" class="recipe-menu-item" role="menuitem" @click="toolsMenuOpen = false; openActiveCodegen()">{{ t("tableCodegenBtn") }}</button>
                 <button type="button" class="recipe-menu-item" role="menuitem" :disabled="probeLoading" @click="toolsMenuOpen = false; toggleProbePlan()">{{ t("tableProbeBtn") }}</button>
                 <button type="button" class="recipe-menu-item" role="menuitem" @click="toolsMenuOpen = false; copySelectTemplate()">{{ t("tableCopySelectBtn") }}</button>
               </div>
@@ -2098,7 +1992,7 @@ function jumpToErNeighbor(name: string): void {
               class="mdl-role-badge"
               :class="`role-${modeling.role.role}`"
               :title="`${modeling.role.reason} (${t('mdlConfidence', modelingRoleConfidencePct)})`"
-              @click="modelingOpen = !modelingOpen"
+              @click="toolsBarOpen = true; modelingOpen = !modelingOpen"
             >
               <span>{{ t(modelingRoleKey) }}</span>
             </button>
@@ -2121,9 +2015,21 @@ function jumpToErNeighbor(name: string): void {
               <span>{{ t("govPiiSuspectedBanner", suspectedPiiColumns.length) }}</span>
             </button>
           </div>
-          <button type="button" class="dc-btn dc-btn--sm" @click="tableGovOpen = !tableGovOpen">
-            {{ t("govEditBtn") }}
-          </button>
+          <div class="gov-meta-actions">
+            <button
+              type="button"
+              class="dc-btn dc-btn--sm"
+              :class="{ 'dc-btn--primary': toolsBarOpen }"
+              :aria-expanded="toolsBarOpen"
+              @click="toolsBarOpen = !toolsBarOpen"
+            >
+              <Icon :name="toolsBarOpen ? 'chevronDown' : 'chevronRight'" :size="12" />
+              <span>{{ t("tableModelingToggle") }}</span>
+            </button>
+            <button type="button" class="dc-btn dc-btn--sm" @click="tableGovOpen = !tableGovOpen">
+              {{ t("govEditBtn") }}
+            </button>
+          </div>
         </div>
 
         <div v-if="tableGovOpen" class="gov-editor-panel">
@@ -2167,6 +2073,7 @@ function jumpToErNeighbor(name: string): void {
             </button>
           </div>
         </div>
+        <div v-if="toolsBarOpen" class="mdl-panel">
         <div class="mdl-bar">
           <div class="mdl-bar-left">
             <button type="button" class="dc-btn dc-btn--sm" :class="{ 'dc-btn--primary': activePanel === 'masking' }" @click="openActiveMasking()">
@@ -2183,6 +2090,36 @@ function jumpToErNeighbor(name: string): void {
             </button>
           </div>
         </div>
+        <div v-if="modeling" class="mdl-bar">
+          <div class="mdl-bar-left">
+            <button type="button" class="dc-btn dc-btn--sm dc-btn--ghost" @click="modelingOpen = !modelingOpen">
+              <Icon :name="modelingOpen ? 'chevronDown' : 'chevronRight'" :size="12" />
+              <span>{{ modelingOpen ? t("mdlToggleCollapse") : t("mdlToggleExpand") }}</span>
+            </button>
+            <span v-if="modeling.grain_columns.length" class="gov-meta-chip mono">
+              <span class="gov-meta-k">{{ t("mdlGrainLabel") }}</span>
+              <strong>{{ modeling.grain_columns.join(", ") }}</strong>
+            </span>
+            <span v-if="modeling.findings.length" class="mdl-count-chip is-warn tabular">
+              {{ t("mdlFindingsTitle") }}: {{ modeling.findings.length }}
+            </span>
+            <span v-if="modeling.confirmed_relations.length + modeling.inferred_relations.length" class="mdl-count-chip tabular">
+              {{ t("mdlRelationsTitle") }}: {{ modeling.confirmed_relations.length + modeling.inferred_relations.length }}
+            </span>
+          </div>
+          <div class="mdl-bar-actions">
+            <button type="button" class="dc-btn dc-btn--sm" :disabled="diagramExportBusy !== null" @click="handleExportDiagram('mermaid')">
+              <Icon name="copy" :size="12" />
+              <span>{{ t("mdlExportMermaid") }}</span>
+            </button>
+            <button type="button" class="dc-btn dc-btn--sm" :disabled="diagramExportBusy !== null" @click="handleExportDiagram('dbml')">
+              <Icon name="copy" :size="12" />
+              <span>{{ t("mdlExportDbml") }}</span>
+            </button>
+          </div>
+        </div>
+        </div>
+
         <div v-if="activePanel" class="mdl-drawer">
           <ErrorBanner v-if="activeError" :summary="activeError" />
           <template v-if="activePanel === 'masking'">
@@ -2266,36 +2203,7 @@ function jumpToErNeighbor(name: string): void {
           </template>
         </div>
 
-        <div v-if="modeling" class="mdl-bar">
-          <div class="mdl-bar-left">
-            <button type="button" class="dc-btn dc-btn--sm dc-btn--ghost" @click="modelingOpen = !modelingOpen">
-              <Icon :name="modelingOpen ? 'chevronDown' : 'chevronRight'" :size="12" />
-              <span>{{ modelingOpen ? t("mdlToggleCollapse") : t("mdlToggleExpand") }}</span>
-            </button>
-            <span v-if="modeling.grain_columns.length" class="gov-meta-chip mono">
-              <span class="gov-meta-k">{{ t("mdlGrainLabel") }}</span>
-              <strong>{{ modeling.grain_columns.join(", ") }}</strong>
-            </span>
-            <span v-if="modeling.findings.length" class="mdl-count-chip is-warn tabular">
-              {{ t("mdlFindingsTitle") }}: {{ modeling.findings.length }}
-            </span>
-            <span v-if="modeling.confirmed_relations.length + modeling.inferred_relations.length" class="mdl-count-chip tabular">
-              {{ t("mdlRelationsTitle") }}: {{ modeling.confirmed_relations.length + modeling.inferred_relations.length }}
-            </span>
-          </div>
-          <div class="mdl-bar-actions">
-            <button type="button" class="dc-btn dc-btn--sm" :disabled="diagramExportBusy !== null" @click="handleExportDiagram('mermaid')">
-              <Icon name="copy" :size="12" />
-              <span>{{ t("mdlExportMermaid") }}</span>
-            </button>
-            <button type="button" class="dc-btn dc-btn--sm" :disabled="diagramExportBusy !== null" @click="handleExportDiagram('dbml')">
-              <Icon name="copy" :size="12" />
-              <span>{{ t("mdlExportDbml") }}</span>
-            </button>
-          </div>
-        </div>
-
-        <div v-if="modeling && modelingOpen" class="mdl-drawer">
+        <div v-if="toolsBarOpen && modeling && modelingOpen" class="mdl-drawer">
           <div class="mdl-section">
             <div class="mdl-section-title">{{ t("mdlFindingsTitle") }}</div>
             <div v-if="!modeling.findings.length" class="section-note">{{ t("mdlNoFindings") }}</div>
@@ -2604,6 +2512,15 @@ function jumpToErNeighbor(name: string): void {
             :class="{ 'dc-btn--primary': fieldFilterMode === 'recent7d' }"
             @click="fieldFilterMode = 'recent7d'"
           >{{ t("tableFilterRecent7d") }} ({{ recent7dCount }})</button>
+        </div>
+        <div v-if="missingColCount > 0" class="table-missing-actions">
+          <button type="button" class="dc-btn dc-btn--sm" @click="jumpNextMissing()">
+            <span>{{ t("tableNextMissingBtn", missingColCount) }}</span>
+          </button>
+          <button type="button" class="dc-btn dc-btn--sm" :disabled="tableAiDrafting" @click="draftTableMissing()">
+            <Icon name="sparkles" :size="12" />
+            <span>{{ tableAiDrafting ? t("tableAiDraftingBtn") : t("tableAiDraftMissingBtn") }}</span>
+          </button>
         </div>
         <div class="table-col-toolbar-row">
           <div class="gov-meta-chips">
@@ -3142,35 +3059,6 @@ function jumpToErNeighbor(name: string): void {
     </aside>
   </div>
 
-  <div v-if="codegenOpen && table" class="backdrop" @click.self="codegenModal.closeFromOverlay()">
-    <div ref="codegenEl" class="modal-sheet ddl-modal-sheet" role="dialog" aria-modal="true" :aria-label="t('tableCodegenTitle')">
-      <div class="modal-head">
-        <div>
-          <div class="modal-title">{{ t("tableCodegenTitle") }}</div>
-          <div class="section-note mono">{{ table.schema }}.{{ table.name }}</div>
-        </div>
-        <button type="button" class="dc-btn dc-btn--icon dc-btn--sm" :aria-label="t('tableCodegenClose')" @click="codegenModal.close()">
-          <Icon name="close" :size="14" />
-        </button>
-      </div>
-      <div class="modal-body">
-        <div class="ddl-toolbar">
-          <div class="ddl-dialect-group">
-            <button type="button" class="dc-btn dc-btn--sm" :class="{ 'dc-btn--primary': codegenLang === 'ts' }" @click="codegenLang = 'ts'">TypeScript</button>
-            <button type="button" class="dc-btn dc-btn--sm" :class="{ 'dc-btn--primary': codegenLang === 'go' }" @click="codegenLang = 'go'">Go</button>
-            <button type="button" class="dc-btn dc-btn--sm" :class="{ 'dc-btn--primary': codegenLang === 'rust' }" @click="codegenLang = 'rust'">Rust</button>
-            <button type="button" class="dc-btn dc-btn--sm" :class="{ 'dc-btn--primary': codegenLang === 'python' }" @click="codegenLang = 'python'">Python Pydantic</button>
-          </div>
-          <button type="button" class="dc-btn dc-btn--sm dc-btn--primary ddl-copy-btn" @click="copyGeneratedCode()">
-            <Icon :name="codegenCopied ? 'check' : 'copy'" :size="12" />
-            <span>{{ codegenCopied ? t("tableCodegenCopied") : t("tableCodegenCopy") }}</span>
-          </button>
-        </div>
-        <pre class="ddl-pre"><code>{{ generatedEntityCode }}</code></pre>
-        <p class="section-note">{{ t("tableCodegenHint") }}</p>
-      </div>
-    </div>
-  </div>
   <div v-if="erOpen && table" class="backdrop" @click.self="erModal.closeFromOverlay()">
     <div ref="erEl" class="modal-sheet er-modal-sheet" role="dialog" aria-modal="true" :aria-label="t('tableErTitle')">
       <div class="modal-head">
@@ -3279,6 +3167,7 @@ function jumpToErNeighbor(name: string): void {
         <p class="section-note">{{ erNeighbors.length ? t("tableErHint") : t("tableErNoNeighbors") }}</p>
       </div>
     </div>
+  </div>
   </div>
 </template>
 

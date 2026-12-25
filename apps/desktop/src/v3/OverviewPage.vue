@@ -712,18 +712,38 @@ async function loadDict(page = dictPage.value): Promise<void> {
   dictBusy.value = true;
   dictError.value = "";
   try {
-    const result = await fieldPage({
-      project_root: root,
-      q: dictQuery.value.trim(),
-      status: dictStatus.value === "all" ? null : dictStatus.value,
-      offset: page * PAGE,
-      limit: PAGE,
-    });
-    if (seq !== dictSeq) return;
-    dictPage.value = page;
-    dictRows.value = result.rows;
-    dictTotal.value = result.total;
-    dictMatched.value = result.matched;
+    if (dictStatus.value === "prefill") {
+      const kept: CatalogColumn[] = [];
+      let offset = 0;
+      let total = 0;
+      const batch = 500;
+      const end = (page + 1) * PAGE;
+      for (let i = 0; i < 10; i += 1) {
+        const r = await fieldPage({ project_root: root, q: dictQuery.value.trim(), status: null, offset, limit: batch });
+        if (seq !== dictSeq) return;
+        total = r.total;
+        for (const row of r.rows) if (!row.missing && row.status !== "confirmed") kept.push(row);
+        offset += r.rows.length;
+        if (r.rows.length < batch || offset >= r.matched) break;
+      }
+      dictPage.value = page;
+      dictRows.value = kept.slice(page * PAGE, end);
+      dictTotal.value = total;
+      dictMatched.value = kept.length;
+    } else {
+      const result = await fieldPage({
+        project_root: root,
+        q: dictQuery.value.trim(),
+        status: dictStatus.value === "all" ? null : dictStatus.value,
+        offset: page * PAGE,
+        limit: PAGE,
+      });
+      if (seq !== dictSeq) return;
+      dictPage.value = page;
+      dictRows.value = result.rows;
+      dictTotal.value = result.total;
+      dictMatched.value = result.matched;
+    }
   } catch (reason) {
     if (seq === dictSeq) dictError.value = String(reason);
   } finally {
@@ -802,6 +822,7 @@ const complianceBusy = ref(false);
 const complianceOpen = ref(false);
 const complianceError = ref("");
 const warehouseOpen = ref(false);
+const insightsOpen = ref(false);
 const warehouseTab = ref<"layers" | "matrix">("layers");
 const warehouseTabItems = computed<SegmentedTabItem[]>(() => [
   { value: "layers", label: t("whTabLayers"), count: warehouseAudit.value?.layer_health.length || undefined },
@@ -1554,6 +1575,16 @@ apply();
         <p class="page-subtitle">{{ t("dossierDesc") }}</p>
       </div>
       <div v-if="overview && overview.ready && tables.length > 0" class="ov-header-actions">
+        <button
+          type="button"
+          class="dc-btn dc-btn--sm dc-btn--ghost"
+          :class="{ 'is-active': insightsOpen }"
+          :aria-expanded="insightsOpen"
+          @click="insightsOpen = !insightsOpen"
+        >
+          <Icon name="barChart" :size="13" />
+          <span>{{ insightsOpen ? t("ovInsightsHide") : t("ovInsightsShow") }}</span>
+        </button>
         <button type="button" class="dc-btn dc-btn--sm" @click="openColFinder()">
           <Icon name="search" :size="13" />
           <span>{{ t("ovColFinderBtn") }}</span>
@@ -1622,155 +1653,6 @@ apply();
         </ul>
       </section>
 
-      <section v-if="scorecard" class="ov-scorecard" :aria-label="t('scTitle')">
-        <div class="ov-scorecard-total">
-          <span class="ov-label">{{ t("scTitle") }}</span>
-          <div class="ov-scorecard-total-row">
-            <strong class="ov-scorecard-big tabular" :class="`tone-${scoreToneOf(scorecard.total)}`">{{ Math.round(scorecard.total) }}</strong>
-            <span class="ov-scorecard-denom tabular">/ 100</span>
-          </div>
-          <span class="ov-scorecard-hint">{{ t("scJumpHint") }}</span>
-        </div>
-        <div class="ov-scorecard-grid">
-          <button
-            v-for="dim in scorecard.dimensions"
-            :key="dim.key"
-            type="button"
-            class="ov-scorecard-dim"
-            :title="dim.detail"
-            @click="go('issues')"
-          >
-            <div class="ov-scorecard-dim-top">
-              <span class="ov-scorecard-dim-label">{{ t(scorecardDimI18nKey(dim.key)) }}</span>
-              <strong class="ov-scorecard-dim-val tabular" :class="`tone-${scoreToneOf(dim.score)}`">{{ Math.round(dim.score) }}</strong>
-            </div>
-            <div class="ov-scorecard-bar">
-              <span class="ov-scorecard-fill" :class="`tone-${scoreToneOf(dim.score)}`" :style="{ width: `${Math.max(0, Math.min(100, dim.score))}%` }"></span>
-            </div>
-          </button>
-        </div>
-      </section>
-
-      <section v-if="aiReadiness || finopsReport" class="ov-ent-row" :aria-label="t('entRowTitle')">
-        <div class="ov-ent-summary">
-          <span class="ov-label">{{ t("entRowTitle") }}</span>
-          <div class="ov-ent-metrics">
-            <span v-if="aiReadiness" class="ov-ent-chip tabular" :class="`tone-${scoreToneOf(aiReadiness.score)}`">
-              {{ t("entAiScoreLabel") }} <strong>{{ aiReadiness.score }}</strong>/100 ({{ t("entAiGradeLabel", aiReadiness.grade) }})
-            </span>
-            <span v-if="finopsReport" class="ov-ent-chip tabular">
-              {{ t("entFinopsDomainsLabel", finopsReport.by_domain.length) }}
-            </span>
-          </div>
-          <button
-            type="button"
-            class="dc-btn dc-btn--sm"
-            :disabled="complianceBusy"
-            @click="runComplianceCheck()"
-          >
-            {{ complianceBusy ? t("entComplianceChecking") : t("entComplianceCheckBtn") }}
-          </button>
-        </div>
-        <div v-if="complianceOpen" class="ov-ent-packs">
-          <span v-if="complianceError" class="ov-ent-error">{{ complianceError }}</span>
-          <span v-else-if="!complianceBusy && !complianceReports.length" class="section-note">{{ t("entComplianceEmpty") }}</span>
-          <span
-            v-for="rep in complianceReports"
-            :key="rep.pack_id"
-            class="ov-ent-pack-pill tabular"
-            :class="rep.fail_count > 0 ? 'is-danger' : rep.partial_count > 0 ? 'is-warn' : 'is-ok'"
-            :title="rep.summary"
-          >
-            <strong>{{ rep.pack_name }}</strong> {{ Math.round(rep.coverage_pct) }}%
-          </span>
-        </div>
-      </section>
-
-      <section v-if="warehouseAudit" class="ov-wh-card" :aria-label="t('whTitle')">
-        <div class="ov-wh-head">
-          <div class="ov-wh-title-row">
-            <span class="ov-label">{{ t("whTitle") }}</span>
-            <span
-              class="ov-wh-chip tabular"
-              :class="warehouseAudit.layer_violations.length ? 'is-danger' : 'is-ok'"
-            >
-              {{ warehouseAudit.layer_violations.length ? t("whViolationsCount", warehouseAudit.layer_violations.length) : t("whNoViolations") }}
-            </span>
-            <span v-if="warehouseAudit.cycle_paths.length" class="ov-wh-chip is-danger tabular">
-              {{ t("whCyclesCount", warehouseAudit.cycle_paths.length) }}
-            </span>
-            <span v-if="warehouseAudit.orphan_tables.length" class="ov-wh-chip is-warn tabular">
-              {{ t("whOrphansCount", warehouseAudit.orphan_tables.length) }}
-            </span>
-            <span class="ov-wh-chip tabular" :class="warehouseAudit.hop_depth_risk ? 'is-warn' : ''">
-              {{ t("whMaxHopLabel", warehouseAudit.max_hop_depth) }}
-            </span>
-            <span v-if="warehouseAudit.unlayered_tables.length" class="ov-wh-chip tabular">
-              {{ t("whUnlayeredLabel", warehouseAudit.unlayered_tables.length) }}
-            </span>
-          </div>
-          <button type="button" class="dc-btn dc-btn--sm dc-btn--ghost" @click="warehouseOpen = !warehouseOpen">
-            <span>{{ warehouseOpen ? t("whToggleCollapse") : t("whToggleExpand") }}</span>
-          </button>
-        </div>
-
-        <div v-if="warehouseOpen" class="ov-wh-body">
-          <div v-if="!hasWarehouseData" class="section-note">{{ t("whNotConfigured") }}</div>
-          <template v-else>
-            <SegmentedTabs v-model="warehouseTab" :items="warehouseTabItems" size="sm" :aria-label="t('whTitle')" />
-            <div v-if="warehouseTab === 'layers'" class="table-wrap ov-wh-table-wrap">
-              <table class="precision-table ov-wh-table">
-                <thead>
-                  <tr>
-                    <th>{{ t("whColLayer") }}</th>
-                    <th class="is-num">{{ t("whColTables") }}</th>
-                    <th class="is-num">{{ t("whColColumns") }}</th>
-                    <th class="is-num">{{ t("whColCommentRate") }}</th>
-                    <th class="is-num">{{ t("whColViolations") }}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="row in warehouseAudit.layer_health" :key="row.layer">
-                    <td class="mono">{{ row.layer }}</td>
-                    <td class="is-num tabular">{{ row.table_count }}</td>
-                    <td class="is-num tabular">{{ row.column_count }}</td>
-                    <td class="is-num tabular">{{ row.comment_rate_pct.toFixed(1) }}%</td>
-                    <td class="is-num tabular" :class="row.violation_count > 0 ? 'ov-wh-bad' : ''">{{ row.violation_count }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            <div v-else>
-              <div v-if="!busMatrixPivot.rows.length" class="section-note">{{ t("whMatrixEmpty") }}</div>
-              <div v-else class="table-wrap ov-wh-table-wrap">
-                <table class="precision-table ov-wh-table">
-                  <thead>
-                    <tr>
-                      <th>{{ t("whMatrixProcess") }}</th>
-                      <th v-for="dim in busMatrixPivot.dimensions" :key="dim" class="mono ov-wh-dim-col">{{ dim }}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="row in busMatrixPivot.rows" :key="row.process">
-                      <td class="mono">{{ row.process }}</td>
-                      <td v-for="cell in row.cells" :key="cell.dimension" class="ov-wh-cell">
-                        <span
-                          class="ov-wh-dot"
-                          :class="cell.linked ? 'is-linked' : 'is-empty'"
-                          :title="cell.linked ? `${t('whMatrixLinked')}${cell.via_column ? ` (${cell.via_column})` : ''}` : t('whMatrixUnlinked')"
-                        >
-                          {{ cell.linked ? "●" : "·" }}
-                        </span>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </template>
-        </div>
-      </section>
-
       <section class="overview-summary">
         <div class="ov-cockpit">
           <div class="ov-maturity-card">
@@ -1802,7 +1684,7 @@ apply();
                 <strong class="ov-mp-val tabular">{{ statusDist.confirmed }}</strong>
                 <span class="ov-mp-pct tabular">{{ distShare(statusDist.confirmed).toFixed(1) }}%</span>
               </button>
-              <button type="button" class="ov-maturity-pill" :title="t('ovMaturityPrefillTitle')" @click="jumpDictionary('all')">
+              <button type="button" class="ov-maturity-pill" :title="t('ovMaturityPrefillTitle')" @click="jumpDictionary('prefill')">
                 <span class="ov-dot is-commented"></span>
                 <span class="ov-mp-label">{{ t("ovMaturityPrefill") }}</span>
                 <strong class="ov-mp-val tabular">{{ statusDist.commented }}</strong>
@@ -1896,6 +1778,9 @@ apply();
           </div>
         </div>
 
+      </section>
+
+      <div v-if="insightsOpen" class="ov-insights-panel">
         <div class="ov-four-axis-strip" role="region" :aria-label="t('ovStripTitle')">
           <div class="ov-axis-item">
             <div class="ov-axis-head">
@@ -1926,7 +1811,156 @@ apply();
             <span class="dc-bar"><span class="dc-bar__fill ov-axis-fill-brand" :style="{ width: `${tables.length ? Math.min(100, (pinnedCount / tables.length) * 100) : 0}%` }"></span></span>
           </div>
         </div>
-      </section>
+
+        <section v-if="scorecard" class="ov-scorecard" :aria-label="t('scTitle')">
+          <div class="ov-scorecard-total">
+            <span class="ov-label">{{ t("scTitle") }}</span>
+            <div class="ov-scorecard-total-row">
+              <strong class="ov-scorecard-big tabular" :class="`tone-${scoreToneOf(scorecard.total)}`">{{ Math.round(scorecard.total) }}</strong>
+              <span class="ov-scorecard-denom tabular">/ 100</span>
+            </div>
+            <span class="ov-scorecard-hint">{{ t("scJumpHint") }}</span>
+          </div>
+          <div class="ov-scorecard-grid">
+            <button
+              v-for="dim in scorecard.dimensions"
+              :key="dim.key"
+              type="button"
+              class="ov-scorecard-dim"
+              :title="dim.detail"
+              @click="go('issues')"
+            >
+              <div class="ov-scorecard-dim-top">
+                <span class="ov-scorecard-dim-label">{{ t(scorecardDimI18nKey(dim.key)) }}</span>
+                <strong class="ov-scorecard-dim-val tabular" :class="`tone-${scoreToneOf(dim.score)}`">{{ Math.round(dim.score) }}</strong>
+              </div>
+              <div class="ov-scorecard-bar">
+                <span class="ov-scorecard-fill" :class="`tone-${scoreToneOf(dim.score)}`" :style="{ width: `${Math.max(0, Math.min(100, dim.score))}%` }"></span>
+              </div>
+            </button>
+          </div>
+        </section>
+
+        <section v-if="aiReadiness || finopsReport" class="ov-ent-row" :aria-label="t('entRowTitle')">
+          <div class="ov-ent-summary">
+            <span class="ov-label">{{ t("entRowTitle") }}</span>
+            <div class="ov-ent-metrics">
+              <span v-if="aiReadiness" class="ov-ent-chip tabular" :class="`tone-${scoreToneOf(aiReadiness.score)}`">
+                {{ t("entAiScoreLabel") }} <strong>{{ aiReadiness.score }}</strong>/100 ({{ t("entAiGradeLabel", aiReadiness.grade) }})
+              </span>
+              <span v-if="finopsReport" class="ov-ent-chip tabular">
+                {{ t("entFinopsDomainsLabel", finopsReport.by_domain.length) }}
+              </span>
+            </div>
+            <button
+              type="button"
+              class="dc-btn dc-btn--sm"
+              :disabled="complianceBusy"
+              @click="runComplianceCheck()"
+            >
+              {{ complianceBusy ? t("entComplianceChecking") : t("entComplianceCheckBtn") }}
+            </button>
+          </div>
+          <div v-if="complianceOpen" class="ov-ent-packs">
+            <span v-if="complianceError" class="ov-ent-error">{{ complianceError }}</span>
+            <span v-else-if="!complianceBusy && !complianceReports.length" class="section-note">{{ t("entComplianceEmpty") }}</span>
+            <span
+              v-for="rep in complianceReports"
+              :key="rep.pack_id"
+              class="ov-ent-pack-pill tabular"
+              :class="rep.fail_count > 0 ? 'is-danger' : rep.partial_count > 0 ? 'is-warn' : 'is-ok'"
+              :title="rep.summary"
+            >
+              <strong>{{ rep.pack_name }}</strong> {{ Math.round(rep.coverage_pct) }}%
+            </span>
+          </div>
+        </section>
+
+        <section v-if="warehouseAudit" class="ov-wh-card" :aria-label="t('whTitle')">
+          <div class="ov-wh-head">
+            <div class="ov-wh-title-row">
+              <span class="ov-label">{{ t("whTitle") }}</span>
+              <span
+                class="ov-wh-chip tabular"
+                :class="warehouseAudit.layer_violations.length ? 'is-danger' : 'is-ok'"
+              >
+                {{ warehouseAudit.layer_violations.length ? t("whViolationsCount", warehouseAudit.layer_violations.length) : t("whNoViolations") }}
+              </span>
+              <span v-if="warehouseAudit.cycle_paths.length" class="ov-wh-chip is-danger tabular">
+                {{ t("whCyclesCount", warehouseAudit.cycle_paths.length) }}
+              </span>
+              <span v-if="warehouseAudit.orphan_tables.length" class="ov-wh-chip is-warn tabular">
+                {{ t("whOrphansCount", warehouseAudit.orphan_tables.length) }}
+              </span>
+              <span class="ov-wh-chip tabular" :class="warehouseAudit.hop_depth_risk ? 'is-warn' : ''">
+                {{ t("whMaxHopLabel", warehouseAudit.max_hop_depth) }}
+              </span>
+              <span v-if="warehouseAudit.unlayered_tables.length" class="ov-wh-chip tabular">
+                {{ t("whUnlayeredLabel", warehouseAudit.unlayered_tables.length) }}
+              </span>
+            </div>
+            <button type="button" class="dc-btn dc-btn--sm dc-btn--ghost" @click="warehouseOpen = !warehouseOpen">
+              <span>{{ warehouseOpen ? t("whToggleCollapse") : t("whToggleExpand") }}</span>
+            </button>
+          </div>
+
+          <div v-if="warehouseOpen" class="ov-wh-body">
+            <div v-if="!hasWarehouseData" class="section-note">{{ t("whNotConfigured") }}</div>
+            <template v-else>
+              <SegmentedTabs v-model="warehouseTab" :items="warehouseTabItems" size="sm" :aria-label="t('whTitle')" />
+              <div v-if="warehouseTab === 'layers'" class="table-wrap ov-wh-table-wrap">
+                <table class="precision-table ov-wh-table">
+                  <thead>
+                    <tr>
+                      <th>{{ t("whColLayer") }}</th>
+                      <th class="is-num">{{ t("whColTables") }}</th>
+                      <th class="is-num">{{ t("whColColumns") }}</th>
+                      <th class="is-num">{{ t("whColCommentRate") }}</th>
+                      <th class="is-num">{{ t("whColViolations") }}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="row in warehouseAudit.layer_health" :key="row.layer">
+                      <td class="mono">{{ row.layer }}</td>
+                      <td class="is-num tabular">{{ row.table_count }}</td>
+                      <td class="is-num tabular">{{ row.column_count }}</td>
+                      <td class="is-num tabular">{{ row.comment_rate_pct.toFixed(1) }}%</td>
+                      <td class="is-num tabular" :class="row.violation_count > 0 ? 'ov-wh-bad' : ''">{{ row.violation_count }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div v-else>
+                <div v-if="!busMatrixPivot.rows.length" class="section-note">{{ t("whMatrixEmpty") }}</div>
+                <div v-else class="table-wrap ov-wh-table-wrap">
+                  <table class="precision-table ov-wh-table">
+                    <thead>
+                      <tr>
+                        <th>{{ t("whMatrixProcess") }}</th>
+                        <th v-for="dim in busMatrixPivot.dimensions" :key="dim" class="mono ov-wh-dim-col">{{ dim }}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="row in busMatrixPivot.rows" :key="row.process">
+                        <td class="mono">{{ row.process }}</td>
+                        <td v-for="cell in row.cells" :key="cell.dimension" class="ov-wh-cell">
+                          <span
+                            class="ov-wh-dot"
+                            :class="cell.linked ? 'is-linked' : 'is-empty'"
+                            :title="cell.linked ? `${t('whMatrixLinked')}${cell.via_column ? ` (${cell.via_column})` : ''}` : t('whMatrixUnlinked')"
+                          >
+                            {{ cell.linked ? "●" : "·" }}
+                          </span>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </template>
+          </div>
+        </section>
+      </div>
 
       <section v-if="postureAudit" class="ov-posture-card">
         <div class="ov-posture-head">
@@ -2350,6 +2384,7 @@ apply();
             <div class="seg-tabs dict-status-tabs" role="group">
               <button class="seg-tab" :class="{ active: dictStatus === 'all' }" @click="dictStatus = 'all'">{{ t("dictFilterAll") }}</button>
               <button class="seg-tab" :class="{ active: dictStatus === 'missing' }" @click="dictStatus = 'missing'">{{ t("dictFilterMissing") }}</button>
+              <button class="seg-tab" :class="{ active: dictStatus === 'prefill' }" @click="dictStatus = 'prefill'">{{ t("dictFilterPrefill") }}</button>
               <button class="seg-tab" :class="{ active: dictStatus === 'issues' }" @click="dictStatus = 'issues'">{{ t("dictFilterIssues") }}</button>
               <button class="seg-tab" :class="{ active: dictStatus === 'confirmed' }" @click="dictStatus = 'confirmed'">{{ t("dictFilterConfirmed") }}</button>
             </div>

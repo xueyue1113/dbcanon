@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import ErrorBanner from "./ErrorBanner.vue";
+import GovSwitch from "./GovSwitch.vue";
 import Icon from "./Icon.vue";
 import {
   aiRequestDismiss,
@@ -396,10 +397,9 @@ onMounted(() => {
             />
           </div>
 
-          <label v-if="selected.column" class="ai-req-checkbox">
-            <input v-model="applyNote" type="checkbox" />
-            <span>{{ t("aiReqApplyNote") }}</span>
-          </label>
+          <div v-if="selected.column" class="ai-req-checkbox">
+            <GovSwitch v-model="applyNote" :label="t('aiReqApplyNote')" />
+          </div>
 
           <div class="ai-req-actions">
             <button type="button" class="btn btn-primary" :disabled="busy" @click="resolveCurrent()">

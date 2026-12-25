@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
+import GovSwitch from "./GovSwitch.vue";
 import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
 import VimViewer from "./VimViewer.vue";
@@ -29,7 +30,7 @@ import {
 } from "./api";
 import { gateStatus, type GateReportView } from "../api";
 import { exportWeeklyReport, type WeeklyReportExportResult } from "./api/ai";
-import { activeConnection, projectRoot, showToast, state, t, toast } from "./state";
+import { activeConnection, go, projectRoot, showToast, state, t, toast } from "./state";
 
 const sheetEl = ref<HTMLElement | null>(null);
 const confirmEl = ref<HTMLElement | null>(null);
@@ -46,6 +47,15 @@ const pendingOverwrite = ref<{ kind: "all" | "one"; key: string; count: number }
 const selectedPreset = ref<ExportPreset>("html_portal");
 const selectedAudience = ref<ExportAudience>("full");
 const wikiLinkStyle = ref<WikiLinkStyle>("relative");
+const advancedOptionsOpen = ref(false);
+const standardsOpen = ref(false);
+const integrationsOpen = ref(false);
+const prefixFilterOpen = ref(true);
+
+function openAiWorkspace(): void {
+  state.exportOpen = false;
+  go("ai");
+}
 
 const PRESET_CARDS: { id: ExportPreset; titleKey: string; hintKey: string }[] = [
   { id: "html_portal", titleKey: "exportPresetHtmlTitle", hintKey: "exportPresetHtmlHint" },
@@ -912,232 +922,72 @@ onMounted(() => {
         </button>
       </div>
       <div class="modal-body">
-        <div class="export-mode-tabs" role="tablist" :aria-label="t('exportTitle')">
-          <button
-            type="button"
-            role="tab"
-            class="export-mode-tab"
-            :class="{ active: sheetMode === 'bundle' }"
-            :aria-selected="sheetMode === 'bundle'"
-            @click="sheetMode = 'bundle'"
-          >
-            <Icon name="export" :size="13" />
-            <span>{{ t("exportModeBundle") }}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="export-mode-tab"
-            :class="{ active: sheetMode === 'studio' }"
-            :aria-selected="sheetMode === 'studio'"
-            @click="sheetMode = 'studio'"
-          >
-            <Icon name="sparkles" :size="13" />
-            <span>{{ t("exportModeStudio") }}</span>
+        <div class="export-mode-bar">
+          <div class="export-mode-tabs" role="tablist" :aria-label="t('exportTitle')">
+            <button
+              type="button"
+              role="tab"
+              class="export-mode-tab"
+              :class="{ active: sheetMode === 'bundle' }"
+              :aria-selected="sheetMode === 'bundle'"
+              @click="sheetMode = 'bundle'"
+            >
+              <Icon name="export" :size="13" />
+              <span>{{ t("exportModeBundle") }}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="export-mode-tab"
+              :class="{ active: sheetMode === 'studio' }"
+              :aria-selected="sheetMode === 'studio'"
+              @click="sheetMode = 'studio'"
+            >
+              <Icon name="sparkles" :size="13" />
+              <span>{{ t("exportModePromptExport") }}</span>
+            </button>
+          </div>
+          <button type="button" class="btn btn-sm export-ai-jump" @click="openAiWorkspace()">
+            <Icon name="sparkles" :size="12" />
+            <span>{{ t("exportOpenAiStudio") }}</span>
+            <Icon name="arrowUpRight" :size="11" />
           </button>
         </div>
 
         <template v-if="sheetMode === 'bundle'">
-        <div class="export-profile-bar">
-          <div class="export-profile-head">
-            <span class="export-prefix-title">{{ t("exportProfileTitle") }}</span>
-            <span class="export-footprint-pill mono tabular">{{ estimatedFootprint }}</span>
-          </div>
-          <div class="export-profile-grid" role="group" :aria-label="t('exportProfileTitle')">
-            <button
-              v-for="prof in EXPORT_PROFILES"
-              :key="prof.id"
-              type="button"
-              class="export-profile-btn"
-              :class="{ active: activeProfile === prof.id }"
-              :aria-pressed="activeProfile === prof.id"
-              @click="applyExportProfile(prof.id)"
-            >
-              <Icon :name="prof.icon" :size="13" />
-              <span class="export-profile-copy">
-                <span class="export-profile-name">{{ t(prof.titleKey) }}</span>
-                <span class="export-profile-hint">{{ t(prof.hintKey) }}</span>
-              </span>
-            </button>
-          </div>
-        </div>
-        <div class="export-preset-panel">
-          <div class="export-preset-head">
-            <span class="export-prefix-title">{{ t("exportPresetTitle") }}</span>
-            <div class="export-preset-options">
-              <div class="export-opt-group">
-                <span class="section-note">{{ t("exportAudienceLabel") }}</span>
-                <div class="export-opt-pills" role="group" :aria-label="t('exportAudienceLabel')">
-                  <button
-                    type="button"
-                    class="export-opt-pill"
-                    :class="{ active: selectedAudience === 'full' }"
-                    :aria-pressed="selectedAudience === 'full'"
-                    :disabled="Boolean(busy)"
-                    @click="selectedAudience = 'full'"
-                  >
-                    {{ t("exportAudienceFull") }}
-                  </button>
-                  <button
-                    type="button"
-                    class="export-opt-pill"
-                    :class="{ active: selectedAudience === 'business_safe' }"
-                    :aria-pressed="selectedAudience === 'business_safe'"
-                    :disabled="Boolean(busy)"
-                    @click="selectedAudience = 'business_safe'"
-                  >
-                    {{ t("exportAudienceSafe") }}
-                  </button>
+        <section class="export-quick-section" :aria-label="t('exportQuickTitle')">
+          <div class="export-quick-grid">
+            <article class="export-quick-card">
+              <div class="export-quick-head">
+                <span class="export-quick-icon" aria-hidden="true"><Icon name="file" :size="15" /></span>
+                <div class="export-quick-copy">
+                  <div class="export-quick-title">{{ t("exportQuickDocsTitle") }}</div>
+                  <p class="section-note export-quick-hint">{{ t("exportQuickDocsHint") }}</p>
                 </div>
               </div>
-              <div v-if="selectedPreset === 'kb_wiki'" class="export-opt-group">
-                <span class="section-note">{{ t("exportLinkStyleLabel") }}</span>
-                <div class="export-opt-pills" role="group" :aria-label="t('exportLinkStyleLabel')">
-                  <button
-                    type="button"
-                    class="export-opt-pill"
-                    :class="{ active: wikiLinkStyle === 'relative' }"
-                    :aria-pressed="wikiLinkStyle === 'relative'"
-                    :disabled="Boolean(busy)"
-                    @click="wikiLinkStyle = 'relative'"
-                  >
-                    {{ t("exportLinkRelative") }}
-                  </button>
-                  <button
-                    type="button"
-                    class="export-opt-pill"
-                    :class="{ active: wikiLinkStyle === 'wikilink' }"
-                    :aria-pressed="wikiLinkStyle === 'wikilink'"
-                    :disabled="Boolean(busy)"
-                    @click="wikiLinkStyle = 'wikilink'"
-                  >
-                    {{ t("exportLinkWiki") }}
-                  </button>
+              <div class="export-quick-actions">
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  :disabled="busy || noneSelected"
+                  @click="requestExportAll()"
+                >
+                  <Icon name="export" :size="12" />
+                  <span>{{ t("exportQuickDocsAction") }}</span>
+                </button>
+                <span class="export-footprint-pill mono tabular">{{ estimatedFootprint }}</span>
+              </div>
+            </article>
+
+            <article class="export-quick-card">
+              <div class="export-quick-head">
+                <span class="export-quick-icon is-accent" aria-hidden="true"><Icon name="sparkles" :size="15" /></span>
+                <div class="export-quick-copy">
+                  <div class="export-quick-title">{{ t("exportQuickAiKbTitle") }}</div>
+                  <p class="section-note export-quick-hint">{{ t("exportQuickAiKbHint") }}</p>
                 </div>
               </div>
-            </div>
-          </div>
-          <div class="export-preset-grid" role="group" :aria-label="t('exportPresetTitle')">
-            <button
-              v-for="card in PRESET_CARDS"
-              :key="card.id"
-              type="button"
-              class="export-preset-card"
-              :class="{ active: selectedPreset === card.id }"
-              :aria-pressed="selectedPreset === card.id"
-              @click="selectPreset(card.id)"
-            >
-              <span class="export-preset-card-title">{{ t(card.titleKey) }}</span>
-              <span class="export-preset-card-hint">{{ t(card.hintKey) }}</span>
-            </button>
-          </div>
-        </div>
-        <div v-if="readinessCounts || readinessGate" class="export-readiness-bar tabular">
-          <span v-if="readinessCounts?.raw_comment_coverage_pct !== undefined" class="export-readiness-chip">
-            {{ t("exportReadinessRaw") }} <strong>{{ readinessCounts.raw_comment_coverage_pct.toFixed(1) }}%</strong>
-          </span>
-          <span v-if="readinessCounts" class="export-readiness-chip">
-            {{ t("exportReadinessEffective") }} <strong>{{ readinessCounts.coverage_pct.toFixed(1) }}%</strong>
-          </span>
-          <span v-if="readinessGate" class="export-readiness-chip">
-            {{ t("exportReadinessUnconfirmedMasking") }} <strong>{{ readinessGate.metrics.unconfirmed_pii_columns ?? 0 }}</strong>
-          </span>
-          <span v-if="readinessGate" class="export-readiness-chip">
-            {{ t("exportReadinessConflicts") }} <strong>{{ readinessGate.metrics.conflicts }}</strong>
-          </span>
-        </div>
-        <p class="export-masking-hint" role="note">
-          <strong>{{ t("exportMaskingHintTitle") }}</strong>{{ t("exportMaskingHintBody") }}
-        </p>
-        <div class="export-prefix-panel">
-          <div class="export-prefix-head">
-            <span class="export-prefix-title">{{ t("exportPrefixTitle") }}</span>
-            <span class="section-note">{{ t("exportPrefixSelected", selectedGroupCount, groups.length) }}</span>
-            <input
-              v-model="groupQuery"
-              class="input export-prefix-search"
-              type="search"
-              :placeholder="t('exportPrefixSearch')"
-              :aria-label="t('exportPrefixSearch')"
-            />
-            <div class="export-prefix-actions">
-              <button class="btn btn-sm" :disabled="!filteredGroups.length || allFilteredSelected" @click="selectAllGroups()">
-                {{ t("exportPrefixAll") }}
-              </button>
-              <button class="btn btn-sm" :disabled="!selectedPrefixes.length" @click="clearGroups()">
-                {{ t("exportPrefixClear") }}
-              </button>
-            </div>
-          </div>
-          <div class="export-prefix-list">
-            <button
-              v-for="group in filteredGroups"
-              :key="group.prefix || '__none__'"
-              type="button"
-              class="semantic-table-chip"
-              :class="{ active: selectedPrefixes.includes(group.prefix) }"
-              :aria-pressed="selectedPrefixes.includes(group.prefix)"
-              @click="toggleGroup(group.prefix)"
-            >
-              <span class="semantic-check" aria-hidden="true"></span>
-              <span :class="{ mono: Boolean(group.prefix) }">{{ groupLabel(group) }}</span>
-              <span class="section-note">{{ t("exportPrefixGroupCount", group.tables, group.fields) }}</span>
-            </button>
-            <span v-if="!filteredGroups.length" class="section-note">{{ t("exportPrefixNoMatch") }}</span>
-          </div>
-          <p v-if="noneSelected" class="section-note export-prefix-empty">{{ t("exportPrefixEmpty") }}</p>
-        </div>
-
-        <div class="export-standards-bar">
-          <div class="export-standards-head">
-            <span class="export-prefix-title">{{ t("exportStandardsTitle") }}</span>
-            <span class="section-note">{{ t("exportStandardsHint") }}</span>
-          </div>
-          <div class="export-standards-actions">
-            <button
-              type="button"
-              class="btn btn-sm"
-              :disabled="Boolean(contractBusy)"
-              @click="runStandardExport('odcs')"
-            >
-              {{ t("exportStandardOdcs") }}
-            </button>
-            <button
-              type="button"
-              class="btn btn-sm"
-              :disabled="Boolean(contractBusy)"
-              @click="runStandardExport('dbt')"
-            >
-              {{ t("exportStandardDbt") }}
-            </button>
-            <button
-              type="button"
-              class="btn btn-sm"
-              :disabled="Boolean(contractBusy)"
-              @click="runStandardExport('sarif')"
-            >
-              {{ t("exportStandardSarif") }}
-            </button>
-            <button
-              v-if="lastContract"
-              type="button"
-              class="btn btn-sm btn-primary"
-              @click="openLastContract()"
-            >
-              {{ t("exportStandardOpen") }}
-            </button>
-          </div>
-        </div>
-
-        <div class="export-aikb-bar">
-          <div class="export-aikb-top">
-            <div class="export-standards-head">
-              <span class="export-prefix-title">{{ t("exportAiKbTitle") }}</span>
-              <span class="section-note">{{ t("exportAiKbHint") }}</span>
-            </div>
-            <div class="export-aikb-controls">
-              <span class="section-note">{{ t("exportAiKbLevelLabel") }}</span>
-              <div class="export-aikb-levels" role="group" :aria-label="t('exportAiKbLevelLabel')">
+              <div class="export-quick-levels" role="group" :aria-label="t('exportAiKbLevelLabel')">
                 <button
                   v-for="lv in AI_KB_LEVELS"
                   :key="lv"
@@ -1151,78 +1001,336 @@ onMounted(() => {
                   {{ lv }}
                 </button>
               </div>
-              <span class="section-note">{{ t("exportAiKbExcludeNote", aiKbMaxLevel) }}</span>
-              <button
-                type="button"
-                class="btn btn-sm btn-primary"
-                :disabled="aiKbBusy"
-                @click="runAiKbExport()"
-              >
-                {{ t("exportAiKbRun") }}
-              </button>
-              <button
-                v-if="lastAiKb"
-                type="button"
-                class="btn btn-sm"
-                @click="openLastAiKbDir()"
-              >
-                {{ t("exportAiKbOpenDir") }}
-              </button>
-            </div>
+              <div class="export-quick-actions">
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  :disabled="aiKbBusy"
+                  @click="runAiKbExport()"
+                >
+                  <span>{{ t("exportAiKbRun") }}</span>
+                </button>
+                <button
+                  v-if="lastAiKb"
+                  type="button"
+                  class="btn btn-sm"
+                  @click="openLastAiKbDir()"
+                >
+                  {{ t("exportAiKbOpenDir") }}
+                </button>
+              </div>
+              <div v-if="lastAiKb" class="export-quick-result mono tabular">
+                <span>{{ t("exportAiKbSummary", lastAiKb.total_chunks, lastAiKb.total_tokens, lastAiKb.eval_pair_count, lastAiKb.included_tables, lastAiKb.profiled_enum_columns, lastAiKb.metric_chunks, lastAiKb.lineage_linked_tables) }}</span>
+                <span v-if="lastAiKb.excluded_tables_by_security > 0" class="export-aikb-filtered">
+                  {{ t("exportAiKbFiltered", lastAiKb.excluded_tables_by_security) }}
+                </span>
+              </div>
+            </article>
+
+            <article class="export-quick-card">
+              <div class="export-quick-head">
+                <span class="export-quick-icon" aria-hidden="true"><Icon name="barChart" :size="15" /></span>
+                <div class="export-quick-copy">
+                  <div class="export-quick-title">{{ t("exportQuickWeeklyTitle") }}</div>
+                  <p class="section-note export-quick-hint">{{ t("exportQuickWeeklyHint") }}</p>
+                </div>
+              </div>
+              <div class="export-quick-actions">
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  :disabled="Boolean(weeklyBusy)"
+                  @click="runWeeklyExport('html')"
+                >
+                  {{ t("exportWeeklyHtml") }}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  :disabled="Boolean(weeklyBusy)"
+                  @click="runWeeklyExport('markdown')"
+                >
+                  {{ t("exportWeeklyMarkdown") }}
+                </button>
+                <button
+                  v-if="lastWeekly && lastWeekly.preview_markdown"
+                  type="button"
+                  class="btn btn-sm btn-quiet"
+                  @click="copyWeeklyPreview()"
+                >
+                  <Icon name="copy" :size="12" />
+                  <span>{{ t("exportWeeklyCopyPreview") }}</span>
+                </button>
+                <button
+                  v-if="lastWeekly"
+                  type="button"
+                  class="btn btn-sm"
+                  @click="openLastWeeklyFile()"
+                >
+                  {{ t("exportWeeklyOpenFile") }}
+                </button>
+              </div>
+              <div v-if="lastWeekly" class="export-quick-result mono tabular">
+                <span>{{ t("exportWeeklySummary", lastWeekly.total_tables, Number(lastWeekly.coverage_pct).toFixed(1), lastWeekly.open_issues) }}</span>
+              </div>
+            </article>
           </div>
-          <div v-if="lastAiKb" class="export-aikb-metrics mono tabular">
-            <span>{{ t("exportAiKbSummary", lastAiKb.total_chunks, lastAiKb.total_tokens, lastAiKb.eval_pair_count, lastAiKb.included_tables, lastAiKb.profiled_enum_columns, lastAiKb.metric_chunks, lastAiKb.lineage_linked_tables) }}</span>
-            <span v-if="lastAiKb.excluded_tables_by_security > 0" class="export-aikb-filtered">
-              {{ t("exportAiKbFiltered", lastAiKb.excluded_tables_by_security) }}
+        </section>
+
+        <div class="export-disclosure">
+          <button
+            type="button"
+            class="export-disclosure-head"
+            :aria-expanded="advancedOptionsOpen"
+            @click="advancedOptionsOpen = !advancedOptionsOpen"
+          >
+            <span class="export-disclosure-title">
+              <Icon :name="advancedOptionsOpen ? 'chevronDown' : 'chevronRight'" :size="13" />
+              <span>{{ t("exportAdvancedToggle") }}</span>
             </span>
+            <span class="export-footprint-pill mono tabular">{{ estimatedFootprint }}</span>
+          </button>
+          <div v-if="advancedOptionsOpen" class="export-disclosure-body">
+            <div class="export-profile-bar">
+              <div class="export-profile-head">
+                <span class="export-prefix-title">{{ t("exportProfileTitle") }}</span>
+              </div>
+              <div class="export-profile-grid" role="group" :aria-label="t('exportProfileTitle')">
+                <button
+                  v-for="prof in EXPORT_PROFILES"
+                  :key="prof.id"
+                  type="button"
+                  class="export-profile-btn"
+                  :class="{ active: activeProfile === prof.id }"
+                  :aria-pressed="activeProfile === prof.id"
+                  @click="applyExportProfile(prof.id)"
+                >
+                  <Icon :name="prof.icon" :size="13" />
+                  <span class="export-profile-copy">
+                    <span class="export-profile-name">{{ t(prof.titleKey) }}</span>
+                    <span class="export-profile-hint">{{ t(prof.hintKey) }}</span>
+                  </span>
+                </button>
+              </div>
+            </div>
+            <div class="export-preset-panel">
+              <div class="export-preset-head">
+                <span class="export-prefix-title">{{ t("exportPresetTitle") }}</span>
+                <div class="export-preset-options">
+                  <div class="export-opt-group">
+                    <span class="section-note">{{ t("exportAudienceLabel") }}</span>
+                    <div class="export-opt-pills" role="group" :aria-label="t('exportAudienceLabel')">
+                      <button
+                        type="button"
+                        class="export-opt-pill"
+                        :class="{ active: selectedAudience === 'full' }"
+                        :aria-pressed="selectedAudience === 'full'"
+                        :disabled="Boolean(busy)"
+                        @click="selectedAudience = 'full'"
+                      >
+                        {{ t("exportAudienceFull") }}
+                      </button>
+                      <button
+                        type="button"
+                        class="export-opt-pill"
+                        :class="{ active: selectedAudience === 'business_safe' }"
+                        :aria-pressed="selectedAudience === 'business_safe'"
+                        :disabled="Boolean(busy)"
+                        @click="selectedAudience = 'business_safe'"
+                      >
+                        {{ t("exportAudienceSafe") }}
+                      </button>
+                    </div>
+                  </div>
+                  <div v-if="selectedPreset === 'kb_wiki'" class="export-opt-group">
+                    <span class="section-note">{{ t("exportLinkStyleLabel") }}</span>
+                    <div class="export-opt-pills" role="group" :aria-label="t('exportLinkStyleLabel')">
+                      <button
+                        type="button"
+                        class="export-opt-pill"
+                        :class="{ active: wikiLinkStyle === 'relative' }"
+                        :aria-pressed="wikiLinkStyle === 'relative'"
+                        :disabled="Boolean(busy)"
+                        @click="wikiLinkStyle = 'relative'"
+                      >
+                        {{ t("exportLinkRelative") }}
+                      </button>
+                      <button
+                        type="button"
+                        class="export-opt-pill"
+                        :class="{ active: wikiLinkStyle === 'wikilink' }"
+                        :aria-pressed="wikiLinkStyle === 'wikilink'"
+                        :disabled="Boolean(busy)"
+                        @click="wikiLinkStyle = 'wikilink'"
+                      >
+                        {{ t("exportLinkWiki") }}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="export-preset-grid" role="group" :aria-label="t('exportPresetTitle')">
+                <button
+                  v-for="card in PRESET_CARDS"
+                  :key="card.id"
+                  type="button"
+                  class="export-preset-card"
+                  :class="{ active: selectedPreset === card.id }"
+                  :aria-pressed="selectedPreset === card.id"
+                  @click="selectPreset(card.id)"
+                >
+                  <span class="export-preset-card-title">{{ t(card.titleKey) }}</span>
+                  <span class="export-preset-card-hint">{{ t(card.hintKey) }}</span>
+                </button>
+              </div>
+            </div>
+            <div v-if="readinessCounts || readinessGate" class="export-readiness-bar tabular">
+              <span v-if="readinessCounts?.raw_comment_coverage_pct !== undefined" class="export-readiness-chip">
+                {{ t("exportReadinessRaw") }} <strong>{{ readinessCounts.raw_comment_coverage_pct.toFixed(1) }}%</strong>
+              </span>
+              <span v-if="readinessCounts" class="export-readiness-chip">
+                {{ t("exportReadinessEffective") }} <strong>{{ readinessCounts.coverage_pct.toFixed(1) }}%</strong>
+              </span>
+              <span v-if="readinessGate" class="export-readiness-chip">
+                {{ t("exportReadinessUnconfirmedMasking") }} <strong>{{ readinessGate.metrics.unconfirmed_pii_columns ?? 0 }}</strong>
+              </span>
+              <span v-if="readinessGate" class="export-readiness-chip">
+                {{ t("exportReadinessConflicts") }} <strong>{{ readinessGate.metrics.conflicts }}</strong>
+              </span>
+            </div>
+            <p class="export-masking-hint" role="note">
+              <strong>{{ t("exportMaskingHintTitle") }}</strong>{{ t("exportMaskingHintBody") }}
+            </p>
           </div>
         </div>
 
-        <div class="export-weekly-bar">
-          <div class="export-weekly-top">
-            <div class="export-standards-head">
-              <span class="export-prefix-title">{{ t("exportWeeklyTitle") }}</span>
-              <span class="section-note">{{ t("exportWeeklyHint") }}</span>
+        <div class="export-disclosure">
+          <button
+            type="button"
+            class="export-disclosure-head"
+            :aria-expanded="prefixFilterOpen"
+            @click="prefixFilterOpen = !prefixFilterOpen"
+          >
+            <span class="export-disclosure-title">
+              <Icon :name="prefixFilterOpen ? 'chevronDown' : 'chevronRight'" :size="13" />
+              <span>{{ t("exportPrefixTitle") }}</span>
+            </span>
+            <span class="section-note tabular">{{ t("exportPrefixSelected", selectedGroupCount, groups.length) }}</span>
+          </button>
+          <div v-if="prefixFilterOpen" class="export-disclosure-body export-prefix-panel">
+            <div class="export-prefix-head">
+              <input
+                v-model="groupQuery"
+                class="input export-prefix-search"
+                type="search"
+                :placeholder="t('exportPrefixSearch')"
+                :aria-label="t('exportPrefixSearch')"
+              />
+              <div class="export-prefix-actions">
+                <button class="btn btn-sm" :disabled="!filteredGroups.length || allFilteredSelected" @click="selectAllGroups()">
+                  {{ t("exportPrefixAll") }}
+                </button>
+                <button class="btn btn-sm" :disabled="!selectedPrefixes.length" @click="clearGroups()">
+                  {{ t("exportPrefixClear") }}
+                </button>
+              </div>
             </div>
-            <div class="export-weekly-actions">
+            <div class="export-prefix-list">
               <button
+                v-for="group in filteredGroups"
+                :key="group.prefix || '__none__'"
                 type="button"
-                class="btn btn-sm btn-primary"
-                :disabled="Boolean(weeklyBusy)"
-                @click="runWeeklyExport('html')"
+                class="semantic-table-chip"
+                :class="{ active: selectedPrefixes.includes(group.prefix) }"
+                :aria-pressed="selectedPrefixes.includes(group.prefix)"
+                @click="toggleGroup(group.prefix)"
               >
-                {{ t("exportWeeklyHtml") }}
+                <span class="semantic-check" aria-hidden="true"></span>
+                <span :class="{ mono: Boolean(group.prefix) }">{{ groupLabel(group) }}</span>
+                <span class="section-note">{{ t("exportPrefixGroupCount", group.tables, group.fields) }}</span>
               </button>
-              <button
-                type="button"
-                class="btn btn-sm"
-                :disabled="Boolean(weeklyBusy)"
-                @click="runWeeklyExport('markdown')"
-              >
-                {{ t("exportWeeklyMarkdown") }}
-              </button>
-              <button
-                v-if="lastWeekly && lastWeekly.preview_markdown"
-                type="button"
-                class="btn btn-sm"
-                @click="copyWeeklyPreview()"
-              >
-                <Icon name="copy" :size="12" />
-                <span>{{ t("exportWeeklyCopyPreview") }}</span>
-              </button>
-              <button
-                v-if="lastWeekly"
-                type="button"
-                class="btn btn-sm"
-                @click="openLastWeeklyFile()"
-              >
-                {{ t("exportWeeklyOpenFile") }}
-              </button>
+              <span v-if="!filteredGroups.length" class="section-note">{{ t("exportPrefixNoMatch") }}</span>
+            </div>
+            <p v-if="noneSelected" class="section-note export-prefix-empty">{{ t("exportPrefixEmpty") }}</p>
+          </div>
+        </div>
+
+        <div class="export-disclosure-row">
+          <div class="export-disclosure export-disclosure-half">
+            <button
+              type="button"
+              class="export-disclosure-head"
+              :aria-expanded="standardsOpen"
+              @click="standardsOpen = !standardsOpen"
+            >
+              <span class="export-disclosure-title">
+                <Icon :name="standardsOpen ? 'chevronDown' : 'chevronRight'" :size="13" />
+                <span>{{ t("exportStandardsToggle") }}</span>
+              </span>
+            </button>
+            <div v-if="standardsOpen" class="export-disclosure-body">
+              <p class="section-note">{{ t("exportStandardsHint") }}</p>
+              <div class="export-standards-actions">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  :disabled="Boolean(contractBusy)"
+                  @click="runStandardExport('odcs')"
+                >
+                  {{ t("exportStandardOdcs") }}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  :disabled="Boolean(contractBusy)"
+                  @click="runStandardExport('dbt')"
+                >
+                  {{ t("exportStandardDbt") }}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  :disabled="Boolean(contractBusy)"
+                  @click="runStandardExport('sarif')"
+                >
+                  {{ t("exportStandardSarif") }}
+                </button>
+                <button
+                  v-if="lastContract"
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  @click="openLastContract()"
+                >
+                  {{ t("exportStandardOpen") }}
+                </button>
+              </div>
             </div>
           </div>
-          <div v-if="lastWeekly" class="export-weekly-meta mono tabular">
-            <span>{{ t("exportWeeklySummary", lastWeekly.total_tables, Number(lastWeekly.coverage_pct).toFixed(1), lastWeekly.open_issues) }}</span>
-            <span class="export-weekly-path">{{ lastWeekly.output_path }}</span>
+
+          <div class="export-disclosure export-disclosure-half">
+            <button
+              type="button"
+              class="export-disclosure-head"
+              :aria-expanded="integrationsOpen"
+              @click="integrationsOpen = !integrationsOpen"
+            >
+              <span class="export-disclosure-title">
+                <Icon :name="integrationsOpen ? 'chevronDown' : 'chevronRight'" :size="13" />
+                <span>{{ t("exportIntegrationsToggle") }}</span>
+              </span>
+            </button>
+            <div v-if="integrationsOpen" class="export-disclosure-body">
+              <div class="export-standards-actions">
+                <button type="button" class="btn btn-sm" :disabled="busy" :title="t('exportCopyMcpHint')" @click="copyMcpConfig()">
+                  <Icon name="copy" :size="12" />
+                  <span>{{ t("exportCopyMcp") }}</span>
+                </button>
+                <button type="button" class="btn btn-sm" :disabled="busy" @click="copyCliCommand()">
+                  <Icon name="terminal" :size="12" />
+                  <span>{{ t("exportCopyCli") }}</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -1363,6 +1471,14 @@ onMounted(() => {
 
         <template v-else>
           <div class="studio-shell">
+            <div class="export-studio-callout">
+              <span class="section-note">{{ t("exportOpenAiStudioHint") }}</span>
+              <button type="button" class="btn btn-sm btn-teal" @click="openAiWorkspace()">
+                <Icon name="sparkles" :size="12" />
+                <span>{{ t("exportOpenAiStudio") }}</span>
+                <Icon name="arrowUpRight" :size="11" />
+              </button>
+            </div>
             <div class="studio-section">
               <div class="studio-section-head">
                 <div>
@@ -1430,22 +1546,10 @@ onMounted(() => {
               <div class="studio-section studio-config-col">
                 <div class="export-prefix-title">{{ t("studioBlocksTitle") }}</div>
                 <div class="studio-blocks-grid">
-                  <label class="studio-toggle-item">
-                    <input v-model="studioBlocks.schema" type="checkbox" />
-                    <span>{{ t("studioBlockSchema") }}</span>
-                  </label>
-                  <label class="studio-toggle-item">
-                    <input v-model="studioBlocks.comments" type="checkbox" />
-                    <span>{{ t("studioBlockComments") }}</span>
-                  </label>
-                  <label class="studio-toggle-item">
-                    <input v-model="studioBlocks.safety" type="checkbox" />
-                    <span>{{ t("studioBlockSafety") }}</span>
-                  </label>
-                  <label class="studio-toggle-item">
-                    <input v-model="studioBlocks.dialect" type="checkbox" />
-                    <span>{{ t("studioBlockDialect") }}</span>
-                  </label>
+                  <GovSwitch v-model="studioBlocks.schema" :label="t('studioBlockSchema')" />
+                  <GovSwitch v-model="studioBlocks.comments" :label="t('studioBlockComments')" />
+                  <GovSwitch v-model="studioBlocks.safety" :label="t('studioBlockSafety')" />
+                  <GovSwitch v-model="studioBlocks.dialect" :label="t('studioBlockDialect')" />
                 </div>
               </div>
             </div>
@@ -1504,14 +1608,6 @@ onMounted(() => {
       <div v-if="sheetMode === 'bundle'" class="modal-foot export-foot">
         <span class="mono section-note">{{ outputDirectory() }}</span>
         <div class="export-foot-actions">
-          <button type="button" class="btn" :disabled="busy" :title="t('exportCopyMcpHint')" @click="copyMcpConfig()">
-            <Icon name="copy" :size="13" />
-            <span>{{ t("exportCopyMcp") }}</span>
-          </button>
-          <button type="button" class="btn" :disabled="busy" @click="copyCliCommand()">
-            <Icon name="terminal" :size="13" />
-            <span>{{ t("exportCopyCli") }}</span>
-          </button>
           <button class="btn" :disabled="busy" @click="refresh()">{{ t("exportRefresh") }}</button>
           <button class="btn btn-primary" :disabled="busy || noneSelected" @click="requestExportAll()">
             {{ t("exportAll") }}
@@ -1550,44 +1646,192 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.export-weekly-bar {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 14px;
-  margin-bottom: 12px;
-  border: 1px solid var(--dc-line);
-  border-radius: var(--dc-r-md);
-  background: var(--dc-inset);
-}
-
-.export-weekly-top {
+.export-mode-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+  margin-bottom: 12px;
 }
 
-.export-weekly-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+.export-mode-bar .export-mode-tabs {
+  margin-bottom: 0;
 }
 
-.export-weekly-meta {
-  display: flex;
+.export-ai-jump {
+  display: inline-flex;
   align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.export-quick-section {
+  margin-bottom: 12px;
+}
+
+.export-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
-  flex-wrap: wrap;
-  font-size: var(--dc-fs-xs);
-  color: var(--dc-text-2);
 }
 
-.export-weekly-path {
-  color: var(--dc-text-3);
-  word-break: break-all;
+.export-quick-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--dc-line);
+  border-radius: var(--dc-r-lg, var(--dc-r-md));
+  background: var(--dc-surface);
+}
+
+.export-quick-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.export-quick-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: var(--dc-r-md);
+  background: var(--dc-inset);
+  color: var(--dc-text-2);
+  border: 1px solid var(--dc-line-subtle);
+}
+
+.export-quick-icon.is-accent {
+  color: var(--dc-accent);
+  border-color: var(--dc-accent-line, var(--dc-line));
+}
+
+.export-quick-copy {
+  min-width: 0;
+}
+
+.export-quick-title {
+  font-size: var(--dc-fs-13);
+  font-weight: var(--dc-fw-semibold);
+  color: var(--dc-text);
+  line-height: 1.3;
+}
+
+.export-quick-hint {
+  margin: 3px 0 0;
+  line-height: 1.4;
+}
+
+.export-quick-levels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.export-quick-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: auto;
+}
+
+.export-quick-result {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--dc-fs-11);
+  color: var(--dc-text-2);
+  line-height: 1.4;
+}
+
+.export-disclosure {
+  border: 1px solid var(--dc-line);
+  border-radius: var(--dc-r-md);
+  background: var(--dc-surface);
+  margin-bottom: 10px;
+  overflow: hidden;
+}
+
+.export-disclosure-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.export-disclosure-half {
+  margin-bottom: 0;
+}
+
+.export-disclosure-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  background: var(--dc-inset);
+  color: var(--dc-text);
+  font-size: var(--dc-fs-12);
+  font-weight: var(--dc-fw-medium);
+  text-align: left;
+  cursor: pointer;
+}
+
+.export-disclosure-head:hover {
+  background: var(--dc-hover);
+}
+
+.export-disclosure-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.export-disclosure-body {
+  padding: 12px 14px;
+  border-top: 1px solid var(--dc-line-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.export-disclosure-body.export-prefix-panel {
+  margin-bottom: 0;
+  border: 0;
+  border-top: 1px solid var(--dc-line-subtle);
+  border-radius: 0;
+  background: var(--dc-surface);
+}
+
+.export-disclosure-body .export-profile-bar,
+.export-disclosure-body .export-preset-panel {
+  margin-bottom: 0;
+}
+
+.export-studio-callout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border: 1px solid var(--dc-line);
+  border-radius: var(--dc-r-md);
+  background: var(--dc-inset);
+}
+
+@media (max-width: 960px) {
+  .export-quick-grid,
+  .export-disclosure-row {
+    grid-template-columns: 1fr;
+  }
 }
 
 .export-sheet-scope > .modal-sheet {
