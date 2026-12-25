@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
-import VimViewer from "./VimViewer.vue";
+import IssuesClusterView from "./issues/IssuesClusterView.vue";
+import IssuesRemediationView from "./issues/IssuesRemediationView.vue";
 import SegmentedTabs, { type SegmentedTabItem } from "./SegmentedTabs.vue";
 import GovSwitch from "./GovSwitch.vue";
 import AiRequestsPanel from "./AiRequestsPanel.vue";
@@ -20,7 +21,6 @@ import {
   registryGroupMembers,
   registryIgnore,
   registryPage,
-  registrySimilarClusters,
   registrySimilarRefs,
   registrySummary,
   registryUndo,
@@ -50,12 +50,7 @@ import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
 import { tryCopyText } from "./clipboard";
 import {
   aiExplainIssue,
-  exportArtifact,
-  remediationPreview,
-  remediationResolved,
   type AiExplainView,
-  type RemediationPreview,
-  type RemediationResolved,
 } from "./api";
 import {
   semanticReopen,
@@ -388,16 +383,11 @@ const ignoreBusy = ref(false);
 const ignoreConfirmOpen = ref(false);
 const ignoreEl = ref<HTMLElement | null>(null);
 const clustersMode = ref(false);
-const clustersLoading = ref(false);
-const clustersError = ref("");
-const clusters = ref<RegistrySimilarCluster[]>([]);
+const clustersRefreshKey = ref(0);
 const similarRefs = ref<RegistrySimilarReference[]>([]);
 const search = ref("");
-const remediation = ref<RemediationPreview | null>(null);
-const remediationBusy = ref(false);
-const resolved = ref<RemediationResolved | null>(null);
-const resolvedBusy = ref(false);
-const remediationError = ref("");
+const remediationTotal = ref(0);
+const resolvedCount = ref(0);
 const explainBusy = ref(false);
 const explainView = ref<AiExplainView | null>(null);
 const explainError = ref("");
@@ -443,71 +433,6 @@ async function explainIssue(): Promise<void> {
   }
 }
 
-function kindLabel(kind: string): string {
-  return t(`remed_kind_${kind}`);
-}
-
-function actionLabel(code: string): string {
-  return t(`remed_action_${code}`);
-}
-
-function reasonLabel(code: string | null): string {
-  return code ? t(`remed_reason_${code}`) : "";
-}
-
-async function loadRemediation(): Promise<void> {
-  const root = projectRoot.value;
-  if (!root || remediationBusy.value) return;
-  remediationBusy.value = true;
-  remediationError.value = "";
-  try {
-    remediation.value = await remediationPreview({ project_root: root, lang: state.lang });
-  } catch (reason) {
-    remediationError.value = String(reason);
-  } finally {
-    remediationBusy.value = false;
-  }
-}
-
-async function loadResolved(): Promise<void> {
-  const root = projectRoot.value;
-  if (!root || resolvedBusy.value) return;
-  resolvedBusy.value = true;
-  remediationError.value = "";
-  try {
-    resolved.value = await remediationResolved({ project_root: root, lang: state.lang });
-  } catch (reason) {
-    remediationError.value = String(reason);
-  } finally {
-    resolvedBusy.value = false;
-  }
-}
-
-async function exportRemediation(): Promise<void> {
-  const root = projectRoot.value;
-  if (!root) return;
-  try {
-    const info = await exportArtifact({ project_root: root, key: "remediation", lang: state.lang });
-    toast(t("exportOneDone", t("artifact_remediation")));
-    remediation.value = await remediationPreview({ project_root: root, lang: state.lang });
-    if (!info.exists) toast(String(info.path));
-  } catch (reason) {
-    remediationError.value = String(reason);
-  }
-}
-
-async function copyDraftSql(): Promise<void> {
-  if (!remediation.value?.sql_draft) return;
-  if (!(await tryCopyText(remediation.value.sql_draft))) { showToast(t("copyFailed"), { tone: "error" }); return; }
-  toast(t("toastCopied"));
-}
-
-watch([queue, confirmedView], () => {
-  if (queue.value !== "confirmed") return;
-  if (confirmedView.value === "remediation" && !remediation.value) void loadRemediation();
-  if (confirmedView.value === "resolved" && !resolved.value) void loadResolved();
-});
-
 watch(tab, (value) => {
   if (value === "semantic") void loadSemantic();
 });
@@ -547,8 +472,8 @@ const confirmedItems = computed<SegmentedTabItem[]>(() =>
       item.value === "fields"
         ? facetCount("confirmed")
         : item.value === "remediation"
-          ? remediation.value?.total ?? 0
-          : resolved.value?.items.length ?? 0,
+          ? remediationTotal.value
+          : resolvedCount.value,
   })),
 );
 
@@ -1415,7 +1340,7 @@ async function refreshAfterIgnore(): Promise<void> {
   selected.value = null;
   await loadPage(true);
   void loadOverview();
-  if (clustersMode.value && queue.value === "none") void loadClusters();
+  if (clustersMode.value && queue.value === "none") clustersRefreshKey.value += 1;
 }
 
 async function ignoreGroups(payload: {
@@ -1558,23 +1483,8 @@ async function restoreAllIgnored(): Promise<void> {
   toast(t("ignoreRestoredAll", groups));
 }
 
-async function loadClusters(): Promise<void> {
-  const root = projectRoot.value;
-  if (!root || clustersLoading.value) return;
-  clustersLoading.value = true;
-  clustersError.value = "";
-  try {
-    clusters.value = await registrySimilarClusters(root, "none");
-  } catch (reason) {
-    clustersError.value = String(reason);
-  } finally {
-    clustersLoading.value = false;
-  }
-}
-
 function toggleClusters(): void {
   clustersMode.value = !clustersMode.value;
-  if (clustersMode.value) void loadClusters();
 }
 
 async function ignoreCluster(cluster: RegistrySimilarCluster): Promise<void> {
@@ -1799,7 +1709,6 @@ watch(queue, () => {
   rawLoaded.value = 0;
   if (queue.value !== "none") clustersMode.value = false;
   void loadPage(true);
-  if (clustersMode.value && queue.value === "none") void loadClusters();
 });
 
 let searchTimer: number | undefined;
@@ -2188,130 +2097,22 @@ onBeforeUnmount(() => {
         </div>
       </template>
 
-      <div v-if="queue === 'confirmed' && confirmedView === 'remediation'" class="well panel-pad panel-gap">
-        <div class="panel-head">
-          <h2 class="section-title">{{ t("issueTabRemediation") }}</h2>
-          <div class="panel-head-actions">
-            <button class="btn btn-sm" :disabled="remediationBusy" @click="loadRemediation()">{{ t("remedRefresh") }}</button>
-            <button class="btn btn-sm" :disabled="!remediation" @click="copyDraftSql()">{{ t("remedCopySql") }}</button>
-            <button class="btn btn-sm" :disabled="remediationBusy" @click="exportRemediation()">{{ t("remedExport") }}</button>
-          </div>
-        </div>
-        <p v-if="remediation" class="section-note section-gap">
-          {{ t("remedSummary", remediation.total, remediation.supplement, remediation.resolutions, remediation.cleanup) }}
-        </p>
-        <p v-if="remediationBusy" class="section-note">{{ t("loading") }}</p>
-        <p v-if="!remediation && !remediationBusy" class="section-note">
-          <button class="btn btn-sm" @click="loadRemediation()">{{ t("remedGenerate") }}</button>
-        </p>
-        <div v-if="remediation && remediation.items.length" class="triage-list scroll-list section-gap">
-          <div v-for="item in remediation.items" :key="item.id" class="triage-item">
-            <div class="queue-item-main">
-              <span class="status-mark pending">{{ kindLabel(item.kind) }}</span>
-              <span class="mono queue-item-name">{{ item.table }}<span v-if="item.column">.{{ item.column }}</span></span>
-            </div>
-            <div class="queue-item-meta">
-              <span>{{ actionLabel(item.suggestion) }}</span>
-              <span v-if="item.local_text" class="mono">{{ item.local_text }}</span>
-            </div>
-          </div>
-        </div>
-        <p v-else-if="remediation" class="section-note">{{ t("remedNoItems") }}</p>
-        <div v-if="remediation" class="code-well section-gap">
-          <div class="code-well-head export-preview-head">
-            <span class="mono export-preview-title">{{ t("remedMarkdown") }}</span>
-            <span class="mono tabular export-file-size">{{ formatStamp(remediation.generated_at, state.lang) }}</span>
-          </div>
-          <VimViewer :text="remediation.markdown" filename="remediation.md" max-height="260px" />
-        </div>
-        <div v-if="remediation" class="code-well section-gap">
-          <div class="code-well-head export-preview-head">
-            <span class="mono export-preview-title">{{ t("remedDraftSql") }}</span>
-            <span class="mono section-note">{{ t("remedTarget") }}: {{ projectRoot || "—" }}</span>
-          </div>
-          <VimViewer :text="remediation.sql_draft" filename="draft.sql" max-height="220px" />
-        </div>
-      </div>
+      <IssuesRemediationView
+        v-if="queue === 'confirmed' && (confirmedView === 'remediation' || confirmedView === 'resolved')"
+        :view="confirmedView === 'remediation' ? 'remediation' : 'resolved'"
+        :project-root="projectRoot"
+        @remediation-count="remediationTotal = $event"
+        @resolved-count="resolvedCount = $event"
+      />
 
-      <div v-else-if="queue === 'confirmed' && confirmedView === 'resolved'" class="well panel-pad panel-gap">
-        <div class="panel-head">
-          <h2 class="section-title">{{ t("issueTabResolved") }}</h2>
-          <div class="panel-head-actions">
-            <button class="btn btn-sm" :disabled="resolvedBusy" @click="loadResolved()">{{ t("remedRefresh") }}</button>
-          </div>
-        </div>
-        <p v-if="resolvedBusy" class="section-note">{{ t("loading") }}</p>
-        <p v-if="resolved && !resolved.has_previous" class="section-note">{{ resolved.note }}</p>
-        <p v-else-if="resolved" class="section-note section-gap">
-          {{ t("remedResolvedHint", resolved.items.length) }}
-        </p>
-        <div v-if="resolved && resolved.items.length" class="triage-list scroll-list section-gap">
-          <div v-for="item in resolved.items" :key="item.id" class="triage-item">
-            <div class="queue-item-main">
-              <span class="status-mark confirmed"><Icon name="check" :size="11" /><span>{{ t("statusConfirmed") }}</span></span>
-              <span class="mono queue-item-name">{{ item.table }}<span v-if="item.column">.{{ item.column }}</span></span>
-            </div>
-            <div class="queue-item-meta">
-              <span>{{ reasonLabel(item.reason) }}</span>
-              <span v-if="item.verified_at" class="mono">{{ t("remedVerifiedAt", item.verified_at) }}</span>
-            </div>
-          </div>
-        </div>
-        <p v-else-if="resolved" class="section-note">{{ t("remedResolvedEmpty") }}</p>
-        <p v-if="remediationError" class="section-note issue-error-text">{{ remediationError }}</p>
-        <div v-if="resolved && resolved.markdown" class="code-well section-gap">
-          <div class="code-well-head export-preview-head">
-            <span class="mono export-preview-title">{{ t("remedMarkdown") }}</span>
-          </div>
-          <VimViewer :text="resolved.markdown" filename="resolved.md" max-height="260px" />
-        </div>
-      </div>
-
-      <div v-else-if="clustersMode && queue === 'none'" class="cluster-panel">
-        <div class="cluster-panel-head">
-          <div>
-            <strong>{{ t("clusterTitle") }}</strong>
-            <p class="section-note">{{ t("clusterHint") }}</p>
-          </div>
-          <button class="btn btn-sm" :disabled="clustersLoading" @click="loadClusters()">
-            {{ t("remedRefresh") }}
-          </button>
-        </div>
-        <p v-if="clustersLoading" class="section-note">{{ t("loading") }}</p>
-        <p v-else-if="clustersError" class="section-note issue-error-text">{{ clustersError }}</p>
-        <p v-else-if="!clusters.length" class="section-note">{{ t("clusterEmpty") }}</p>
-        <div v-else class="cluster-list scroll-list">
-          <div v-for="cluster in clusters" :key="cluster.key" class="well cluster-card">
-            <div class="cluster-card-head">
-              <div class="cluster-card-title">
-                <span class="mono cluster-key">{{ cluster.key }}</span>
-                <span class="section-note">{{ t("clusterMeta", cluster.groups.length, cluster.fields) }}</span>
-              </div>
-              <button
-                type="button"
-                class="btn btn-sm"
-                :disabled="ignoreBusy"
-                @click="ignoreCluster(cluster)"
-              >
-                {{ t("clusterIgnore") }}
-              </button>
-            </div>
-            <div class="cluster-members">
-              <button
-                v-for="member in cluster.groups"
-                :key="member.name"
-                type="button"
-                class="table-chip mono cluster-member"
-                :title="t('clusterOpenGroup', member.name)"
-                @click="openGroupFromCluster(member.name)"
-              >
-                <span>{{ member.name }}</span>
-                <span class="cluster-member-count">{{ member.field_count }}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
+      <IssuesClusterView
+        v-else-if="clustersMode && queue === 'none'"
+        :project-root="projectRoot"
+        :ignore-busy="ignoreBusy"
+        :refresh-key="clustersRefreshKey"
+        @ignore="ignoreCluster"
+        @open-group="openGroupFromCluster"
+      />
 
       <div
         v-else

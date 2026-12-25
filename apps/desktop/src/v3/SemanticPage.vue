@@ -48,6 +48,8 @@ import {
 } from "./state";
 import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
 import SegmentedTabs, { type SegmentedTabItem } from "./SegmentedTabs.vue";
+import SemanticTuningPanel, { type SemanticTablePreset } from "./semantic/SemanticTuningPanel.vue";
+import SemanticExportBar from "./semantic/SemanticExportBar.vue";
 import { semanticSkipKey } from "./i18n";
 
 type ScopeMode = "all" | "pick";
@@ -119,63 +121,6 @@ const scopeValue = computed({
   get: () => scopeMode.value,
   set: (value: string) => {
     scopeMode.value = value === "pick" ? "pick" : "all";
-  },
-});
-const concurrencyTabs = computed<SegmentedTabItem[]>(() =>
-  CONCURRENCY_OPTIONS.map((option) => ({
-    value: String(option),
-    label:
-      option === 1
-        ? t("semanticConcurrencySafe")
-        : option === 2
-          ? t("semanticConcurrencyBalanced")
-          : t("semanticConcurrencyFast"),
-    disabled: busy.value,
-  })),
-);
-const concurrencyValue = computed({
-  get: () => String(concurrency.value),
-  set: (value: string) => {
-    concurrency.value = Number(value);
-  },
-});
-const timeoutTabs = computed<SegmentedTabItem[]>(() =>
-  TIMEOUT_OPTIONS.map((option) => ({
-    value: String(option),
-    label: t("semanticTimeoutOption", option),
-    disabled: busy.value,
-  })),
-);
-const timeoutValue = computed({
-  get: () => String(timeoutSeconds.value),
-  set: (value: string) => {
-    timeoutSeconds.value = Number(value);
-  },
-});
-const batchTabs = computed<SegmentedTabItem[]>(() =>
-  BATCH_OPTIONS.map((option) => ({
-    value: String(option),
-    label: t("semanticBatchOption", option),
-    disabled: busy.value,
-  })),
-);
-const batchValue = computed({
-  get: () => String(batchColumns.value),
-  set: (value: string) => {
-    batchColumns.value = Number(value);
-  },
-});
-const pauseTabs = computed<SegmentedTabItem[]>(() =>
-  PAUSE_OPTIONS.map((option) => ({
-    value: String(option),
-    label: option === 0 ? t("semanticPauseNone") : t("semanticPauseOption", option),
-    disabled: busy.value,
-  })),
-);
-const pauseValue = computed({
-  get: () => String(pauseMs.value),
-  set: (value: string) => {
-    pauseMs.value = Number(value);
   },
 });
 const fullTableRisk = computed(
@@ -366,13 +311,6 @@ const groups = computed(() => {
     }))
     .sort((left, right) => right.items.length - left.items.length || left.label.localeCompare(right.label));
 });
-
-interface SemanticTablePreset {
-  id: string;
-  name: string;
-  tables: string[];
-  updatedAt: number;
-}
 
 const presetName = ref("");
 const tablePresets = ref<SemanticTablePreset[]>([]);
@@ -2084,48 +2022,16 @@ onMounted(() => {
             {{ allGroupsOpen ? t("semanticCollapseAll") : t("semanticExpandAll") }}
           </button>
         </div>
-        <div class="semantic-preset-bar">
-          <span class="section-note semantic-preset-label">{{ t("semanticPresetTitle") }}</span>
-          <input
-            v-model="presetName"
-            class="input input-sm semantic-preset-input"
-            type="text"
-            :placeholder="t('semanticPresetNamePh')"
-            :aria-label="t('semanticPresetNamePh')"
-            @keydown.enter.prevent="saveTablePreset()"
-          />
-          <button
-            type="button"
-            class="btn btn-sm"
-            :disabled="busy || !presetName.trim() || !selectedCount"
-            @click="saveTablePreset()"
-          >
-            {{ t("semanticPresetSave") }}
-          </button>
-          <span v-if="!tablePresets.length" class="section-note">{{ t("semanticPresetEmpty") }}</span>
-          <div v-else class="semantic-preset-list">
-            <span v-for="preset in tablePresets" :key="preset.id" class="semantic-preset-chip">
-              <button
-                type="button"
-                class="btn btn-sm btn-quiet"
-                :disabled="busy"
-                :title="`${t('semanticPresetLoad')} ${preset.name}`"
-                @click="applyTablePreset(preset)"
-              >
-                {{ preset.name }} ({{ preset.tables.length }})
-              </button>
-              <button
-                type="button"
-                class="btn btn-sm btn-quiet semantic-preset-del"
-                :disabled="busy"
-                :aria-label="`${t('semanticPresetDelete')} ${preset.name}`"
-                @click="deleteTablePreset(preset.id)"
-              >
-                ×
-              </button>
-            </span>
-          </div>
-        </div>
+        <SemanticTuningPanel
+          section="presets"
+          :busy="busy"
+          v-model:preset-name="presetName"
+          :table-presets="tablePresets"
+          :selected-count="selectedCount"
+          @save-preset="saveTablePreset()"
+          @apply-preset="applyTablePreset($event)"
+          @delete-preset="deleteTablePreset($event)"
+        />
         <div class="semantic-prefix-groups">
           <div v-for="group in groups" :key="group.key" class="semantic-prefix-group">
             <div
@@ -2346,70 +2252,14 @@ onMounted(() => {
         <p v-else-if="!fieldsLoading" class="section-note">{{ t("semanticFieldsEmpty") }}</p>
       </div>
 
-      <details class="semantic-tuning">
-        <summary class="semantic-tuning-head">
-          <span class="semantic-config-label">{{ t("semanticTuningAdvanced") }}</span>
-          <span class="section-note">{{ t("semanticTuningNote") }}</span>
-        </summary>
-        <div class="semantic-tuning-grid">
-          <div class="semantic-tuning-row">
-            <span class="semantic-tuning-label">{{ t("semanticConcurrencyLabel") }}</span>
-            <SegmentedTabs
-              v-model="concurrencyValue"
-              class="semantic-tuning-tabs"
-              mode="filter"
-              size="sm"
-              :items="concurrencyTabs"
-              :aria-label="t('semanticConcurrencyLabel')"
-            />
-            <span class="section-note semantic-tuning-impact">
-              {{ t("semanticTuningImpactConcurrency") }}
-            </span>
-          </div>
-          <div class="semantic-tuning-row">
-            <span class="semantic-tuning-label">{{ t("semanticTimeoutLabel") }}</span>
-            <SegmentedTabs
-              v-model="timeoutValue"
-              class="semantic-tuning-tabs"
-              mode="filter"
-              size="sm"
-              :items="timeoutTabs"
-              :aria-label="t('semanticTimeoutLabel')"
-            />
-            <span class="section-note semantic-tuning-impact">
-              {{ t("semanticTuningImpactTimeout") }}
-            </span>
-          </div>
-          <div class="semantic-tuning-row">
-            <span class="semantic-tuning-label">{{ t("semanticBatchLabel") }}</span>
-            <SegmentedTabs
-              v-model="batchValue"
-              class="semantic-tuning-tabs"
-              mode="filter"
-              size="sm"
-              :items="batchTabs"
-              :aria-label="t('semanticBatchLabel')"
-            />
-            <span class="section-note semantic-tuning-impact">
-              {{ t("semanticTuningImpactBatch") }}
-            </span>
-          </div>
-          <div class="semantic-tuning-row">
-            <span class="semantic-tuning-label">{{ t("semanticPauseLabel") }}</span>
-            <SegmentedTabs
-              v-model="pauseValue"
-              class="semantic-tuning-tabs"
-              mode="filter"
-              size="sm"
-              :items="pauseTabs"
-              :aria-label="t('semanticPauseLabel')"
-            />
-            <span class="section-note semantic-tuning-impact">
-              {{ t("semanticTuningImpactPause") }}
-            </span>
-          </div>
-        </div>
-      </details>
+      <SemanticTuningPanel
+        section="tuning"
+        :busy="busy"
+        v-model:concurrency="concurrency"
+        v-model:timeout-seconds="timeoutSeconds"
+        v-model:batch-columns="batchColumns"
+        v-model:pause-ms="pauseMs"
+      />
 
       <p v-if="cancelNotice" class="section-note semantic-info-note" role="status">
         {{ cancelNotice }}
@@ -2481,20 +2331,7 @@ onMounted(() => {
           </button>
         </div>
       </div>
-      <div v-if="driftDistribution" class="semantic-drift-bar-wrap" :aria-label="t('semanticDistLabel')">
-        <div class="semantic-drift-track">
-          <span v-if="driftDistribution.ok > 0" class="semantic-drift-seg is-ok" :style="{ width: driftDistribution.okPct }" :title="`${t('semanticDistOk')}: ${driftDistribution.ok} (${driftDistribution.okPct})`" />
-          <span v-if="driftDistribution.partial > 0" class="semantic-drift-seg is-partial" :style="{ width: driftDistribution.partialPct }" :title="`${t('semanticDistPartial')}: ${driftDistribution.partial} (${driftDistribution.partialPct})`" />
-          <span v-if="driftDistribution.mismatch > 0" class="semantic-drift-seg is-mismatch" :style="{ width: driftDistribution.mismatchPct }" :title="`${t('semanticDistMismatch')}: ${driftDistribution.mismatch} (${driftDistribution.mismatchPct})`" />
-          <span v-if="driftDistribution.err > 0" class="semantic-drift-seg is-error" :style="{ width: driftDistribution.errPct }" :title="`${t('semanticDistError')}: ${driftDistribution.err} (${driftDistribution.errPct})`" />
-        </div>
-        <div class="semantic-drift-legend tabular">
-          <span class="semantic-drift-legend-item is-ok">{{ t("semanticDistOk") }} {{ driftDistribution.ok }}</span>
-          <span class="semantic-drift-legend-item is-partial">{{ t("semanticDistPartial") }} {{ driftDistribution.partial }}</span>
-          <span class="semantic-drift-legend-item is-mismatch">{{ t("semanticDistMismatch") }} {{ driftDistribution.mismatch }}</span>
-          <span class="semantic-drift-legend-item is-error">{{ t("semanticDistError") }} {{ driftDistribution.err }}</span>
-        </div>
-      </div>
+      <SemanticExportBar section="drift" :drift-distribution="driftDistribution" />
       <div class="semantic-result-tools">
         <input
           v-model="rowQuery"
@@ -2636,20 +2473,15 @@ onMounted(() => {
           {{ t("semanticSaved", result.directory) }}
         </p>
       </div>
-      <div v-if="result.directory" class="semantic-export-bar">
-        <div class="semantic-export-copy">
-          <strong>{{ t("semanticExportTitle") }} · {{ t("semanticAiTitle") }}</strong>
-          <span class="section-note">{{ t("semanticExportHint") }}</span>
-          <span class="section-note semantic-export-ai">{{ t("semanticAiHint") }}</span>
-        </div>
-        <div class="semantic-export-actions">
-          <button class="btn btn-sm btn-primary" @click="copyList()">{{ t("copyMarkdown") }}</button>
-          <button class="btn btn-sm" @click="copySemanticMarkdownReport()">{{ t("semanticCopyReport") }}</button>
-          <button class="btn btn-sm" @click="copyCsv()">{{ t("semanticCopyCsv") }}</button>
-          <button class="btn btn-sm" @click="copyPrompt()">{{ t("semanticCopyAi") }}</button>
-          <button class="btn btn-sm" @click="openFolder()">{{ t("semanticOpenFolder") }}</button>
-        </div>
-      </div>
+      <SemanticExportBar
+        v-if="result.directory"
+        section="export"
+        @copy-list="copyList()"
+        @copy-report="copySemanticMarkdownReport()"
+        @copy-csv="copyCsv()"
+        @copy-prompt="copyPrompt()"
+        @open-folder="openFolder()"
+      />
 
       <p v-if="!rows.length" class="section-note semantic-empty">{{ t("semanticEmpty") }}</p>
       <template v-else>
@@ -2933,36 +2765,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.semantic-preset-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-top: 8px;
-}
-.semantic-preset-label {
-  white-space: nowrap;
-}
-.semantic-preset-input {
-  width: 150px;
-  min-width: 120px;
-}
-.semantic-preset-list {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-}
-.semantic-preset-chip {
-  display: inline-flex;
-  align-items: center;
-  border: 1px solid var(--dc-line);
-  border-radius: var(--dc-r-sm);
-  background: var(--dc-surface);
-}
-.semantic-preset-del {
-  padding-inline: 5px;
-}
 .semantic-case-mix {
   font-size: 10px;
   padding: 0 5px;

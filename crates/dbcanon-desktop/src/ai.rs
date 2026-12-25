@@ -1610,6 +1610,7 @@ pub fn ai_draft_reject(input: AiDraftTargetInput) -> Result<usize, String> {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(not(feature = "ai"), allow(dead_code))]
 pub struct AiStudioHistoryMsg {
     #[serde(default)]
     pub role: String,

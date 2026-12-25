@@ -143,9 +143,11 @@ tabStore.activeId = activeId.value;
 </script>
 
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, watch } from "vue";
 import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
+import QueryVisualBuilder from "./query/QueryVisualBuilder.vue";
+import QueryInspectDrawer, { type CellPopoverState } from "./query/QueryInspectDrawer.vue";
 import { downloadBlob, tryCopyText } from "./clipboard";
 import { tauriQueryBackend } from "../api/query-backend";
 import { savedSqlDelete, savedSqlRename } from "../api";
@@ -244,9 +246,6 @@ function syncTabScope(scope: string): void {
   sqlParamValues.value = {};
   tabToolStates.clear();
   builderOpen.value = false;
-  builderTable.value = "";
-  builderColumns.value = [];
-  builderFilters.value = [];
   cellPopover.value = null;
 }
 
@@ -1899,15 +1898,6 @@ const filteredHistory = computed(() => {
 });
 
 const inspectedRowIndex = ref<number | null>(null);
-const inspectorEl = ref<HTMLElement | null>(null);
-const inspectorOpen = computed(() => inspectedRowIndex.value !== null);
-const inspectorModal = useModal({
-  open: inspectorOpen,
-  container: inspectorEl,
-  onClose: () => {
-    closeRowInspector();
-  },
-});
 const inspectorFilter = ref("");
 
 const inspectedRowFields = computed(() => {
@@ -1956,11 +1946,6 @@ function stepRowInspector(delta: -1 | 1): void {
   inspectedRowIndex.value = next;
 }
 
-async function copyInspectedField(value: string): Promise<void> {
-  if (!(await tryCopyText(value))) { showToast(t("copyFailed"), { tone: "error" }); return; }
-  toast(t("toastCopied"));
-}
-
 async function copyInspectedRowJson(): Promise<void> {
   const result = resultView();
   const idx = inspectedRowIndex.value;
@@ -1968,20 +1953,6 @@ async function copyInspectedRowJson(): Promise<void> {
   const obj = buildRowObject(result.rows[idx], result.columns);
   if (!(await tryCopyText(JSON.stringify(obj, null, 2)))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("toastCopied"));
-}
-
-function onInspectorKey(event: KeyboardEvent): void {
-  if (inspectedRowIndex.value === null || !inspectorModal.isTop()) return;
-  const target = event.target as HTMLElement | null;
-  const tag = target?.tagName?.toLowerCase() ?? "";
-  if (tag === "input" || tag === "textarea" || tag === "select") return;
-  if (event.altKey && event.key === "ArrowUp") {
-    event.preventDefault();
-    stepRowInspector(-1);
-  } else if (event.altKey && event.key === "ArrowDown") {
-    event.preventDefault();
-    stepRowInspector(1);
-  }
 }
 
 interface LocalSqlSnippet {
@@ -2556,152 +2527,23 @@ async function copyPivotCsv(): Promise<void> {
   toast(qText("已复制透视表 (CSV)", "Copied pivot table (CSV)"));
 }
 
-type BuilderAgg = "NONE" | "COUNT" | "SUM" | "AVG" | "MIN" | "MAX";
-type BuilderFilterOp = "=" | "!=" | ">" | ">=" | "<" | "<=" | "LIKE" | "IS NULL" | "IS NOT NULL";
-const BUILDER_AGGS: BuilderAgg[] = ["NONE", "COUNT", "SUM", "AVG", "MIN", "MAX"];
-const BUILDER_OPS: BuilderFilterOp[] = ["=", "!=", ">", ">=", "<", "<=", "LIKE", "IS NULL", "IS NOT NULL"];
-
 const builderOpen = ref(false);
-const builderTable = ref("");
-const builderLoadingCols = ref(false);
-const builderColumns = ref<{ name: string; dataType: string; selected: boolean; agg: BuilderAgg }[]>([]);
-const builderFilters = ref<{ id: number; col: string; op: BuilderFilterOp; val: string }[]>([]);
-const builderOrderCol = ref("");
-const builderOrderDir = ref<"ASC" | "DESC">("ASC");
-const builderLimit = ref<50 | 100 | 500 | 1000>(100);
-let builderFilterSeq = 1;
-
-function builderQuoteIdent(name: string): string {
-  const key = (activeConnection.value?.type_key ?? "").toLowerCase();
-  if (key.includes("mysql") || key.includes("doris")) return `\`${name.replace(/`/g, "``")}\``;
-  if (key.includes("sqlserver") || key.includes("mssql")) return `[${name.replace(/]/g, "]]")}]`;
-  return `"${name.replace(/"/g, '""')}"`;
-}
-
-function builderIsSqlServer(): boolean {
-  const key = (activeConnection.value?.type_key ?? "").toLowerCase();
-  return key.includes("sqlserver") || key.includes("mssql");
-}
 
 function toggleBuilderOpen(): void {
   builderOpen.value = !builderOpen.value;
-  if (builderOpen.value && !builderTable.value) {
-    const tables = overview.value?.tables ?? [];
-    if (tables.length) {
-      builderTable.value = tables[0].name;
-      void loadBuilderColumns(tables[0].name);
-    }
-  }
 }
 
-async function loadBuilderColumns(tableName: string): Promise<void> {
-  builderFilters.value = [];
-  builderOrderCol.value = "";
-  if (!tableName) {
-    builderColumns.value = [];
-    return;
-  }
-  const short = shortTableName(tableName).toLowerCase();
-  let cols = loadedColumns.value.filter(
-    (c) => c.table.toLowerCase() === tableName.toLowerCase() || shortTableName(c.table).toLowerCase() === short,
-  );
-  if (!cols.length && projectRoot.value) {
-    builderLoadingCols.value = true;
-    try {
-      const res = await tableDetail(projectRoot.value, tableName, false);
-      if (Array.isArray(res?.columns) && res.columns.length) {
-        loadedColumns.value = [...loadedColumns.value, ...res.columns];
-        cols = res.columns;
-      }
-    } finally {
-      builderLoadingCols.value = false;
-    }
-  }
-  builderColumns.value = cols.map((c, idx) => ({
-    name: c.name,
-    dataType: c.data_type || "",
-    selected: idx < 8,
-    agg: "NONE" as BuilderAgg,
-  }));
+function onBuilderColumnsLoaded(cols: CatalogColumn[]): void {
+  loadedColumns.value = [...loadedColumns.value, ...cols];
 }
 
-function addBuilderFilter(): void {
-  const firstCol = builderColumns.value[0]?.name ?? "";
-  builderFilters.value.push({ id: builderFilterSeq++, col: firstCol, op: "=", val: "" });
-}
-
-function removeBuilderFilter(id: number): void {
-  builderFilters.value = builderFilters.value.filter((item) => item.id !== id);
-}
-
-function formatBuilderValue(op: BuilderFilterOp, raw: string): string {
-  const trimmed = raw.trim();
-  if (op !== "LIKE" && /^-?\d+(\.\d+)?$/.test(trimmed)) return trimmed;
-  return `'${trimmed.replace(/'/g, "''")}'`;
-}
-
-const builderGeneratedSql = computed(() => {
-  if (!builderTable.value) return "";
-  const isMssql = builderIsSqlServer();
-  const tblRef = builderTable.value.includes(".")
-    ? builderTable.value
-        .split(".")
-        .map((part) => builderQuoteIdent(part))
-        .join(".")
-    : builderQuoteIdent(builderTable.value);
-  const picked = builderColumns.value.filter((c) => c.selected);
-  const hasAgg = picked.some((c) => c.agg !== "NONE");
-  const selectParts = picked.length
-    ? picked.map((c) => {
-        const q = builderQuoteIdent(c.name);
-        if (c.agg === "NONE") return q;
-        return `${c.agg}(${q}) AS ${builderQuoteIdent(`${c.agg.toLowerCase()}_${c.name}`)}`;
-      })
-    : ["*"];
-  const groupParts = hasAgg ? picked.filter((c) => c.agg === "NONE").map((c) => builderQuoteIdent(c.name)) : [];
-  const whereParts: string[] = [];
-  for (const f of builderFilters.value) {
-    if (!f.col) continue;
-    const q = builderQuoteIdent(f.col);
-    if (f.op === "IS NULL" || f.op === "IS NOT NULL") {
-      whereParts.push(`${q} ${f.op}`);
-    } else if (f.val.trim() !== "") {
-      whereParts.push(`${q} ${f.op} ${formatBuilderValue(f.op, f.val)}`);
-    }
-  }
-  const head = isMssql ? `SELECT TOP ${builderLimit.value} ${selectParts.join(", ")}` : `SELECT ${selectParts.join(", ")}`;
-  const lines = [head, `FROM ${tblRef}`];
-  if (whereParts.length) lines.push(`WHERE ${whereParts.join("\n  AND ")}`);
-  if (groupParts.length) lines.push(`GROUP BY ${groupParts.join(", ")}`);
-  if (builderOrderCol.value) lines.push(`ORDER BY ${builderQuoteIdent(builderOrderCol.value)} ${builderOrderDir.value}`);
-  if (!isMssql) lines.push(`LIMIT ${builderLimit.value}`);
-  return `${lines.join("\n")};`;
-});
-
-function applyBuilderSql(runAfter: boolean): void {
-  const sql = builderGeneratedSql.value;
-  if (!sql) return;
+function onBuilderApply(sql: string, runAfter: boolean): void {
   active.value.sql = sql;
   toast(qText("已应用可视化构建 SQL", "Applied visual builder SQL"));
   if (runAfter) void run();
 }
 
-interface CellPopoverState {
-  rowIndex: number;
-  colIndex: number;
-  colName: string;
-  dataType: string;
-  isNull: boolean;
-  raw: string;
-  prettyJson: string;
-  valueKind: string;
-  whereClause: string;
-  x: number;
-  y: number;
-}
-
 const cellPopover = ref<CellPopoverState | null>(null);
-const cellPopoverRef = ref<HTMLElement | null>(null);
 
 function detectCellJson(raw: string): string {
   const trimmed = raw.trim();
@@ -2765,39 +2607,6 @@ function openCellPopover(event: MouseEvent, rowIndex: number, colIndex: number):
 function closeCellPopover(): void {
   cellPopover.value = null;
 }
-
-async function copyCellPopoverValue(): Promise<void> {
-  if (!cellPopover.value) return;
-  if (!(await tryCopyText(cellPopover.value.prettyJson || cellPopover.value.raw))) { showToast(t("copyFailed"), { tone: "error" }); return; }
-  toast(t("toastCopied"));
-}
-
-async function copyCellPopoverWhere(): Promise<void> {
-  if (!cellPopover.value) return;
-  if (privacyDemoMask.value && !cellPopover.value.isNull) {
-    showToast(t("queryPrivacyCopyBlocked"), { tone: "warn" });
-    return;
-  }
-  if (!cellPopover.value.whereClause) return;
-  if (!(await tryCopyText(cellPopover.value.whereClause))) { showToast(t("copyFailed"), { tone: "error" }); return; }
-  toast(qText("已复制 WHERE 条件", "Copied WHERE clause"));
-}
-
-function onCellPopoverDocClick(event: MouseEvent): void {
-  if (!cellPopover.value) return;
-  const target = event.target as Node | null;
-  if (cellPopoverRef.value && target && !cellPopoverRef.value.contains(target)) {
-    cellPopover.value = null;
-  }
-}
-
-registerDismissable({
-  active: () => cellPopover.value !== null,
-  priority: 50,
-  onDismiss: () => {
-    cellPopover.value = null;
-  },
-});
 interface TabToolState {
   resultViewMode: ResultViewMode;
   resultQuery: string;
@@ -2950,44 +2759,18 @@ onBeforeUnmount(() => {
     persistTabs();
   }
   window.removeEventListener("dbcanon:snippets-changed", onSnippetsChanged);
-  unbindInspectorKey();
   window.removeEventListener("click", onColPickerDocClick);
   window.removeEventListener("click", onResultToolsDocClick);
   window.removeEventListener("click", onExportMenuDocClick);
-  window.removeEventListener("click", onCellPopoverDocClick);
   onColResizeEnd();
-});
-
-let inspectorKeyBound = false;
-
-function bindInspectorKey(): void {
-  if (inspectorKeyBound) return;
-  window.addEventListener("keydown", onInspectorKey);
-  inspectorKeyBound = true;
-}
-
-function unbindInspectorKey(): void {
-  if (!inspectorKeyBound) return;
-  window.removeEventListener("keydown", onInspectorKey);
-  inspectorKeyBound = false;
-}
-
-onActivated(() => {
-  bindInspectorKey();
-});
-
-onDeactivated(() => {
-  unbindInspectorKey();
 });
 
 onMounted(() => {
   syncTabScope(tabScopeKey.value);
   window.addEventListener("dbcanon:snippets-changed", onSnippetsChanged);
-  bindInspectorKey();
   window.addEventListener("click", onColPickerDocClick);
   window.addEventListener("click", onResultToolsDocClick);
   window.addEventListener("click", onExportMenuDocClick);
-  window.addEventListener("click", onCellPopoverDocClick);
   if (pendingQueryIntent.value) {
     applyQueryIntent(pendingQueryIntent.value);
   } else if (pendingSql.value) {
@@ -3377,100 +3160,18 @@ onMounted(() => {
             </button>
           </div>
         </div>
-        <div v-if="builderOpen" class="query-builder-panel" role="region" :aria-label="qText('可视化 SQL 构建器', 'Visual SQL Builder')">
-          <div class="query-builder-head">
-            <div class="query-builder-title">
-              <Icon name="grid" :size="13" />
-              <span>{{ qText("可视化 SQL 构建器", "Visual SQL Builder") }}</span>
-            </div>
-            <button type="button" class="btn btn-sm btn-ghost" :aria-label="t('close')" @click="builderOpen = false">
-              <Icon name="close" :size="12" />
-            </button>
-          </div>
-          <div class="query-builder-row">
-            <label class="query-builder-field">
-              <span>{{ qText("数据表", "Table") }}</span>
-              <select v-model="builderTable" class="input query-builder-select mono" @change="loadBuilderColumns(builderTable)">
-                <option value="" disabled>{{ qText("请选择数据表", "Select a table") }}</option>
-                <option v-for="tbl in overview?.tables ?? []" :key="`qb-t-${tbl.name}`" :value="tbl.name">
-                  {{ tbl.name }}
-                </option>
-              </select>
-            </label>
-            <label class="query-builder-field">
-              <span>{{ qText("排序列", "Order by") }}</span>
-              <select v-model="builderOrderCol" class="input query-builder-select mono">
-                <option value="">{{ qText("无", "None") }}</option>
-                <option v-for="col in builderColumns" :key="`qb-o-${col.name}`" :value="col.name">{{ col.name }}</option>
-              </select>
-            </label>
-            <select v-if="builderOrderCol" v-model="builderOrderDir" class="input query-builder-select mono">
-              <option value="ASC">ASC</option>
-              <option value="DESC">DESC</option>
-            </select>
-            <label class="query-builder-field">
-              <span>LIMIT</span>
-              <select v-model.number="builderLimit" class="input query-builder-select mono tabular">
-                <option :value="50">50</option>
-                <option :value="100">100</option>
-                <option :value="500">500</option>
-                <option :value="1000">1000</option>
-              </select>
-            </label>
-          </div>
-          <div class="query-builder-section-label">{{ qText("字段与聚合（选择聚合后自动生成 GROUP BY）", "Columns & Aggregations (auto GROUP BY when aggregated)") }}</div>
-          <div v-if="builderLoadingCols" class="section-note">{{ qText("正在加载字段...", "Loading columns...") }}</div>
-          <div v-else-if="builderColumns.length" class="query-builder-cols">
-            <div v-for="col in builderColumns" :key="`qb-c-${col.name}`" class="query-builder-col-item">
-              <label class="query-builder-col-check">
-                <input v-model="col.selected" type="checkbox" />
-                <span class="mono query-builder-col-name" :title="`${col.name} (${col.dataType})`">{{ col.name }}</span>
-              </label>
-              <select v-if="col.selected" v-model="col.agg" class="input query-builder-agg-select mono">
-                <option v-for="agg in BUILDER_AGGS" :key="`qb-a-${agg}`" :value="agg">{{ agg }}</option>
-              </select>
-            </div>
-          </div>
-          <div v-else class="section-note">{{ qText("当前表暂无已扫描字段，仍可生成 SELECT * 查询。", "No cached columns for this table; defaults to SELECT *.") }}</div>
-          <div class="query-builder-filters">
-            <div class="query-builder-row">
-              <span class="query-builder-section-label">WHERE</span>
-              <button type="button" class="btn btn-sm" @click="addBuilderFilter()">
-                <Icon name="plus" :size="11" />
-                <span>{{ qText("添加条件", "Add filter") }}</span>
-              </button>
-            </div>
-            <div v-for="flt in builderFilters" :key="flt.id" class="query-builder-filter-row">
-              <select v-model="flt.col" class="input query-builder-select mono">
-                <option v-for="col in builderColumns" :key="`qb-fc-${col.name}`" :value="col.name">{{ col.name }}</option>
-              </select>
-              <select v-model="flt.op" class="input query-builder-select mono">
-                <option v-for="op in BUILDER_OPS" :key="`qb-op-${op}`" :value="op">{{ op }}</option>
-              </select>
-              <input
-                v-if="flt.op !== 'IS NULL' && flt.op !== 'IS NOT NULL'"
-                v-model="flt.val"
-                type="text"
-                class="input query-builder-filter-val mono"
-                :placeholder="qText('筛选值', 'Filter value')"
-              />
-              <button type="button" class="btn btn-sm btn-ghost" :aria-label="qText('删除条件', 'Remove filter')" @click="removeBuilderFilter(flt.id)">
-                <Icon name="trash" :size="11" />
-              </button>
-            </div>
-          </div>
-          <pre v-if="builderGeneratedSql" class="query-builder-preview mono"><code>{{ builderGeneratedSql }}</code></pre>
-          <div class="query-builder-foot">
-            <button type="button" class="btn btn-sm" :disabled="!builderGeneratedSql" @click="applyBuilderSql(false)">
-              <Icon name="check" :size="11" />
-              <span>{{ qText("应用到编辑器", "Apply to Editor") }}</span>
-            </button>
-            <button type="button" class="btn btn-sm btn-primary" :disabled="!builderGeneratedSql || active.running" @click="applyBuilderSql(true)">
-              <Icon name="play" :size="11" />
-              <span>{{ qText("应用并执行", "Apply & Run") }}</span>
-            </button>
-          </div>
-        </div>
+        <QueryVisualBuilder
+          :open="builderOpen"
+          :tables="overview?.tables ?? []"
+          :loaded-columns="loadedColumns"
+          :project-root="projectRoot"
+          :dialect-key="activeConnection?.type_key ?? ''"
+          :running="active.running"
+          :scope-key="tabScopeKey"
+          @close="builderOpen = false"
+          @apply="onBuilderApply"
+          @columns-loaded="onBuilderColumnsLoaded"
+        />
         <div v-if="sensitiveTablesInSql.length" class="query-gov-strip" role="status">
           <Icon name="alert" :size="13" />
           <span>{{ t("queryGovPrecheck", sensitiveTablesInSql.join(", ")) }}</span>
@@ -4301,70 +4002,18 @@ onMounted(() => {
         </div>
       </div>
     </div>
-    <div v-if="inspectedRowIndex !== null" class="backdrop query-inspector-backdrop" @click.self="inspectorModal.closeFromOverlay()">
-      <aside ref="inspectorEl" class="query-inspector-drawer" role="dialog" aria-modal="true" :aria-label="t('queryRowInspectorTitle', inspectedRowIndex + 1, inspectedRowCount)">
-        <div class="query-inspector-head">
-          <div class="query-inspector-title tabular">
-            {{ t("queryRowInspectorTitle", inspectedRowIndex + 1, inspectedRowCount) }}
-          </div>
-          <div class="query-inspector-actions">
-            <button
-              type="button"
-              class="btn btn-sm btn-ghost"
-              :disabled="inspectedRowIndex <= 0"
-              :aria-label="t('drawerPrevCol')"
-              @click="stepRowInspector(-1)"
-            >
-              <Icon name="chevronUp" :size="14" />
-            </button>
-            <button
-              type="button"
-              class="btn btn-sm btn-ghost"
-              :disabled="inspectedRowIndex >= inspectedRowCount - 1"
-              :aria-label="t('drawerNextCol')"
-              @click="stepRowInspector(1)"
-            >
-              <Icon name="chevronDown" :size="14" />
-            </button>
-            <button type="button" class="btn btn-sm" @click="copyInspectedRowJson()">
-              <Icon name="copy" :size="12" />
-              <span>{{ t("queryRowInspectorCopyRow") }}</span>
-            </button>
-            <button type="button" class="btn btn-sm btn-ghost" :aria-label="t('close')" @click="closeRowInspector()">
-              <Icon name="close" :size="14" />
-            </button>
-          </div>
-        </div>
-        <div class="query-inspector-filter">
-          <input
-            v-model="inspectorFilter"
-            type="text"
-            class="input"
-            :placeholder="t('queryRowInspectorFilter')"
-            :aria-label="t('queryRowInspectorFilter')"
-          />
-        </div>
-        <div class="query-inspector-body">
-          <div v-if="!inspectedRowFields.length" class="section-note">{{ t("queryRowInspectorEmpty") }}</div>
-          <div v-for="field in inspectedRowFields" :key="field.key" class="query-inspector-field">
-            <div class="query-inspector-field-head">
-              <span class="mono query-inspector-col">{{ field.name }}</span>
-              <span class="section-note mono">{{ field.dataType }}</span>
-              <button
-                type="button"
-                class="btn btn-sm btn-ghost query-inspector-copy"
-                :title="t('queryRowInspectorCopyCell')"
-                :aria-label="`${t('queryRowInspectorCopyCell')} ${field.name}`"
-                @click="copyInspectedField(field.copyValue)"
-              >
-                <Icon name="copy" :size="12" />
-              </button>
-            </div>
-            <pre class="mono query-inspector-val" :class="{ 'cell-null': field.isNull }">{{ field.text }}</pre>
-          </div>
-        </div>
-      </aside>
-    </div>
+    <QueryInspectDrawer
+      :inspected-row-index="inspectedRowIndex"
+      :inspected-row-count="inspectedRowCount"
+      :inspected-row-fields="inspectedRowFields"
+      v-model:inspector-filter="inspectorFilter"
+      :cell-popover="cellPopover"
+      :privacy-demo-mask="privacyDemoMask"
+      @close-inspector="closeRowInspector"
+      @step-inspector="stepRowInspector"
+      @copy-row-json="copyInspectedRowJson"
+      @close-cell-popover="closeCellPopover"
+    />
 
     <div v-if="closePending" class="backdrop" @click.self="closePendingModal.closeFromOverlay()">
       <div
@@ -4395,41 +4044,6 @@ onMounted(() => {
             {{ t("queryCloseConfirmRun") }}
           </button>
         </div>
-      </div>
-    </div>
-    <div
-      v-if="cellPopover"
-      ref="cellPopoverRef"
-      class="query-cell-popover"
-      role="dialog"
-      :aria-label="cellPopover.colName"
-      :style="{ left: `${cellPopover.x}px`, top: `${cellPopover.y}px` }"
-      @click.stop
-    >
-      <div class="query-cell-pop-head">
-        <div class="query-cell-pop-title">
-          <strong class="mono">{{ cellPopover.colName }}</strong>
-          <span class="query-cell-pop-badge">{{ cellPopover.valueKind }}</span>
-          <span class="section-note tabular">{{ cellPopover.raw.length }} {{ qText("字符", "chars") }}</span>
-        </div>
-        <button type="button" class="btn btn-sm btn-ghost" :aria-label="t('close')" @click="closeCellPopover()">
-          <Icon name="close" :size="12" />
-        </button>
-      </div>
-      <div class="query-cell-pop-body">
-        <pre v-if="cellPopover.isNull" class="mono query-cell-pop-pre cell-null">NULL</pre>
-        <pre v-else-if="cellPopover.prettyJson" class="mono query-cell-pop-pre">{{ cellPopover.prettyJson }}</pre>
-        <pre v-else class="mono query-cell-pop-pre">{{ cellPopover.raw }}</pre>
-      </div>
-      <div class="query-cell-pop-foot">
-        <button type="button" class="btn btn-sm" @click="copyCellPopoverValue()">
-          <Icon name="copy" :size="11" />
-          <span>{{ qText("复制值", "Copy Value") }}</span>
-        </button>
-        <button type="button" class="btn btn-sm btn-primary" @click="copyCellPopoverWhere()">
-          <Icon name="copy" :size="11" />
-          <span>{{ qText("复制 WHERE", "Copy WHERE") }}</span>
-        </button>
       </div>
     </div>
   </div>

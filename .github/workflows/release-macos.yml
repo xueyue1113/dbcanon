@@ -1,0 +1,168 @@
+name: Release macOS
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  preflight:
+    name: Version & tag preflight
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Verify updater signing secret
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: node scripts/check-signing-secret.mjs
+
+      - name: Verify version coherence
+        run: node scripts/check-versions.mjs
+
+      - name: Read product version
+        id: read
+        run: echo "version=$(node -p "require('./crates/dbcanon-desktop/tauri.conf.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Tag must match product version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          expected="${GITHUB_REF_NAME#v}"
+          actual="${{ steps.read.outputs.version }}"
+          if [ "$expected" != "$actual" ]; then
+            echo "tag $GITHUB_REF_NAME does not match product version $actual" >&2
+            exit 1
+          fi
+
+  cli-macos:
+    name: Build CLI (apple-darwin)
+    needs: preflight
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build and package CLI archives (macOS)
+        shell: bash
+        run: |
+          mkdir -p dist-cli
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release -p dbcanon-cli --all-features --target "$target"
+            rm -rf dist-cli/stage
+            mkdir -p dist-cli/stage
+            cp "target/$target/release/dbcanon" dist-cli/stage/
+            cp LICENSE README.md THIRD-PARTY-NOTICES.md dist-cli/stage/
+            tar -czf "dist-cli/dbcanon-${target}.tar.gz" -C dist-cli/stage .
+          done
+          rm -rf dist-cli/stage
+
+      - name: Upload CLI macOS release artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: cli-apple-darwin
+          path: dist-cli/*
+
+  desktop-macos:
+    name: Build Desktop (macos-latest)
+    needs: preflight
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install and build frontend
+        run: |
+          npm --prefix apps/desktop ci
+          npm --prefix apps/desktop run build
+
+      - name: Verify release version matches tag
+        shell: bash
+        run: |
+          node scripts/check-versions.mjs
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            expected="${GITHUB_REF_NAME#v}"
+            actual="$(node -p "require('./crates/dbcanon-desktop/tauri.conf.json').version")"
+            if [ "$expected" != "$actual" ]; then
+              echo "tag $GITHUB_REF_NAME does not match product version $actual" >&2
+              exit 1
+            fi
+          fi
+
+      - name: Build Tauri bundle (macOS)
+        working-directory: crates/dbcanon-desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          npm --prefix ../../apps/desktop exec -- tauri build --config tauri.conf.json --bundles app,dmg -- --features "sqlite mysql postgres doris clickhouse ai"
+
+      - name: Collect desktop macOS artifacts
+        shell: bash
+        run: |
+          mkdir -p dist-desktop
+          find target/release/bundle -maxdepth 3 -type f \( \
+            -name "*.dmg" -o -name "*.app.tar.gz" -o -name "*.app.tar.gz.sig" \
+            \) -exec cp {} dist-desktop/ \;
+
+      - name: Upload desktop macOS artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: desktop-macos-latest
+          path: dist-desktop/*
+
+  publish-macos:
+    name: Upload macOS assets to GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v') && !cancelled()
+    needs:
+      - preflight
+      - cli-macos
+      - desktop-macos
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download macOS release artifacts
+        uses: actions/download-artifact@v7
+        with:
+          path: macos-artifacts
+          merge-multiple: true
+
+      - name: Upload macOS assets to existing GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_name }}
+          files: macos-artifacts/*
+          fail_on_unmatched_files: false

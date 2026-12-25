@@ -51,7 +51,6 @@ jobs:
     needs: preflight
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -59,10 +58,6 @@ jobs:
           - os: ubuntu-latest
             label: x86_64-unknown-linux-gnu
             targets: x86_64-unknown-linux-gnu
-            bin: dbcanon
-          - os: macos-latest
-            label: apple-darwin
-            targets: aarch64-apple-darwin,x86_64-apple-darwin
             bin: dbcanon
           - os: windows-latest
             label: x86_64-pc-windows-msvc
@@ -119,15 +114,12 @@ jobs:
     needs: preflight
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: windows-latest
             bundles: nsis
-          - os: macos-latest
-            bundles: app,dmg
           - os: ubuntu-latest
             bundles: deb,appimage
     steps:
