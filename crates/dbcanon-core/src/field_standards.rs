@@ -11,6 +11,10 @@ pub const RULE_BOOLEAN_PREFIX_MISSING: &str = "boolean_prefix_missing";
 pub const RULE_MISSING_COMMENT: &str = "missing_comment";
 pub const RULE_ID_CODE_TYPE_DRIFT: &str = "id_code_type_drift";
 pub const RULE_SYNONYM_NAMING_DRIFT: &str = "synonym_naming_drift";
+pub const RULE_AMOUNT_FLOAT_PRECISION: &str = "amount_float_precision";
+pub const RULE_BOOLEAN_DEFAULT_MISSING: &str = "boolean_default_missing";
+pub const RULE_LOW_QUALITY_COMMENT: &str = "low_quality_comment";
+pub const RULE_SAME_NAME_TYPE_DRIFT: &str = "same_name_type_drift";
 
 const SYNONYM_CLUSTERS: &[(&str, &[&str])] = &[
     (
@@ -176,6 +180,7 @@ struct ColumnOccurrence {
     column: String,
     data_type: String,
     type_family: String,
+    nullable: bool,
 }
 
 /// Audits catalog columns for naming consistency, type conventions, comments, cross-table drift, and synonyms.
@@ -186,6 +191,7 @@ pub fn audit_field_standards(
     let lower_annotations = build_lower_annotation_map(annotations);
     let mut findings = Vec::new();
     let mut key_columns: BTreeMap<String, Vec<ColumnOccurrence>> = BTreeMap::new();
+    let mut all_named_columns: BTreeMap<String, Vec<ColumnOccurrence>> = BTreeMap::new();
     let mut cluster_hits: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
     let mut column_occurrences: Vec<(usize, ColumnOccurrence)> = Vec::new();
     let mut total_columns = 0usize;
@@ -257,27 +263,95 @@ pub fn audit_field_standards(
                 });
             }
 
-            if !has_effective_comment(
+            let effective_comment = get_effective_comment(
                 col.comment.as_deref(),
                 &table.name,
                 &col.name,
                 &lower_annotations,
-            ) {
+            );
+            match effective_comment {
+                None => {
+                    findings.push(FieldStandardFinding {
+                        severity: FindingSeverity::Info,
+                        rule_code: RULE_MISSING_COMMENT.to_string(),
+                        table: table.name.clone(),
+                        column: col.name.clone(),
+                        data_type: col.data_type.clone(),
+                        message: format!(
+                            "Column '{}' lacks both source comment and business annotation",
+                            col.name
+                        ),
+                        suggestion: Some(
+                            "Add a concise business definition via comment or annotation"
+                                .to_string(),
+                        ),
+                    });
+                }
+                Some(text) if is_low_quality_comment(text, &col.name) => {
+                    findings.push(FieldStandardFinding {
+                        severity: FindingSeverity::Info,
+                        rule_code: RULE_LOW_QUALITY_COMMENT.to_string(),
+                        table: table.name.clone(),
+                        column: col.name.clone(),
+                        data_type: col.data_type.clone(),
+                        message: format!(
+                            "Column '{}' has a placeholder or low-quality comment: '{text}'",
+                            col.name
+                        ),
+                        suggestion: Some(
+                            "Replace with a clear business meaning, unit, or enum definition"
+                                .to_string(),
+                        ),
+                    });
+                }
+                Some(_) => {}
+            }
+
+            if is_amount_column(&snake) && matches!(type_family.as_str(), "float" | "double") {
                 findings.push(FieldStandardFinding {
-                    severity: FindingSeverity::Info,
-                    rule_code: RULE_MISSING_COMMENT.to_string(),
+                    severity: FindingSeverity::Error,
+                    rule_code: RULE_AMOUNT_FLOAT_PRECISION.to_string(),
                     table: table.name.clone(),
                     column: col.name.clone(),
                     data_type: col.data_type.clone(),
                     message: format!(
-                        "Column '{}' lacks both source comment and business annotation",
-                        col.name
+                        "Monetary column '{}' uses floating-point type '{}', risking precision loss",
+                        col.name, col.data_type
                     ),
                     suggestion: Some(
-                        "Add a concise business definition via comment or annotation".to_string(),
+                        "Use DECIMAL(18,2) or DECIMAL(18,4) (or integer cents) instead".to_string(),
                     ),
                 });
             }
+
+            if (snake.starts_with("is_") || snake.starts_with("has_")) && col.nullable {
+                findings.push(FieldStandardFinding {
+                    severity: FindingSeverity::Warning,
+                    rule_code: RULE_BOOLEAN_DEFAULT_MISSING.to_string(),
+                    table: table.name.clone(),
+                    column: col.name.clone(),
+                    data_type: col.data_type.clone(),
+                    message: format!(
+                        "Boolean flag column '{}' is nullable (note: default expressions are not captured in catalog metadata)",
+                        col.name
+                    ),
+                    suggestion: Some(
+                        "Declare the flag NOT NULL with an explicit DEFAULT 0/false or 1/true"
+                            .to_string(),
+                    ),
+                });
+            }
+
+            all_named_columns
+                .entry(lower_name.clone())
+                .or_default()
+                .push(ColumnOccurrence {
+                    table: table.name.clone(),
+                    column: col.name.clone(),
+                    data_type: col.data_type.clone(),
+                    type_family: type_family.clone(),
+                    nullable: col.nullable,
+                });
 
             if is_id_code_key_column(&snake) {
                 key_columns
@@ -288,6 +362,7 @@ pub fn audit_field_standards(
                         column: col.name.clone(),
                         data_type: col.data_type.clone(),
                         type_family: type_family.clone(),
+                        nullable: col.nullable,
                     });
             }
 
@@ -310,6 +385,7 @@ pub fn audit_field_standards(
                         column: matched_name,
                         data_type: col.data_type.clone(),
                         type_family,
+                        nullable: col.nullable,
                     },
                 ));
             }
@@ -337,6 +413,44 @@ pub fn audit_field_standards(
                 ),
                 suggestion: Some(format!(
                     "Standardize '{key_name}' to a single physical type family across all tables"
+                )),
+            });
+        }
+    }
+
+    for (col_name, occurrences) in all_named_columns {
+        if occurrences.len() < 2 {
+            continue;
+        }
+        let families: BTreeSet<&str> = occurrences
+            .iter()
+            .map(|occ| occ.type_family.as_str())
+            .collect();
+        let nullabilities: BTreeSet<bool> = occurrences.iter().map(|occ| occ.nullable).collect();
+        if families.len() < 2 && nullabilities.len() < 2 {
+            continue;
+        }
+        let mut reasons = Vec::new();
+        if families.len() >= 2 {
+            reasons.push(format!(
+                "type families: {}",
+                families.into_iter().collect::<Vec<_>>().join(", ")
+            ));
+        }
+        if nullabilities.len() >= 2 {
+            reasons.push("nullable vs not-null mismatch".to_string());
+        }
+        let detail = reasons.join("; ");
+        for occ in occurrences {
+            findings.push(FieldStandardFinding {
+                severity: FindingSeverity::Warning,
+                rule_code: RULE_SAME_NAME_TYPE_DRIFT.to_string(),
+                table: occ.table,
+                column: occ.column,
+                data_type: occ.data_type,
+                message: format!("Same-named column '{col_name}' drifts across tables ({detail})"),
+                suggestion: Some(format!(
+                    "Align physical type family and nullability for '{col_name}' across tables"
                 )),
             });
         }
@@ -561,22 +675,72 @@ fn build_lower_annotation_map(
     map
 }
 
-fn has_effective_comment(
-    source_comment: Option<&str>,
+fn get_effective_comment<'a>(
+    source_comment: Option<&'a str>,
     table: &str,
     column: &str,
-    annotations: &BTreeMap<(String, String), String>,
-) -> bool {
-    if source_comment
-        .map(|text| !text.trim().is_empty())
-        .unwrap_or(false)
+    annotations: &'a BTreeMap<(String, String), String>,
+) -> Option<&'a str> {
+    if let Some(text) = source_comment {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+    }
+    annotations
+        .get(&(
+            table.trim().to_ascii_lowercase(),
+            column.trim().to_ascii_lowercase(),
+        ))
+        .map(|s| s.as_str())
+}
+
+fn is_low_quality_comment(comment: &str, column_name: &str) -> bool {
+    let trimmed = comment.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return true;
+    }
+    const PLACEHOLDERS: &[&str] = &[
+        "test",
+        "testing",
+        "123",
+        "1234",
+        "todo",
+        "tbd",
+        "na",
+        "n/a",
+        "none",
+        "null",
+        "tmp",
+        "temp",
+        "col",
+        "column",
+        "field",
+        "字段",
+        "备注",
+        "无",
+        "测试",
+        "待补充",
+        "说明",
+    ];
+    if PLACEHOLDERS.contains(&trimmed.as_str()) {
+        return true;
+    }
+    if trimmed
+        .chars()
+        .all(|c| c.is_ascii_digit() || c.is_ascii_punctuation())
     {
         return true;
     }
-    annotations.contains_key(&(
-        table.trim().to_ascii_lowercase(),
-        column.trim().to_ascii_lowercase(),
-    ))
+    let col_norm = column_name.trim().to_ascii_lowercase();
+    !col_norm.is_empty() && trimmed == col_norm
+}
+
+fn is_amount_column(snake: &str) -> bool {
+    const TOKENS: &[&str] = &[
+        "amount", "amt", "price", "fee", "balance", "cost", "salary", "revenue", "tax",
+    ];
+    snake.split('_').any(|tok| TOKENS.contains(&tok))
 }
 
 #[cfg(test)]
@@ -695,7 +859,10 @@ mod tests {
                 columns: vec![
                     col("user_id", "bigint", Some("User ID")),
                     col("created_at", "timestamp", Some("Created timestamp")),
-                    col("is_paid", "boolean", Some("Paid indicator")),
+                    ColumnMeta {
+                        nullable: false,
+                        ..col("is_paid", "boolean", Some("Paid indicator"))
+                    },
                 ],
             }],
             foreign_keys: ForeignKeys::default(),
@@ -722,5 +889,61 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(first.score_pct, 90.0);
         assert_eq!(first.by_rule.get(RULE_MISSING_COMMENT).copied(), Some(2));
+    }
+
+    #[test]
+    fn detects_amount_float_boolean_nullable_placeholder_comment_and_same_name_drift() {
+        let mut paid_a = col("is_active", "boolean", Some("是否有效"));
+        paid_a.nullable = true;
+        let mut paid_b = col("is_active", "boolean", Some("是否有效"));
+        paid_b.nullable = false;
+        let catalog = Catalog {
+            tables: vec![
+                TableMeta {
+                    name: "invoices".to_string(),
+                    kind: "table".to_string(),
+                    comment: Some("Invoices".to_string()),
+                    columns: vec![
+                        col("pay_amount", "DOUBLE", Some("支付金额")),
+                        paid_a,
+                        col("memo", "varchar(64)", Some("TODO")),
+                        col("status_code", "varchar(16)", Some("status_code")),
+                    ],
+                },
+                TableMeta {
+                    name: "accounts".to_string(),
+                    kind: "table".to_string(),
+                    comment: Some("Accounts".to_string()),
+                    columns: vec![
+                        paid_b,
+                        col("remark", "varchar(64)", Some("123")),
+                        col("status_code", "int", Some("状态码")),
+                    ],
+                },
+            ],
+            foreign_keys: ForeignKeys::default(),
+        };
+
+        let report = audit_field_standards(&catalog, None);
+        assert_eq!(
+            report.by_rule.get(RULE_AMOUNT_FLOAT_PRECISION).copied(),
+            Some(1)
+        );
+        assert_eq!(
+            report.by_rule.get(RULE_BOOLEAN_DEFAULT_MISSING).copied(),
+            Some(1)
+        );
+        assert_eq!(
+            report.by_rule.get(RULE_LOW_QUALITY_COMMENT).copied(),
+            Some(3)
+        );
+        assert!(
+            report
+                .by_rule
+                .get(RULE_SAME_NAME_TYPE_DRIFT)
+                .copied()
+                .unwrap_or(0)
+                >= 4
+        );
     }
 }

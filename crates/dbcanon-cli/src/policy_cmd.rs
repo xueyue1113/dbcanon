@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
+use std::process::Command as ProcessCommand;
 
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 use dbcanon_core::custom_rules::{
     evaluate_rulepacks, load_rulepack_path, render_rule_eval_markdown, RuleEvalReport,
 };
@@ -10,7 +11,10 @@ use dbcanon_core::governance::{
 };
 use dbcanon_core::governance_split::{load_split_governance_dir, write_split_governance_dir};
 use dbcanon_core::project::ProjectPaths;
-use dbcanon_types::governance::{MaskPolicy, PiiCategory, PiiState, SecurityLevel};
+use dbcanon_core::warehouse::{diff_governance_semantic, render_governance_semantic_diff_markdown};
+use dbcanon_types::governance::{
+    GovernanceDocument, MaskPolicy, PiiCategory, PiiState, SecurityLevel,
+};
 
 use crate::CliResult;
 
@@ -160,6 +164,79 @@ pub enum PolicyCommand {
         #[arg(long, help = "Overwrite destination file if it already exists.")]
         force: bool,
     },
+    #[command(about = "Compute a semantic diff between two governance.yaml files or git refs.")]
+    Diff {
+        #[arg(
+            value_name = "BASE",
+            help = "Base governance.yaml path or git ref (e.g. main or main:governance.yaml)."
+        )]
+        base: String,
+        #[arg(value_name = "HEAD", help = "Head governance.yaml path or git ref.")]
+        head: String,
+        #[arg(long, value_enum, default_value_t = PolicyDiffFormat::Table, help = "Output format.")]
+        format: PolicyDiffFormat,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PolicyDiffFormat {
+    Table,
+    Json,
+    Md,
+}
+
+fn load_governance_source(spec: &str) -> Result<GovernanceDocument, Box<dyn std::error::Error>> {
+    let trimmed = spec.trim();
+    let path = Path::new(trimmed);
+    if path.is_file() {
+        return Ok(load_governance(path)?);
+    }
+    let candidates: Vec<String> = if trimmed.contains(':') {
+        vec![trimmed.to_string()]
+    } else {
+        vec![
+            format!("{trimmed}:governance.yaml"),
+            format!("{trimmed}:.dbcanon/governance.yaml"),
+        ]
+    };
+    let mut last_err = String::new();
+    for git_spec in candidates {
+        let output = ProcessCommand::new("git")
+            .args(["show", &git_spec])
+            .output()?;
+        if output.status.success() {
+            let text = String::from_utf8(output.stdout)?;
+            let doc: GovernanceDocument = serde_yaml::from_str(&text)
+                .map_err(|err| format!("failed to parse governance YAML from {git_spec}: {err}"))?;
+            return Ok(doc);
+        }
+        last_err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    }
+    Err(format!("unable to load governance source '{trimmed}': {last_err}").into())
+}
+
+fn render_governance_diff_table(diff: &dbcanon_types::standards::GovernanceSemanticDiff) -> String {
+    if !diff.has_changes {
+        return "No semantic governance changes.\n".to_string();
+    }
+    let mut lines = vec![format!(
+        "Governance semantic diff: {} change(s)",
+        diff.changes.len()
+    )];
+    for change in &diff.changes {
+        let target = match &change.column {
+            Some(col) if !col.is_empty() => format!("{}.{}", change.table, col),
+            _ => change.table.clone(),
+        };
+        let before = change.before.as_deref().unwrap_or("-");
+        let after = change.after.as_deref().unwrap_or("-");
+        lines.push(format!(
+            "  [{}] {} ({} -> {}) {}",
+            change.kind, target, before, after, change.summary
+        ));
+    }
+    lines.push(String::new());
+    lines.join("\n")
 }
 
 const RULEPACK_DW: &str = include_str!("../../../examples/rulepacks/dw-standard.yaml");
@@ -572,6 +649,19 @@ pub fn policy_command(command: PolicyCommand) -> CliResult {
             );
             Ok(())
         }
+        PolicyCommand::Diff { base, head, format } => {
+            let base_doc = load_governance_source(&base)?;
+            let head_doc = load_governance_source(&head)?;
+            let diff = diff_governance_semantic(&base_doc, &head_doc);
+            match format {
+                PolicyDiffFormat::Table => print!("{}", render_governance_diff_table(&diff)),
+                PolicyDiffFormat::Json => println!("{}", serde_json::to_string_pretty(&diff)?),
+                PolicyDiffFormat::Md => {
+                    print!("{}", render_governance_semantic_diff_markdown(&diff))
+                }
+            }
+            Ok(())
+        }
     }
 }
 
@@ -816,6 +906,44 @@ rules:
         assert_eq!(merged.tables, original.tables);
         assert_eq!(merged.version, original.version);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn policy_diff_compares_two_governance_yaml_files() {
+        let dir = setup_project("policy-diff");
+        let base_path = dir.join("base.yaml");
+        let head_path = dir.join("head.yaml");
+        upsert_table_governance(
+            &base_path,
+            "orders",
+            Some(SecurityLevel::L2),
+            Some("team_a"),
+            Some("trade"),
+            vec![],
+        )
+        .unwrap();
+        upsert_table_governance(
+            &head_path,
+            "orders",
+            Some(SecurityLevel::L4),
+            Some("team_b"),
+            Some("trade"),
+            vec![],
+        )
+        .unwrap();
+        policy_command(PolicyCommand::Diff {
+            base: base_path.to_string_lossy().to_string(),
+            head: head_path.to_string_lossy().to_string(),
+            format: PolicyDiffFormat::Md,
+        })
+        .unwrap();
+        policy_command(PolicyCommand::Diff {
+            base: base_path.to_string_lossy().to_string(),
+            head: head_path.to_string_lossy().to_string(),
+            format: PolicyDiffFormat::Json,
+        })
+        .unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 }

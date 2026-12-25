@@ -21,6 +21,7 @@ mod scheduler;
 mod secrets;
 mod semantic_cmd;
 mod shell;
+mod standards_cmd;
 mod system_cmd;
 mod types_cmd;
 mod workspace_cmd;
@@ -74,6 +75,11 @@ use crate::semantic_cmd::{
     semantic_audit, semantic_audit_cancel, semantic_audit_progress, semantic_checklist_text,
     semantic_fields, semantic_reopen, semantic_reopen_batch, semantic_report, semantic_resolve,
     semantic_resolve_batch, semantic_sample_fields, SemanticRuntime,
+};
+use crate::standards_cmd::{
+    confirm_logical_relation, export_model_diagram, get_governance_scorecard, get_standards_bundle,
+    get_table_modeling, get_warehouse_audit, init_standards_pack, run_standard_lint, save_codesets,
+    save_glossary,
 };
 pub(crate) use crate::system_cmd::command_result;
 use crate::system_cmd::{
@@ -265,7 +271,17 @@ pub fn run() {
             governance_split_apply,
             governance_merge_apply,
             policy_init_rules,
-            federation_diff_envs
+            federation_diff_envs,
+            get_standards_bundle,
+            save_glossary,
+            save_codesets,
+            init_standards_pack,
+            run_standard_lint,
+            get_warehouse_audit,
+            get_governance_scorecard,
+            get_table_modeling,
+            confirm_logical_relation,
+            export_model_diagram
         ])
         .run(tauri::generate_context!())
         .expect("error while running dbcanon desktop");

@@ -1811,3 +1811,236 @@ box-shadow: var(--dc-shadow-sm);
   align-items: center;
   gap: 6px;
 }
+
+.ov-scorecard {
+  display: grid;
+  grid-template-columns: minmax(150px, 210px) minmax(0, 1fr);
+  gap: 14px;
+  padding: 12px 16px;
+  margin-bottom: 12px;
+  border: 1px solid var(--dc-line);
+  border-radius: 14px;
+  background: var(--dc-surface);
+  box-shadow: var(--dc-shadow-sm);
+}
+
+.ov-scorecard-total {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding-right: 12px;
+  border-right: 1px solid var(--dc-line-subtle);
+}
+
+.ov-scorecard-total-row {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.ov-scorecard-big {
+  font-size: 28px;
+  line-height: 1.1;
+  font-weight: 700;
+  color: var(--dc-text);
+}
+
+.ov-scorecard-big.tone-ok,
+.ov-scorecard-dim-val.tone-ok {
+  color: var(--dc-ok-ink);
+}
+
+.ov-scorecard-big.tone-warn,
+.ov-scorecard-dim-val.tone-warn {
+  color: var(--dc-warn-ink);
+}
+
+.ov-scorecard-big.tone-danger,
+.ov-scorecard-dim-val.tone-danger {
+  color: var(--dc-danger-ink);
+}
+
+.ov-scorecard-denom {
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-text-3);
+}
+
+.ov-scorecard-hint {
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-text-3);
+}
+
+.ov-scorecard-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  align-items: stretch;
+}
+
+.ov-scorecard-dim {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--dc-line-subtle);
+  border-radius: 10px;
+  background: var(--dc-inset);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color var(--dc-dur-fast) var(--dc-ease), background var(--dc-dur-fast) var(--dc-ease);
+}
+
+.ov-scorecard-dim:hover {
+  border-color: var(--dc-accent-line);
+  background: var(--dc-accent-soft);
+}
+
+.ov-scorecard-dim-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ov-scorecard-dim-label {
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-text-2);
+  white-space: nowrap;
+}
+
+.ov-scorecard-dim-val {
+  font-size: var(--dc-fs-sm);
+  font-weight: 700;
+}
+
+.ov-scorecard-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--dc-line);
+  overflow: hidden;
+}
+
+.ov-scorecard-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--dc-accent);
+}
+
+.ov-scorecard-fill.tone-ok {
+  background: var(--dc-ok);
+}
+
+.ov-scorecard-fill.tone-warn {
+  background: var(--dc-warn);
+}
+
+.ov-scorecard-fill.tone-danger {
+  background: var(--dc-danger);
+}
+
+.ov-wh-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 16px;
+  margin-bottom: 12px;
+  border: 1px solid var(--dc-line);
+  border-radius: 14px;
+  background: var(--dc-surface);
+  box-shadow: var(--dc-shadow-sm);
+}
+
+.ov-wh-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ov-wh-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ov-wh-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--dc-fs-xs);
+  background: var(--dc-inset);
+  color: var(--dc-text-2);
+  white-space: nowrap;
+}
+
+.ov-wh-chip.is-ok {
+  background: var(--dc-ok-soft);
+  color: var(--dc-ok-ink);
+}
+
+.ov-wh-chip.is-warn {
+  background: var(--dc-warn-soft);
+  color: var(--dc-warn-ink);
+}
+
+.ov-wh-chip.is-danger {
+  background: var(--dc-danger-soft);
+  color: var(--dc-danger-ink);
+}
+
+.ov-wh-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--dc-line-subtle);
+}
+
+.ov-wh-table-wrap {
+  overflow-x: auto;
+}
+
+.ov-wh-table .is-num {
+  text-align: right;
+}
+
+.ov-wh-bad {
+  color: var(--dc-danger-ink);
+  font-weight: 600;
+}
+
+.ov-wh-dim-col,
+.ov-wh-cell {
+  text-align: center;
+  white-space: nowrap;
+}
+
+.ov-wh-dot.is-linked {
+  color: var(--dc-ok-ink);
+  font-size: 12px;
+}
+
+.ov-wh-dot.is-empty {
+  color: var(--dc-text-3);
+}
+
+@media (max-width: 960px) {
+  .ov-scorecard {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ov-scorecard-total {
+    border-right: 0;
+    border-bottom: 1px solid var(--dc-line-subtle);
+    padding-right: 0;
+    padding-bottom: 8px;
+  }
+  .ov-scorecard-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

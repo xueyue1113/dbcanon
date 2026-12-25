@@ -15,6 +15,7 @@ pub mod html;
 pub mod impact;
 pub mod knowledge;
 pub mod markdown;
+pub mod model_export;
 pub mod presets;
 pub mod registry;
 pub use presets::{ExportAudience, ExportPreset, WikiLinkStyle};

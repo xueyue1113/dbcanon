@@ -33,6 +33,7 @@ impl std::fmt::Display for UnsafeQueryReason {
 impl std::error::Error for UnsafeQueryReason {}
 
 pub fn check_readonly_sql(sql: &str, dialect: SqlDialect) -> Result<SafeQuery, UnsafeQueryReason> {
+    check_lexical_safety(sql)?;
     let parsed =
         Parser::parse_sql(&*dialect.parser_dialect(), sql).map_err(|e| UnsafeQueryReason {
             message: format!("SQL parse error: {e}"),
@@ -472,7 +473,16 @@ fn check_function_name(name: &sqlparser::ast::ObjectName) -> Result<(), UnsafeQu
         | "dblink_send_query"
         | "dblink_open"
         | "pg_terminate_backend"
-        | "pg_cancel_backend" => Err(reject(format!("dangerous function {last}"))),
+        | "pg_cancel_backend"
+        | "pg_advisory_lock"
+        | "pg_try_advisory_lock"
+        | "pg_advisory_xact_lock"
+        | "pg_notify"
+        | "pg_export_snapshot"
+        | "set_config"
+        | "nextval"
+        | "setval"
+        | "lastval" => Err(reject(format!("dangerous function {last}"))),
         _ => Ok(()),
     }
 }
@@ -639,6 +649,322 @@ fn validate_expr(expr: &Expr) -> Result<(), UnsafeQueryReason> {
             "unsupported expression: {}",
             expr_name(expr)
         ))),
+    }
+}
+
+fn check_lexical_safety(sql: &str) -> Result<(), UnsafeQueryReason> {
+    let tokens = tokenize_unquoted(sql);
+    let mut saw_semicolon = false;
+    for (idx, token) in tokens.iter().enumerate() {
+        if token == ";" {
+            saw_semicolon = true;
+            continue;
+        }
+        if saw_semicolon {
+            return Err(reject("multiple SQL statements are not allowed"));
+        }
+        if token == "INTO" {
+            if let Some(next) = tokens.get(idx + 1) {
+                if next == "OUTFILE" || next == "DUMPFILE" {
+                    return Err(reject(format!("SELECT INTO {next} is not allowed")));
+                }
+            }
+        }
+    }
+    if tokens.first().map(String::as_str) == Some("COPY") {
+        let has_to_program = tokens.windows(2).any(|w| w[0] == "TO" && w[1] == "PROGRAM");
+        if has_to_program {
+            return Err(reject("COPY TO PROGRAM is not allowed"));
+        }
+        if tokens.iter().any(|t| t == "FROM") {
+            return Err(reject("COPY FROM is not allowed"));
+        }
+        return Err(reject("only SELECT is allowed, found COPY"));
+    }
+    Ok(())
+}
+
+fn tokenize_unquoted(sql: &str) -> Vec<String> {
+    let bytes = sql.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if b == b'\'' || b == b'"' || b == b'`' {
+            let quote = b;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == quote {
+                    if bytes.get(i + 1) == Some(&quote) {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                if bytes[i] == b'\\' && quote == b'\'' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if b == b';' {
+            tokens.push(";".to_string());
+            i += 1;
+            continue;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            tokens.push(sql[start..i].to_ascii_uppercase());
+            continue;
+        }
+        i += 1;
+    }
+    tokens
+}
+
+pub fn extract_referenced_identifiers(
+    sql: &str,
+    dialect: SqlDialect,
+) -> Result<Vec<(Option<String>, String)>, String> {
+    let trimmed = sql.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let parser_dialect = dialect.parser_dialect();
+    let statements = Parser::parse_sql(parser_dialect.as_ref(), trimmed)
+        .or_else(|_| {
+            let wrapped = format!("SELECT {trimmed}");
+            Parser::parse_sql(parser_dialect.as_ref(), &wrapped)
+        })
+        .map_err(|err| err.to_string())?;
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for statement in &statements {
+        if let Statement::Query(query) = statement {
+            collect_query_identifiers(query, &mut out, &mut seen);
+        }
+    }
+    Ok(out)
+}
+
+fn push_identifier(
+    table: Option<String>,
+    column: String,
+    out: &mut Vec<(Option<String>, String)>,
+    seen: &mut std::collections::BTreeSet<(Option<String>, String)>,
+) {
+    let key = (
+        table.as_deref().map(|t| t.to_ascii_lowercase()),
+        column.to_ascii_lowercase(),
+    );
+    if seen.insert(key) {
+        out.push((table, column));
+    }
+}
+
+fn collect_query_identifiers(
+    query: &Query,
+    out: &mut Vec<(Option<String>, String)>,
+    seen: &mut std::collections::BTreeSet<(Option<String>, String)>,
+) {
+    if let Some(with) = &query.with {
+        for cte in &with.cte_tables {
+            collect_query_identifiers(&cte.query, out, seen);
+        }
+    }
+    collect_set_expr_identifiers(&query.body, out, seen);
+}
+
+fn collect_set_expr_identifiers(
+    body: &SetExpr,
+    out: &mut Vec<(Option<String>, String)>,
+    seen: &mut std::collections::BTreeSet<(Option<String>, String)>,
+) {
+    match body {
+        SetExpr::Select(select) => {
+            for item in &select.projection {
+                match item {
+                    sqlparser::ast::SelectItem::UnnamedExpr(expr)
+                    | sqlparser::ast::SelectItem::ExprWithAlias { expr, .. } => {
+                        collect_expr_identifiers(expr, out, seen);
+                    }
+                    _ => {}
+                }
+            }
+            for table in &select.from {
+                if let sqlparser::ast::TableFactor::Derived { subquery, .. } = &table.relation {
+                    collect_query_identifiers(subquery, out, seen);
+                }
+                for join in &table.joins {
+                    if let sqlparser::ast::TableFactor::Derived { subquery, .. } = &join.relation {
+                        collect_query_identifiers(subquery, out, seen);
+                    }
+                    if let sqlparser::ast::JoinOperator::Inner(
+                        sqlparser::ast::JoinConstraint::On(expr),
+                    )
+                    | sqlparser::ast::JoinOperator::Left(sqlparser::ast::JoinConstraint::On(
+                        expr,
+                    ))
+                    | sqlparser::ast::JoinOperator::LeftOuter(
+                        sqlparser::ast::JoinConstraint::On(expr),
+                    )
+                    | sqlparser::ast::JoinOperator::Right(
+                        sqlparser::ast::JoinConstraint::On(expr),
+                    )
+                    | sqlparser::ast::JoinOperator::RightOuter(
+                        sqlparser::ast::JoinConstraint::On(expr),
+                    )
+                    | sqlparser::ast::JoinOperator::FullOuter(
+                        sqlparser::ast::JoinConstraint::On(expr),
+                    )
+                    | sqlparser::ast::JoinOperator::Join(sqlparser::ast::JoinConstraint::On(
+                        expr,
+                    )) = &join.join_operator
+                    {
+                        collect_expr_identifiers(expr, out, seen);
+                    }
+                }
+            }
+            for expr in [&select.selection, &select.having, &select.qualify]
+                .into_iter()
+                .flatten()
+            {
+                collect_expr_identifiers(expr, out, seen);
+            }
+        }
+        SetExpr::Query(query) => collect_query_identifiers(query, out, seen),
+        SetExpr::SetOperation { left, right, .. } => {
+            collect_set_expr_identifiers(left, out, seen);
+            collect_set_expr_identifiers(right, out, seen);
+        }
+        _ => {}
+    }
+}
+
+fn collect_expr_identifiers(
+    expr: &Expr,
+    out: &mut Vec<(Option<String>, String)>,
+    seen: &mut std::collections::BTreeSet<(Option<String>, String)>,
+) {
+    match expr {
+        Expr::Identifier(ident) => {
+            push_identifier(None, ident.value.clone(), out, seen);
+        }
+        Expr::CompoundIdentifier(parts) if parts.len() >= 2 => {
+            let col = parts[parts.len() - 1].value.clone();
+            let tbl = parts[parts.len() - 2].value.clone();
+            push_identifier(Some(tbl), col, out, seen);
+        }
+        Expr::Function(func) => {
+            if let sqlparser::ast::FunctionArguments::List(list) = &func.args {
+                for arg in &list.args {
+                    let inner = match arg {
+                        FunctionArg::Named { arg, .. } | FunctionArg::Unnamed(arg) => arg,
+                        FunctionArg::ExprNamed { name, arg, .. } => {
+                            collect_expr_identifiers(name, out, seen);
+                            arg
+                        }
+                    };
+                    if let FunctionArgExpr::Expr(e) = inner {
+                        collect_expr_identifiers(e, out, seen);
+                    }
+                }
+            }
+            if let Some(filter) = &func.filter {
+                collect_expr_identifiers(filter, out, seen);
+            }
+            if let Some(WindowType::WindowSpec(spec)) = &func.over {
+                for e in &spec.partition_by {
+                    collect_expr_identifiers(e, out, seen);
+                }
+                for item in &spec.order_by {
+                    collect_expr_identifiers(&item.expr, out, seen);
+                }
+            }
+        }
+        Expr::BinaryOp { left, right, .. } => {
+            collect_expr_identifiers(left, out, seen);
+            collect_expr_identifiers(right, out, seen);
+        }
+        Expr::UnaryOp { expr, .. }
+        | Expr::Cast { expr, .. }
+        | Expr::Nested(expr)
+        | Expr::Collate { expr, .. }
+        | Expr::IsNull(expr)
+        | Expr::IsNotNull(expr)
+        | Expr::IsTrue(expr)
+        | Expr::IsNotTrue(expr)
+        | Expr::IsFalse(expr)
+        | Expr::IsNotFalse(expr) => {
+            collect_expr_identifiers(expr, out, seen);
+        }
+        Expr::Case {
+            operand,
+            conditions,
+            else_result,
+            ..
+        } => {
+            if let Some(op) = operand {
+                collect_expr_identifiers(op, out, seen);
+            }
+            for cw in conditions {
+                collect_expr_identifiers(&cw.condition, out, seen);
+                collect_expr_identifiers(&cw.result, out, seen);
+            }
+            if let Some(el) = else_result {
+                collect_expr_identifiers(el, out, seen);
+            }
+        }
+        Expr::InList { expr, list, .. } => {
+            collect_expr_identifiers(expr, out, seen);
+            for item in list {
+                collect_expr_identifiers(item, out, seen);
+            }
+        }
+        Expr::Between {
+            expr, low, high, ..
+        } => {
+            collect_expr_identifiers(expr, out, seen);
+            collect_expr_identifiers(low, out, seen);
+            collect_expr_identifiers(high, out, seen);
+        }
+        Expr::Subquery(q) | Expr::Exists { subquery: q, .. } => {
+            collect_query_identifiers(q, out, seen)
+        }
+        Expr::InSubquery { expr, subquery, .. } => {
+            collect_expr_identifiers(expr, out, seen);
+            collect_query_identifiers(subquery, out, seen);
+        }
+        Expr::Tuple(exprs) => {
+            for e in exprs {
+                collect_expr_identifiers(e, out, seen);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -854,5 +1180,61 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn rejects_copy_outfile_dumpfile_and_multistatement_injections() {
+        let cases = [
+            (SqlDialect::Sqlite, "SELECT 1; DROP TABLE users"),
+            (SqlDialect::PostgreSql, "COPY users TO PROGRAM 'id'"),
+            (SqlDialect::PostgreSql, "COPY users FROM '/etc/passwd'"),
+            (
+                SqlDialect::Mysql,
+                "SELECT * INTO OUTFILE '/tmp/out.csv' FROM users",
+            ),
+            (
+                SqlDialect::Doris,
+                "SELECT * INTO DUMPFILE '/tmp/out.bin' FROM users",
+            ),
+            (
+                SqlDialect::ClickHouse,
+                "SELECT * INTO OUTFILE '/tmp/out.tsv' FROM users",
+            ),
+            (SqlDialect::PostgreSql, "SELECT pg_notify('ch', 'msg')"),
+            (
+                SqlDialect::PostgreSql,
+                "SELECT set_config('search_path', 'evil', false)",
+            ),
+            (SqlDialect::PostgreSql, "SELECT pg_advisory_lock(42)"),
+        ];
+        for (dialect, sql) in cases {
+            assert!(
+                !is_readonly_sql(sql, dialect),
+                "expected rejection on {dialect:?} for: {sql}"
+            );
+        }
+        assert!(is_readonly_sql(
+            "SELECT 'a; DROP TABLE x' AS literal_ok, 'INTO OUTFILE' AS lit2;",
+            SqlDialect::Mysql
+        ));
+    }
+
+    #[test]
+    fn extracts_identifiers_from_formula_and_query() {
+        let expr_refs = extract_referenced_identifiers(
+            "SUM(orders.amount) - SUM(discount_amt)",
+            SqlDialect::Generic,
+        )
+        .expect("parse formula");
+        assert!(expr_refs.contains(&(Some("orders".to_string()), "amount".to_string())));
+        assert!(expr_refs.contains(&(None, "discount_amt".to_string())));
+
+        let query_refs = extract_referenced_identifiers(
+            "SELECT o.pay_amt FROM orders o WHERE o.status = 'paid'",
+            SqlDialect::PostgreSql,
+        )
+        .expect("parse query");
+        assert!(query_refs.contains(&(Some("o".to_string()), "pay_amt".to_string())));
+        assert!(query_refs.contains(&(Some("o".to_string()), "status".to_string())));
     }
 }

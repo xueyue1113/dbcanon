@@ -13,6 +13,7 @@ mod mcp;
 mod patrol_cmd;
 mod policy_cmd;
 mod scan_cmd;
+mod standards_cmd;
 
 use clap::{Parser, Subcommand};
 
@@ -28,6 +29,7 @@ use lineage_cmd::LineageCommand;
 use mcp::McpArgs;
 use patrol_cmd::PatrolCommand;
 use policy_cmd::PolicyCommand;
+use standards_cmd::{CiCommand, ModelCommand, OwnersCommand, StandardCommand, WarehouseCommand};
 
 pub type CliResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -321,6 +323,31 @@ enum Command {
         #[command(subcommand)]
         command: LineageCommand,
     },
+    #[command(about = "Initialize, lint, and render .dbcanon/*.yaml data standards.")]
+    Standard {
+        #[command(subcommand)]
+        command: StandardCommand,
+    },
+    #[command(about = "Check dimensional modeling quality and export DBML/Mermaid ER diagrams.")]
+    Model {
+        #[command(subcommand)]
+        command: ModelCommand,
+    },
+    #[command(about = "Audit warehouse layering, cycles, naming templates, and bus matrix.")]
+    Warehouse {
+        #[command(subcommand)]
+        command: WarehouseCommand,
+    },
+    #[command(about = "Synchronize ownership contracts such as CODEOWNERS.")]
+    Owners {
+        #[command(subcommand)]
+        command: OwnersCommand,
+    },
+    #[command(about = "Initialize governance CI templates for GitHub Actions or GitLab CI.")]
+    Ci {
+        #[command(subcommand)]
+        command: CiCommand,
+    },
 }
 
 fn main() -> std::process::ExitCode {
@@ -450,6 +477,14 @@ fn run() -> CliResult {
             patrol_cmd::run_patrol(&runtime, command)?;
         }
         Some(Command::Lineage { command }) => lineage_cmd::run_lineage(command)?,
+        Some(Command::Standard { command }) => {
+            let runtime = build_runtime()?;
+            standards_cmd::run_standard(&runtime, command)?;
+        }
+        Some(Command::Model { command }) => standards_cmd::run_model(command)?,
+        Some(Command::Warehouse { command }) => standards_cmd::run_warehouse(command)?,
+        Some(Command::Owners { command }) => standards_cmd::run_owners(command)?,
+        Some(Command::Ci { command }) => standards_cmd::run_ci(command)?,
     }
     Ok(())
 }
@@ -659,5 +694,98 @@ mod tests {
             }
             other => panic!("unexpected command: {other:?}"),
         }
+    }
+
+    #[test]
+    fn cli_parses_v0118_standards_model_warehouse_owners_ci_and_policy_diff() {
+        assert!(matches!(
+            Cli::try_parse_from(["dbcanon", "standard", "init", "--pack", "finance"])
+                .unwrap()
+                .command,
+            Some(Command::Standard {
+                command: StandardCommand::Init { .. }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["dbcanon", "standard", "lint", "--format", "sarif"])
+                .unwrap()
+                .command,
+            Some(Command::Standard {
+                command: StandardCommand::Lint { .. }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["dbcanon", "standard", "handbook", "--format", "html"])
+                .unwrap()
+                .command,
+            Some(Command::Standard {
+                command: StandardCommand::Handbook { .. }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["dbcanon", "model", "check", "--format", "sarif"])
+                .unwrap()
+                .command,
+            Some(Command::Model {
+                command: ModelCommand::Check { .. }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "dbcanon", "model", "export", "--format", "mermaid", "--layer", "dwd", "--domain",
+                "trade"
+            ])
+            .unwrap()
+            .command,
+            Some(Command::Model {
+                command: ModelCommand::Export { .. }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["dbcanon", "warehouse", "audit", "--format", "md"])
+                .unwrap()
+                .command,
+            Some(Command::Warehouse {
+                command: WarehouseCommand::Audit { .. }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "dbcanon",
+                "owners",
+                "sync-codeowners",
+                "--split-mode",
+                "table"
+            ])
+            .unwrap()
+            .command,
+            Some(Command::Owners {
+                command: OwnersCommand::SyncCodeowners { .. }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["dbcanon", "ci", "init", "--provider", "gitlab"])
+                .unwrap()
+                .command,
+            Some(Command::Ci {
+                command: CiCommand::Init { .. }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "dbcanon",
+                "policy",
+                "diff",
+                "base.yaml",
+                "head.yaml",
+                "--format",
+                "md"
+            ])
+            .unwrap()
+            .command,
+            Some(Command::Policy {
+                command: PolicyCommand::Diff { .. }
+            })
+        ));
     }
 }

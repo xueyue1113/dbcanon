@@ -4,6 +4,18 @@ All notable changes to **dbcanon** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.18] - 2026-12-25
+
+### Added
+- **Declarative Data Standards Contracts (`.dbcanon/*.yaml`)**: Added `glossary.yaml`, `codesets.yaml`, `metrics.yaml`, `layers.yaml`, `relations.yaml`, and `owners.yaml` with deterministic sorting, cross-file integrity checks (`dbcanon doctor`), word-root linting, codeset binding & conflict checks, metric SQL AST validation, L1-L4 security suggestions/rollups, and 4 built-in packs (`warehouse`, `finance`, `ecommerce`, `saas`).
+- **Dimensional Modeling & Diagram Exporters**: Added table modeling role inference (`fact_txn`, `fact_snapshot`, `dim`, `dim_scd2`, `bridge`, `other`), grain/PK/SCD2 & engine-specific checks, implicit FK inference with human confirmation, breaking-change schema diff classification, Mermaid `erDiagram` & DBML exporters, and Markdown/HTML standards handbook export.
+- **Warehouse Governance Audit & 6-Dimension Scorecard**: Added layer topology violation checks, cycle detection, orphan table detection, naming template linting, max hop-depth SLA risk checks, enterprise bus matrix, and 0-100 governance scorecard (Documentation, Standards, Security, Modeling, Lineage, Ownership).
+- **CLI, Safety & MCP Tools**: Added `dbcanon standard`, `dbcanon model`, `dbcanon warehouse`, `dbcanon owners sync-codeowners`, `dbcanon ci init`, and `dbcanon policy diff`; hardened `dbcanon-sql` read-only guards against `INTO OUTFILE` / `DUMPFILE`, `COPY ... TO PROGRAM`, and multi-statement injection; added MCP tools `lookup_glossary_and_metrics`, `get_warehouse_architecture`, and `get_governance_scorecard`, and enriched `describe_table` with modeling metadata.
+- **Desktop Workbench Upgrades**: Added Glossary & Word Roots and Codesets editors (with search, 4-pack init, inline editing, and YAML save) in `FieldStandardsPanel.vue`; added 6-dimension scorecard and collapsible Warehouse Layers & Bus Matrix card in `OverviewPage.vue`; added modeling role badge, diagnostics & logical FK confirmation, and quick Mermaid ER / DBML export buttons in `TablePage.vue`.
+
+### Fixed
+- **Builtin Warehouse Preset Cross-Ref**: Cleared the invalid `domain: "common"` reference on `common_status` in the built-in `warehouse` standards pack and added tests asserting all 4 built-in packs pass `validate_standards_cross_refs`.
+
 ## [0.1.17] - 2026-12-25
 
 ### Added

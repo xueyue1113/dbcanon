@@ -311,7 +311,10 @@ fn mcp_stdio_lifecycle_and_five_readonly_tools_work_without_credentials() {
             "audit_field_standards",
             "get_lineage_feedback",
             "check_custom_rules",
-            "diff_environments"
+            "diff_environments",
+            "lookup_glossary_and_metrics",
+            "get_warehouse_architecture",
+            "get_governance_scorecard"
         ]
     );
 
@@ -1302,8 +1305,11 @@ fn mcp_diff_environments_detects_table_and_column_drift() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(tool_names.len(), 20);
+    assert_eq!(tool_names.len(), 23);
     assert!(tool_names.contains(&"diff_environments"));
+    assert!(tool_names.contains(&"lookup_glossary_and_metrics"));
+    assert!(tool_names.contains(&"get_warehouse_architecture"));
+    assert!(tool_names.contains(&"get_governance_scorecard"));
 
     let call = json!({
         "jsonrpc": "2.0",
@@ -1353,4 +1359,185 @@ fn mcp_diff_environments_detects_table_and_column_drift() {
 
     let _ = fs::remove_dir_all(&base_dir);
     let _ = fs::remove_dir_all(&target_dir);
+}
+
+#[test]
+fn mcp_standards_tools_and_describe_table_modeling_fields() {
+    use dbcanon_core::standards::{init_standards_pack, save_metrics, save_relations};
+    use dbcanon_types::standards::{
+        LogicalRelation, MetricKind, MetricSpec, MetricsDocument, RelationStatus,
+        RelationsDocument, TableGrainSpec, TableModelRole,
+    };
+
+    let dir = temp_dir("mcp-standards");
+    fs::create_dir_all(&dir).unwrap();
+    let snap = ScanSnapshot {
+        catalog: Catalog {
+            tables: vec![
+                TableMeta {
+                    name: "dwd_trade_order_di".to_string(),
+                    kind: "table".to_string(),
+                    comment: Some("Trade orders".to_string()),
+                    columns: vec![
+                        ColumnMeta {
+                            name: "order_id".to_string(),
+                            data_type: "bigint".to_string(),
+                            nullable: false,
+                            comment: Some("Order ID".to_string()),
+                            primary_key: true,
+                            unique: true,
+                            comment_source: None,
+                        },
+                        ColumnMeta {
+                            name: "user_id".to_string(),
+                            data_type: "bigint".to_string(),
+                            nullable: false,
+                            comment: Some("User ID".to_string()),
+                            primary_key: false,
+                            unique: false,
+                            comment_source: None,
+                        },
+                        ColumnMeta {
+                            name: "order_amt".to_string(),
+                            data_type: "decimal(18,2)".to_string(),
+                            nullable: true,
+                            comment: Some("Order amount".to_string()),
+                            primary_key: false,
+                            unique: false,
+                            comment_source: None,
+                        },
+                    ],
+                },
+                TableMeta {
+                    name: "dim_user_df".to_string(),
+                    kind: "table".to_string(),
+                    comment: Some("User dim".to_string()),
+                    columns: vec![ColumnMeta {
+                        name: "user_id".to_string(),
+                        data_type: "bigint".to_string(),
+                        nullable: false,
+                        comment: Some("User ID".to_string()),
+                        primary_key: true,
+                        unique: true,
+                        comment_source: None,
+                    }],
+                },
+            ],
+            foreign_keys: dbcanon_types::ForeignKeys::default(),
+        },
+        routines: Vec::new(),
+        profiles: Vec::new(),
+    };
+    fs::write(
+        ProjectPaths::new(&dir).snapshot_path(),
+        serde_json::to_string_pretty(&snap).unwrap(),
+    )
+    .unwrap();
+    init_standards_pack(&dir, "warehouse").unwrap();
+    save_metrics(
+        &dir,
+        &MetricsDocument {
+            schema_version: "1.0".to_string(),
+            metrics: vec![MetricSpec {
+                id: "gmv".to_string(),
+                name: "GMV".to_string(),
+                kind: MetricKind::Atomic,
+                domain: Some("trade".to_string()),
+                process: Some("order".to_string()),
+                period: Some("1d".to_string()),
+                modifiers: Vec::new(),
+                formula_sql: "SUM(dwd_trade_order_di.order_amt)".to_string(),
+                filter_sql: None,
+                base_tables: vec!["dwd_trade_order_di".to_string()],
+                owner: None,
+                status: "active".to_string(),
+            }],
+        },
+    )
+    .unwrap();
+    save_relations(
+        &dir,
+        &RelationsDocument {
+            schema_version: "1.0".to_string(),
+            relations: vec![LogicalRelation {
+                from_table: "dwd_trade_order_di".to_string(),
+                from_column: "user_id".to_string(),
+                to_table: "dim_user_df".to_string(),
+                to_column: "user_id".to_string(),
+                cardinality: "n:1".to_string(),
+                status: RelationStatus::Confirmed,
+                note: Some("confirmed".to_string()),
+            }],
+            grains: vec![TableGrainSpec {
+                table: "dwd_trade_order_di".to_string(),
+                grain_columns: vec!["order_id".to_string()],
+                model_role: Some(TableModelRole::FactTxn),
+            }],
+        },
+    )
+    .unwrap();
+
+    let runtime = test_runtime();
+    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+
+    let lookup = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "lookup_glossary_and_metrics",
+                "arguments": { "query": "gmv", "domain": "trade" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(lookup["result"]["isError"], false);
+    let lookup_payload = parse_tool_json(&lookup);
+    assert_eq!(lookup_payload["counts"]["metrics"], 1);
+
+    let arch = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "get_warehouse_architecture", "arguments": {} }
+        }))
+        .unwrap();
+    assert_eq!(arch["result"]["isError"], false);
+    let arch_payload = parse_tool_json(&arch);
+    assert!(!arch_payload["layers"].as_array().unwrap().is_empty());
+
+    let scorecard = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "get_governance_scorecard", "arguments": {} }
+        }))
+        .unwrap();
+    assert_eq!(scorecard["result"]["isError"], false);
+    let score_payload = parse_tool_json(&scorecard);
+    assert_eq!(score_payload["dimensions"].as_array().unwrap().len(), 6);
+
+    let describe = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "describe_table", "arguments": { "table": "dwd_trade_order_di" } }
+        }))
+        .unwrap();
+    assert_eq!(describe["result"]["isError"], false);
+    let desc_payload = parse_tool_json(&describe);
+    assert_eq!(desc_payload["model_role"]["role"], "fact_txn");
+    assert_eq!(desc_payload["grain_columns"], json!(["order_id"]));
+    assert_eq!(
+        desc_payload["confirmed_relations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }

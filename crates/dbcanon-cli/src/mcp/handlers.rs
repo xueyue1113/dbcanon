@@ -73,6 +73,9 @@ impl<'a> McpServer<'a> {
             "audit_field_standards" => self.call_audit_field_standards(req_id, args),
             "check_custom_rules" => self.call_check_custom_rules(req_id, args),
             "diff_environments" => self.call_diff_environments(req_id, args),
+            "lookup_glossary_and_metrics" => self.call_lookup_glossary_and_metrics(req_id, args),
+            "get_warehouse_architecture" => self.call_get_warehouse_architecture(req_id, args),
+            "get_governance_scorecard" => self.call_get_governance_scorecard(req_id, args),
             "query_readonly" => self.call_query_readonly(req_id, args),
             other => jsonrpc_error(
                 req_id,
@@ -209,10 +212,15 @@ impl<'a> McpServer<'a> {
                     )
                 })
         });
+        let (model_role, grain_columns, confirmed_relations) =
+            self.table_modeling_fields(&table.name);
         let payload = json!({
             "table": table,
             "governance": governance,
             "analytical_guardrails": analytical_guardrails,
+            "model_role": model_role,
+            "grain_columns": grain_columns,
+            "confirmed_relations": confirmed_relations,
             "markdown": markdown,
         });
         tool_result_ok(req_id, &payload)

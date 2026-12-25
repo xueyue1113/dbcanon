@@ -389,7 +389,7 @@ impl<'a> McpServer<'a> {
         tool_result_ok(req_id, &payload)
     }
 
-    fn build_audit_inputs(&self) -> (Catalog, BTreeMap<(String, String), String>) {
+    pub(super) fn build_audit_inputs(&self) -> (Catalog, BTreeMap<(String, String), String>) {
         let mut annotations = BTreeMap::new();
         for table in &self.context.tables {
             for col in &table.columns {

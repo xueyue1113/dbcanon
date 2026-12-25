@@ -2,8 +2,10 @@ use clap::Args;
 use dbcanon_core::gate::{evaluate_gate, load_thresholds, metrics_for_project};
 use dbcanon_core::governance::{audit_governance, load_governance};
 use dbcanon_core::project::ProjectPaths;
+use dbcanon_core::standards::{load_standards_bundle, validate_standards_cross_refs};
 use serde::{Deserialize, Serialize};
 
+use crate::standards_cmd::has_standards_files;
 use crate::CliResult;
 
 #[derive(Debug, Args)]
@@ -208,6 +210,62 @@ pub fn build_doctor_report(project: Option<&str>) -> DoctorReport {
                 Some(format!("dbcanon report {project_dir}"))
             },
         });
+
+        if has_standards_files(&paths.root) {
+            match load_standards_bundle(&paths.root) {
+                Ok(bundle) => {
+                    let issues = validate_standards_cross_refs(&bundle);
+                    if issues.is_empty() {
+                        checks.push(DoctorCheck {
+                            id: "standards".to_string(),
+                            status: "ok".to_string(),
+                            summary: format!(
+                                ".dbcanon standards valid ({} roots, {} terms, {} codesets, {} metrics, {} layers)",
+                                bundle.glossary.roots.len(),
+                                bundle.glossary.terms.len(),
+                                bundle.codesets.codesets.len(),
+                                bundle.metrics.metrics.len(),
+                                bundle.layers.layers.len()
+                            ),
+                            next_step: None,
+                        });
+                    } else {
+                        let preview = issues
+                            .iter()
+                            .take(3)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join("; ");
+                        checks.push(DoctorCheck {
+                            id: "standards".to_string(),
+                            status: "warn".to_string(),
+                            summary: format!(
+                                "{} cross-file reference issue(s) in .dbcanon/*.yaml: {preview}",
+                                issues.len()
+                            ),
+                            next_step: Some(format!("dbcanon standard lint --dir {project_dir}")),
+                        });
+                    }
+                }
+                Err(err) => {
+                    checks.push(DoctorCheck {
+                        id: "standards".to_string(),
+                        status: "fail".to_string(),
+                        summary: format!(".dbcanon standards invalid: {err}"),
+                        next_step: Some(format!("Fix YAML syntax under {project_dir}/.dbcanon/")),
+                    });
+                }
+            }
+        } else {
+            checks.push(DoctorCheck {
+                id: "standards".to_string(),
+                status: "ok".to_string(),
+                summary: "no .dbcanon standards contracts configured (skipped)".to_string(),
+                next_step: Some(format!(
+                    "dbcanon standard init --pack warehouse --dir {project_dir}"
+                )),
+            });
+        }
     }
 
     let healthy = checks.iter().all(|c| c.status != "fail");
@@ -261,5 +319,43 @@ mod tests {
         assert!(!report.drivers.is_empty());
         assert_eq!(report.checks[0].id, "drivers");
         assert_eq!(report.checks[0].status, "ok");
+    }
+
+    #[test]
+    fn doctor_skips_missing_standards_and_validates_present_bundle() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("dbcanon-doctor-std-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let skipped = build_doctor_report(Some(&dir.to_string_lossy()));
+        assert!(skipped.healthy);
+        assert!(skipped
+            .checks
+            .iter()
+            .any(|c| c.id == "standards" && c.status == "ok"));
+
+        dbcanon_core::standards::init_standards_pack(&dir, "warehouse").unwrap();
+        let valid = build_doctor_report(Some(&dir.to_string_lossy()));
+        assert!(valid.healthy);
+        assert!(valid
+            .checks
+            .iter()
+            .any(|c| c.id == "standards" && c.status == "ok"));
+
+        let mut bundle = dbcanon_core::standards::load_standards_bundle(&dir).unwrap();
+        for cs in &mut bundle.codesets.codesets {
+            cs.domain = Some("missing_domain".to_string());
+        }
+        dbcanon_core::standards::save_codesets(&dir, &bundle.codesets).unwrap();
+        let warned = build_doctor_report(Some(&dir.to_string_lossy()));
+        assert!(warned.healthy);
+        assert!(warned
+            .checks
+            .iter()
+            .any(|c| c.id == "standards" && c.status == "warn"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

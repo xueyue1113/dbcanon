@@ -31,13 +31,18 @@ import {
   aiDraftComments,
   exportBundle,
   exportStatus,
+  getGovernanceScorecard,
+  getWarehouseAudit,
   governanceAudit,
   governancePruneStale,
   tableDetail,
   type ArtifactInfo,
   type CatalogColumn,
   type GovernanceAuditReport,
+  type GovernanceScorecardView,
+  type WarehouseAuditReportView,
 } from "./api";
+import { pivotBusMatrix, scorecardDimI18nKey, scoreToneOf } from "./standardsHelpers";
 import { openPath } from "../api";
 
 const GATE_LABELS: Record<string, string> = {
@@ -782,6 +787,38 @@ function meaningLabel(row: CatalogColumn): string {
 
 const postureAudit = ref<GovernanceAuditReport | null>(null);
 const posturePruning = ref(false);
+const scorecard = ref<GovernanceScorecardView | null>(null);
+const warehouseAudit = ref<WarehouseAuditReportView | null>(null);
+const warehouseOpen = ref(false);
+const warehouseTab = ref<"layers" | "matrix">("layers");
+const warehouseTabItems = computed<SegmentedTabItem[]>(() => [
+  { value: "layers", label: t("whTabLayers"), count: warehouseAudit.value?.layer_health.length || undefined },
+  { value: "matrix", label: t("whTabMatrix"), count: busMatrixPivot.value.rows.length || undefined },
+]);
+const busMatrixPivot = computed(() => pivotBusMatrix(warehouseAudit.value?.bus_matrix ?? []));
+const hasWarehouseData = computed(() => {
+  const wh = warehouseAudit.value;
+  if (!wh) return false;
+  return wh.layer_health.length > 0 || wh.bus_matrix.length > 0 || wh.layer_violations.length > 0;
+});
+let governancePanelSeq = 0;
+
+async function loadGovernancePanels(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) {
+    scorecard.value = null;
+    warehouseAudit.value = null;
+    return;
+  }
+  const seq = ++governancePanelSeq;
+  const [scRes, whRes] = await Promise.allSettled([
+    getGovernanceScorecard(root),
+    getWarehouseAudit(root),
+  ]);
+  if (seq !== governancePanelSeq || projectRoot.value !== root) return;
+  scorecard.value = scRes.status === "fulfilled" ? scRes.value : null;
+  warehouseAudit.value = whRes.status === "fulfilled" ? whRes.value : null;
+}
 
 watch(
   () => state.piiTriageOpen,
@@ -831,8 +868,14 @@ async function pruneStaleRules(): Promise<void> {
 watch(
   [projectRoot, () => overview.value?.ready, () => state.surface],
   ([root, ready, page]) => {
-    if (root && ready && page === "overview") void loadPostureAudit();
-    else if (!root || !ready) postureAudit.value = null;
+    if (root && ready && page === "overview") {
+      void loadPostureAudit();
+      void loadGovernancePanels();
+    } else if (!root || !ready) {
+      postureAudit.value = null;
+      scorecard.value = null;
+      warehouseAudit.value = null;
+    }
   },
   { immediate: true },
 );
@@ -1536,6 +1579,120 @@ apply();
             <span class="gate-check-label">{{ gateCheckName(check) }}</span> <span class="gate-check-value tabular">{{ gateCheckValue(check) }}</span>
           </li>
         </ul>
+      </section>
+
+      <section v-if="scorecard" class="ov-scorecard" :aria-label="t('scTitle')">
+        <div class="ov-scorecard-total">
+          <span class="ov-label">{{ t("scTitle") }}</span>
+          <div class="ov-scorecard-total-row">
+            <strong class="ov-scorecard-big tabular" :class="`tone-${scoreToneOf(scorecard.total)}`">{{ Math.round(scorecard.total) }}</strong>
+            <span class="ov-scorecard-denom tabular">/ 100</span>
+          </div>
+          <span class="ov-scorecard-hint">{{ t("scJumpHint") }}</span>
+        </div>
+        <div class="ov-scorecard-grid">
+          <button
+            v-for="dim in scorecard.dimensions"
+            :key="dim.key"
+            type="button"
+            class="ov-scorecard-dim"
+            :title="dim.detail"
+            @click="go('issues')"
+          >
+            <div class="ov-scorecard-dim-top">
+              <span class="ov-scorecard-dim-label">{{ t(scorecardDimI18nKey(dim.key)) }}</span>
+              <strong class="ov-scorecard-dim-val tabular" :class="`tone-${scoreToneOf(dim.score)}`">{{ Math.round(dim.score) }}</strong>
+            </div>
+            <div class="ov-scorecard-bar">
+              <span class="ov-scorecard-fill" :class="`tone-${scoreToneOf(dim.score)}`" :style="{ width: `${Math.max(0, Math.min(100, dim.score))}%` }"></span>
+            </div>
+          </button>
+        </div>
+      </section>
+
+      <section v-if="warehouseAudit" class="ov-wh-card" :aria-label="t('whTitle')">
+        <div class="ov-wh-head">
+          <div class="ov-wh-title-row">
+            <span class="ov-label">{{ t("whTitle") }}</span>
+            <span
+              class="ov-wh-chip tabular"
+              :class="warehouseAudit.layer_violations.length ? 'is-danger' : 'is-ok'"
+            >
+              {{ warehouseAudit.layer_violations.length ? t("whViolationsCount", warehouseAudit.layer_violations.length) : t("whNoViolations") }}
+            </span>
+            <span v-if="warehouseAudit.cycle_paths.length" class="ov-wh-chip is-danger tabular">
+              {{ t("whCyclesCount", warehouseAudit.cycle_paths.length) }}
+            </span>
+            <span v-if="warehouseAudit.orphan_tables.length" class="ov-wh-chip is-warn tabular">
+              {{ t("whOrphansCount", warehouseAudit.orphan_tables.length) }}
+            </span>
+            <span class="ov-wh-chip tabular" :class="warehouseAudit.hop_depth_risk ? 'is-warn' : ''">
+              {{ t("whMaxHopLabel", warehouseAudit.max_hop_depth) }}
+            </span>
+            <span v-if="warehouseAudit.unlayered_tables.length" class="ov-wh-chip tabular">
+              {{ t("whUnlayeredLabel", warehouseAudit.unlayered_tables.length) }}
+            </span>
+          </div>
+          <button type="button" class="dc-btn dc-btn--sm dc-btn--ghost" @click="warehouseOpen = !warehouseOpen">
+            <span>{{ warehouseOpen ? t("whToggleCollapse") : t("whToggleExpand") }}</span>
+          </button>
+        </div>
+
+        <div v-if="warehouseOpen" class="ov-wh-body">
+          <div v-if="!hasWarehouseData" class="section-note">{{ t("whNotConfigured") }}</div>
+          <template v-else>
+            <SegmentedTabs v-model="warehouseTab" :items="warehouseTabItems" size="sm" :aria-label="t('whTitle')" />
+            <div v-if="warehouseTab === 'layers'" class="table-wrap ov-wh-table-wrap">
+              <table class="precision-table ov-wh-table">
+                <thead>
+                  <tr>
+                    <th>{{ t("whColLayer") }}</th>
+                    <th class="is-num">{{ t("whColTables") }}</th>
+                    <th class="is-num">{{ t("whColColumns") }}</th>
+                    <th class="is-num">{{ t("whColCommentRate") }}</th>
+                    <th class="is-num">{{ t("whColViolations") }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="row in warehouseAudit.layer_health" :key="row.layer">
+                    <td class="mono">{{ row.layer }}</td>
+                    <td class="is-num tabular">{{ row.table_count }}</td>
+                    <td class="is-num tabular">{{ row.column_count }}</td>
+                    <td class="is-num tabular">{{ row.comment_rate_pct.toFixed(1) }}%</td>
+                    <td class="is-num tabular" :class="row.violation_count > 0 ? 'ov-wh-bad' : ''">{{ row.violation_count }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div v-else>
+              <div v-if="!busMatrixPivot.rows.length" class="section-note">{{ t("whMatrixEmpty") }}</div>
+              <div v-else class="table-wrap ov-wh-table-wrap">
+                <table class="precision-table ov-wh-table">
+                  <thead>
+                    <tr>
+                      <th>{{ t("whMatrixProcess") }}</th>
+                      <th v-for="dim in busMatrixPivot.dimensions" :key="dim" class="mono ov-wh-dim-col">{{ dim }}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="row in busMatrixPivot.rows" :key="row.process">
+                      <td class="mono">{{ row.process }}</td>
+                      <td v-for="cell in row.cells" :key="cell.dimension" class="ov-wh-cell">
+                        <span
+                          class="ov-wh-dot"
+                          :class="cell.linked ? 'is-linked' : 'is-empty'"
+                          :title="cell.linked ? `${t('whMatrixLinked')}${cell.via_column ? ` (${cell.via_column})` : ''}` : t('whMatrixUnlinked')"
+                        >
+                          {{ cell.linked ? "●" : "·" }}
+                        </span>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </template>
+        </div>
       </section>
 
       <section class="overview-summary">

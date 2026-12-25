@@ -267,6 +267,36 @@ impl<'a> McpServer<'a> {
                     "additionalProperties": false
                 }
             }),
+            json!({
+                "name": "lookup_glossary_and_metrics",
+                "description": "Search .dbcanon/glossary.yaml word roots/terms, codesets.yaml enums, and metrics.yaml formulas with optional keyword and domain filters.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Optional case-insensitive keyword filter." },
+                        "domain": { "type": "string", "description": "Optional subject domain filter." }
+                    },
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "get_warehouse_architecture",
+                "description": "Return warehouse layers.yaml definitions, subject domains, bus matrix, layer health, reverse/layer violations, and cycle paths.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "get_governance_scorecard",
+                "description": "Compute the 6-dimension data governance scorecard (0-100) and overall summary score.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }
+            }),
         ];
         if self.readonly.is_some() {
             tools.push(json!({

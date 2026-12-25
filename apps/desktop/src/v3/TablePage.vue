@@ -26,7 +26,26 @@ import {
 } from "./state";
 import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
 import { issueKindKey, objectKindKey } from "./i18n";
-import { annotationSave, governanceSaveColumn, governanceSaveTable, lineageEgoGraph, tableDetail, tableQualityProbePlan, tableQualityProbeRun, type CatalogColumn, type CatalogTable, type ColumnQualityMetric, type EgoLineageResult, type TableProbeSqlPlan, type TableQualityProbeReport } from "./api";
+import {
+  annotationSave,
+  confirmLogicalRelation,
+  exportModelDiagram,
+  getTableModeling,
+  governanceSaveColumn,
+  governanceSaveTable,
+  lineageEgoGraph,
+  tableDetail,
+  tableQualityProbePlan,
+  tableQualityProbeRun,
+  type CatalogColumn,
+  type CatalogTable,
+  type ColumnQualityMetric,
+  type EgoLineageResult,
+  type TableModelingView,
+  type TableProbeSqlPlan,
+  type TableQualityProbeReport,
+} from "./api";
+import { modelRoleI18nKey } from "./standardsHelpers";
 import { useQueryPreset } from "./queryBus";
 import { registerDismissable, useModal } from "./useModal";
 
@@ -98,6 +117,82 @@ const egoLineage = ref<EgoLineageResult | null>(null);
 const egoLineageLoading = ref(false);
 const egoLineageError = ref("");
 let egoLineageSeq = 0;
+
+const modeling = ref<TableModelingView | null>(null);
+const modelingOpen = ref(false);
+const modelingBusyKey = ref("");
+const diagramExportBusy = ref<"mermaid" | "dbml" | null>(null);
+let modelingSeq = 0;
+
+const modelingRoleKey = computed(() => modelRoleI18nKey(modeling.value?.role?.role));
+const modelingRoleConfidencePct = computed(() => {
+  const raw = modeling.value?.role?.confidence ?? 0;
+  return Math.round(raw * 100);
+});
+
+async function loadTableModeling(root: string, tableName: string): Promise<void> {
+  const seq = ++modelingSeq;
+  modeling.value = null;
+  if (!root || !tableName) return;
+  try {
+    const view = await getTableModeling(root, tableName);
+    if (seq !== modelingSeq) return;
+    modeling.value = view;
+  } catch {
+    if (seq !== modelingSeq) return;
+    modeling.value = null;
+  }
+}
+
+async function handleConfirmRelation(
+  rel: Record<string, unknown>,
+  status: "confirmed" | "rejected",
+): Promise<void> {
+  const root = projectRoot.value;
+  const currentName = table.value?.name;
+  if (!root || !currentName) return;
+  const fromTable = String(rel.from_table ?? "");
+  const fromColumn = String(rel.from_column ?? "");
+  const toTable = String(rel.to_table ?? "");
+  const toColumn = String(rel.to_column ?? "");
+  const key = `${fromTable}.${fromColumn}->${toTable}.${toColumn}`;
+  modelingBusyKey.value = key;
+  try {
+    await confirmLogicalRelation({
+      project_root: root,
+      from_table: fromTable,
+      from_column: fromColumn,
+      to_table: toTable,
+      to_column: toColumn,
+      cardinality: rel.cardinality ? String(rel.cardinality) : "n:1",
+      status,
+    });
+    toast(t("mdlRelationSaved", status === "confirmed" ? t("mdlStatusConfirmed") : t("mdlStatusRejected")));
+    await loadTableModeling(root, currentName);
+  } catch (reason) {
+    showToast(String(reason), { tone: "error" });
+  } finally {
+    modelingBusyKey.value = "";
+  }
+}
+
+async function handleExportDiagram(format: "mermaid" | "dbml"): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || diagramExportBusy.value) return;
+  diagramExportBusy.value = format;
+  try {
+    const text = await exportModelDiagram({ project_root: root, format });
+    if (!(await tryCopyText(text))) {
+      showToast(t("copyFailed"), { tone: "error" });
+      return;
+    }
+    toast(format === "mermaid" ? t("mdlExportMermaidCopied") : t("mdlExportDbmlCopied"));
+  } catch (reason) {
+    showToast(`${t("mdlExportFailed")}: ${String(reason)}`, { tone: "error" });
+  } finally {
+    diagramExportBusy.value = null;
+  }
+}
 
 const probeOpen = ref(false);
 const probeLoading = ref(false);
@@ -190,8 +285,10 @@ watch(
     egoLineageError.value = "";
     if (!root || !name) {
       egoLineageLoading.value = false;
+      modeling.value = null;
       return;
     }
+    void loadTableModeling(root, table.value?.name ?? name);
     egoLineageLoading.value = true;
     try {
       const res = await lineageEgoGraph({
@@ -1846,6 +1943,16 @@ function jumpToErNeighbor(name: string): void {
         <div class="gov-meta-strip">
           <div class="gov-meta-chips">
             <span class="gov-lvl-pill" :class="levelClass(table.security_level)">{{ levelLabel(table.security_level) }}</span>
+            <button
+              v-if="modeling?.role"
+              type="button"
+              class="mdl-role-badge"
+              :class="`role-${modeling.role.role}`"
+              :title="`${modeling.role.reason} (${t('mdlConfidence', modelingRoleConfidencePct)})`"
+              @click="modelingOpen = !modelingOpen"
+            >
+              <span>{{ t(modelingRoleKey) }}</span>
+            </button>
             <span v-if="table.domain" class="gov-meta-chip">
               <span class="gov-meta-k">{{ t("govDomainLabel") }}</span>
               <strong>{{ table.domain }}</strong>
@@ -1909,6 +2016,99 @@ function jumpToErNeighbor(name: string): void {
             <button type="button" class="dc-btn dc-btn--sm dc-btn--primary" :disabled="tableGovSaving" @click="saveTableGov()">
               {{ t("govSaveBtn") }}
             </button>
+          </div>
+        </div>
+        <div v-if="modeling" class="mdl-bar">
+          <div class="mdl-bar-left">
+            <button type="button" class="dc-btn dc-btn--sm dc-btn--ghost" @click="modelingOpen = !modelingOpen">
+              <Icon :name="modelingOpen ? 'chevronDown' : 'chevronRight'" :size="12" />
+              <span>{{ modelingOpen ? t("mdlToggleCollapse") : t("mdlToggleExpand") }}</span>
+            </button>
+            <span v-if="modeling.grain_columns.length" class="gov-meta-chip mono">
+              <span class="gov-meta-k">{{ t("mdlGrainLabel") }}</span>
+              <strong>{{ modeling.grain_columns.join(", ") }}</strong>
+            </span>
+            <span v-if="modeling.findings.length" class="mdl-count-chip is-warn tabular">
+              {{ t("mdlFindingsTitle") }}: {{ modeling.findings.length }}
+            </span>
+            <span v-if="modeling.confirmed_relations.length + modeling.inferred_relations.length" class="mdl-count-chip tabular">
+              {{ t("mdlRelationsTitle") }}: {{ modeling.confirmed_relations.length + modeling.inferred_relations.length }}
+            </span>
+          </div>
+          <div class="mdl-bar-actions">
+            <button type="button" class="dc-btn dc-btn--sm" :disabled="diagramExportBusy !== null" @click="handleExportDiagram('mermaid')">
+              <Icon name="copy" :size="12" />
+              <span>{{ t("mdlExportMermaid") }}</span>
+            </button>
+            <button type="button" class="dc-btn dc-btn--sm" :disabled="diagramExportBusy !== null" @click="handleExportDiagram('dbml')">
+              <Icon name="copy" :size="12" />
+              <span>{{ t("mdlExportDbml") }}</span>
+            </button>
+          </div>
+        </div>
+
+        <div v-if="modeling && modelingOpen" class="mdl-drawer">
+          <div class="mdl-section">
+            <div class="mdl-section-title">{{ t("mdlFindingsTitle") }}</div>
+            <div v-if="!modeling.findings.length" class="section-note">{{ t("mdlNoFindings") }}</div>
+            <ul v-else class="mdl-findings-list">
+              <li v-for="(f, idx) in modeling.findings" :key="`mf-${idx}`" class="mdl-finding-item">
+                <span class="mdl-sev-pill" :class="`sev-${f.severity}`">{{ f.rule_code }}</span>
+                <span v-if="f.column" class="mono">{{ f.column }}</span>
+                <span>{{ f.message }}</span>
+                <span v-if="f.suggestion" class="section-note">{{ f.suggestion }}</span>
+              </li>
+            </ul>
+          </div>
+
+          <div class="mdl-section">
+            <div class="mdl-section-title">{{ t("mdlRelationsTitle") }}</div>
+            <div v-if="!modeling.confirmed_relations.length && !modeling.inferred_relations.length" class="section-note">
+              {{ t("mdlNoRelations") }}
+            </div>
+            <div v-else class="mdl-rel-list">
+              <div
+                v-for="(rel, idx) in [...modeling.confirmed_relations, ...modeling.inferred_relations]"
+                :key="`rel-${idx}`"
+                class="mdl-rel-row"
+              >
+                <div class="mdl-rel-info mono">
+                  <span>{{ rel.from_table }}.{{ rel.from_column }}</span>
+                  <span class="section-note">→</span>
+                  <span>{{ rel.to_table }}.{{ rel.to_column }}</span>
+                  <span class="mdl-rel-status" :class="`is-${String(rel.status ?? 'inferred')}`">
+                    {{
+                      rel.status === "confirmed"
+                        ? t("mdlStatusConfirmed")
+                        : rel.status === "rejected"
+                          ? t("mdlStatusRejected")
+                          : t("mdlStatusInferred")
+                    }}
+                  </span>
+                  <span v-if="typeof rel.confidence === 'number'" class="section-note tabular">
+                    {{ t("mdlConfidence", Math.round(rel.confidence * 100)) }}
+                  </span>
+                </div>
+                <div class="mdl-rel-actions">
+                  <button
+                    type="button"
+                    class="dc-btn dc-btn--sm"
+                    :disabled="modelingBusyKey === `${rel.from_table}.${rel.from_column}->${rel.to_table}.${rel.to_column}` || rel.status === 'confirmed'"
+                    @click="handleConfirmRelation(rel, 'confirmed')"
+                  >
+                    {{ t("mdlConfirmBtn") }}
+                  </button>
+                  <button
+                    type="button"
+                    class="dc-btn dc-btn--sm dc-btn--ghost"
+                    :disabled="modelingBusyKey === `${rel.from_table}.${rel.from_column}->${rel.to_table}.${rel.to_column}` || rel.status === 'rejected'"
+                    @click="handleConfirmRelation(rel, 'rejected')"
+                  >
+                    {{ t("mdlRejectBtn") }}
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </header>
@@ -3034,5 +3234,162 @@ function jumpToErNeighbor(name: string): void {
 
 .probe-table .is-num {
   text-align: right;
+}
+
+.mdl-role-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--dc-info-line);
+  background: var(--dc-info-soft);
+  color: var(--dc-info-ink);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mdl-role-badge.role-fact_txn,
+.mdl-role-badge.role-fact_snapshot {
+  border-color: var(--dc-accent-line);
+  background: var(--dc-accent-soft);
+  color: var(--dc-accent-ink);
+}
+
+.mdl-role-badge.role-dim_scd2,
+.mdl-role-badge.role-bridge {
+  border-color: var(--dc-warn-line);
+  background: var(--dc-warn-soft);
+  color: var(--dc-warn-ink);
+}
+
+.mdl-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+}
+
+.mdl-bar-left,
+.mdl-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.mdl-count-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--dc-inset);
+  color: var(--dc-text-2);
+}
+
+.mdl-count-chip.is-warn {
+  background: var(--dc-warn-soft);
+  color: var(--dc-warn-ink);
+}
+
+.mdl-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--dc-line);
+  border-radius: 10px;
+  background: var(--dc-surface);
+}
+
+.mdl-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mdl-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dc-text);
+}
+
+.mdl-findings-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mdl-finding-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--dc-text);
+}
+
+.mdl-sev-pill {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--dc-warn-soft);
+  color: var(--dc-warn-ink);
+}
+
+.mdl-sev-pill.sev-error {
+  background: var(--dc-danger-soft);
+  color: var(--dc-danger-ink);
+}
+
+.mdl-rel-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mdl-rel-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--dc-line-subtle);
+  border-radius: 8px;
+  background: var(--dc-inset);
+}
+
+.mdl-rel-info,
+.mdl-rel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.mdl-rel-status {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--dc-info-soft);
+  color: var(--dc-info-ink);
+}
+
+.mdl-rel-status.is-confirmed {
+  background: var(--dc-ok-soft);
+  color: var(--dc-ok-ink);
+}
+
+.mdl-rel-status.is-rejected {
+  background: var(--dc-danger-soft);
+  color: var(--dc-danger-ink);
 }
 </style>

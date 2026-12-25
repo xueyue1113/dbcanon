@@ -18,6 +18,7 @@ pub mod governance_split;
 pub mod issue;
 pub mod kb_ingest;
 pub mod lineage;
+pub mod modeling;
 pub mod project;
 pub mod publish;
 pub mod quality_probe;
@@ -26,5 +27,7 @@ pub mod scan;
 pub mod semantic_check;
 pub mod semantics;
 pub mod snapshot;
+pub mod standards;
+pub mod warehouse;
 
 pub use application::ApplicationService;

@@ -2,6 +2,27 @@
 import { computed, onMounted, ref, watch } from "vue";
 import ErrorBanner from "./ErrorBanner.vue";
 import Icon from "./Icon.vue";
+import SegmentedTabs, { type SegmentedTabItem } from "./SegmentedTabs.vue";
+import {
+  getStandardsBundle,
+  initStandardsPack,
+  saveCodesets,
+  saveGlossary,
+} from "./api/standards";
+import {
+  filterCodesets,
+  filterRoots,
+  filterTerms,
+  normalizeCodesets,
+  normalizeGlossaryTerms,
+  normalizeWordRoots,
+  serializeCodesetsPayload,
+  serializeGlossaryPayload,
+  splitCommaList,
+  type CodesetItem,
+  type GlossaryTermItem,
+  type WordRootItem,
+} from "./standardsHelpers";
 import {
   fieldStandardsAudit,
   governanceMergeApply,
@@ -30,6 +51,254 @@ const splitLoading = ref(false);
 const splitBusy = ref<"split" | "merge" | null>(null);
 const splitMessage = ref("");
 const POLICY_PRESETS: PolicyPreset[] = ["dw", "finance", "ecommerce", "pii"];
+const STANDARDS_PACKS = ["warehouse", "finance", "ecommerce", "saas"] as const;
+type StandardsPack = (typeof STANDARDS_PACKS)[number];
+type PanelTab = "checks" | "glossary" | "codesets";
+
+const panelTab = ref<PanelTab>("checks");
+const stdLoading = ref(false);
+const stdError = ref("");
+const stdSaving = ref(false);
+const stdPackBusy = ref<StandardsPack | null>(null);
+const stdRoots = ref<WordRootItem[]>([]);
+const stdTerms = ref<GlossaryTermItem[]>([]);
+const stdCodesets = ref<CodesetItem[]>([]);
+const stdGlossaryDirty = ref(false);
+const stdCodesetsDirty = ref(false);
+const glossaryQuery = ref("");
+const codesetQuery = ref("");
+const editingRootIdx = ref<number | null>(null);
+const editingTermIdx = ref<number | null>(null);
+const editingCodesetIdx = ref<number | null>(null);
+const SECURITY_LEVEL_OPTS = ["", "L1", "L2", "L3", "L4"] as const;
+let stdSeq = 0;
+
+const panelTabItems = computed<SegmentedTabItem[]>(() => [
+  { value: "checks", label: t("fsTabChecks") },
+  { value: "glossary", label: t("fsTabGlossary"), count: stdTerms.value.length + stdRoots.value.length || undefined },
+  { value: "codesets", label: t("fsTabCodesets"), count: stdCodesets.value.length || undefined },
+]);
+
+const visibleRoots = computed(() => filterRoots(stdRoots.value, glossaryQuery.value));
+const visibleTerms = computed(() => filterTerms(stdTerms.value, glossaryQuery.value));
+const visibleCodesets = computed(() => filterCodesets(stdCodesets.value, codesetQuery.value));
+
+function packLabel(pack: StandardsPack): string {
+  if (pack === "warehouse") return t("stdPackWarehouse");
+  if (pack === "finance") return t("stdPackFinance");
+  if (pack === "ecommerce") return t("stdPackEcommerce");
+  return t("stdPackSaas");
+}
+
+async function loadStandardsBundle(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) {
+    stdRoots.value = [];
+    stdTerms.value = [];
+    stdCodesets.value = [];
+    stdGlossaryDirty.value = false;
+    stdCodesetsDirty.value = false;
+    return;
+  }
+  const seq = ++stdSeq;
+  stdLoading.value = true;
+  stdError.value = "";
+  try {
+    const bundle = await getStandardsBundle(root);
+    if (seq !== stdSeq || projectRoot.value !== root) return;
+    stdRoots.value = normalizeWordRoots(bundle?.glossary?.roots);
+    stdTerms.value = normalizeGlossaryTerms(bundle?.glossary?.terms);
+    stdCodesets.value = normalizeCodesets(bundle?.codesets?.codesets);
+    stdGlossaryDirty.value = false;
+    stdCodesetsDirty.value = false;
+    editingRootIdx.value = null;
+    editingTermIdx.value = null;
+    editingCodesetIdx.value = null;
+  } catch (reason) {
+    if (seq !== stdSeq || projectRoot.value !== root) return;
+    stdError.value = String(reason);
+  } finally {
+    if (seq === stdSeq && projectRoot.value === root) stdLoading.value = false;
+  }
+}
+
+async function handleInitStandardsPack(pack: StandardsPack): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || stdPackBusy.value) return;
+  stdPackBusy.value = pack;
+  stdError.value = "";
+  try {
+    const files = await initStandardsPack(root, pack);
+    toast(t("stdPackInitDone", packLabel(pack), files.length));
+    await loadStandardsBundle();
+  } catch (reason) {
+    const msg = String(reason);
+    stdError.value = msg;
+    showToast(msg, { tone: "error" });
+  } finally {
+    stdPackBusy.value = null;
+  }
+}
+
+function addRoot(): void {
+  stdRoots.value.unshift({ root: "", cn_name: "", en_name: "", forbidden_abbrs: [] });
+  editingRootIdx.value = 0;
+  stdGlossaryDirty.value = true;
+}
+
+function removeRoot(item: WordRootItem): void {
+  const idx = stdRoots.value.indexOf(item);
+  if (idx < 0) return;
+  stdRoots.value.splice(idx, 1);
+  editingRootIdx.value = null;
+  stdGlossaryDirty.value = true;
+}
+
+function isEditingRoot(item: WordRootItem): boolean {
+  return editingRootIdx.value !== null && stdRoots.value[editingRootIdx.value] === item;
+}
+
+function toggleEditRoot(item: WordRootItem): void {
+  const idx = stdRoots.value.indexOf(item);
+  editingRootIdx.value = editingRootIdx.value === idx ? null : idx;
+}
+
+function updateRootAbbrs(item: WordRootItem, raw: string): void {
+  item.forbidden_abbrs = splitCommaList(raw);
+  stdGlossaryDirty.value = true;
+}
+
+function addTerm(): void {
+  stdTerms.value.unshift({
+    id: "",
+    cn_name: "",
+    en_name: "",
+    abbr: "",
+    roots: [],
+    definition: "",
+    synonyms: [],
+    forbidden_words: [],
+    domain: null,
+    security_level: null,
+    status: "active",
+  });
+  editingTermIdx.value = 0;
+  stdGlossaryDirty.value = true;
+}
+
+function removeTerm(item: GlossaryTermItem): void {
+  const idx = stdTerms.value.indexOf(item);
+  if (idx < 0) return;
+  stdTerms.value.splice(idx, 1);
+  editingTermIdx.value = null;
+  stdGlossaryDirty.value = true;
+}
+
+function isEditingTerm(item: GlossaryTermItem): boolean {
+  return editingTermIdx.value !== null && stdTerms.value[editingTermIdx.value] === item;
+}
+
+function toggleEditTerm(item: GlossaryTermItem): void {
+  const idx = stdTerms.value.indexOf(item);
+  editingTermIdx.value = editingTermIdx.value === idx ? null : idx;
+}
+
+function updateTermList(item: GlossaryTermItem, field: "roots" | "forbidden_words", raw: string): void {
+  item[field] = splitCommaList(raw);
+  stdGlossaryDirty.value = true;
+}
+
+async function handleSaveGlossary(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || stdSaving.value) return;
+  const hasBlankRoot = stdRoots.value.some((r) => !r.root.trim());
+  const hasBlankTerm = stdTerms.value.some((term) => !term.id.trim());
+  if (hasBlankRoot || hasBlankTerm) {
+    showToast(t("stdUnsavedWarn"), { tone: "error" });
+    return;
+  }
+  stdSaving.value = true;
+  stdError.value = "";
+  try {
+    const payload = serializeGlossaryPayload(stdRoots.value, stdTerms.value);
+    const savedPath = await saveGlossary(root, payload);
+    stdGlossaryDirty.value = false;
+    editingRootIdx.value = null;
+    editingTermIdx.value = null;
+    toast(t("stdSavedGlossary", savedPath));
+  } catch (reason) {
+    const msg = String(reason);
+    stdError.value = msg;
+    showToast(`${t("stdSaveFailed")}: ${msg}`, { tone: "error" });
+  } finally {
+    stdSaving.value = false;
+  }
+}
+
+function addCodeset(): void {
+  stdCodesets.value.unshift({
+    id: "",
+    name: "",
+    domain: null,
+    description: "",
+    status: "active",
+    values: [{ code: "0", label: "", active: true, deprecated_to: null }],
+  });
+  editingCodesetIdx.value = 0;
+  stdCodesetsDirty.value = true;
+}
+
+function removeCodeset(item: CodesetItem): void {
+  const idx = stdCodesets.value.indexOf(item);
+  if (idx < 0) return;
+  stdCodesets.value.splice(idx, 1);
+  editingCodesetIdx.value = null;
+  stdCodesetsDirty.value = true;
+}
+
+function isEditingCodeset(item: CodesetItem): boolean {
+  return editingCodesetIdx.value !== null && stdCodesets.value[editingCodesetIdx.value] === item;
+}
+
+function toggleEditCodeset(item: CodesetItem): void {
+  const idx = stdCodesets.value.indexOf(item);
+  editingCodesetIdx.value = editingCodesetIdx.value === idx ? null : idx;
+}
+
+function addCodesetValue(item: CodesetItem): void {
+  item.values.push({ code: "", label: "", active: true, deprecated_to: null });
+  stdCodesetsDirty.value = true;
+}
+
+function removeCodesetValue(item: CodesetItem, vIdx: number): void {
+  item.values.splice(vIdx, 1);
+  stdCodesetsDirty.value = true;
+}
+
+async function handleSaveCodesets(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || stdSaving.value) return;
+  const hasBlank = stdCodesets.value.some((cs) => !cs.id.trim());
+  if (hasBlank) {
+    showToast(t("stdUnsavedWarn"), { tone: "error" });
+    return;
+  }
+  stdSaving.value = true;
+  stdError.value = "";
+  try {
+    const payload = serializeCodesetsPayload(stdCodesets.value);
+    const savedPath = await saveCodesets(root, payload);
+    stdCodesetsDirty.value = false;
+    editingCodesetIdx.value = null;
+    toast(t("stdSavedCodesets", savedPath));
+  } catch (reason) {
+    const msg = String(reason);
+    stdError.value = msg;
+    showToast(`${t("stdSaveFailed")}: ${msg}`, { tone: "error" });
+  } finally {
+    stdSaving.value = false;
+  }
+}
 
 const ruleKeys = computed<{ code: string; count: number }[]>(() => {
   const byRule = report.value?.by_rule ?? {};
@@ -274,8 +543,15 @@ async function copySuggestion(value: string): Promise<void> {
   }
 }
 
+watch(panelTab, (next) => {
+  if ((next === "glossary" || next === "codesets") && !stdRoots.value.length && !stdTerms.value.length && !stdCodesets.value.length && projectRoot.value) {
+    void loadStandardsBundle();
+  }
+});
+
 watch(projectRoot, () => {
   void runAudit();
+  if (panelTab.value !== "checks") void loadStandardsBundle();
 });
 
 onMounted(() => {
@@ -285,6 +561,11 @@ onMounted(() => {
 
 <template>
   <div class="fs-panel">
+    <div class="std-tabs-bar">
+      <SegmentedTabs v-model="panelTab" :items="panelTabItems" size="sm" :aria-label="t('fsTitle')" />
+    </div>
+
+    <template v-if="panelTab === 'checks'">
     <div class="fs-score-card">
       <div class="fs-score-main">
         <div class="fs-score-value dc-num" :class="scoreTone">{{ report ? `${scorePct}%` : "—" }}</div>
@@ -603,6 +884,325 @@ onMounted(() => {
 
       <div v-if="splitMessage" class="section-note" role="status">{{ splitMessage }}</div>
     </section>
+    </template>
+
+    <template v-else-if="panelTab === 'glossary'">
+      <ErrorBanner v-if="stdError" :summary="stdError" />
+      <section class="pc-section" :aria-label="t('fsTabGlossary')">
+        <div class="pc-head">
+          <div class="std-toolbar-search">
+            <div class="dc-search fs-search-box">
+              <span class="dc-search__icon"><Icon name="search" :size="12" /></span>
+              <input v-model="glossaryQuery" class="input" type="text" :placeholder="t('stdSearchGlossaryPlaceholder')" />
+            </div>
+            <span v-if="stdGlossaryDirty" class="pc-badge is-warning">{{ t("stdDirtyBadge") }}</span>
+          </div>
+          <div class="pc-head-actions">
+            <button type="button" class="btn btn-sm" :disabled="stdLoading || !projectRoot" @click="loadStandardsBundle()">
+              {{ t("stdReloadBtn") }}
+            </button>
+            <button type="button" class="btn btn-sm" :disabled="!projectRoot" @click="addRoot()">
+              <Icon name="plus" :size="12" />
+              <span>{{ t("stdAddRoot") }}</span>
+            </button>
+            <button type="button" class="btn btn-sm" :disabled="!projectRoot" @click="addTerm()">
+              <Icon name="plus" :size="12" />
+              <span>{{ t("stdAddTerm") }}</span>
+            </button>
+            <button
+              type="button"
+              class="dc-btn dc-btn--sm dc-btn--primary"
+              :disabled="!projectRoot || stdSaving || !stdGlossaryDirty"
+              @click="handleSaveGlossary()"
+            >
+              {{ stdSaving ? t("stdSaving") : t("stdSaveBtn") }}
+            </button>
+          </div>
+        </div>
+
+        <div v-if="!projectRoot" class="ai-req-empty">
+          <p class="section-note">{{ t("fsNoProject") }}</p>
+        </div>
+        <div v-else-if="stdLoading && !stdRoots.length && !stdTerms.length" class="ai-req-empty">
+          <p class="section-note">{{ t("stdLoading") }}</p>
+        </div>
+        <template v-else>
+          <div v-if="!stdRoots.length && !stdTerms.length" class="pc-empty">
+            <div class="pc-empty-title">{{ t("stdGlossaryEmptyTitle") }}</div>
+            <p class="pc-empty-hint">{{ t("stdGlossaryEmptyHint") }}</p>
+            <div class="std-pack-row">
+              <span class="section-note">{{ t("stdInitPackLabel") }}:</span>
+              <button
+                v-for="pack in STANDARDS_PACKS"
+                :key="pack"
+                type="button"
+                class="pill"
+                :disabled="stdPackBusy !== null"
+                @click="handleInitStandardsPack(pack)"
+              >
+                {{ packLabel(pack) }}
+              </button>
+            </div>
+          </div>
+
+          <template v-else>
+            <div class="std-pack-row">
+              <span class="section-note">{{ t("stdInitPackLabel") }}:</span>
+              <button
+                v-for="pack in STANDARDS_PACKS"
+                :key="pack"
+                type="button"
+                class="pill"
+                :disabled="stdPackBusy !== null"
+                @click="handleInitStandardsPack(pack)"
+              >
+                {{ packLabel(pack) }}
+              </button>
+            </div>
+
+            <div class="std-subblock">
+              <div class="std-subhead">
+                <h3 class="pc-title">{{ t("stdRootsTitle") }}</h3>
+                <span class="pc-badge is-neutral dc-num">{{ visibleRoots.length }}</span>
+              </div>
+              <div v-if="!visibleRoots.length" class="section-note">{{ t("stdNoRoots") }}</div>
+              <div v-else class="table-wrap pc-table-wrap">
+                <table class="precision-table pc-table">
+                  <thead>
+                    <tr>
+                      <th>{{ t("stdColRoot") }}</th>
+                      <th>{{ t("stdColCnName") }}</th>
+                      <th>{{ t("stdColEnName") }}</th>
+                      <th>{{ t("stdColForbiddenAbbrs") }}</th>
+                      <th class="std-col-actions">{{ t("stdColActions") }}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="(item, idx) in visibleRoots" :key="`root-${idx}`">
+                      <template v-if="isEditingRoot(item)">
+                        <td><input v-model="item.root" class="dc-input dc-input--sm dc-mono" :placeholder="t('stdRootPlaceholder')" @input="stdGlossaryDirty = true" /></td>
+                        <td><input v-model="item.cn_name" class="dc-input dc-input--sm" @input="stdGlossaryDirty = true" /></td>
+                        <td><input v-model="item.en_name" class="dc-input dc-input--sm" @input="stdGlossaryDirty = true" /></td>
+                        <td><input :value="item.forbidden_abbrs.join(', ')" class="dc-input dc-input--sm dc-mono" :placeholder="t('stdCommaHint')" @input="updateRootAbbrs(item, ($event.target as HTMLInputElement).value)" /></td>
+                        <td class="std-col-actions">
+                          <button type="button" class="btn btn-sm btn-quiet" @click="toggleEditRoot(item)">{{ t("stdDone") }}</button>
+                          <button type="button" class="btn btn-sm btn-quiet" @click="removeRoot(item)"><Icon name="trash" :size="12" /></button>
+                        </td>
+                      </template>
+                      <template v-else>
+                        <td class="dc-mono std-strong">{{ item.root || "—" }}</td>
+                        <td>{{ item.cn_name || "—" }}</td>
+                        <td class="dc-mono">{{ item.en_name || "—" }}</td>
+                        <td>
+                          <div class="std-chip-list">
+                            <span v-for="abbr in item.forbidden_abbrs" :key="abbr" class="pc-badge is-error dc-mono">{{ abbr }}</span>
+                            <span v-if="!item.forbidden_abbrs.length" class="section-note">—</span>
+                          </div>
+                        </td>
+                        <td class="std-col-actions">
+                          <button type="button" class="btn btn-sm btn-quiet" :title="t('stdEdit')" @click="toggleEditRoot(item)"><Icon name="pencil" :size="12" /></button>
+                          <button type="button" class="btn btn-sm btn-quiet" :title="t('stdDelete')" @click="removeRoot(item)"><Icon name="trash" :size="12" /></button>
+                        </td>
+                      </template>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="std-subblock">
+              <div class="std-subhead">
+                <h3 class="pc-title">{{ t("stdTermsTitle") }}</h3>
+                <span class="pc-badge is-neutral dc-num">{{ visibleTerms.length }}</span>
+              </div>
+              <div v-if="!visibleTerms.length" class="section-note">{{ t("stdNoTerms") }}</div>
+              <div v-else class="table-wrap pc-table-wrap">
+                <table class="precision-table pc-table">
+                  <thead>
+                    <tr>
+                      <th>{{ t("stdColId") }}</th>
+                      <th>{{ t("stdColCnName") }}</th>
+                      <th>{{ t("stdColEnName") }}</th>
+                      <th>{{ t("stdColForbiddenAbbrs") }}</th>
+                      <th>{{ t("stdColLevel") }}</th>
+                      <th>{{ t("stdColDomain") }}</th>
+                      <th class="std-col-actions">{{ t("stdColActions") }}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="(item, idx) in visibleTerms" :key="`term-${idx}`">
+                      <template v-if="isEditingTerm(item)">
+                        <td><input v-model="item.id" class="dc-input dc-input--sm dc-mono" :placeholder="t('stdTermIdPlaceholder')" @input="stdGlossaryDirty = true" /></td>
+                        <td><input v-model="item.cn_name" class="dc-input dc-input--sm" @input="stdGlossaryDirty = true" /></td>
+                        <td><input v-model="item.en_name" class="dc-input dc-input--sm" @input="stdGlossaryDirty = true" /></td>
+                        <td><input :value="item.forbidden_words.join(', ')" class="dc-input dc-input--sm dc-mono" :placeholder="t('stdCommaHint')" @input="updateTermList(item, 'forbidden_words', ($event.target as HTMLInputElement).value)" /></td>
+                        <td>
+                          <select :value="item.security_level ?? ''" class="dc-input dc-input--sm" @change="item.security_level = ($event.target as HTMLSelectElement).value || null; stdGlossaryDirty = true">
+                            <option v-for="lvl in SECURITY_LEVEL_OPTS" :key="lvl || 'none'" :value="lvl">{{ lvl || t("stdLevelNone") }}</option>
+                          </select>
+                        </td>
+                        <td><input :value="item.domain ?? ''" class="dc-input dc-input--sm dc-mono" @input="item.domain = ($event.target as HTMLInputElement).value || null; stdGlossaryDirty = true" /></td>
+                        <td class="std-col-actions">
+                          <button type="button" class="btn btn-sm btn-quiet" @click="toggleEditTerm(item)">{{ t("stdDone") }}</button>
+                          <button type="button" class="btn btn-sm btn-quiet" @click="removeTerm(item)"><Icon name="trash" :size="12" /></button>
+                        </td>
+                      </template>
+                      <template v-else>
+                        <td class="dc-mono std-strong">{{ item.id || "—" }}</td>
+                        <td>
+                          <div>{{ item.cn_name || "—" }}</div>
+                          <div v-if="item.definition" class="pc-rule-id">{{ item.definition }}</div>
+                        </td>
+                        <td class="dc-mono">{{ item.en_name || "—" }}</td>
+                        <td>
+                          <div class="std-chip-list">
+                            <span v-for="w in item.forbidden_words" :key="w" class="pc-badge is-warning dc-mono">{{ w }}</span>
+                            <span v-if="!item.forbidden_words.length" class="section-note">—</span>
+                          </div>
+                        </td>
+                        <td>
+                          <span v-if="item.security_level" class="pc-badge is-info dc-mono">{{ item.security_level }}</span>
+                          <span v-else class="section-note">—</span>
+                        </td>
+                        <td class="dc-mono">{{ item.domain || "—" }}</td>
+                        <td class="std-col-actions">
+                          <button type="button" class="btn btn-sm btn-quiet" :title="t('stdEdit')" @click="toggleEditTerm(item)"><Icon name="pencil" :size="12" /></button>
+                          <button type="button" class="btn btn-sm btn-quiet" :title="t('stdDelete')" @click="removeTerm(item)"><Icon name="trash" :size="12" /></button>
+                        </td>
+                      </template>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </template>
+        </template>
+      </section>
+    </template>
+
+    <template v-else-if="panelTab === 'codesets'">
+      <ErrorBanner v-if="stdError" :summary="stdError" />
+      <section class="pc-section" :aria-label="t('fsTabCodesets')">
+        <div class="pc-head">
+          <div class="std-toolbar-search">
+            <div class="dc-search fs-search-box">
+              <span class="dc-search__icon"><Icon name="search" :size="12" /></span>
+              <input v-model="codesetQuery" class="input" type="text" :placeholder="t('stdSearchCodesetPlaceholder')" />
+            </div>
+            <span v-if="stdCodesetsDirty" class="pc-badge is-warning">{{ t("stdDirtyBadge") }}</span>
+          </div>
+          <div class="pc-head-actions">
+            <button type="button" class="btn btn-sm" :disabled="stdLoading || !projectRoot" @click="loadStandardsBundle()">
+              {{ t("stdReloadBtn") }}
+            </button>
+            <button type="button" class="btn btn-sm" :disabled="!projectRoot" @click="addCodeset()">
+              <Icon name="plus" :size="12" />
+              <span>{{ t("stdAddCodeset") }}</span>
+            </button>
+            <button
+              type="button"
+              class="dc-btn dc-btn--sm dc-btn--primary"
+              :disabled="!projectRoot || stdSaving || !stdCodesetsDirty"
+              @click="handleSaveCodesets()"
+            >
+              {{ stdSaving ? t("stdSaving") : t("stdSaveBtn") }}
+            </button>
+          </div>
+        </div>
+
+        <div v-if="!projectRoot" class="ai-req-empty">
+          <p class="section-note">{{ t("fsNoProject") }}</p>
+        </div>
+        <div v-else-if="stdLoading && !stdCodesets.length" class="ai-req-empty">
+          <p class="section-note">{{ t("stdLoading") }}</p>
+        </div>
+        <div v-else-if="!stdCodesets.length" class="pc-empty">
+          <div class="pc-empty-title">{{ t("stdCodesetsEmptyTitle") }}</div>
+          <p class="pc-empty-hint">{{ t("stdCodesetsEmptyHint") }}</p>
+          <div class="std-pack-row">
+            <span class="section-note">{{ t("stdInitPackLabel") }}:</span>
+            <button
+              v-for="pack in STANDARDS_PACKS"
+              :key="pack"
+              type="button"
+              class="pill"
+              :disabled="stdPackBusy !== null"
+              @click="handleInitStandardsPack(pack)"
+            >
+              {{ packLabel(pack) }}
+            </button>
+          </div>
+        </div>
+        <div v-else-if="!visibleCodesets.length" class="section-note">{{ t("stdNoCodesets") }}</div>
+        <div v-else class="std-codeset-list">
+          <article v-for="(cs, idx) in visibleCodesets" :key="`cs-${idx}`" class="std-codeset-card">
+            <div class="std-codeset-head">
+              <template v-if="isEditingCodeset(cs)">
+                <input v-model="cs.id" class="dc-input dc-input--sm dc-mono" :placeholder="t('stdCodesetIdPlaceholder')" @input="stdCodesetsDirty = true" />
+                <input v-model="cs.name" class="dc-input dc-input--sm" :placeholder="t('stdColCnName')" @input="stdCodesetsDirty = true" />
+                <input :value="cs.domain ?? ''" class="dc-input dc-input--sm dc-mono" :placeholder="t('stdColDomain')" @input="cs.domain = ($event.target as HTMLInputElement).value || null; stdCodesetsDirty = true" />
+                <button type="button" class="btn btn-sm" @click="addCodesetValue(cs)">
+                  <Icon name="plus" :size="12" />
+                  <span>{{ t("stdAddValue") }}</span>
+                </button>
+                <button type="button" class="btn btn-sm btn-quiet" @click="toggleEditCodeset(cs)">{{ t("stdDone") }}</button>
+                <button type="button" class="btn btn-sm btn-quiet" @click="removeCodeset(cs)"><Icon name="trash" :size="12" /></button>
+              </template>
+              <template v-else>
+                <div class="std-codeset-title">
+                  <strong class="dc-mono">{{ cs.id }}</strong>
+                  <span>{{ cs.name }}</span>
+                  <span v-if="cs.domain" class="pc-badge is-info dc-mono">{{ cs.domain }}</span>
+                </div>
+                <div class="pc-head-actions">
+                  <button type="button" class="btn btn-sm btn-quiet" :title="t('stdEdit')" @click="toggleEditCodeset(cs)"><Icon name="pencil" :size="12" /></button>
+                  <button type="button" class="btn btn-sm btn-quiet" :title="t('stdDelete')" @click="removeCodeset(cs)"><Icon name="trash" :size="12" /></button>
+                </div>
+              </template>
+            </div>
+            <p v-if="cs.description && !isEditingCodeset(cs)" class="pc-hint">{{ cs.description }}</p>
+            <div class="table-wrap pc-table-wrap">
+              <table class="precision-table pc-table">
+                <thead>
+                  <tr>
+                    <th>{{ t("stdColCode") }}</th>
+                    <th>{{ t("stdColLabel") }}</th>
+                    <th>{{ t("stdColActive") }}</th>
+                    <th v-if="isEditingCodeset(cs)" class="std-col-actions">{{ t("stdColActions") }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(val, vIdx) in cs.values" :key="`val-${vIdx}`">
+                    <template v-if="isEditingCodeset(cs)">
+                      <td><input v-model="val.code" class="dc-input dc-input--sm dc-mono" @input="stdCodesetsDirty = true" /></td>
+                      <td><input v-model="val.label" class="dc-input dc-input--sm" @input="stdCodesetsDirty = true" /></td>
+                      <td>
+                        <label class="std-active-toggle">
+                          <input v-model="val.active" type="checkbox" @change="stdCodesetsDirty = true" />
+                          <span>{{ val.active ? t("stdActiveYes") : t("stdActiveNo") }}</span>
+                        </label>
+                      </td>
+                      <td class="std-col-actions">
+                        <button type="button" class="btn btn-sm btn-quiet" @click="removeCodesetValue(cs, vIdx)"><Icon name="trash" :size="12" /></button>
+                      </td>
+                    </template>
+                    <template v-else>
+                      <td class="dc-mono std-strong">{{ val.code }}</td>
+                      <td>{{ val.label }}</td>
+                      <td>
+                        <span class="pc-badge" :class="val.active ? 'is-neutral' : 'is-warning'">
+                          {{ val.active ? t("stdActiveYes") : t("stdActiveNo") }}
+                        </span>
+                      </td>
+                    </template>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+        </div>
+      </section>
+    </template>
   </div>
 </template>
 
@@ -806,5 +1406,95 @@ onMounted(() => {
   margin-top: 2px;
   font-size: var(--dc-fs-xs);
   color: var(--dc-text-3);
+}
+
+.std-tabs-bar {
+  margin-bottom: 10px;
+}
+
+.std-toolbar-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.std-pack-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.std-subblock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.std-subhead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.std-col-actions {
+  width: 96px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.std-strong {
+  font-weight: 600;
+  color: var(--dc-text);
+}
+
+.std-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.std-codeset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.std-codeset-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--dc-line);
+  border-radius: 8px;
+  background: var(--dc-surface);
+}
+
+.std-codeset-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.std-codeset-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--dc-fs-sm);
+  color: var(--dc-text);
+}
+
+.std-active-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-text-2);
 }
 </style>

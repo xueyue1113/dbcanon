@@ -22,6 +22,7 @@ mod lineage_tools;
 mod protocol;
 mod query_tool;
 mod schema;
+mod standards_tools;
 #[cfg(test)]
 mod tests;
 

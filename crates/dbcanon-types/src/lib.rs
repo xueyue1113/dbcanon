@@ -7,6 +7,7 @@ pub mod export;
 pub mod governance;
 pub mod schema;
 pub mod semantic;
+pub mod standards;
 pub mod time;
 pub use export::{AgentTarget, ExportLang};
 use serde::{Deserialize, Serialize};
