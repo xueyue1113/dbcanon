@@ -652,7 +652,6 @@ onMounted(async () => {
             <strong>{{ chosenEngine.label }}</strong>
             <span class="section-note">{{ engineProtocol(chosenEngine) }} · {{ engineSummary(chosenEngine) }}</span>
           </div>
-          <button v-if="!editing" type="button" class="btn btn-sm" @click="step = 1">{{ t("connChangeEngine") }}</button>
         </div>
 
         <section class="cw-form-section">

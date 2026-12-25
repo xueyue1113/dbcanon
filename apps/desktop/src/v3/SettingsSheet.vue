@@ -326,7 +326,7 @@ const discardModal = useModal({
                 <Icon :name="paneDirty ? 'alert' : 'check'" :size="12" />
                 <span>{{ paneDirty ? t("settingUnsavedMark") : t("settingUnsavedNone") }}</span>
               </span>
-              <button class="btn btn-teal" :disabled="saveBusy || !paneDirty" @click="saveActivePane()">{{ saveLabel }}</button>
+              <button class="btn btn-primary" :disabled="saveBusy || !paneDirty" @click="saveActivePane()">{{ saveLabel }}</button>
             </div>
           </div>
         </div>

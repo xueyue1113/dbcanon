@@ -951,6 +951,14 @@ type GroupMode = "flat" | "schema" | "layer" | "coverage";
 const groupMode = ref<GroupMode>("flat");
 const collapsedGroups = ref<Record<string, boolean>>({});
 const selectedTableNames = ref<Set<string>>(new Set());
+const tableBatchMode = ref(false);
+
+function toggleTableBatchMode(): void {
+  tableBatchMode.value = !tableBatchMode.value;
+  if (!tableBatchMode.value) {
+    clearSelection();
+  }
+}
 
 function inferTableLayer(name: string): string {
   const short = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : name;
@@ -2024,7 +2032,7 @@ apply();
           <span>{{ t("ovGovDriftAlert", staleCount) }}</span>
           <button
             type="button"
-            class="btn btn-sm"
+            class="dc-btn dc-btn--sm"
             :disabled="posturePruning"
             @click="pruneStaleRules()"
           >
@@ -2227,8 +2235,17 @@ apply();
                 <button type="button" class="filter-pill" :class="{ active: groupMode === 'layer' }" @click="groupMode = 'layer'">{{ t("ovGroupLayer") }}</button>
                 <button type="button" class="filter-pill" :class="{ active: groupMode === 'coverage' }" @click="groupMode = 'coverage'">{{ t("ovGroupCoverage") }}</button>
               </div>
+              <button
+                type="button"
+                class="filter-pill"
+                :class="{ active: tableBatchMode }"
+                :aria-pressed="tableBatchMode"
+                @click="toggleTableBatchMode()"
+              >
+                {{ t("ovSelectTable") }}
+              </button>
             </div>
-            <div v-if="selectedTableNames.size > 0" class="ov-batch-bar" role="region" :aria-label="t('ovBatchSelected', selectedTableNames.size)">
+            <div v-if="tableBatchMode && selectedTableNames.size > 0" class="ov-batch-bar" role="region" :aria-label="t('ovBatchSelected', selectedTableNames.size)">
               <strong class="tabular">{{ t("ovBatchSelected", selectedTableNames.size) }}</strong>
               <button type="button" class="dc-btn dc-btn--sm" @click="batchPin(true)">
                 <Icon name="sparkle" :size="12" />
@@ -2250,7 +2267,7 @@ apply();
               <table class="precision-table">
                 <thead>
                   <tr>
-                    <th class="ov-check-col">
+                    <th v-if="tableBatchMode" class="ov-check-col">
                       <input
                         type="checkbox"
                         :checked="allVisibleSelected"
@@ -2267,7 +2284,7 @@ apply();
                 </thead>
                 <tbody>
                   <tr v-if="filteredTables.length === 0">
-                    <td colspan="6" class="section-note">
+                    <td :colspan="tableBatchMode ? 6 : 5" class="section-note">
                       <div class="overview-row-actions">
                         <span>{{ t("ovFilteredEmpty") }}</span>
                         <button
@@ -2284,7 +2301,7 @@ apply();
                       class="ov-group-header-row"
                       @click="toggleGroupCollapse(grp.key)"
                     >
-                      <td colspan="6">
+                      <td :colspan="tableBatchMode ? 6 : 5">
                         <div class="ov-group-header-inner">
                           <Icon :name="collapsedGroups[grp.key] ? 'chevronRight' : 'chevronDown'" :size="12" />
                           <strong class="mono">{{ grp.label }}</strong>
@@ -2295,7 +2312,7 @@ apply();
                     <template v-if="groupMode === 'flat' || !collapsedGroups[grp.key]">
                       <template v-for="table in grp.items" :key="table.name">
                         <tr class="clickable-row" :class="{ 'is-selected': isTableSelected(table.name) }" @click="openTable(table.name)">
-                          <td class="ov-check-col" @click.stop>
+                          <td v-if="tableBatchMode" class="ov-check-col" @click.stop>
                             <input
                               type="checkbox"
                               :checked="isTableSelected(table.name)"
@@ -2348,7 +2365,7 @@ apply();
                           <td class="overview-cell-comment">{{ table.comment ?? "—" }}</td>
                         </tr>
                         <tr v-if="expanded[table.name]" class="dossier-expand-row">
-                          <td colspan="6" class="overview-expand-cell">
+                          <td :colspan="tableBatchMode ? 6 : 5" class="overview-expand-cell">
                             <div class="overview-expand-meta">
                               {{ table.column_count }} {{ t("tablePart") }} · {{ table.missing_count }} {{ t("tableMissing") }} ·
                               {{ table.confirmed_count }} {{ t("statusConfirmed") }}

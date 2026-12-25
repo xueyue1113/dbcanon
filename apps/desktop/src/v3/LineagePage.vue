@@ -1262,10 +1262,6 @@ onBeforeUnmount(() => {
                 <Icon name="sparkles" :size="13" />
                 <span>{{ t("lineageFeedbackBtn") }}</span>
               </button>
-              <button type="button" class="lineage-more-item" :disabled="!graph" @click="moreOpen = false; toggleInspector('prompt')">
-                <Icon name="sparkles" :size="13" />
-                <span>{{ t("lineageAiOpen") }}</span>
-              </button>
               <button type="button" class="lineage-more-item" :disabled="!graph" @click="moreOpen = false; canvasMode = 'viewer'">
                 <Icon name="grid" :size="13" />
                 <span>{{ t("lineageModeViewer") }}</span>
@@ -1367,10 +1363,6 @@ onBeforeUnmount(() => {
                 <Icon name="info" :size="13" />
                 <span>{{ t("lineageUnsavedBanner") }}</span>
               </div>
-              <button type="button" class="btn btn-sm btn-primary" :disabled="busy" @click="requestSave">
-                <Icon name="archive" :size="12" />
-                <span>{{ t("lineageSaveResultNow") }}</span>
-              </button>
             </div>
 
             <div v-if="focusedStats" class="lineage-focus-bar">

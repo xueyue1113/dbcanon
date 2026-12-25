@@ -97,15 +97,6 @@ function toggleDensity(): void {
       >
         {{ densityLabel }}
       </button>
-      <button
-        type="button"
-        class="status-pill status-link"
-        :title="t('searchShortcut')"
-        :aria-label="t('searchShortcut')"
-        @click="state.cmdkOpen = true"
-      >
-        {{ t("shortcutHint") }}
-      </button>
     </div>
   </footer>
 </template>

@@ -1926,7 +1926,7 @@ onMounted(() => {
         </button>
         <button
           type="button"
-          class="btn btn-sm btn-teal"
+          class="btn btn-sm btn-primary"
           :disabled="
             busy ||
             !activeConnection ||
@@ -2000,7 +2000,7 @@ onMounted(() => {
       </div>
       <button
         class="btn btn-sm"
-        :class="{ 'btn-teal': snapshotStale }"
+        :class="{ 'btn-primary': snapshotStale }"
         :disabled="busy || scanning"
         @click="rescanFromSemantic()"
       >
@@ -2411,33 +2411,6 @@ onMounted(() => {
         </div>
       </details>
 
-      <div class="semantic-run-bar">
-        <span class="section-note">{{ estimateLabel }}</span>
-        <button
-          class="btn btn-teal"
-          :disabled="
-            busy ||
-            !activeConnection ||
-            !tables.length ||
-            (scopeMode === 'pick' &&
-              (selectedCount === 0 || (selectedFieldsKnown && activeFieldCount === 0)))
-          "
-          @click="run()"
-        >
-          <Icon :name="auditing ? 'scan' : 'play'" :size="13" />
-          <span>
-            {{
-              auditing
-                ? t("semanticChecking")
-                : busy
-                  ? t("semanticBusyOther")
-                  : result
-                    ? t("semanticRerun")
-                    : t("semanticRun")
-            }}
-          </span>
-        </button>
-      </div>
       <p v-if="cancelNotice" class="section-note semantic-info-note" role="status">
         {{ cancelNotice }}
       </p>
@@ -2669,7 +2642,7 @@ onMounted(() => {
           <span class="section-note semantic-export-ai">{{ t("semanticAiHint") }}</span>
         </div>
         <div class="semantic-export-actions">
-          <button class="btn btn-sm btn-teal" @click="copyList()">{{ t("copyMarkdown") }}</button>
+          <button class="btn btn-sm btn-primary" @click="copyList()">{{ t("copyMarkdown") }}</button>
           <button class="btn btn-sm" @click="copySemanticMarkdownReport()">{{ t("semanticCopyReport") }}</button>
           <button class="btn btn-sm" @click="copyCsv()">{{ t("semanticCopyCsv") }}</button>
           <button class="btn btn-sm" @click="copyPrompt()">{{ t("semanticCopyAi") }}</button>
@@ -2771,10 +2744,6 @@ onMounted(() => {
                               >
                                 <Icon name="pencil" :size="12" />
                                 <span>{{ t("semanticRowMenuDict") }}</span>
-                              </button>
-                              <button type="button" class="semantic-row-menu-item" role="menuitem" @click="runRowMenuAction(() => openRowTable(row))">
-                                <Icon name="schema" :size="12" />
-                                <span>{{ t("semanticRowMenuVerifySchema") }}</span>
                               </button>
                               <button type="button" class="semantic-row-menu-item" role="menuitem" @click="runRowMenuAction(() => verifyRowInQuery(row))">
                                 <Icon name="query" :size="12" />
@@ -2929,10 +2898,6 @@ onMounted(() => {
                           >
                             <Icon name="pencil" :size="12" />
                             <span>{{ t("semanticRowMenuDict") }}</span>
-                          </button>
-                          <button type="button" class="semantic-row-menu-item" role="menuitem" @click="runRowMenuAction(() => openRowTable(row))">
-                            <Icon name="schema" :size="12" />
-                            <span>{{ t("semanticRowMenuVerifySchema") }}</span>
                           </button>
                           <button type="button" class="semantic-row-menu-item" role="menuitem" @click="runRowMenuAction(() => verifyRowInQuery(row))">
                             <Icon name="query" :size="12" />

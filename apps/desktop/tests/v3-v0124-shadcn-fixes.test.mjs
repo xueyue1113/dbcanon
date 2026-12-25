@@ -56,3 +56,17 @@ test("v0.1.24 AI Studio stays lightweight with collapsible sessions and context 
   assert.ok(aiVue.includes("const sessionsOpen = ref(false)"));
   assert.ok(aiVue.includes("const contextOpen = ref(false)"));
 });
+
+test("v0.1.25 fixes SideRail tree row squishing/overlap and eliminates remaining redundant page controls", () => {
+  const shellCss = read("styles/shell.css");
+  const ovVue = read("v3/OverviewPage.vue");
+  const queryVue = read("v3/QueryPage.vue");
+  const statusBar = read("v3/StatusBar.vue");
+  const semVue = read("v3/SemanticPage.vue");
+  assert.match(shellCss, /\.tree-scroll\s*>\s*\*\s*\{[^}]*flex-shrink:\s*0;/);
+  assert.match(shellCss, /\.tree-item-row:hover\s+\.tree-badges/);
+  assert.ok(ovVue.includes("const tableBatchMode = ref(false)"));
+  assert.ok(queryVue.includes("const aiBarOpen = ref(false)"));
+  assert.ok(!statusBar.includes("cmdkOpen"));
+  assert.ok(!semVue.includes("semanticRowMenuVerifySchema"));
+});

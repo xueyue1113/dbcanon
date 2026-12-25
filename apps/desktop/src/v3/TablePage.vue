@@ -2085,9 +2085,6 @@ function jumpToErNeighbor(name: string): void {
             <button type="button" class="dc-btn dc-btn--sm" :class="{ 'dc-btn--primary': activePanel === 'quality' }" @click="openActiveQuality()">
               <span>{{ t("activeQualityBtn") }}</span>
             </button>
-            <button type="button" class="dc-btn dc-btn--sm" :class="{ 'dc-btn--primary': activePanel === 'codegen' }" @click="openActiveCodegen()">
-              <span>{{ t("entCodegenBtn") }}</span>
-            </button>
           </div>
         </div>
         <div v-if="modeling" class="mdl-bar">
@@ -2779,7 +2776,7 @@ function jumpToErNeighbor(name: string): void {
             <p class="section-note">{{ t("businessEditHint") }}</p>
             <button
               type="button"
-              class="btn btn-sm btn-primary"
+              class="dc-btn dc-btn--sm dc-btn--primary"
               :disabled="businessSaving || !businessDirty"
               @click="saveBusinessNote"
             >
@@ -3540,7 +3537,7 @@ function jumpToErNeighbor(name: string): void {
 }
 
 .active-sql-preview {
-  margin: 8px 0 0;
+  margin: 0;
   padding: 10px 12px;
   max-height: 220px;
   overflow: auto;
@@ -3556,6 +3553,5 @@ function jumpToErNeighbor(name: string): void {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-top: 8px;
 }
 </style>

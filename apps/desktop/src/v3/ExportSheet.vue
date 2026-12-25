@@ -1473,11 +1473,6 @@ onMounted(() => {
           <div class="studio-shell">
             <div class="export-studio-callout">
               <span class="section-note">{{ t("exportOpenAiStudioHint") }}</span>
-              <button type="button" class="btn btn-sm btn-teal" @click="openAiWorkspace()">
-                <Icon name="sparkles" :size="12" />
-                <span>{{ t("exportOpenAiStudio") }}</span>
-                <Icon name="arrowUpRight" :size="11" />
-              </button>
             </div>
             <div class="studio-section">
               <div class="studio-section-head">
@@ -1636,7 +1631,7 @@ onMounted(() => {
         </div>
         <div class="modal-foot">
           <button class="btn" :disabled="busy" @click="overwriteModal.close()">{{ t("cancel") }}</button>
-          <button class="btn btn-teal" :disabled="busy" @click="confirmOverwrite()">
+          <button class="btn btn-primary" :disabled="busy" @click="confirmOverwrite()">
             {{ t("exportOverwriteConfirm") }}
           </button>
         </div>

@@ -969,6 +969,7 @@ const presets = computed(() => {
   ];
 });
 
+const aiBarOpen = ref(false);
 const aiPrompt = ref("");
 const aiBusy = ref(false);
 const aiResult = ref<AiSqlAssistView | null>(null);
@@ -980,6 +981,7 @@ async function runAiSqlAssist(mode: "generate" | "fix"): Promise<void> {
   const promptText = aiPrompt.value.trim();
   const errText = mode === "fix" ? (error.value?.message ?? "") : "";
   if (mode === "generate" && !promptText) return;
+  if (mode === "fix") aiBarOpen.value = true;
   aiBusy.value = true;
   aiError.value = "";
   try {
@@ -2880,9 +2882,6 @@ onMounted(() => {
         <h1 class="page-h1">{{ t("queryTitle") }}</h1>
         <p class="page-subtitle">{{ t("queryDesc") }}</p>
       </div>
-      <div class="title-actions">
-        <button class="btn btn-sm" :disabled="tabs.length >= MAX_TABS" @click="addTab()">{{ t("newTab") }}</button>
-      </div>
     </div>
 
     <div class="query-workspace">
@@ -3043,12 +3042,22 @@ onMounted(() => {
             <button type="button" class="btn btn-sm btn-quiet" :disabled="active.running" @click="saveSql()">
               {{ t("saveSql") }}
             </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :class="aiBarOpen ? 'btn-primary' : 'btn-quiet'"
+              :aria-expanded="aiBarOpen"
+              @click="aiBarOpen = !aiBarOpen"
+            >
+              <Icon name="sparkles" :size="12" />
+              <span>AI SQL</span>
+            </button>
             <button v-if="active.running" type="button" class="btn btn-sm" @click="cancel()">
               {{ t("cancelQuery") }}
             </button>
             <button
               type="button"
-              class="btn btn-sm btn-teal"
+              class="btn btn-sm btn-primary"
               :disabled="!validation.ok || active.running"
               @click="run()"
             >
@@ -3130,7 +3139,7 @@ onMounted(() => {
             </template>
           </div>
         </div>
-        <div class="query-ai-bar" style="display:flex;flex-direction:column;gap:6px;padding:8px 12px;border-bottom:1px solid var(--dc-border);">
+        <div v-if="aiBarOpen" class="query-ai-bar" style="display:flex;flex-direction:column;gap:6px;padding:8px 12px;border-bottom:1px solid var(--dc-border);">
           <div style="display:flex;align-items:center;gap:8px;">
             <Icon name="sparkles" :size="13" />
             <input
@@ -3421,7 +3430,7 @@ onMounted(() => {
           :summary="errorHint || error.message"
           :detail="!errorIsLimitInSubquery && errorHint ? error.message : undefined"
         />
-        <div style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+        <div style="display:flex;align-items:center;gap:8px;">
           <button
             type="button"
             class="btn btn-sm btn-primary"

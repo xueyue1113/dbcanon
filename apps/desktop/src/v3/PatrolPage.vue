@@ -1386,9 +1386,8 @@ onMounted(() => {
             <Icon name="check" :size="12" />
             <span>{{ t("patrolScriptCopied") }}</span>
           </p>
-          <ErrorBanner v-if="error" :summary="error" />
           <div class="patrol-detail-actions">
-            <button class="btn btn-teal" :disabled="busy || !intervalValid || !retainValid" @click="savePlan()">
+            <button class="btn btn-primary" :disabled="busy || !intervalValid || !retainValid" @click="savePlan()">
               {{ t("patrolPlanSave") }}
             </button>
             <button class="btn" @click="planModal.close()">{{ t("cancel") }}</button>
