@@ -111,7 +111,9 @@ fn find_table<'a>(tables: &'a [TableMeta], name: &str) -> Result<&'a TableMeta, 
     tables
         .iter()
         .find(|t| t.name.eq_ignore_ascii_case(target))
-        .ok_or_else(|| DbCanonError::NotFound(format!("table '{target}' not found in snapshot")))
+        .ok_or_else(|| {
+            DbCanonError::InvalidInput(format!("table '{target}' not found in snapshot"))
+        })
 }
 
 fn column_edges_from_cache(cache: &AppCache, root: &Path) -> Vec<ColumnEdge> {
@@ -171,13 +173,13 @@ fn column_edges_from_cache(cache: &AppCache, root: &Path) -> Vec<ColumnEdge> {
     }
     if let Ok(overrides) = load_lineage_overrides_spec(root) {
         for ov in overrides.edges {
-            if let (Some(src_col), Some(dst_col)) = (ov.source_column, ov.target_column) {
+            if let (Some(src_col), Some(dst_col)) = (ov.from_column, ov.to_column) {
                 edges.push(ColumnEdge {
-                    source_table: ov.source_table,
+                    source_table: ov.from_table,
                     source_column: src_col,
-                    target_table: ov.target_table,
+                    target_table: ov.to_table,
                     target_column: dst_col,
-                    expression: ov.reason.unwrap_or_default(),
+                    expression: ov.transform.or(ov.note).unwrap_or_default(),
                     is_sanitized: false,
                     sanitizer: None,
                 });

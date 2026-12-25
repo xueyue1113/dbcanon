@@ -44,7 +44,9 @@ fn find_table<'a>(tables: &'a [TableMeta], name: &str) -> Result<&'a TableMeta, 
     tables
         .iter()
         .find(|t| t.name.eq_ignore_ascii_case(target))
-        .ok_or_else(|| DbCanonError::NotFound(format!("table '{target}' not found in snapshot")))
+        .ok_or_else(|| {
+            DbCanonError::InvalidInput(format!("table '{target}' not found in snapshot"))
+        })
 }
 
 fn table_edges_from_cache(cache: &AppCache, root: &Path) -> Vec<(String, String)> {
