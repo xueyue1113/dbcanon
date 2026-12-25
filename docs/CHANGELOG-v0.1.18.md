@@ -1,6 +1,6 @@
 # dbcanon v0.1.18
 
-> 发布方式：源码主线提交 `main`（暂不打包二进制） · 协议：Apache-2.0 + `NOTICE` 强制署名
+> 发布方式：Git Tag `v0.1.18`（开源版） · 协议：Apache-2.0 + `NOTICE` 强制署名
 
 ## 核心更新
 
