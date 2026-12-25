@@ -47,7 +47,7 @@ use crate::ai_requests_cmd::{
     policy_check_rules,
 };
 use crate::catalog::{
-    catalog_fields, export_inventory, gate_status, project_status, relation_mark,
+    catalog_fields, export_inventory, gate_status, project_status, relation_mark, table_note_save,
 };
 use crate::collab_cmd::{
     federation_diff_envs, governance_merge_apply, governance_split_apply, governance_split_status,
@@ -68,9 +68,10 @@ use crate::export_cmd::{
     export_report, export_weekly_report, sql_draft,
 };
 use crate::lineage::{
-    lineage_ai_repair_script, lineage_analyze, lineage_column_impact, lineage_export_file,
-    lineage_feedback_apply, lineage_feedback_preview, lineage_get, lineage_list, lineage_search,
-    lineage_staleness, table_quality_probe_plan, table_quality_probe_run,
+    lineage_ai_repair_script, lineage_analyze, lineage_auto_from_catalog,
+    lineage_catalog_sql_count, lineage_column_impact, lineage_export_file, lineage_feedback_apply,
+    lineage_feedback_preview, lineage_get, lineage_list, lineage_search, lineage_staleness,
+    table_quality_probe_plan, table_quality_probe_run,
 };
 use crate::notify::{
     notify_config_get, notify_config_save, notify_preview_digest, notify_send_test,
@@ -80,7 +81,8 @@ use crate::patrol::{
     patrol_history_list, patrol_ledger, patrol_pin_entry, patrol_run_now, patrol_schedule_script,
 };
 use crate::query::{
-    query_cancel, query_execute, query_history_list, saved_sql_list, saved_sql_open, saved_sql_save,
+    query_cancel, query_execute, query_history_list, saved_sql_delete, saved_sql_list,
+    saved_sql_open, saved_sql_rename, saved_sql_save,
 };
 use crate::remediation::{
     export_artifact, export_bundle, export_prefix_groups, export_status, remediation_preview,
@@ -210,11 +212,14 @@ pub fn run() {
             saved_sql_list,
             saved_sql_save,
             saved_sql_open,
+            saved_sql_rename,
+            saved_sql_delete,
             catalog_overview,
             project_status,
             gate_status,
             catalog_fields,
             table_detail,
+            table_note_save,
             relation_mark,
             annotation_save,
             governance_save_table,
@@ -240,6 +245,8 @@ pub fn run() {
             ai_models_draft,
             ai_lineage_analyze,
             lineage_analyze,
+            lineage_catalog_sql_count,
+            lineage_auto_from_catalog,
             lineage_ai_repair_script,
             lineage_save,
             lineage_list,

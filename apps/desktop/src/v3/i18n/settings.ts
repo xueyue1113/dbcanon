@@ -652,6 +652,12 @@ export const ZH_SETTINGS = {
   queryQuickLibrary: "历史与已存",
   queryQuickSavedTab: "已存与片段",
   queryQuickHistoryTab: "最近历史",
+  querySavedRename: "重命名",
+  querySavedRenamePlaceholder: "输入新文件名…",
+  querySavedRenamed: "已重命名",
+  querySavedDelete: "删除",
+  querySavedDeleteConfirm: "确认删除",
+  querySavedDeleted: "已删除",
 };
 
 export const EN_SETTINGS = {
@@ -1307,4 +1313,10 @@ export const EN_SETTINGS = {
   queryQuickLibrary: "History & Saved",
   queryQuickSavedTab: "Saved & Snippets",
   queryQuickHistoryTab: "Recent History",
+  querySavedRename: "Rename",
+  querySavedRenamePlaceholder: "New file name...",
+  querySavedRenamed: "Renamed",
+  querySavedDelete: "Delete",
+  querySavedDeleteConfirm: "Confirm delete",
+  querySavedDeleted: "Deleted",
 };

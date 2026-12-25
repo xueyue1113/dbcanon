@@ -23,6 +23,7 @@ import type {
   LoadRegistryOutcome,
   PublishResult,
   Registry,
+  SavedSqlEntry,
   ScanChangesResult,
   ScanResult,
   CompareChangesResult,
@@ -543,4 +544,23 @@ export async function semanticReopenBatch(input: {
   items: SemanticFieldKey[];
 }): Promise<SemanticAuditView> {
   return invoke<SemanticAuditView>(commands.semanticReopenBatch, { input });
+}
+
+export async function savedSqlRename(
+  projectRoot: string,
+  path: string,
+  name: string,
+): Promise<SavedSqlEntry> {
+  return invoke<SavedSqlEntry>("saved_sql_rename", {
+    input: { project_root: projectRoot, path, name },
+  });
+}
+
+export async function savedSqlDelete(
+  projectRoot: string,
+  path: string,
+): Promise<boolean> {
+  return invoke<boolean>("saved_sql_delete", {
+    input: { project_root: projectRoot, path },
+  });
 }

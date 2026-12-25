@@ -148,6 +148,7 @@ import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
 import { downloadBlob, tryCopyText } from "./clipboard";
 import { tauriQueryBackend } from "../api/query-backend";
+import { savedSqlDelete, savedSqlRename } from "../api";
 import { validateSql } from "../ipc";
 import type { ConnectionTarget, QueryHistoryListResult, SavedSqlEntry, TruncationReason } from "../types";
 import { catalogFields, tableDetail, type CatalogColumn } from "./api";
@@ -180,12 +181,19 @@ import {
 } from "./sqlCompletion";
 import { highlightText, type SqlTokenKind } from "./sqlHighlight";
 import { registerDismissable, useModal } from "./useModal";
+import { useVirtualList } from "./composables/useVirtualList";
 import type { CatalogTable } from "./api";
 
 const limit = ref(prefs.defaultLimit);
 const timeout = ref(prefs.defaultTimeout);
 const history = ref<QueryHistoryListResult | null>(null);
 const saved = ref<SavedSqlEntry[]>([]);
+const renamingSavedPath = ref<string | null>(null);
+const renamingSavedName = ref("");
+const savedActionBusy = ref(false);
+const confirmDeleteSavedPath = ref<string | null>(null);
+const colWidths = ref<Record<number, number>>({});
+let resizingCol: { index: number; startX: number; startWidth: number } | null = null;
 const closePending = ref<Tab | null>(null);
 const closePendingEl = ref<HTMLElement | null>(null);
 const closePendingOpen = computed(() => closePending.value !== null);
@@ -1264,6 +1272,55 @@ async function openSaved(path: string): Promise<void> {
   addTab(entry.title, entry.sql);
 }
 
+function startRenameSaved(entry: SavedSqlEntry): void {
+  confirmDeleteSavedPath.value = null;
+  renamingSavedPath.value = entry.path;
+  renamingSavedName.value = entry.title.replace(/\.sql$/i, "");
+}
+
+function cancelRenameSaved(): void {
+  renamingSavedPath.value = null;
+  renamingSavedName.value = "";
+}
+
+async function submitRenameSaved(entry: SavedSqlEntry): Promise<void> {
+  const root = projectRoot.value;
+  const nextName = renamingSavedName.value.trim();
+  if (!root || !nextName || savedActionBusy.value) return;
+  savedActionBusy.value = true;
+  try {
+    await savedSqlRename(root, entry.path, nextName);
+    cancelRenameSaved();
+    await loadSaved();
+    toast(t("querySavedRenamed"));
+  } catch (reason) {
+    showToast(String(reason), { tone: "error" });
+  } finally {
+    savedActionBusy.value = false;
+  }
+}
+
+async function handleDeleteSaved(entry: SavedSqlEntry): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || savedActionBusy.value) return;
+  if (confirmDeleteSavedPath.value !== entry.path) {
+    renamingSavedPath.value = null;
+    confirmDeleteSavedPath.value = entry.path;
+    return;
+  }
+  savedActionBusy.value = true;
+  try {
+    await savedSqlDelete(root, entry.path);
+    confirmDeleteSavedPath.value = null;
+    await loadSaved();
+    toast(t("querySavedDeleted"));
+  } catch (reason) {
+    showToast(String(reason), { tone: "error" });
+  } finally {
+    savedActionBusy.value = false;
+  }
+}
+
 function addTab(title = "", sql = DEFAULT_SQL): void {
   if (tabs.value.length >= MAX_TABS) return;
   const tab = createTab(sql);
@@ -1567,7 +1624,58 @@ function togglePinCol(colIndex: number): void {
 function pinnedLeftPx(colIndex: number): string | undefined {
   const pos = pinnedCols.value.indexOf(colIndex);
   if (pos === -1) return undefined;
-  return `${pos * 160}px`;
+  let offset = 0;
+  for (let i = 0; i < pos; i += 1) {
+    const prev = pinnedCols.value[i];
+    offset += colWidths.value[prev] ?? 160;
+  }
+  return `${offset}px`;
+}
+
+function thStyle(colIndex: number): Record<string, string> | undefined {
+  const style: Record<string, string> = {};
+  if (isColPinned(colIndex)) {
+    const left = pinnedLeftPx(colIndex);
+    if (left) style.left = left;
+  }
+  const w = colWidths.value[colIndex];
+  if (w) {
+    style.width = `${w}px`;
+    style.minWidth = `${w}px`;
+    style.maxWidth = `${w}px`;
+  }
+  return Object.keys(style).length ? style : undefined;
+}
+
+function onColResizeMove(event: MouseEvent): void {
+  if (!resizingCol) return;
+  const next = Math.max(64, Math.min(960, Math.round(resizingCol.startWidth + (event.clientX - resizingCol.startX))));
+  colWidths.value = { ...colWidths.value, [resizingCol.index]: next };
+}
+
+function onColResizeEnd(): void {
+  resizingCol = null;
+  window.removeEventListener("mousemove", onColResizeMove);
+  window.removeEventListener("mouseup", onColResizeEnd);
+}
+
+function startColResize(colIndex: number, event: MouseEvent): void {
+  const th = (event.currentTarget as HTMLElement | null)?.closest("th");
+  const measured = th ? th.getBoundingClientRect().width : 160;
+  resizingCol = {
+    index: colIndex,
+    startX: event.clientX,
+    startWidth: colWidths.value[colIndex] ?? Math.max(64, Math.round(measured)),
+  };
+  window.addEventListener("mousemove", onColResizeMove);
+  window.addEventListener("mouseup", onColResizeEnd);
+}
+
+function resetColWidth(colIndex: number): void {
+  if (!(colIndex in colWidths.value)) return;
+  const next = { ...colWidths.value };
+  delete next[colIndex];
+  colWidths.value = next;
 }
 
 interface QuerySnapshot {
@@ -1707,14 +1815,29 @@ const displayResultRows = computed(() => {
     if (typeof at === "number" && typeof bt === "number") {
       return (at - bt) * factor;
     }
+    const as = rawCell(av).trim();
+    const bs = rawCell(bv).trim();
+    if (as !== "" && bs !== "") {
+      const an = Number(as);
+      const bn = Number(bs);
+      if (Number.isFinite(an) && Number.isFinite(bn)) return (an - bn) * factor;
+    }
     if (isNumType) {
-      const an = Number(rawCell(av));
-      const bn = Number(rawCell(bv));
+      const an = Number(as);
+      const bn = Number(bs);
       if (Number.isFinite(an) && Number.isFinite(bn)) return (an - bn) * factor;
     }
     return rawCell(av).localeCompare(rawCell(bv), undefined, { numeric: true, sensitivity: "base" }) * factor;
   });
 });
+
+const {
+  containerRef: resultScrollRef,
+  visibleItems: virtualResultItems,
+  topPad: resultTopPad,
+  bottomPad: resultBottomPad,
+  onScroll: onResultScroll,
+} = useVirtualList(displayResultRows, { itemHeight: 32, overscan: 16, minVirtualizeCount: 80 });
 
 const activeColumnProfile = computed(() => {
   const result = resultView();
@@ -2832,6 +2955,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("click", onResultToolsDocClick);
   window.removeEventListener("click", onExportMenuDocClick);
   window.removeEventListener("click", onCellPopoverDocClick);
+  onColResizeEnd();
 });
 
 let inspectorKeyBound = false;
@@ -3101,32 +3225,113 @@ onMounted(() => {
           <div style="display:flex;flex-direction:column;gap:4px;max-height:200px;overflow-y:auto;">
             <template v-if="quickLibraryTab === 'saved'">
               <div v-if="!saved.length && !localSnippets.length" class="section-note">{{ t("savedEmpty") }}</div>
-              <button
+              <div
                 v-for="entry in saved"
                 :key="`ql-s-${entry.path}`"
-                type="button"
-                class="export-file-btn query-history-row"
-                @click="openSaved(entry.path); quickLibraryOpen = false"
+                class="ql-saved-row"
               >
-                <span class="mono query-saved-title">{{ entry.title }}</span>
-                <span class="section-note query-saved-time">{{ formatStamp(entry.updated_at, state.lang) }}</span>
-              </button>
-              <button
+                <form
+                  v-if="renamingSavedPath === entry.path"
+                  class="ql-saved-rename-form"
+                  @submit.prevent="submitRenameSaved(entry)"
+                >
+                  <input
+                    v-model="renamingSavedName"
+                    type="text"
+                    class="input ql-saved-rename-input"
+                    :placeholder="t('querySavedRenamePlaceholder')"
+                    :aria-label="t('querySavedRename')"
+                    :disabled="savedActionBusy"
+                    @keydown.esc.prevent="cancelRenameSaved()"
+                  />
+                  <button type="submit" class="btn btn-sm btn-ghost" :title="t('save')" :aria-label="t('save')" :disabled="savedActionBusy || !renamingSavedName.trim()">
+                    <Icon name="check" :size="12" />
+                  </button>
+                  <button type="button" class="btn btn-sm btn-ghost" :title="t('cancel')" :aria-label="t('cancel')" :disabled="savedActionBusy" @click="cancelRenameSaved()">
+                    <Icon name="close" :size="12" />
+                  </button>
+                </form>
+                <template v-else>
+                  <button
+                    type="button"
+                    class="export-file-btn query-history-row ql-saved-load"
+                    @click="openSaved(entry.path); quickLibraryOpen = false"
+                  >
+                    <span class="mono query-saved-title">{{ entry.title }}</span>
+                    <span class="section-note query-saved-time">{{ formatStamp(entry.updated_at, state.lang) }}</span>
+                  </button>
+                  <div class="ql-saved-actions">
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-ghost"
+                      :title="t('querySavedRename')"
+                      :aria-label="`${t('querySavedRename')} ${entry.title}`"
+                      :disabled="savedActionBusy"
+                      @click.stop="startRenameSaved(entry)"
+                    >
+                      <Icon name="pencil" :size="11" />
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-ghost"
+                      :class="{ 'is-confirm': confirmDeleteSavedPath === entry.path }"
+                      :title="confirmDeleteSavedPath === entry.path ? t('querySavedDeleteConfirm') : t('querySavedDelete')"
+                      :aria-label="`${t('querySavedDelete')} ${entry.title}`"
+                      :disabled="savedActionBusy"
+                      @click.stop="handleDeleteSaved(entry)"
+                    >
+                      <Icon v-if="confirmDeleteSavedPath !== entry.path" name="trash" :size="11" />
+                      <span v-else>{{ t("querySavedDeleteConfirm") }}</span>
+                    </button>
+                  </div>
+                </template>
+              </div>
+              <div
                 v-for="snip in localSnippets"
                 :key="`ql-n-${snip.id}`"
-                type="button"
-                class="export-file-btn query-history-row"
-                :title="snip.sql"
-                @click="loadSqlSafely(snip.sql, snip.title); quickLibraryOpen = false"
+                class="ql-saved-row"
               >
-                <span class="mono query-saved-title">{{ snip.title }}</span>
-                <span class="mono query-history-sql">{{ snip.sql.slice(0, 60) }}</span>
-              </button>
+                <button
+                  type="button"
+                  class="export-file-btn query-history-row ql-saved-load"
+                  :title="snip.sql"
+                  @click="loadSqlSafely(snip.sql, snip.title); quickLibraryOpen = false"
+                >
+                  <span class="mono query-saved-title">{{ snip.title }}</span>
+                  <span class="mono query-history-sql">{{ snip.sql.slice(0, 60) }}</span>
+                </button>
+                <div class="ql-saved-actions">
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-ghost"
+                    :title="t('querySnippetDelete')"
+                    :aria-label="`${t('querySnippetDelete')} ${snip.title}`"
+                    @click.stop="removeLocalSnippet(snip.id)"
+                  >
+                    <Icon name="trash" :size="11" />
+                  </button>
+                </div>
+              </div>
             </template>
             <template v-else>
+              <div v-if="(history?.entries ?? []).length" class="query-history-controls">
+                <input
+                  v-model="historyQuery"
+                  type="text"
+                  class="input query-history-search"
+                  :placeholder="t('historySearchPlaceholder')"
+                  :aria-label="t('historySearchPlaceholder')"
+                />
+                <div class="query-history-filters">
+                  <button type="button" class="query-history-pill" :class="{ active: historyStatusFilter === 'all' }" @click="historyStatusFilter = 'all'">{{ t("historyFilterAll") }}</button>
+                  <button type="button" class="query-history-pill" :class="{ active: historyStatusFilter === 'ok' }" @click="historyStatusFilter = 'ok'">{{ t("historyFilterOk") }}</button>
+                  <button type="button" class="query-history-pill" :class="{ active: historyStatusFilter === 'fail' }" @click="historyStatusFilter = 'fail'">{{ t("historyFilterFail") }}</button>
+                </div>
+              </div>
               <div v-if="!(history?.entries ?? []).length" class="section-note">{{ t("historyEmpty") }}</div>
+              <div v-else-if="!filteredHistory.length" class="section-note">{{ t("historyNoMatch") }}</div>
               <button
-                v-for="entry in history?.entries ?? []"
+                v-for="entry in filteredHistory"
                 :key="`ql-h-${entry.id}`"
                 type="button"
                 class="export-file-btn query-history-row"
@@ -3992,7 +4197,7 @@ onMounted(() => {
             {{ qText("暂无可透视的结果数据。", "No rows available to pivot.") }}
           </div>
         </div>
-        <div v-else class="table-wrap query-result-table">
+        <div v-else ref="resultScrollRef" class="table-wrap query-result-table" @scroll="onResultScroll">
           <table v-if="resultView()" class="precision-table">
             <thead>
               <tr>
@@ -4001,7 +4206,7 @@ onMounted(() => {
                   :key="`${colIndex}-${resultView()?.columns[colIndex]?.name}`"
                   class="query-sort-th"
                   :class="{ 'is-col-pinned': isColPinned(colIndex) }"
-                  :style="isColPinned(colIndex) ? { left: pinnedLeftPx(colIndex) } : undefined"
+                  :style="thStyle(colIndex)"
                 >
                   <div class="query-th-inner">
                     <button type="button" class="query-sort-btn" @click="toggleSort(colIndex)">
@@ -4031,45 +4236,57 @@ onMounted(() => {
                       <Icon name="barChart" :size="11" />
                     </button>
                   </div>
+                  <span
+                    class="query-col-resize-handle"
+                    @mousedown.stop.prevent="startColResize(colIndex, $event)"
+                    @dblclick.stop="resetColWidth(colIndex)"
+                    @click.stop
+                  />
                 </th>
               </tr>
             </thead>
             <tbody>
+              <tr v-if="resultTopPad > 0" aria-hidden="true">
+                <td :colspan="visibleColumnIndices.length || 1" :style="{ height: `${resultTopPad}px`, padding: 0, border: 0 }"></td>
+              </tr>
               <tr
-                v-for="item in displayResultRows"
-                :key="item.origIndex"
+                v-for="vRow in virtualResultItems"
+                :key="vRow.item.origIndex"
                 class="clickable-row"
                 :class="{
-                  'is-selected': inspectedRowIndex === item.origIndex,
-                  'is-diff-added': snapshotDiff.active && snapshotDiff.addedRows.has(item.origIndex),
+                  'is-selected': inspectedRowIndex === vRow.item.origIndex,
+                  'is-diff-added': snapshotDiff.active && snapshotDiff.addedRows.has(vRow.item.origIndex),
                 }"
-                @click="openRowInspector(item.origIndex)"
+                @click="openRowInspector(vRow.item.origIndex)"
               >
                 <td
                   v-for="cellIndex in visibleColumnIndices"
                   :key="cellIndex"
                   class="mono tabular query-cell-td"
                   :class="{
-                    'cell-null': isNullCell(item.row[cellIndex]),
+                    'cell-null': isNullCell(vRow.item.row[cellIndex]),
                     'is-col-pinned': isColPinned(cellIndex),
-                    'is-diff-changed': snapshotDiff.active && snapshotDiff.changedCells.has(`${item.origIndex}:${cellIndex}`),
+                    'is-diff-changed': snapshotDiff.active && snapshotDiff.changedCells.has(`${vRow.item.origIndex}:${cellIndex}`),
                   }"
-                  :style="isColPinned(cellIndex) ? { left: pinnedLeftPx(cellIndex) } : undefined"
-                  @dblclick.stop="openCellPopover($event, item.origIndex, cellIndex)"
+                  :style="thStyle(cellIndex)"
+                  @dblclick.stop="openCellPopover($event, vRow.item.origIndex, cellIndex)"
                 >
                   <span class="query-cell-inner">
-                    <span class="query-cell-text">{{ displayCell(item.row[cellIndex], resultView()?.columns[cellIndex]?.name) }}</span>
+                    <span class="query-cell-text">{{ displayCell(vRow.item.row[cellIndex], resultView()?.columns[cellIndex]?.name) }}</span>
                     <button
                       type="button"
                       class="query-cell-inspect-btn"
                       :title="qText('查看单元格 / JSON 格式化', 'Inspect cell / JSON')"
                       :aria-label="qText('查看单元格', 'Inspect cell')"
-                      @click.stop="openCellPopover($event, item.origIndex, cellIndex)"
+                      @click.stop="openCellPopover($event, vRow.item.origIndex, cellIndex)"
                     >
                       <Icon name="view" :size="10" />
                     </button>
                   </span>
                 </td>
+              </tr>
+              <tr v-if="resultBottomPad > 0" aria-hidden="true">
+                <td :colspan="visibleColumnIndices.length || 1" :style="{ height: `${resultBottomPad}px`, padding: 0, border: 0 }"></td>
               </tr>
               <tr v-if="!displayResultRows.length && (resultView()?.rows ?? []).length">
                 <td :colspan="visibleColumnIndices.length || 1" class="query-result-nomatch">
@@ -4080,89 +4297,6 @@ onMounted(() => {
           </table>
           <div v-else class="query-result-empty">
             <span>{{ t("resultEmpty") }}</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="query-history-grid">
-        <div class="well query-side-card">
-          <div class="query-side-head">
-            <h2 class="section-title">{{ t("historyTitle") }}</h2>
-            <span v-if="(history?.entries ?? []).length" class="section-note tabular">
-              {{ filteredHistory.length }} / {{ (history?.entries ?? []).length }}
-            </span>
-          </div>
-          <div v-if="(history?.entries ?? []).length" class="query-history-controls">
-            <input
-              v-model="historyQuery"
-              type="text"
-              class="input query-history-search"
-              :placeholder="t('historySearchPlaceholder')"
-              :aria-label="t('historySearchPlaceholder')"
-            />
-            <div class="query-history-filters">
-              <button type="button" class="query-history-pill" :class="{ active: historyStatusFilter === 'all' }" @click="historyStatusFilter = 'all'">{{ t("historyFilterAll") }}</button>
-              <button type="button" class="query-history-pill" :class="{ active: historyStatusFilter === 'ok' }" @click="historyStatusFilter = 'ok'">{{ t("historyFilterOk") }}</button>
-              <button type="button" class="query-history-pill" :class="{ active: historyStatusFilter === 'fail' }" @click="historyStatusFilter = 'fail'">{{ t("historyFilterFail") }}</button>
-            </div>
-          </div>
-          <div v-if="!(history?.entries ?? []).length" class="section-note">{{ t("historyEmpty") }}</div>
-          <div v-else-if="!filteredHistory.length" class="section-note">{{ t("historyNoMatch") }}</div>
-          <button
-            v-for="entry in filteredHistory"
-            :key="entry.id"
-            type="button"
-            class="export-file-btn query-history-row"
-            @click="loadSqlSafely(entry.sql)"
-          >
-            <span class="mono query-history-time">{{ formatStamp(entry.executed_at, state.lang) }}</span>
-            <span class="query-history-mark" :class="entry.success ? 'ok' : 'fail'">{{ entry.success ? "✓" : "✕" }}</span>
-            <span class="mono query-history-sql">{{ entry.sql.slice(0, 60) }}</span>
-          </button>
-        </div>
-        <div class="well query-side-card">
-          <div class="query-side-head">
-            <h2 class="section-title">{{ t("savedTitle") }}</h2>
-          </div>
-          <div v-if="!saved.length" class="section-note">{{ t("savedEmpty") }}</div>
-          <button
-            v-for="entry in saved"
-            :key="entry.path"
-            type="button"
-            class="export-file-btn query-history-row"
-            @click="openSaved(entry.path)"
-          >
-            <span class="mono query-saved-title">{{ entry.title }}</span>
-            <span class="section-note query-saved-time">{{ formatStamp(entry.updated_at, state.lang) }}</span>
-          </button>
-          <div class="query-side-head query-snippets-subhead">
-            <h3 class="section-title">{{ t("querySnippetsTitle") }}</h3>
-            <span class="section-note tabular">{{ localSnippets.length }}</span>
-          </div>
-          <div v-if="!localSnippets.length" class="section-note">{{ t("querySnippetsEmpty") }}</div>
-          <div
-            v-for="snip in localSnippets"
-            :key="snip.id"
-            class="query-snippet-row"
-          >
-            <button
-              type="button"
-              class="export-file-btn query-history-row query-snippet-load"
-              :title="snip.sql"
-              @click="loadSqlSafely(snip.sql, snip.title)"
-            >
-              <span class="mono query-saved-title">{{ snip.title }}</span>
-              <span class="mono query-history-sql">{{ snip.sql.slice(0, 48) }}</span>
-            </button>
-            <button
-              type="button"
-              class="btn btn-sm btn-ghost query-snippet-del"
-              :title="t('querySnippetDelete')"
-              :aria-label="`${t('querySnippetDelete')} ${snip.title}`"
-              @click="removeLocalSnippet(snip.id)"
-            >
-              <Icon name="trash" :size="12" />
-            </button>
           </div>
         </div>
       </div>
@@ -4300,3 +4434,47 @@ onMounted(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.query-col-resize-handle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 5px;
+  height: 100%;
+  cursor: col-resize;
+  user-select: none;
+}
+.query-col-resize-handle:hover {
+  background: var(--dc-accent-line);
+}
+.ql-saved-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.ql-saved-load {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.ql-saved-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.ql-saved-actions .is-confirm {
+  color: var(--dc-danger);
+}
+.ql-saved-rename-form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+}
+.ql-saved-rename-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+}
+</style>

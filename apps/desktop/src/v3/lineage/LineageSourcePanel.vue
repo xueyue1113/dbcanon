@@ -8,6 +8,7 @@ import type {
   EgoLineageResult,
   HubTableRank,
   LineageIndexEntry,
+  LineageCatalogSqlSummary,
   LineageStaleInfo,
 } from "../api";
 import type { Lang } from "../i18n";
@@ -39,6 +40,8 @@ const props = defineProps<{
   staleInfo: LineageStaleInfo[];
   catalogOverview: CatalogLineageOverview | null;
   catalogBusy: boolean;
+  catalogSqlSummary?: LineageCatalogSqlSummary | null;
+  catalogExtractBusy?: boolean;
   egoFocusQuery: string;
   egoTableOptions: string[];
   egoDirection: "both" | "upstream" | "downstream";
@@ -73,6 +76,7 @@ const emit = defineEmits<{
   openSaved: [entry: LineageIndexEntry];
   deleteSaved: [entry: LineageIndexEntry];
   refreshCatalog: [];
+  autoExtractCatalog: [];
   openEgo: [tableName: string];
   updateCsvMapping: [fileId: number, patch: Partial<CsvMappingConfig>];
 }>();
@@ -241,6 +245,26 @@ async function copySqlSnippet(file: LineageInputFile): Promise<void> {
     </div>
 
     <div v-show="sideTab === 'sources'" class="lineage-side-pane">
+      <section v-if="catalogSqlSummary && catalogSqlSummary.total > 0" class="lineage-card">
+        <div class="lineage-card-head">
+          <div>
+            <h2 class="section-title">{{ t("lineageAutoExtractCompact", catalogSqlSummary.total) }}</h2>
+            <p class="section-note">{{ t("lineageAutoExtractHint", catalogSqlSummary.view_count, catalogSqlSummary.routine_count) }}</p>
+          </div>
+        </div>
+        <div class="lineage-run-bar">
+          <span class="lineage-run-hint"></span>
+          <button
+            class="btn btn-sm btn-primary"
+            type="button"
+            :disabled="busy || catalogExtractBusy"
+            @click="emit('autoExtractCatalog')"
+          >
+            <Icon :name="catalogExtractBusy ? 'scan' : 'sparkles'" :size="12" />
+            <span>{{ catalogExtractBusy ? t("lineageAnalyzingShort") : t("lineageAutoExtractCompact", catalogSqlSummary.total) }}</span>
+          </button>
+        </div>
+      </section>
       <section
         class="lineage-card lineage-drop-card"
         :class="{ 'is-drag-over': dragOver }"

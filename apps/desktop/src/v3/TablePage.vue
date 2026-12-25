@@ -41,6 +41,7 @@ import {
   governanceSaveTable,
   lineageEgoGraph,
   tableDetail,
+  tableNoteSave,
   tableQualityProbePlan,
   tableQualityProbeRun,
   type CatalogColumn,
@@ -497,7 +498,29 @@ watch(
 const columns = computed(() => detail.value?.columns ?? []);
 const fieldFilterMode = ref<"all" | "missing" | "pii" | "recent7d">("all");
 const typeFamilyFilter = ref<"all" | "number" | "text" | "datetime" | "other">("all");
+const colQueryInput = ref("");
 const columnQuery = ref("");
+let colQueryTimer: ReturnType<typeof setTimeout> | null = null;
+watch(colQueryInput, (val) => {
+  if (colQueryTimer !== null) {
+    clearTimeout(colQueryTimer);
+    colQueryTimer = null;
+  }
+  if (val === "") {
+    columnQuery.value = "";
+    return;
+  }
+  colQueryTimer = setTimeout(() => {
+    colQueryTimer = null;
+    columnQuery.value = val;
+  }, 150);
+});
+onBeforeUnmount(() => {
+  if (colQueryTimer !== null) {
+    clearTimeout(colQueryTimer);
+    colQueryTimer = null;
+  }
+});
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 function classifyTypeFamily(dataType: string): "number" | "text" | "datetime" | "other" {
@@ -570,6 +593,7 @@ watch(
   () => {
     fieldFilterMode.value = "all";
     typeFamilyFilter.value = "all";
+    colQueryInput.value = "";
     columnQuery.value = "";
     fieldPage.value = 0;
   },
@@ -836,8 +860,19 @@ registerDismissable({
   },
 });
 
+watch(
+  drawerOpen,
+  (open) => {
+    if (open) {
+      window.addEventListener("keydown", onDrawerStepKey);
+    } else {
+      window.removeEventListener("keydown", onDrawerStepKey);
+    }
+  },
+  { immediate: true },
+);
+
 onMounted(() => {
-  window.addEventListener("keydown", onDrawerStepKey);
   window.addEventListener("click", onRecipeDocClick);
 });
 
@@ -1448,6 +1483,52 @@ const tableGovOwner = ref("");
 const tableGovDomain = ref("");
 const tableGovTags = ref("");
 
+const tableNoteEditing = ref(false);
+const tableNoteDraft = ref("");
+const tableNoteSaving = ref(false);
+const tableNoteText = computed(() => (detail.value?.table_note ?? "").trim());
+
+watch(
+  () => detail.value?.table?.name ?? "",
+  () => {
+    tableNoteEditing.value = false;
+    tableNoteDraft.value = (detail.value?.table_note ?? "").trim();
+  },
+  { immediate: true },
+);
+
+watch(
+  () => detail.value?.table_note ?? "",
+  (val) => {
+    if (!tableNoteEditing.value) tableNoteDraft.value = val.trim();
+  },
+);
+
+async function saveTableNote(): Promise<void> {
+  const current = table.value;
+  const root = projectRoot.value;
+  if (!current || !root || tableNoteSaving.value) return;
+  tableNoteSaving.value = true;
+  try {
+    const cleaned = tableNoteDraft.value.trim();
+    const res = await tableNoteSave({
+      project_root: root,
+      table: current.name,
+      note: cleaned || null,
+    });
+    if (detail.value && detail.value.table.name === current.name) {
+      detail.value = { ...detail.value, table_note: res.note };
+    }
+    tableNoteDraft.value = (res.note ?? "").trim();
+    tableNoteEditing.value = false;
+    showToast(t("tableNoteSaved"), { tone: "success" });
+  } catch (reason) {
+    showToast(String(reason), { tone: "error" });
+  } finally {
+    tableNoteSaving.value = false;
+  }
+}
+
 const colGovSaving = ref(false);
 const colGovLevel = ref<string>("");
 const colGovPiiState = ref<string>("");
@@ -1901,6 +1982,39 @@ function jumpToErNeighbor(name: string): void {
               </span>
             </div>
             <p class="page-subtitle">{{ table.comment || t("tableMissing") }}</p>
+            <div v-if="tableNoteEditing" class="table-note-edit-row">
+              <input
+                v-model="tableNoteDraft"
+                class="dc-input dc-input--sm table-note-input"
+                type="text"
+                :placeholder="t('tableNotePlaceholder')"
+                :aria-label="t('tableNoteLabel')"
+                @keydown.enter.prevent="saveTableNote()"
+                @keydown.esc.prevent="tableNoteEditing = false; tableNoteDraft = tableNoteText"
+              />
+              <button type="button" class="dc-btn dc-btn--sm dc-btn--primary" :disabled="tableNoteSaving" @click="saveTableNote()">
+                {{ t("tableNoteSaveBtn") }}
+              </button>
+              <button type="button" class="dc-btn dc-btn--sm" @click="tableNoteEditing = false; tableNoteDraft = tableNoteText">
+                {{ t("cancel") }}
+              </button>
+            </div>
+            <div v-else-if="tableNoteText" class="table-note-row">
+              <span class="table-note-badge">{{ t("tableNoteLabel") }}</span>
+              <span class="table-note-text">{{ tableNoteText }}</span>
+              <button
+                type="button"
+                class="dc-btn dc-btn--sm dc-btn--ghost"
+                @click="tableNoteDraft = tableNoteText; tableNoteEditing = true"
+              >{{ t("tableNoteEditBtn") }}</button>
+            </div>
+            <div v-else class="table-note-row">
+              <button
+                type="button"
+                class="dc-btn dc-btn--sm dc-btn--ghost"
+                @click="tableNoteDraft = ''; tableNoteEditing = true"
+              >{{ t("tableNoteEditBtn") }}</button>
+            </div>
           </div>
           <div class="title-actions">
             <button type="button" class="dc-btn dc-btn--primary" @click="openInQueryPreview()">
@@ -2065,6 +2179,21 @@ function jumpToErNeighbor(name: string): void {
               <span class="gov-editor-label">{{ t("govTagsLabel") }}</span>
               <input v-model="tableGovTags" class="dc-input dc-input--sm" type="text" :placeholder="t('govTagsPlaceholder')" />
             </label>
+          </div>
+          <div class="gov-editor-row table-note-gov-row">
+            <label class="gov-editor-field table-note-gov-field">
+              <span class="gov-editor-label">{{ t("tableNoteLabel") }}</span>
+              <input
+                v-model="tableNoteDraft"
+                class="dc-input dc-input--sm"
+                type="text"
+                :placeholder="t('tableNotePlaceholder')"
+                @keydown.enter.prevent="saveTableNote()"
+              />
+            </label>
+            <button type="button" class="dc-btn dc-btn--sm" :disabled="tableNoteSaving" @click="saveTableNote()">
+              {{ t("tableNoteSaveBtn") }}
+            </button>
           </div>
           <div class="gov-editor-actions">
             <button type="button" class="dc-btn dc-btn--sm" @click="tableGovOpen = false">{{ t("cancel") }}</button>
@@ -2555,7 +2684,7 @@ function jumpToErNeighbor(name: string): void {
           <div class="dc-search table-col-search">
             <span class="dc-search__icon"><Icon name="search" :size="12" /></span>
             <input
-              v-model="columnQuery"
+              v-model="colQueryInput"
               class="dc-input dc-input--sm"
               type="text"
               :placeholder="t('tableColSearchPlaceholder')"
@@ -2666,7 +2795,7 @@ function jumpToErNeighbor(name: string): void {
                 <button
                   type="button"
                   class="dc-btn dc-btn--sm"
-                  @click="fieldFilterMode = 'all'; typeFamilyFilter = 'all'; columnQuery = ''"
+                  @click="fieldFilterMode = 'all'; typeFamilyFilter = 'all'; colQueryInput = ''; columnQuery = ''"
                 >
                   {{ t("tableColFilterReset") }}
                 </button>
@@ -2710,29 +2839,32 @@ function jumpToErNeighbor(name: string): void {
         <div class="table-drawer-ident">
           <div id="table-drawer-title" class="modal-title mono">{{ drawer.table }}.{{ drawer.name }}</div>
           <div class="section-note tabular">
-            {{ drawer.data_type }} · {{ drawer.nullable ? t("nullable") : t("nonNull") }}<template v-if="drawerIndex >= 0"> · {{ drawerIndex + 1 }} / {{ filteredColumns.length }}</template>
+            {{ drawer.data_type }} · {{ drawer.nullable ? t("nullable") : t("nonNull") }}
           </div>
         </div>
         <div class="table-drawer-head-actions">
           <button
             type="button"
-            class="dc-btn dc-btn--icon dc-btn--sm"
+            class="dc-btn dc-btn--sm"
             :disabled="!canStepPrev"
             :aria-label="t('drawerPrevColHint')"
             :title="t('drawerPrevColHint')"
             @click="stepDrawer(-1)"
           >
-            <Icon name="chevronUp" :size="14" />
+            <span>← {{ t("drawerPrevCol") }}</span>
           </button>
+          <span v-if="drawerIndex >= 0" class="drawer-step-counter mono tabular">
+            {{ drawerIndex + 1 }} / {{ filteredColumns.length }}
+          </span>
           <button
             type="button"
-            class="dc-btn dc-btn--icon dc-btn--sm"
+            class="dc-btn dc-btn--sm"
             :disabled="!canStepNext"
             :aria-label="t('drawerNextColHint')"
             :title="t('drawerNextColHint')"
             @click="stepDrawer(1)"
           >
-            <Icon name="chevronDown" :size="14" />
+            <span>{{ t("drawerNextCol") }} →</span>
           </button>
           <button class="dc-btn dc-btn--icon dc-btn--sm" :aria-label="t('close')" @click="closeDrawer()">
             <Icon name="close" :size="14" />
@@ -3553,5 +3685,53 @@ function jumpToErNeighbor(name: string): void {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.table-note-row,
+.table-note-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.table-note-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--dc-line);
+  background: var(--dc-inset);
+  color: var(--dc-text-2);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.table-note-text {
+  font-size: 12.5px;
+  color: var(--dc-text-2);
+  overflow-wrap: anywhere;
+}
+
+.table-note-input {
+  flex: 1 1 260px;
+  max-width: 520px;
+}
+
+.table-note-gov-row {
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.table-note-gov-field {
+  flex: 1 1 260px;
+}
+
+.drawer-step-counter {
+  font-size: 11.5px;
+  color: var(--dc-text-3);
+  padding: 0 2px;
+  white-space: nowrap;
 }
 </style>

@@ -301,9 +301,15 @@ async function copyDiffText(): Promise<void> {
   toast(t("toastCopied"));
 }
 
-const compareRunsOpen = ref(false);
-const compareRunA = ref("");
-const compareRunB = ref("");
+const comparePanelEl = ref<HTMLElement | null>(null);
+const archiveDirPath = computed(() => history.value?.archive_dir ?? plan.value?.archive_dir ?? "");
+const archiveCountTitle = computed(() =>
+  archiveDirPath.value ? `${t("patrolPlanArchive")}: ${archiveDirPath.value}` : undefined,
+);
+
+function jumpToComparePanel(): void {
+  comparePanelEl.value?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
 
 const sparklineData = computed(() => {
   const list = entries.value.slice(0, 20).reverse();
@@ -333,8 +339,8 @@ const sparklineData = computed(() => {
 
 const runDelta = computed(() => {
   if (entries.value.length < 2) return null;
-  const idA = compareRunA.value || entries.value[1]?.id || "";
-  const idB = compareRunB.value || entries.value[0]?.id || "";
+  const idA = diffFrom.value || entries.value[1]?.id || "";
+  const idB = diffTo.value || entries.value[0]?.id || "";
   const a = entries.value.find((e) => e.id === idA);
   const b = entries.value.find((e) => e.id === idB);
   if (!a || !b) return null;
@@ -596,8 +602,6 @@ async function load(): Promise<void> {
     history.value = nextHistory;
     if (!diffFrom.value) diffFrom.value = history.value.entries[1]?.id ?? "";
     if (!diffTo.value) diffTo.value = history.value.entries[0]?.id ?? "";
-    if (!compareRunA.value) compareRunA.value = history.value.entries[1]?.id ?? "";
-    if (!compareRunB.value) compareRunB.value = history.value.entries[0]?.id ?? "";
   } catch (reason) {
     if (seq !== patrolLoadSeq) return;
     error.value = String(reason);
@@ -826,8 +830,6 @@ watch(projectRoot, () => {
   diffNote.value = "";
   diffFrom.value = "";
   diffTo.value = "";
-  compareRunA.value = "";
-  compareRunB.value = "";
   fedResult.value = null;
   fedError.value = "";
   error.value = "";
@@ -881,8 +883,6 @@ onMounted(() => {
         <span class="mono section-note">
           {{ history?.next_run_at ? t("patrolNextRun", formatStamp(history.next_run_at, state.lang)) : t("patrolNoPlan") }}
         </span>
-        <span class="policy-sep">·</span>
-        <span class="mono section-note">{{ history?.archive_dir ?? plan?.archive_dir ?? "—" }}</span>
       </div>
       <p v-if="plan?.enabled" class="section-note patrol-note">{{ t("patrolInAppHint") }}</p>
       <p v-if="lastRun" class="mono section-note patrol-note" role="status">{{ lastRun }}</p>
@@ -1019,7 +1019,7 @@ onMounted(() => {
             <strong class="patrol-kpi-num tabular">{{ latestSummary.latest.issue_count }}</strong>
             <span v-if="latestSummary.issueDeltaText" class="section-note tabular">{{ t("patrolKpiDeltaPrev", latestSummary.issueDeltaText) }}</span>
           </div>
-          <span class="section-note">{{ t("patrolEntryCount", entries.length) }}</span>
+          <span class="section-note" :title="archiveCountTitle">{{ t("patrolEntryCount", entries.length) }}</span>
         </div>
         <div class="patrol-kpi-card">
           <span class="patrol-kpi-label">{{ t("patrolKpiChanges") }}</span>
@@ -1064,48 +1064,14 @@ onMounted(() => {
           </circle>
         </svg>
         <button
+          v-if="entries.length > 1"
           type="button"
           class="btn btn-sm"
-          :class="{ 'btn-primary': compareRunsOpen }"
-          @click="compareRunsOpen = !compareRunsOpen"
+          @click="jumpToComparePanel()"
         >
           <Icon name="barChart" :size="12" />
           <span>{{ t("patrolCompareRunsToggle") }}</span>
         </button>
-      </div>
-
-      <div v-if="compareRunsOpen && runDelta" class="well patrol-well-tight patrol-delta-panel">
-        <div class="patrol-delta-head">
-          <select v-model="compareRunA" class="select patrol-diff-select" :aria-label="t('patrolCompareRunA')">
-            <option v-for="entry in entries" :key="'a-' + entry.id" :value="entry.id">
-              {{ formatStamp(entry.created_at, state.lang) }} · {{ shortId(entry.id) }}
-            </option>
-          </select>
-          <span class="section-note">→</span>
-          <select v-model="compareRunB" class="select patrol-diff-select" :aria-label="t('patrolCompareRunB')">
-            <option v-for="entry in entries" :key="'b-' + entry.id" :value="entry.id">
-              {{ formatStamp(entry.created_at, state.lang) }} · {{ shortId(entry.id) }}
-            </option>
-          </select>
-          <button type="button" class="btn btn-sm" @click="copyRunDeltaMarkdown()">
-            <Icon name="copy" :size="12" />
-            <span>{{ t("patrolCopyDeltaMd") }}</span>
-          </button>
-        </div>
-        <div class="patrol-delta-metrics tabular">
-          <span class="patrol-delta-pill" :class="runDelta.issueDelta > 0 ? 'is-up' : runDelta.issueDelta < 0 ? 'is-down' : ''">
-            {{ t("patrolDeltaIssues") }}: <strong>{{ runDelta.issueDeltaText }}</strong>
-          </span>
-          <span class="patrol-delta-pill is-up">
-            {{ t("patrolDeltaNew") }}: <strong>+{{ runDelta.added }}</strong>
-          </span>
-          <span class="patrol-delta-pill is-down">
-            {{ t("patrolDeltaResolved") }}: <strong>-{{ runDelta.resolved }}</strong>
-          </span>
-          <span class="patrol-delta-pill">
-            {{ t("patrolDeltaChanges") }}: <strong>{{ runDelta.changeDeltaText }}</strong>
-          </span>
-        </div>
       </div>
 
       <section class="well patrol-well" :aria-label="t('patrolBloatTitle')">
@@ -1207,7 +1173,7 @@ onMounted(() => {
       <div class="well patrol-well">
         <div class="section-head">
           <h2 class="section-title">{{ t("patrolTimeline") }}</h2>
-          <span class="badge mono">{{ t("patrolEntryCount", entries.length) }}</span>
+          <span class="badge mono" :title="archiveCountTitle">{{ t("patrolEntryCount", entries.length) }}</span>
         </div>
         <div v-if="entries.length" class="patrol-filter-bar">
           <div class="dc-search patrol-filter-search">
@@ -1252,28 +1218,46 @@ onMounted(() => {
         </div>
       </div>
 
-      <div v-if="entries.length > 1" class="well patrol-well-tight">
+      <div v-if="entries.length > 1" ref="comparePanelEl" class="well patrol-well-tight patrol-delta-panel">
         <div class="section-head">
           <h2 class="section-title">{{ t("patrolDiffTitle") }}</h2>
           <span class="section-note">{{ t("patrolCompareHint") }}</span>
         </div>
         <div class="patrol-diff-row">
-          <select v-model="diffFrom" class="select patrol-diff-select" :aria-label="t('patrolDiffTitle')">
+          <select v-model="diffFrom" class="select patrol-diff-select" :aria-label="t('patrolCompareRunA')">
             <option v-for="entry in entries" :key="entry.id" :value="entry.id">
               {{ formatStamp(entry.created_at, state.lang) }} · {{ shortId(entry.id) }}
             </option>
           </select>
           <span class="section-note">→</span>
-          <select v-model="diffTo" class="select patrol-diff-select" :aria-label="t('patrolDiffTitle')">
+          <select v-model="diffTo" class="select patrol-diff-select" :aria-label="t('patrolCompareRunB')">
             <option v-for="entry in entries" :key="entry.id" :value="entry.id">
               {{ formatStamp(entry.created_at, state.lang) }} · {{ shortId(entry.id) }}
             </option>
           </select>
           <button class="btn btn-sm" :disabled="samePair" @click="compare()">{{ t("patrolCompare") }}</button>
+          <button v-if="runDelta" type="button" class="btn btn-sm" @click="copyRunDeltaMarkdown()">
+            <Icon name="copy" :size="12" />
+            <span>{{ t("patrolCopyDeltaMd") }}</span>
+          </button>
           <button v-if="diffText" type="button" class="btn btn-sm" @click="copyDiffText()">
             <Icon name="copy" :size="12" />
             <span>{{ t("patrolCopyDiff") }}</span>
           </button>
+        </div>
+        <div v-if="runDelta" class="patrol-delta-metrics tabular">
+          <span class="patrol-delta-pill" :class="runDelta.issueDelta > 0 ? 'is-up' : runDelta.issueDelta < 0 ? 'is-down' : ''">
+            {{ t("patrolDeltaIssues") }}: <strong>{{ runDelta.issueDeltaText }}</strong>
+          </span>
+          <span class="patrol-delta-pill is-up">
+            {{ t("patrolDeltaNew") }}: <strong>+{{ runDelta.added }}</strong>
+          </span>
+          <span class="patrol-delta-pill is-down">
+            {{ t("patrolDeltaResolved") }}: <strong>-{{ runDelta.resolved }}</strong>
+          </span>
+          <span class="patrol-delta-pill">
+            {{ t("patrolDeltaChanges") }}: <strong>{{ runDelta.changeDeltaText }}</strong>
+          </span>
         </div>
         <p v-if="samePairNote" class="cw-warn" role="alert">
           <Icon name="alert" :size="12" />

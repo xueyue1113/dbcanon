@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import ErrorBanner from "./ErrorBanner.vue";
+import GovSwitch from "./GovSwitch.vue";
 import Icon from "./Icon.vue";
 import SegmentedTabs, { type SegmentedTabItem } from "./SegmentedTabs.vue";
 import {
@@ -1247,10 +1248,11 @@ onMounted(() => {
                       <td><input v-model="val.code" class="dc-input dc-input--sm dc-mono" @input="stdCodesetsDirty = true" /></td>
                       <td><input v-model="val.label" class="dc-input dc-input--sm" @input="stdCodesetsDirty = true" /></td>
                       <td>
-                        <label class="std-active-toggle">
-                          <input v-model="val.active" type="checkbox" @change="stdCodesetsDirty = true" />
-                          <span>{{ val.active ? t("stdActiveYes") : t("stdActiveNo") }}</span>
-                        </label>
+                        <GovSwitch
+                          :model-value="val.active"
+                          :label="val.active ? t('stdActiveYes') : t('stdActiveNo')"
+                          @update:model-value="val.active = $event; stdCodesetsDirty = true"
+                        />
                       </td>
                       <td class="std-col-actions">
                         <button type="button" class="btn btn-sm btn-quiet" @click="removeCodesetValue(cs, vIdx)"><Icon name="trash" :size="12" /></button>

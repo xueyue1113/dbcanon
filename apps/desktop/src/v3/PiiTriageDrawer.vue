@@ -563,6 +563,7 @@ async function runPruneStale(): Promise<void> {
           >
             <input
               type="checkbox"
+              class="triage-item-check"
               :checked="selectedPii.has(piiKey(item.table, item.column))"
               @click.stop
               @change="togglePii(item.table, item.column)"
@@ -648,6 +649,7 @@ async function runPruneStale(): Promise<void> {
           >
             <input
               type="checkbox"
+              class="triage-item-check"
               :checked="selectedTables.has(tbl)"
               @click.stop
               @change="toggleTable(tbl)"

@@ -234,6 +234,25 @@ export interface LineageBatchReviewResult {
   updated_count: number;
 }
 
+export interface LineageCatalogSqlSummary {
+  view_count: number;
+  routine_count: number;
+  total: number;
+}
+
+export function lineageCatalogSqlCount(project_root: string): Promise<LineageCatalogSqlSummary> {
+  return invoke<LineageCatalogSqlSummary>("lineage_catalog_sql_count", { input: { project_root } });
+}
+
+export function lineageAutoFromCatalog(
+  project_root: string,
+  dialect?: string | null,
+): Promise<LineageAnalyzeView> {
+  return invoke<LineageAnalyzeView>("lineage_auto_from_catalog", {
+    input: { project_root, dialect: dialect ?? null },
+  });
+}
+
 export function lineageAnalyze(input: LineageAnalyzeInput): Promise<LineageAnalyzeView> {
   return invoke<LineageAnalyzeView>("lineage_analyze", { input });
 }

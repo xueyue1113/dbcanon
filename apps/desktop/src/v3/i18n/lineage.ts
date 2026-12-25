@@ -132,7 +132,7 @@ export const ZH_LINEAGE = {
   lineageHideScriptNodes: "折叠脚本节点",
   lineageBranchSelect: "按血缘分支筛选",
   lineageBranchAll: (n: number) => `全部分支 (${n})`,
-  lineageGraphSearchPlaceholder: "搜索表名、脚本或问题原因…",
+  lineageGraphSearchPlaceholder: "搜索表名、表.字段、脚本或问题原因…",
   lineageClearFocus: (name: string) => `聚焦: ${name}`,
   lineageBackPrev: "返回上一张表",
   lineageBackAll: "返回全部血缘",
@@ -523,6 +523,12 @@ export const ZH_LINEAGE = {
   lineageInspectorTopology: "拓扑",
   lineageInspectorTaint: "污点",
   lineageInspectorPrompt: "外部 AI 提示词",
+  lineageAutoExtractBtn: (n: number) => `从已扫描视图自动抽取血缘 (${n})`,
+  lineageAutoExtractCompact: (n: number) => `自动抽取视图血缘 (${n})`,
+  lineageAutoExtractHint: (views: number, routines: number) => `检测到 ${views} 个视图、${routines} 个例程，无需导出 SQL 即可一键抽取`,
+  lineageAutoExtractDone: (edges: number, nodes: number) => `已自动抽取 ${nodes} 个节点、${edges} 条血缘关系`,
+  lineageColumnMatchJump: (table: string, col: string) => `已定位字段 ${table}.${col}`,
+  lineageColumnMatchesLabel: "匹配的字段",
 };
 
 export const EN_LINEAGE = {
@@ -660,7 +666,7 @@ export const EN_LINEAGE = {
   lineageHideScriptNodes: "Collapse script nodes",
   lineageBranchSelect: "Filter by lineage branch",
   lineageBranchAll: (n: number) => `All branches (${n})`,
-  lineageGraphSearchPlaceholder: "Search table, script, or issue...",
+  lineageGraphSearchPlaceholder: "Search table, table.column, script, or issue...",
   lineageClearFocus: (name: string) => `Focus: ${name}`,
   lineageBackPrev: "Back to previous table",
   lineageBackAll: "Back to full lineage",
@@ -1050,4 +1056,10 @@ export const EN_LINEAGE = {
   lineageInspectorTopology: "Topology",
   lineageInspectorTaint: "Taint",
   lineageInspectorPrompt: "External AI Prompt",
+  lineageAutoExtractBtn: (n: number) => `Auto-extract view lineage (${n})`,
+  lineageAutoExtractCompact: (n: number) => `Auto-extract views (${n})`,
+  lineageAutoExtractHint: (views: number, routines: number) => `Found ${views} views and ${routines} routines; extract lineage in one click`,
+  lineageAutoExtractDone: (edges: number, nodes: number) => `Auto-extracted ${nodes} nodes and ${edges} edges`,
+  lineageColumnMatchJump: (table: string, col: string) => `Located column ${table}.${col}`,
+  lineageColumnMatchesLabel: "Matching columns",
 };

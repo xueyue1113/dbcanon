@@ -2,8 +2,10 @@ import { computed, ref } from "vue";
 import { tryCopyText } from "../clipboard";
 import {
   lineageAnalyze,
+  lineageAutoFromCatalog,
   lineageBatchReview,
   lineageCatalogOverview,
+  lineageCatalogSqlCount,
   lineageDelete,
   lineageEgoGraph,
   lineageExportFile,
@@ -15,6 +17,7 @@ import {
   lineageStaleness,
   type CatalogLineageOverview,
   type EgoLineageResult,
+  type LineageCatalogSqlSummary,
   type LineageEdge,
   type LineageGraph,
   type LineageIndexEntry,
@@ -27,7 +30,7 @@ import {
   exportLineageSvgString,
   type LineageNodeMeta,
 } from "../lineageViewer";
-import { aiConfig, describe, projectRoot, showToast, state, t } from "../state";
+import { activeConnection, aiConfig, describe, projectRoot, showToast, state, t } from "../state";
 import type { LineageInputFile } from "./LineageSourcePanel.vue";
 import {
   MAX_FILES,
@@ -36,7 +39,7 @@ import {
   readPickedFiles,
   triggerBrowserDownload,
 } from "./lineageHelpers";
-import { prepareFilePayload, type CsvMappingConfig, type LineageTableRow } from "./useLineageGraph";
+import { GRAPH_NODE_CAP, prepareFilePayload, type CsvMappingConfig, type LineageTableRow } from "./useLineageGraph";
 
 interface PreEgoSnapshot {
   graph: LineageGraph;
@@ -113,6 +116,8 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
   const actor = ref(localStorage.getItem("dbcanon.v3.actor") ?? "");
   const catalogOverview = ref<CatalogLineageOverview | null>(null);
   const catalogBusy = ref(false);
+  const catalogSqlSummary = ref<LineageCatalogSqlSummary | null>(null);
+  const catalogExtractBusy = ref(false);
   const egoFocusQuery = ref("");
   const egoHistory = ref<string[]>([]);
   const egoDirection = ref<"both" | "upstream" | "downstream">("both");
@@ -352,6 +357,53 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     catalogBusy.value = true;
     catalogOverview.value = await lineageCatalogOverview(root.value).catch(() => null);
     catalogBusy.value = false;
+  }
+
+  async function refreshCatalogSqlSummary(): Promise<void> {
+    if (!root.value) {
+      catalogSqlSummary.value = null;
+      return;
+    }
+    const summary = await lineageCatalogSqlCount(root.value).catch(() => null);
+    if (summary && typeof summary.total === "number") {
+      catalogSqlSummary.value = summary;
+    } else {
+      catalogSqlSummary.value = null;
+    }
+  }
+
+  async function runAutoCatalogLineage(): Promise<void> {
+    if (busy.value || catalogExtractBusy.value || !root.value) return;
+    error.value = "";
+    busy.value = true;
+    catalogExtractBusy.value = true;
+    state.busy = "lineage";
+    try {
+      const dialect = activeConnection.value?.type_key || null;
+      const view = await lineageAutoFromCatalog(root.value, dialect);
+      aiUsed.value = view.ai_used;
+      aiError.value = view.ai_error ?? "";
+      activeEgo.value = null;
+      preEgoSnapshot.value = null;
+      graphDirty.value = false;
+      currentId.value = view.graph.id;
+      saveName.value = view.graph.name || t("lineageDefaultName");
+      selectedEdgeId.value = "";
+      selectedNodeId.value = "";
+      selectedFieldId.value = "";
+      if (view.graph.nodes.length <= GRAPH_NODE_CAP && canvasMode.value === "table") {
+        canvasMode.value = "flow";
+      }
+      applyGraph(view.graph);
+      onAnalyzed?.();
+      showToast(t("lineageAutoExtractDone", view.graph.edges.length, view.graph.nodes.length), { tone: "success" });
+    } catch (reason) {
+      error.value = describe(reason);
+    } finally {
+      busy.value = false;
+      catalogExtractBusy.value = false;
+      if (state.busy === "lineage") state.busy = "";
+    }
   }
 
   async function runSearch(): Promise<void> {
@@ -682,6 +734,8 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     actor,
     catalogOverview,
     catalogBusy,
+    catalogSqlSummary,
+    catalogExtractBusy,
     egoFocusQuery,
     egoHistory,
     egoDirection,
@@ -728,6 +782,8 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     autoLoadLatestSaved,
     refreshStale,
     refreshCatalogOverview,
+    refreshCatalogSqlSummary,
+    runAutoCatalogLineage,
     runSearch,
     requestSave,
     confirmSave,

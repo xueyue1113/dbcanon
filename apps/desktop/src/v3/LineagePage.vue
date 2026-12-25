@@ -2,6 +2,7 @@
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
+import GovSwitch from "./GovSwitch.vue";
 import {
   activeSecurityAudit,
   lineageAiRepairScript,
@@ -848,14 +849,14 @@ const focusBreadcrumbs = computed(() => {
 
 const {
   files, csvMappings, busy, error, useAi, currentId, saveName, saved, staleInfo, savedQuery,
-  actor, catalogOverview, catalogBusy, egoFocusQuery, egoHistory, egoDirection, egoDepth,
+  actor, catalogOverview, catalogBusy, catalogSqlSummary, catalogExtractBusy, egoFocusQuery, egoHistory, egoDirection, egoDepth,
   egoMaxNodes, activeDomainFilter, activeEgo, aiQuestion, mermaidCopied, aiPromptCopied,
   briefCopied, pasteName, pasteContent, clearOpen, saveOpen, deleteOpen, deleteTarget,
   reviewOpen, reviewAction, reviewNote, reviewBusy, batchReviewBusy, root, providerReady,
   canReview, currentStale, visibleSaved, runHint, aiNotice, egoTableOptions, filteredHubTables,
   aiPromptText, copyMermaid, copyAiPrompt, copyEgoBrief, downloadSvg, downloadTableCsv,
   updateCsvMapping, onPick, addDroppedFiles, addPasted, analyze, refreshSaved, autoLoadLatestSaved,
-  refreshStale, refreshCatalogOverview, runSearch, requestSave, confirmSave, openSaved,
+  refreshStale, refreshCatalogOverview, refreshCatalogSqlSummary, runAutoCatalogLineage, runSearch, requestSave, confirmSave, openSaved,
   confirmDelete, requestReview, quickReviewEdge, confirmReview, batchConfirmCleanEdges, openEgoGraph,
   preEgoSnapshot, graphDirty, isUnsavedAnalysis, exitEgoGraph, persistSession, restoreSession,
 } = wb;
@@ -960,6 +961,7 @@ async function initProjectLineage(): Promise<void> {
   await refreshSaved();
   void refreshStale();
   void refreshCatalogOverview();
+  void refreshCatalogSqlSummary();
   if (lineageFocusTable.value.trim()) {
     await consumeFocusRequest();
   } else {
@@ -999,6 +1001,78 @@ function onLineageKey(event: KeyboardEvent): void {
   else if (event.key === "-") { event.preventDefault(); zoomOut(); }
   else if (event.key === "0") { event.preventDefault(); zoomFit(); }
 }
+
+const columnSearchMatches = computed(() => {
+  const g = graph.value;
+  const q = graphSearch.value.trim().toLowerCase();
+  if (!g || !q) return [] as Array<{ nodeId: string; nodeName: string; fieldId: string; fieldName: string; score: number; exact: boolean }>;
+  const dot = q.lastIndexOf(".");
+  const hasDot = dot > 0;
+  const tablePart = hasDot ? q.slice(0, dot).trim() : "";
+  const colPart = hasDot ? q.slice(dot + 1).trim() : q;
+  if (!hasDot && colPart.length < 2) return [];
+  const matches: Array<{ nodeId: string; nodeName: string; fieldId: string; fieldName: string; score: number; exact: boolean }> = [];
+  for (const node of g.nodes) {
+    const fullName = (node.schema ? `${node.schema}.${node.name}` : node.name).toLowerCase();
+    const bareName = node.name.toLowerCase();
+    if (hasDot) {
+      const tableExact = bareName === tablePart || fullName === tablePart;
+      const tableMatch = tableExact || fullName.endsWith(`.${tablePart}`) || fullName.includes(tablePart) || bareName.includes(tablePart);
+      if (!tableMatch) continue;
+      for (const field of node.fields) {
+        const fName = field.name.toLowerCase();
+        if (colPart && !fName.includes(colPart)) continue;
+        const colExact = colPart.length > 0 && fName === colPart;
+        const score = (tableExact ? 60 : 20) + (colExact ? 60 : colPart && fName.startsWith(colPart) ? 30 : 10);
+        matches.push({ nodeId: node.id, nodeName: node.name, fieldId: field.id, fieldName: field.name, score, exact: tableExact && colExact });
+      }
+    } else {
+      for (const field of node.fields) {
+        const fName = field.name.toLowerCase();
+        if (!fName.includes(colPart)) continue;
+        const colExact = fName === colPart;
+        const score = colExact ? 80 : fName.startsWith(colPart) ? 40 : 15;
+        matches.push({ nodeId: node.id, nodeName: node.name, fieldId: field.id, fieldName: field.name, score, exact: false });
+      }
+    }
+  }
+  return matches.sort((a, b) => b.score - a.score || a.nodeName.localeCompare(b.nodeName) || a.fieldName.localeCompare(b.fieldName)).slice(0, 8);
+});
+
+let lastAutoColumnKey = "";
+
+function selectColumnMatch(
+  match: { nodeId: string; nodeName: string; fieldId: string; fieldName: string },
+  notify = true,
+): void {
+  selectedNodeId.value = match.nodeId;
+  selectedFieldId.value = match.fieldId;
+  selectedEdgeId.value = "";
+  detailCollapsed.value = false;
+  if (displayGraph.value && !displayGraph.value.nodes.some((n) => n.id === match.nodeId)) {
+    focusNodeInGraph(match.nodeId, false);
+  }
+  if (notify) {
+    showToast(t("lineageColumnMatchJump", match.nodeName, match.fieldName), { tone: "info" });
+  }
+}
+
+function jumpToTopColumnMatch(): void {
+  const top = columnSearchMatches.value[0];
+  if (top) selectColumnMatch(top, true);
+}
+
+watch(columnSearchMatches, (list) => {
+  const top = list[0];
+  if (!top || !top.exact) {
+    lastAutoColumnKey = "";
+    return;
+  }
+  const key = `${top.nodeId}:${top.fieldId}`;
+  if (key === lastAutoColumnKey) return;
+  lastAutoColumnKey = key;
+  selectColumnMatch(top, false);
+});
 
 watch([selectedNodeId, selectedEdgeId, selectedFieldId], ([n, e, f]) => { if (n || e || f) detailCollapsed.value = false; });
 watch(canvasMode, (mode) => {
@@ -1307,12 +1381,15 @@ onBeforeUnmount(() => {
           v-model:active-domain-filter="activeDomainFilter"
           :busy="busy" :error="error" :files="files" :csv-mappings="csvMappings" :provider-ready="providerReady"
           :run-hint="runHint" :saved="saved" :visible-saved="visibleSaved" :current-id="currentId" :stale-info="staleInfo"
-          :catalog-overview="catalogOverview" :catalog-busy="catalogBusy" :ego-table-options="egoTableOptions"
+          :catalog-overview="catalogOverview" :catalog-busy="catalogBusy"
+          :catalog-sql-summary="catalogSqlSummary" :catalog-extract-busy="catalogExtractBusy"
+          :ego-table-options="egoTableOptions"
           :ego-history="egoHistory" :active-ego="activeEgo" :filtered-hub-tables="filteredHubTables" :lang="state.lang"
           @pick-files="onPick" @drop-files="onDropFilesFromSide" @clear-files="files.length && (clearOpen = true)"
           @remove-file="files = files.filter((f) => f.id !== $event)"
           @add-pasted="addPasted" @analyze-pasted="analyzePasted" @analyze="analyze()" @search-saved="runSearch" @open-saved="openSaved"
           @delete-saved="(entry) => { deleteTarget = entry; deleteOpen = true; }" @refresh-catalog="refreshCatalogOverview"
+          @auto-extract-catalog="runAutoCatalogLineage"
           @open-ego="openEgoGraph" @update-csv-mapping="updateCsvMapping"
         />
 
@@ -1329,11 +1406,22 @@ onBeforeUnmount(() => {
             <strong>{{ emptyDragOver ? t("lineageDropActive") : t("lineageEmptyTitle") }}</strong>
             <p class="section-note">{{ t("lineageDropTitle") }}</p>
             <div class="lineage-empty-actions">
-              <button v-if="files.length" type="button" class="btn btn-sm btn-primary" :disabled="busy" @click="analyze()">
+              <button
+                v-if="catalogSqlSummary && catalogSqlSummary.total > 0"
+                type="button"
+                class="btn btn-sm btn-primary"
+                data-testid="lineageAutoExtractBtn"
+                :disabled="busy || catalogExtractBusy"
+                @click="runAutoCatalogLineage()"
+              >
+                <Icon :name="catalogExtractBusy ? 'scan' : 'sparkles'" :size="12" />
+                <span>{{ catalogExtractBusy ? t("lineageAnalyzingShort") : t("lineageAutoExtractBtn", catalogSqlSummary.total) }}</span>
+              </button>
+              <button v-if="files.length" type="button" class="btn btn-sm" :class="{ 'btn-primary': !(catalogSqlSummary && catalogSqlSummary.total > 0) }" :disabled="busy" @click="analyze()">
                 <Icon name="play" :size="12" />
                 <span>{{ busy ? t("loading") : t("lineageAnalyze") }} ({{ files.length }})</span>
               </button>
-              <button type="button" class="btn btn-sm" :class="{ 'btn-primary': !files.length }" @click="sideCollapsed = false; sideTab = 'sources'">
+              <button type="button" class="btn btn-sm" :class="{ 'btn-primary': !files.length && !(catalogSqlSummary && catalogSqlSummary.total > 0) }" @click="sideCollapsed = false; sideTab = 'sources'">
                 <Icon name="file" :size="12" />
                 <span>{{ t("lineagePickFiles") }}</span>
               </button>
@@ -1398,7 +1486,13 @@ onBeforeUnmount(() => {
               <div class="lineage-filter-group">
                 <button type="button" class="lineage-history-chip" :class="{ active: issueFilter === 'all' }" @click="issueFilter = 'all'">{{ t("lineageIssueFilterAll", filterCounts.all) }}</button>
                 <button type="button" class="lineage-history-chip" :class="{ active: issueFilter === 'problems', 'is-problem-chip': filterCounts.problems > 0 }" @click="issueFilter = 'problems'">{{ t("lineageIssueFilterProblems", filterCounts.problems) }}</button>
-                <label v-if="issueFilter === 'problems'" class="lineage-history-chip lineage-info-toggle" :class="{ active: includeInfoIssues }"><input v-model="includeInfoIssues" type="checkbox" class="lineage-info-checkbox" /><span>{{ t("lineageFilterIncludeInfo") }}</span></label>
+                <GovSwitch
+                  v-if="issueFilter === 'problems'"
+                  v-model="includeInfoIssues"
+                  class="lineage-info-toggle"
+                  :label="t('lineageFilterIncludeInfo')"
+                  :aria-label="t('lineageFilterIncludeInfo')"
+                />
                 <button type="button" class="lineage-history-chip" :class="{ active: issueFilter === 'review' }" @click="issueFilter = 'review'">{{ t("lineageIssueFilterReview", filterCounts.review) }}</button>
                 <button type="button" class="lineage-history-chip" :class="{ active: issueFilter === 'verified' }" @click="issueFilter = 'verified'">{{ t("lineageIssueFilterVerified", filterCounts.verified) }}</button>
                 <button v-if="hasCatalog" type="button" class="lineage-history-chip" :class="{ active: issueFilter === 'unmatched', 'is-ghost-chip': filterCounts.unmatched > 0 }" @click="issueFilter = 'unmatched'">{{ t("lineageFilterUnmatched", filterCounts.unmatched) }}</button>
@@ -1467,8 +1561,29 @@ onBeforeUnmount(() => {
                   <option value="all">{{ t("lineageBranchAll", branchCatalog.branches.length) }}</option>
                   <option v-for="b in branchCatalog.branches" :key="b.key" :value="b.key">{{ b.label }} ({{ b.edgeCount }}{{ b.problemCount ? ` · ⚠${b.problemCount}` : "" }})</option>
                 </select>
-                <input ref="searchInputRef" v-model="graphSearch" type="text" class="input lineage-graph-search" :placeholder="t('lineageGraphSearchPlaceholder')" />
+                <input
+                  ref="searchInputRef"
+                  v-model="graphSearch"
+                  type="text"
+                  class="input lineage-graph-search"
+                  :placeholder="t('lineageGraphSearchPlaceholder')"
+                  @keydown.enter.prevent="jumpToTopColumnMatch"
+                />
               </div>
+            </div>
+
+            <div v-if="columnSearchMatches.length > 0" class="lineage-filter-group lineage-column-search-strip" role="listbox" :aria-label="t('lineageColumnMatchesLabel')">
+              <span class="section-note">{{ t("lineageColumnMatchesLabel") }}:</span>
+              <button
+                v-for="m in columnSearchMatches"
+                :key="`${m.nodeId}:${m.fieldId}`"
+                type="button"
+                class="lineage-history-chip mono"
+                :class="{ active: selectedNodeId === m.nodeId && selectedFieldId === m.fieldId }"
+                @click="selectColumnMatch(m, true)"
+              >
+                {{ m.nodeName }}.{{ m.fieldName }}
+              </button>
             </div>
 
             <div v-if="activeInspector === 'path'" class="lineage-path-bar" role="region" :aria-label="t('lineagePathToggle')">

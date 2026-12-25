@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -7,11 +8,12 @@ use dbcanon_query::{
     FileQueryHistoryStore, QueryCancelInput, QueryCancelResult, QueryExecuteInput, QueryExecutor,
     QueryHistoryListInput, QueryHistoryListResult, QueryHistoryStore, QueryOutcome, QueryService,
     SavedSqlEntry, SavedSqlListInput, SavedSqlOpenInput, SavedSqlOpenResult, SavedSqlSaveInput,
-    SavedSqlSaveResult, SavedSqlStore,
+    SavedSqlSaveResult, SavedSqlStore, QUERIES_DIR, SAVED_METADATA_DIR,
 };
 use dbcanon_types::{
     ConnectionTarget as DriverTarget, DbCanonError, DriverKind, QueryLimits, QueryResultView,
 };
+use serde::Deserialize;
 use tauri::State;
 
 use crate::connections::app_data_dir;
@@ -126,6 +128,238 @@ pub fn saved_sql_save(input: SavedSqlSaveInput) -> Result<SavedSqlSaveResult, St
 #[tauri::command]
 pub fn saved_sql_open(input: SavedSqlOpenInput) -> Result<SavedSqlOpenResult, String> {
     command_result(|| SavedSqlStore.open(&input))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SavedSqlRenameInput {
+    pub project_root: String,
+    pub path: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SavedSqlDeleteInput {
+    pub project_root: String,
+    pub path: String,
+}
+
+fn sanitize_saved_sql_name(raw: &str) -> Result<String, DbCanonError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains("..") {
+        return Err(DbCanonError::InvalidInput(
+            "saved SQL name is invalid".to_string(),
+        ));
+    }
+    let stem = trimmed
+        .len()
+        .checked_sub(4)
+        .filter(|&idx| idx > 0 && trimmed.is_char_boundary(idx))
+        .and_then(|idx| {
+            trimmed[idx..]
+                .eq_ignore_ascii_case(".sql")
+                .then_some(&trimmed[..idx])
+        })
+        .unwrap_or(trimmed);
+    let sanitized: String = stem
+        .chars()
+        .map(|ch| {
+            if matches!(
+                ch,
+                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'
+            ) || ch.is_control()
+            {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let cleaned = sanitized.trim().trim_end_matches('.').trim();
+    if cleaned.is_empty() || cleaned.starts_with('.') {
+        return Err(DbCanonError::InvalidInput(
+            "saved SQL name is invalid".to_string(),
+        ));
+    }
+    Ok(format!("{cleaned}.sql"))
+}
+
+fn resolve_saved_sql_path(
+    project_root: &str,
+    raw_path: &str,
+) -> Result<(PathBuf, PathBuf), DbCanonError> {
+    let root_text = project_root.trim();
+    let path_text = raw_path.trim();
+    if root_text.is_empty() || path_text.is_empty() {
+        return Err(DbCanonError::InvalidInput(
+            "project_root and path are required".to_string(),
+        ));
+    }
+    if path_text.contains('\0') || path_text.contains("..") {
+        return Err(DbCanonError::InvalidInput(
+            "saved SQL path cannot leave the project queries directory".to_string(),
+        ));
+    }
+    let root = PathBuf::from(root_text);
+    let queries_dir = root.join(QUERIES_DIR);
+    let queries_canon = fs::canonicalize(&queries_dir).map_err(|error| {
+        DbCanonError::Io(format!(
+            "cannot resolve project queries directory {}: {error}",
+            queries_dir.display()
+        ))
+    })?;
+    let candidate = if Path::new(path_text).is_absolute() {
+        PathBuf::from(path_text)
+    } else {
+        let normalized = path_text.replace('\\', "/");
+        if normalized.starts_with(&format!("{QUERIES_DIR}/")) {
+            root.join(normalized)
+        } else {
+            queries_dir.join(normalized)
+        }
+    };
+    let target_canon = fs::canonicalize(&candidate).map_err(|error| {
+        DbCanonError::Io(format!(
+            "saved SQL not found in project queries directory: {error}"
+        ))
+    })?;
+    let inside = target_canon.starts_with(&queries_canon)
+        && target_canon.parent() == Some(queries_canon.as_path());
+    if !inside || !target_canon.is_file() {
+        return Err(DbCanonError::InvalidInput(
+            "saved SQL path cannot leave the project queries directory".to_string(),
+        ));
+    }
+    let is_sql = target_canon
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("sql"));
+    if !is_sql {
+        return Err(DbCanonError::InvalidInput(
+            "saved SQL path must point to a .sql file".to_string(),
+        ));
+    }
+    Ok((queries_canon, target_canon))
+}
+
+fn stem_of(path: &Path) -> Option<String> {
+    path.file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+}
+
+fn move_saved_sql_metadata(
+    queries_dir: &Path,
+    old_stem: &str,
+    new_stem: &str,
+    new_relative: &str,
+) -> Result<(), DbCanonError> {
+    let meta_dir = queries_dir.join(SAVED_METADATA_DIR);
+    let old_meta = meta_dir.join(format!("{old_stem}.json"));
+    if !old_meta.is_file() {
+        return Ok(());
+    }
+    let new_meta = meta_dir.join(format!("{new_stem}.json"));
+    let text = fs::read_to_string(&old_meta).map_err(|error| {
+        DbCanonError::Io(format!(
+            "cannot read saved SQL metadata {}: {error}",
+            old_meta.display()
+        ))
+    })?;
+    let mut value: serde_json::Value = serde_json::from_str(&text).map_err(|error| {
+        DbCanonError::Parse(format!("saved SQL metadata parse failed: {error}"))
+    })?;
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(
+            "path".to_string(),
+            serde_json::Value::String(new_relative.to_string()),
+        );
+        obj.insert(
+            "title".to_string(),
+            serde_json::Value::String(new_stem.to_string()),
+        );
+    }
+    let content = serde_json::to_string_pretty(&value).map_err(|error| {
+        DbCanonError::Parse(format!("saved SQL metadata serialization failed: {error}"))
+    })?;
+    fs::write(&new_meta, content).map_err(|error| {
+        DbCanonError::Io(format!(
+            "cannot write saved SQL metadata {}: {error}",
+            new_meta.display()
+        ))
+    })?;
+    let same_meta = old_meta == new_meta
+        || fs::canonicalize(&old_meta).ok() == fs::canonicalize(&new_meta).ok();
+    if !same_meta {
+        let _ = fs::remove_file(&old_meta);
+    }
+    Ok(())
+}
+
+fn remove_saved_sql_metadata(queries_dir: &Path, stem: &str) {
+    let meta = queries_dir
+        .join(SAVED_METADATA_DIR)
+        .join(format!("{stem}.json"));
+    if meta.is_file() {
+        let _ = fs::remove_file(meta);
+    }
+}
+
+#[tauri::command]
+pub fn saved_sql_rename(input: SavedSqlRenameInput) -> Result<SavedSqlEntry, String> {
+    command_result(|| {
+        let (queries_canon, source_canon) =
+            resolve_saved_sql_path(&input.project_root, &input.path)?;
+        let new_file_name = sanitize_saved_sql_name(&input.name)?;
+        let dest_path = queries_canon.join(&new_file_name);
+        if dest_path.parent() != Some(queries_canon.as_path())
+            || !dest_path.starts_with(&queries_canon)
+        {
+            return Err(DbCanonError::InvalidInput(
+                "saved SQL target path cannot leave the project queries directory".to_string(),
+            ));
+        }
+        let same_file = dest_path == source_canon
+            || fs::canonicalize(&dest_path).ok().as_ref() == Some(&source_canon);
+        if !same_file && dest_path.exists() {
+            return Err(DbCanonError::InvalidInput(format!(
+                "saved SQL already exists: {new_file_name}"
+            )));
+        }
+        let old_stem = stem_of(&source_canon)
+            .ok_or_else(|| DbCanonError::InvalidInput("saved SQL file has no name".to_string()))?;
+        let new_stem = stem_of(&dest_path)
+            .ok_or_else(|| DbCanonError::InvalidInput("saved SQL name is invalid".to_string()))?;
+        let new_relative = format!("{QUERIES_DIR}/{new_file_name}");
+        if dest_path != source_canon {
+            fs::rename(&source_canon, &dest_path).map_err(|error| {
+                DbCanonError::Io(format!("cannot rename saved SQL file: {error}"))
+            })?;
+        }
+        move_saved_sql_metadata(&queries_canon, &old_stem, &new_stem, &new_relative)?;
+        let list = SavedSqlStore.list(&SavedSqlListInput {
+            project_root: input.project_root.clone(),
+        })?;
+        list.into_iter()
+            .find(|entry| entry.path == new_relative)
+            .ok_or_else(|| {
+                DbCanonError::InvalidInput(
+                    "saved SQL has no recorded target after rename".to_string(),
+                )
+            })
+    })
+}
+
+#[tauri::command]
+pub fn saved_sql_delete(input: SavedSqlDeleteInput) -> Result<bool, String> {
+    command_result(|| {
+        let (queries_canon, source_canon) =
+            resolve_saved_sql_path(&input.project_root, &input.path)?;
+        let stem = stem_of(&source_canon);
+        fs::remove_file(&source_canon)
+            .map_err(|error| DbCanonError::Io(format!("cannot delete saved SQL file: {error}")))?;
+        if let Some(stem) = stem {
+            remove_saved_sql_metadata(&queries_canon, &stem);
+        }
+        Ok(true)
+    })
 }
 
 #[cfg(test)]
@@ -262,5 +496,108 @@ mod tests {
             .await;
         assert!(!result.requested);
         assert!(result.terminal);
+    }
+
+    fn saved_sql_fixture(tag: &str) -> (PathBuf, String) {
+        let dir =
+            std::env::temp_dir().join(format!("dbcanon-saved-sql-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("demo.db");
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute("create table t (id integer primary key)", [])
+            .unwrap();
+        let saved = saved_sql_save(SavedSqlSaveInput {
+            project_root: dir.to_string_lossy().to_string(),
+            path: Some("first.sql".to_string()),
+            sql: "select id from t".to_string(),
+            target: target(&db),
+            include_in_governance: false,
+        })
+        .unwrap();
+        (dir, saved.path)
+    }
+
+    #[test]
+    fn saved_sql_rename_moves_file_and_metadata_and_blocks_overwrite() {
+        let (dir, first_path) = saved_sql_fixture("rename");
+        let root = dir.to_string_lossy().to_string();
+        let db = dir.join("demo.db");
+        let second = saved_sql_save(SavedSqlSaveInput {
+            project_root: root.clone(),
+            path: Some("second.sql".to_string()),
+            sql: "select id from t limit 1".to_string(),
+            target: target(&db),
+            include_in_governance: false,
+        })
+        .unwrap();
+
+        let renamed = saved_sql_rename(SavedSqlRenameInput {
+            project_root: root.clone(),
+            path: first_path,
+            name: "renamed_query".to_string(),
+        })
+        .unwrap();
+        assert_eq!(renamed.path, "queries/renamed_query.sql");
+        assert_eq!(renamed.title, "renamed_query");
+        assert!(dir.join("queries/renamed_query.sql").is_file());
+        assert!(!dir.join("queries/first.sql").exists());
+        assert!(dir.join("queries/.saved/renamed_query.json").is_file());
+        assert!(!dir.join("queries/.saved/first.json").exists());
+
+        let overwrite_err = saved_sql_rename(SavedSqlRenameInput {
+            project_root: root,
+            path: second.path,
+            name: "renamed_query.sql".to_string(),
+        });
+        assert!(overwrite_err.is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saved_sql_delete_removes_file_and_metadata() {
+        let (dir, path) = saved_sql_fixture("delete");
+        let root = dir.to_string_lossy().to_string();
+        let deleted = saved_sql_delete(SavedSqlDeleteInput {
+            project_root: root.clone(),
+            path,
+        })
+        .unwrap();
+        assert!(deleted);
+        assert!(!dir.join("queries/first.sql").exists());
+        assert!(!dir.join("queries/.saved/first.json").exists());
+        let remaining = saved_sql_list(SavedSqlListInput { project_root: root }).unwrap();
+        assert!(remaining.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saved_sql_rename_and_delete_reject_path_traversal() {
+        let (dir, _path) = saved_sql_fixture("traversal");
+        let root = dir.to_string_lossy().to_string();
+        let outside = dir.join("secret.sql");
+        fs::write(&outside, "select 1").unwrap();
+
+        let rename_err = saved_sql_rename(SavedSqlRenameInput {
+            project_root: root.clone(),
+            path: "../secret.sql".to_string(),
+            name: "pwned".to_string(),
+        });
+        assert!(rename_err.is_err());
+
+        let delete_err = saved_sql_delete(SavedSqlDeleteInput {
+            project_root: root.clone(),
+            path: "../secret.sql".to_string(),
+        });
+        assert!(delete_err.is_err());
+        assert!(outside.is_file());
+
+        let abs_err = saved_sql_delete(SavedSqlDeleteInput {
+            project_root: root,
+            path: outside.to_string_lossy().to_string(),
+        });
+        assert!(abs_err.is_err());
+        assert!(outside.is_file());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

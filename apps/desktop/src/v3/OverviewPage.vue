@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
 import VimViewer from "./VimViewer.vue";
@@ -174,6 +174,37 @@ async function acceptAllProjectDrafts(): Promise<void> {
 const prefixFilter = ref("all");
 const healthFilter = ref<"all" | "pinned" | "missing" | "issues" | "masking" | "unowned">("all");
 const tableQuery = ref("");
+const tableSearchInput = ref("");
+let tableSearchTimer: ReturnType<typeof setTimeout> | null = null;
+watch(tableSearchInput, (val) => {
+  if (tableSearchTimer !== null) {
+    clearTimeout(tableSearchTimer);
+    tableSearchTimer = null;
+  }
+  if (!val.trim()) {
+    tableQuery.value = "";
+    return;
+  }
+  tableSearchTimer = setTimeout(() => {
+    tableQuery.value = val;
+    tableSearchTimer = null;
+  }, 150);
+});
+watch(tableQuery, (val) => {
+  if (val !== tableSearchInput.value) {
+    if (tableSearchTimer !== null) {
+      clearTimeout(tableSearchTimer);
+      tableSearchTimer = null;
+    }
+    tableSearchInput.value = val;
+  }
+});
+onBeforeUnmount(() => {
+  if (tableSearchTimer !== null) {
+    clearTimeout(tableSearchTimer);
+    tableSearchTimer = null;
+  }
+});
 
 const PINNED_STORAGE_KEY = "dbcanon.v3.pinnedTables";
 
@@ -2129,7 +2160,7 @@ apply();
               <div class="dc-search ov-table-search">
                 <span class="dc-search__icon"><Icon name="search" :size="12" /></span>
                 <input
-                  v-model="tableQuery"
+                  v-model="tableSearchInput"
                   class="dc-input dc-input--sm"
                   type="text"
                   :placeholder="t('searchTables')"
@@ -2270,6 +2301,7 @@ apply();
                     <th v-if="tableBatchMode" class="ov-check-col">
                       <input
                         type="checkbox"
+                        class="triage-item-check"
                         :checked="allVisibleSelected"
                         :aria-label="t('ovSelectAllPage')"
                         @change="toggleSelectAllVisible()"
@@ -2315,6 +2347,7 @@ apply();
                           <td v-if="tableBatchMode" class="ov-check-col" @click.stop>
                             <input
                               type="checkbox"
+                              class="triage-item-check"
                               :checked="isTableSelected(table.name)"
                               :aria-label="`${t('ovSelectTable')} ${table.name}`"
                               @change="toggleTableSelect(table.name)"

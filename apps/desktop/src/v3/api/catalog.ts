@@ -113,6 +113,29 @@ export interface TableDetail {
   downstream_sql: SqlReference[];
   issues: TableIssue[];
   relation_ignored: number;
+  table_note?: string | null;
+}
+
+export interface TableNoteSaveResult {
+  note: string | null;
+  updated_at: string | null;
+  updated_by: string | null;
+}
+
+export function tableNoteSave(input: {
+  project_root: string;
+  table: string;
+  note: string | null;
+  actor?: string | null;
+}): Promise<TableNoteSaveResult> {
+  return invoke<TableNoteSaveResult>("table_note_save", {
+    input: {
+      project_root: input.project_root,
+      table: input.table,
+      note: input.note,
+      actor: input.actor ?? null,
+    },
+  });
 }
 
 export interface InventoryFile {

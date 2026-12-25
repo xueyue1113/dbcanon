@@ -159,6 +159,8 @@ pub struct SqlReference {
     pub snippet: String,
 }
 
+const TABLE_NOTE_COLUMN: &str = "__table__";
+
 #[derive(Debug, Clone, Serialize)]
 pub struct TableDetail {
     pub table: CatalogTable,
@@ -168,6 +170,7 @@ pub struct TableDetail {
     pub downstream_sql: Vec<SqlReference>,
     pub issues: Vec<TableIssue>,
     pub relation_ignored: usize,
+    pub table_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1173,6 +1176,10 @@ pub fn table_detail(input: TableDetailInput) -> Result<TableDetail, String> {
             }
         }
         let table_issues = index.issues.get(&table.name).cloned().unwrap_or_default();
+        let table_note = data
+            .human_notes
+            .get(&(table.name.clone(), TABLE_NOTE_COLUMN.to_string()))
+            .map(|note| note.text.clone());
         Ok(TableDetail {
             table: summary,
             columns,
@@ -1181,6 +1188,7 @@ pub fn table_detail(input: TableDetailInput) -> Result<TableDetail, String> {
             downstream_sql,
             issues: table_issues,
             relation_ignored,
+            table_note,
         })
     })
 }
@@ -1349,6 +1357,59 @@ pub fn annotation_save(input: AnnotationSaveInput) -> Result<AnnotationSaveResul
             updated_at: Some(now),
             updated_by: actor,
             counts,
+        })
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TableNoteSaveInput {
+    pub project_root: String,
+    pub table: String,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub actor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TableNoteSaveResult {
+    pub note: Option<String>,
+    pub updated_at: Option<String>,
+    pub updated_by: Option<String>,
+}
+
+#[tauri::command]
+pub fn table_note_save(input: TableNoteSaveInput) -> Result<TableNoteSaveResult, String> {
+    command_result(|| {
+        let root_text = input.project_root.trim();
+        if root_text.is_empty() {
+            return Err(DbCanonError::InvalidInput(
+                "project root is required".to_string(),
+            ));
+        }
+        let root = PathBuf::from(root_text);
+        let data = load_project(&root)?;
+        let table = find_table(&data.snapshot_tables, &input.table)
+            .ok_or_else(|| DbCanonError::InvalidInput(format!("no table named {}", input.table)))?;
+        let now = dbcanon_types::time::iso8601_utc(std::time::SystemTime::now());
+        let actor = resolve_note_actor(&root, input.actor.as_deref());
+        let paths = ProjectPaths::new(&root);
+        let note = dbcanon_core::annotations::set_human_annotation_with_meta(
+            &paths.annotations_path(),
+            &table.name,
+            TABLE_NOTE_COLUMN,
+            input.note.as_deref(),
+            Some(&now),
+            actor.as_deref(),
+        )?;
+        if let Ok(mut cache) = project_cache().lock() {
+            let key = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+            cache.remove(&key);
+        }
+        Ok(TableNoteSaveResult {
+            note,
+            updated_at: Some(now),
+            updated_by: actor,
         })
     })
 }
@@ -2863,4 +2924,104 @@ pub fn governance_remove_pii_ignore(
         }
         Ok(audit_log_view(doc))
     })
+}
+
+#[cfg(test)]
+mod table_note_tests {
+    use super::*;
+    use dbcanon_types::{Catalog, ColumnMeta, ScanSnapshot, TableMeta};
+
+    #[test]
+    fn table_note_save_round_trips_into_table_detail() {
+        let dir =
+            std::env::temp_dir().join(format!("dbcanon-table-note-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let paths = ProjectPaths::new(&dir);
+        let snapshot = ScanSnapshot {
+            catalog: Catalog {
+                foreign_keys: Default::default(),
+                tables: vec![TableMeta {
+                    name: "orders".to_string(),
+                    kind: "table".to_string(),
+                    comment: None,
+                    columns: vec![ColumnMeta {
+                        name: "id".to_string(),
+                        data_type: "bigint".to_string(),
+                        nullable: false,
+                        comment: None,
+                        primary_key: true,
+                        unique: true,
+                        comment_source: None,
+                    }],
+                }],
+            },
+            routines: Vec::new(),
+            profiles: Vec::new(),
+        };
+        fs::create_dir_all(paths.snapshot_path().parent().unwrap()).unwrap();
+        fs::write(
+            paths.snapshot_path(),
+            serde_json::to_string_pretty(&snapshot).unwrap(),
+        )
+        .unwrap();
+
+        let saved = table_note_save(TableNoteSaveInput {
+            project_root: dir.to_string_lossy().to_string(),
+            table: "orders".to_string(),
+            note: Some("core order header".to_string()),
+            actor: Some("alice".to_string()),
+        })
+        .unwrap();
+        assert_eq!(saved.note.as_deref(), Some("core order header"));
+        assert_eq!(saved.updated_by.as_deref(), Some("alice"));
+
+        let detail = table_detail(TableDetailInput {
+            project_root: dir.to_string_lossy().to_string(),
+            table: "orders".to_string(),
+            include_ignored: false,
+        })
+        .unwrap();
+        assert_eq!(detail.table_note.as_deref(), Some("core order header"));
+        assert!(detail
+            .columns
+            .iter()
+            .all(|col| col.name != TABLE_NOTE_COLUMN));
+
+        let updated = table_note_save(TableNoteSaveInput {
+            project_root: dir.to_string_lossy().to_string(),
+            table: "orders".to_string(),
+            note: Some("core order record".to_string()),
+            actor: Some("bob".to_string()),
+        })
+        .unwrap();
+        assert_eq!(updated.note.as_deref(), Some("core order record"));
+        let detail_after_update = table_detail(TableDetailInput {
+            project_root: dir.to_string_lossy().to_string(),
+            table: "orders".to_string(),
+            include_ignored: false,
+        })
+        .unwrap();
+        assert_eq!(
+            detail_after_update.table_note.as_deref(),
+            Some("core order record")
+        );
+
+        let cleared = table_note_save(TableNoteSaveInput {
+            project_root: dir.to_string_lossy().to_string(),
+            table: "orders".to_string(),
+            note: Some("   ".to_string()),
+            actor: Some("bob".to_string()),
+        })
+        .unwrap();
+        assert!(cleared.note.is_none());
+        let detail_after_clear = table_detail(TableDetailInput {
+            project_root: dir.to_string_lossy().to_string(),
+            table: "orders".to_string(),
+            include_ignored: false,
+        })
+        .unwrap();
+        assert!(detail_after_clear.table_note.is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

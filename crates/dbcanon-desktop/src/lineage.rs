@@ -60,7 +60,23 @@ pub struct LineageAnalyzeInput {
     #[serde(default)]
     pub files: Vec<LineageFileInput>,
     #[serde(default)]
+    pub dialect: Option<String>,
+    #[serde(default)]
     pub use_ai: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LineageCatalogSqlSummary {
+    pub view_count: usize,
+    pub routine_count: usize,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LineageAutoCatalogInput {
+    pub project_root: String,
+    #[serde(default)]
+    pub dialect: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -440,6 +456,7 @@ struct LineageAiOutcome {
 
 #[tauri::command]
 pub async fn lineage_analyze(input: LineageAnalyzeInput) -> Result<LineageAnalyzeView, String> {
+    let _ = &input.dialect;
     let inputs: Vec<LineageInputFile> = input
         .files
         .iter()
@@ -464,6 +481,102 @@ pub async fn lineage_analyze(input: LineageAnalyzeInput) -> Result<LineageAnalyz
         ai_error,
         ai_prompt_version,
     })
+}
+
+fn is_view_kind(kind: &str) -> bool {
+    let lower = kind.trim().to_ascii_lowercase();
+    lower == "view" || lower == "materialized view"
+}
+
+fn routine_to_lineage_file(routine: &dbcanon_types::Routine) -> Option<LineageFileInput> {
+    let trimmed = routine.sql.as_deref()?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if is_view_kind(&routine.kind) {
+        let starts_with_create = trimmed
+            .split_whitespace()
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("CREATE"));
+        let content = if starts_with_create {
+            trimmed.to_string()
+        } else {
+            format!(
+                "CREATE VIEW {} AS\n{};",
+                routine.name,
+                trimmed.trim_end_matches(';')
+            )
+        };
+        Some(LineageFileInput {
+            name: format!("view/{}.sql", routine.name),
+            content,
+        })
+    } else {
+        Some(LineageFileInput {
+            name: format!("routine/{}.sql", routine.name),
+            content: trimmed.to_string(),
+        })
+    }
+}
+
+#[tauri::command]
+pub fn lineage_catalog_sql_count(
+    input: LineageProjectInput,
+) -> Result<LineageCatalogSqlSummary, String> {
+    let paths = ProjectPaths::new(input.project_root.trim());
+    if !paths.has_snapshot() {
+        return Ok(LineageCatalogSqlSummary {
+            view_count: 0,
+            routine_count: 0,
+            total: 0,
+        });
+    }
+    let snapshot = command_result(|| paths.load_snapshot())?;
+    let mut view_count = 0usize;
+    let mut routine_count = 0usize;
+    for routine in &snapshot.routines {
+        if !routine
+            .sql
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+        {
+            continue;
+        }
+        if is_view_kind(&routine.kind) {
+            view_count += 1;
+        } else {
+            routine_count += 1;
+        }
+    }
+    Ok(LineageCatalogSqlSummary {
+        view_count,
+        routine_count,
+        total: view_count + routine_count,
+    })
+}
+
+#[tauri::command]
+pub async fn lineage_auto_from_catalog(
+    input: LineageAutoCatalogInput,
+) -> Result<LineageAnalyzeView, String> {
+    let paths = ProjectPaths::new(input.project_root.trim());
+    let snapshot = command_result(|| paths.load_snapshot())?;
+    let files: Vec<LineageFileInput> = snapshot
+        .routines
+        .iter()
+        .filter_map(routine_to_lineage_file)
+        .collect();
+    if files.is_empty() {
+        return Err("no view or routine definitions found in scanned snapshot".to_string());
+    }
+    lineage_analyze(LineageAnalyzeInput {
+        project_root: input.project_root,
+        files,
+        dialect: input.dialect,
+        use_ai: false,
+    })
+    .await
 }
 
 pub(crate) fn render_lineage_kb_markdown(graphs: &[LineageGraph]) -> String {
@@ -1646,6 +1759,7 @@ mod tests {
                 name: "etl_order.sql".to_string(),
                 content: ETL.to_string(),
             }],
+            dialect: None,
             use_ai,
         }
     }
@@ -2343,5 +2457,124 @@ mod tests {
         assert_eq!(note_col.distinct_count, 2);
         assert!((note_col.distinct_ratio - 0.5).abs() < f64::EPSILON);
         assert_eq!(note_col.health, QualityHealthBadge::Healthy);
+    }
+
+    #[test]
+    fn lineage_catalog_sql_count_returns_zero_without_snapshot() {
+        let root = std::env::temp_dir().join(format!(
+            "dbcanon-lineage-empty-catalog-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let summary = lineage_catalog_sql_count(LineageProjectInput {
+            project_root: root.to_string_lossy().to_string(),
+        })
+        .unwrap();
+        assert_eq!(summary.view_count, 0);
+        assert_eq!(summary.routine_count, 0);
+        assert_eq!(summary.total, 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn routine_to_lineage_file_wraps_bare_select_view_ddl() {
+        let view = dbcanon_types::Routine {
+            name: "dw.v_orders".to_string(),
+            kind: "view".to_string(),
+            sql: Some("SELECT o.id, o.amount FROM ods_orders o;".to_string()),
+            unavailable_reason: None,
+        };
+        let file = routine_to_lineage_file(&view).unwrap();
+        assert_eq!(file.name, "view/dw.v_orders.sql");
+        assert_eq!(
+            file.content,
+            "CREATE VIEW dw.v_orders AS\nSELECT o.id, o.amount FROM ods_orders o;"
+        );
+
+        let already_ddl = dbcanon_types::Routine {
+            name: "v_existing".to_string(),
+            kind: "VIEW".to_string(),
+            sql: Some("create view v_existing as select id from orders;".to_string()),
+            unavailable_reason: None,
+        };
+        let ddl_file = routine_to_lineage_file(&already_ddl).unwrap();
+        assert_eq!(ddl_file.name, "view/v_existing.sql");
+        assert_eq!(
+            ddl_file.content,
+            "create view v_existing as select id from orders;"
+        );
+
+        let proc_item = dbcanon_types::Routine {
+            name: "sp_load".to_string(),
+            kind: "procedure".to_string(),
+            sql: Some("INSERT INTO dm_orders SELECT * FROM ods_orders;".to_string()),
+            unavailable_reason: None,
+        };
+        let proc_file = routine_to_lineage_file(&proc_item).unwrap();
+        assert_eq!(proc_file.name, "routine/sp_load.sql");
+        assert_eq!(
+            proc_file.content,
+            "INSERT INTO dm_orders SELECT * FROM ods_orders;"
+        );
+    }
+
+    #[test]
+    fn lineage_catalog_sql_count_and_auto_extract_from_snapshot() {
+        let root = std::env::temp_dir().join(format!(
+            "dbcanon-lineage-auto-catalog-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let paths = ProjectPaths::new(&root);
+        let snapshot = dbcanon_types::ScanSnapshot {
+            catalog: dbcanon_types::Catalog::default(),
+            routines: vec![
+                dbcanon_types::Routine {
+                    name: "v_order_summary".to_string(),
+                    kind: "view".to_string(),
+                    sql: Some("SELECT o.id, o.amount FROM orders o".to_string()),
+                    unavailable_reason: None,
+                },
+                dbcanon_types::Routine {
+                    name: "v_empty".to_string(),
+                    kind: "view".to_string(),
+                    sql: Some("   ".to_string()),
+                    unavailable_reason: None,
+                },
+                dbcanon_types::Routine {
+                    name: "p_refresh".to_string(),
+                    kind: "procedure".to_string(),
+                    sql: Some("INSERT INTO order_mart SELECT id FROM v_order_summary;".to_string()),
+                    unavailable_reason: None,
+                },
+            ],
+            profiles: Vec::new(),
+        };
+        fs::create_dir_all(paths.snapshot_path().parent().unwrap()).unwrap();
+        fs::write(
+            paths.snapshot_path(),
+            serde_json::to_string_pretty(&snapshot).unwrap(),
+        )
+        .unwrap();
+
+        let summary = lineage_catalog_sql_count(LineageProjectInput {
+            project_root: root.to_string_lossy().to_string(),
+        })
+        .unwrap();
+        assert_eq!(summary.view_count, 1);
+        assert_eq!(summary.routine_count, 1);
+        assert_eq!(summary.total, 2);
+
+        let analyzed =
+            tauri::async_runtime::block_on(lineage_auto_from_catalog(LineageAutoCatalogInput {
+                project_root: root.to_string_lossy().to_string(),
+                dialect: Some("sqlite".to_string()),
+            }))
+            .unwrap();
+        assert!(!analyzed.ai_used);
+        assert_eq!(analyzed.graph.files.len(), 2);
+        let _ = fs::remove_dir_all(&root);
     }
 }

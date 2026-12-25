@@ -2552,6 +2552,7 @@ onMounted(() => {
         <label class="semantic-batch-check">
           <input
             type="checkbox"
+            class="triage-item-check"
             :checked="allFilteredSelected"
             :indeterminate.prop="selectedFilteredCount > 0 && !allFilteredSelected"
             :aria-label="t('semanticBatchSelectFiltered', filteredMismatchRows.length)"
@@ -2786,6 +2787,7 @@ onMounted(() => {
                   <label v-if="row.status === 'mismatch'" class="semantic-row-check">
                     <input
                       type="checkbox"
+                      class="triage-item-check"
                       :checked="isRowSelected(row)"
                       :aria-label="t('semanticBatchRow', row.table, row.column)"
                       @change="toggleRow(row)"
