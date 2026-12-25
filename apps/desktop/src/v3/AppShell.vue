@@ -21,11 +21,13 @@ const IssuesPage = defineAsyncComponent(() => import("./IssuesPage.vue"));
 const SemanticPage = defineAsyncComponent(() => import("./SemanticPage.vue"));
 const LineagePage = defineAsyncComponent(() => import("./LineagePage.vue"));
 const PatrolPage = defineAsyncComponent(() => import("./PatrolPage.vue"));
+const AiWorkspacePage = defineAsyncComponent(() => import("./AiWorkspacePage.vue"));
 import {
   applyDocumentAttrs,
   applyPrefs,
   canGoBack,
   canGoForward,
+  go,
   goBack,
   goForward,
   pauseToast,
@@ -94,6 +96,11 @@ function onKey(event: KeyboardEvent): void {
   if (meta && event.key.toLowerCase() === "k") {
     event.preventDefault();
     state.cmdkOpen = !state.cmdkOpen;
+    return;
+  }
+  if (meta && event.key === "9" && !isEditableTarget(event.target)) {
+    event.preventDefault();
+    go("ai");
     return;
   }
   if (event.altKey && event.key === "ArrowLeft" && canGoBack.value) {
@@ -182,6 +189,7 @@ watch(resolvedTheme, () => applyDocumentAttrs());
             <IssuesPage v-else-if="state.surface === 'issues'" />
             <SemanticPage v-else-if="state.surface === 'semantic'" />
             <LineagePage v-else-if="state.surface === 'lineage'" />
+            <AiWorkspacePage v-else-if="state.surface === 'ai'" />
             <PatrolPage v-else />
           </main>
           <StatusBar />

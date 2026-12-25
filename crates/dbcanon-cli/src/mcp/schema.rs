@@ -470,6 +470,32 @@ impl<'a> McpServer<'a> {
                     "additionalProperties": false
                 }
             }),
+            json!({
+                "name": "search_knowledge_base",
+                "description": "Search the local BM25-indexed knowledge base (supports CJK and English).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Search query string." },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum number of hits to return (default 10)." }
+                    },
+                    "required": ["query"],
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "read_knowledge_doc",
+                "description": "Read one document inside configured local knowledge sources with path-traversal protection and secret redaction.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Path to the knowledge document inside a configured local-dir source." },
+                        "max_chars": { "type": "integer", "minimum": 1, "maximum": 32000, "description": "Maximum characters to return (default 8000)." }
+                    },
+                    "required": ["path"],
+                    "additionalProperties": false
+                }
+            }),
         ];
         if self.readonly.is_some() {
             tools.push(json!({

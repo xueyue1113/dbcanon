@@ -19,7 +19,7 @@ import { invoke } from "../tauri";
 import type { AutoUpdateInterval } from "../lib/update";
 import { htmlLang, translate, type Lang } from "./i18n";
 
-export type Surface = "overview" | "table" | "query" | "issues" | "semantic" | "patrol" | "lineage";
+export type Surface = "overview" | "table" | "query" | "issues" | "semantic" | "patrol" | "lineage" | "ai";
 
 export const aiConfig = ref<AiConfigView | null>(null);
 export const lineageEnabled = computed(() => aiConfig.value?.lineage_enabled === true);

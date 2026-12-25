@@ -328,7 +328,9 @@ fn mcp_stdio_lifecycle_and_five_readonly_tools_work_without_credentials() {
             "plan_backfill_dag",
             "audit_oltp_to_ods_parity",
             "verify_sql_metric_alignment",
-            "propose_table_model"
+            "propose_table_model",
+            "search_knowledge_base",
+            "read_knowledge_doc"
         ]
     );
 
@@ -1319,7 +1321,7 @@ fn mcp_diff_environments_detects_table_and_column_drift() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(tool_names.len(), 37);
+    assert_eq!(tool_names.len(), 39);
     assert!(tool_names.contains(&"diff_environments"));
     assert!(tool_names.contains(&"lookup_glossary_and_metrics"));
     assert!(tool_names.contains(&"get_warehouse_architecture"));
@@ -1718,7 +1720,7 @@ fn mcp_enterprise_tools_work_end_to_end() {
             "params": {}
         }))
         .unwrap();
-    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 37);
+    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 39);
 
     let validate = server
         .handle_value(json!({
@@ -1823,6 +1825,82 @@ fn mcp_enterprise_tools_work_end_to_end() {
     assert_eq!(model["result"]["isError"], false);
     let model_json = parse_tool_json(&model);
     assert!(model_json["ddl"].as_str().unwrap().contains("CREATE TABLE"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn kb_mcp_tools_search_and_read_with_redaction_and_traversal_guard() {
+    let dir = temp_dir("kb-tools");
+    let docs_dir = dir.join("kb_docs");
+    let cfg_dir = dir.join(".dbcanon");
+    fs::create_dir_all(&docs_dir).unwrap();
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::write(
+        dir.join("snapshot.json"),
+        serde_json::to_vec(&sample_snapshot()).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        cfg_dir.join("knowledge-sources.yaml"),
+        "version: 1\nsources:\n  - id: local-docs\n    name: Local Docs\n    kind: local-dir\n    uri: kb_docs\n    classification: L2\n    readonly: true\n    enabled: true\n",
+    )
+    .unwrap();
+    fs::write(
+        docs_dir.join("orders.md"),
+        "# Orders\n\nCustomer order amount guide.\nContact: 13812345678\n",
+    )
+    .unwrap();
+    fs::write(dir.join("secret.txt"), "outside-kb").unwrap();
+
+    let runtime = test_runtime();
+    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+
+    let empty_search = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 201,
+            "method": "tools/call",
+            "params": {
+                "name": "search_knowledge_base",
+                "arguments": { "query": "order amount" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(empty_search["result"]["isError"], false);
+    assert_eq!(parse_tool_json(&empty_search)["indexed"], false);
+
+    let read_ok = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 202,
+            "method": "tools/call",
+            "params": {
+                "name": "read_knowledge_doc",
+                "arguments": { "path": "kb_docs/orders.md" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(read_ok["result"]["isError"], false);
+    let read_json = parse_tool_json(&read_ok);
+    assert!(read_json["redaction_count"].as_u64().unwrap() >= 1);
+    assert!(read_json["content"]
+        .as_str()
+        .unwrap()
+        .contains("[REDACTED:cn-mobile]"));
+
+    let read_blocked = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 203,
+            "method": "tools/call",
+            "params": {
+                "name": "read_knowledge_doc",
+                "arguments": { "path": "secret.txt" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(read_blocked["result"]["isError"], true);
 
     let _ = fs::remove_dir_all(&dir);
 }

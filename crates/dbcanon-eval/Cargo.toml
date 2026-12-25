@@ -1,0 +1,16 @@
+[package]
+name = "dbcanon-eval"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Offline golden evaluation suite, semantic query cache, and synthetic catalog benchmark for dbcanon"
+
+[dependencies]
+dbcanon-sql.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+thiserror.workspace = true
+sha2 = "0.10"
+hex = "0.4"

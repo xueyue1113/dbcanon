@@ -483,7 +483,7 @@ test("lineage stays off by default, exposes three AI providers and requires one 
   const ui = await mountApp(invoke);
   try {
     await waitFor(() => ui.host.querySelector(".footer-action") !== null);
-    assert.equal(ui.host.querySelectorAll(".rail-nav .nav-item").length, 5);
+    assert.equal(ui.host.querySelectorAll(".rail-nav .nav-item").length, 6);
     assert.ok(!ui.text().includes("数据血缘"));
 
     ui.host.querySelector(".footer-action").click();

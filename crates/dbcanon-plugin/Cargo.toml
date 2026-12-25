@@ -1,0 +1,16 @@
+[package]
+name = "dbcanon-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Zero-trust declarative plugin manifest, sandbox, registry, and schema lock for dbcanon"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+thiserror.workspace = true
+sha2 = "0.10"
+hex = "0.4"
+regex = "1"

@@ -5,6 +5,7 @@ import { EN_ISSUES, ZH_ISSUES } from "./issues.ts";
 import { EN_LINEAGE, ZH_LINEAGE } from "./lineage.ts";
 import { EN_SEMANTIC, ZH_SEMANTIC } from "./semantic.ts";
 import { EN_SETTINGS, ZH_SETTINGS } from "./settings.ts";
+import { EN_STUDIO, ZH_STUDIO } from "./studio.ts";
 
 export type Lang = "zh" | "en";
 
@@ -21,6 +22,7 @@ const ZH: Dict = {
   ...ZH_LINEAGE,
   ...ZH_SEMANTIC,
   ...ZH_SETTINGS,
+  ...ZH_STUDIO,
 };
 
 const EN: Dict = {
@@ -31,6 +33,7 @@ const EN: Dict = {
   ...EN_LINEAGE,
   ...EN_SEMANTIC,
   ...EN_SETTINGS,
+  ...EN_STUDIO,
 };
 
 const DICTS: Record<Lang, Dict> = { zh: ZH, en: EN };

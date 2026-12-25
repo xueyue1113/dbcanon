@@ -8,6 +8,7 @@ mod doctor_cmd;
 mod enterprise_cmd;
 #[cfg(feature = "ai")]
 mod eval;
+mod eval_plugin_cmd;
 mod gate_cmd;
 mod kb_cmd;
 mod lineage_cmd;
@@ -15,7 +16,9 @@ mod mcp;
 mod patrol_cmd;
 mod policy_cmd;
 mod scan_cmd;
+mod serve_cmd;
 mod standards_cmd;
+mod storage_cmd;
 
 use clap::{Parser, Subcommand};
 
@@ -29,13 +32,16 @@ use doctor_cmd::DoctorArgs;
 use enterprise_cmd::{
     ComplianceCommand, FederationCommand, PortalCommand, PrCommand, SnapshotCommand, TeamCommand,
 };
+use eval_plugin_cmd::{BenchmarkArgs, EvalSuiteCommand, MigrateArgs, PluginCommand};
 use gate_cmd::GateArgs;
 use kb_cmd::KbCommand;
 use lineage_cmd::LineageCommand;
 use mcp::McpArgs;
 use patrol_cmd::PatrolCommand;
 use policy_cmd::PolicyCommand;
+use serve_cmd::ServeArgs;
 use standards_cmd::{CiCommand, ModelCommand, OwnersCommand, StandardCommand, WarehouseCommand};
+use storage_cmd::{DoctorBloatArgs, KbSourceCommand, StorageCommand};
 
 pub type CliResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -401,6 +407,36 @@ enum Command {
         #[command(subcommand)]
         command: SnapshotCommand,
     },
+    #[command(about = "Manage pluggable storage mounts, offline cache, and workspace manifests.")]
+    Storage {
+        #[command(subcommand)]
+        command: StorageCommand,
+    },
+    #[command(about = "Scan, index, and diagnose external knowledge sources.")]
+    KbSource {
+        #[command(subcommand)]
+        command: KbSourceCommand,
+    },
+    #[command(about = "Report cache, archive, and orphan temporary file disk usage.")]
+    DoctorBloat(DoctorBloatArgs),
+    #[command(about = "Run a zero-dependency read-only HTTP catalog server.")]
+    Serve(ServeArgs),
+    #[command(about = "Run baseline evaluation suites and enforce minimum composite scores.")]
+    EvalSuite {
+        #[command(subcommand)]
+        command: EvalSuiteCommand,
+    },
+    #[command(about = "Manage declarative plugins and sha256 lock verification.")]
+    Plugin {
+        #[command(subcommand)]
+        command: PluginCommand,
+    },
+    #[command(about = "Run synthetic catalog and inverted-index performance benchmark.")]
+    Benchmark(BenchmarkArgs),
+    #[command(about = "Validate or generate .dbcanon/schema-lock.json contract compatibility.")]
+    Migrate(MigrateArgs),
+    #[command(about = "Run automated security self-checks across SQL, plugins, KB, and storage.")]
+    RedTeamCheck,
 }
 
 fn main() -> std::process::ExitCode {
@@ -547,6 +583,18 @@ fn run() -> CliResult {
         Some(Command::Pr { command }) => enterprise_cmd::run_pr(command)?,
         Some(Command::Team { command }) => enterprise_cmd::run_team(command)?,
         Some(Command::Snapshot { command }) => enterprise_cmd::run_snapshot(command)?,
+        Some(Command::Storage { command }) => {
+            let runtime = build_runtime()?;
+            storage_cmd::run_storage(&runtime, command)?;
+        }
+        Some(Command::KbSource { command }) => storage_cmd::run_kb_source(command)?,
+        Some(Command::DoctorBloat(args)) => storage_cmd::run_doctor_bloat(args)?,
+        Some(Command::Serve(args)) => serve_cmd::run_serve(args)?,
+        Some(Command::EvalSuite { command }) => eval_plugin_cmd::run_eval_suite(command)?,
+        Some(Command::Plugin { command }) => eval_plugin_cmd::run_plugin(command)?,
+        Some(Command::Benchmark(args)) => eval_plugin_cmd::run_benchmark(args)?,
+        Some(Command::Migrate(args)) => eval_plugin_cmd::run_migrate(args)?,
+        Some(Command::RedTeamCheck) => eval_plugin_cmd::run_red_team_check()?,
     }
     Ok(())
 }

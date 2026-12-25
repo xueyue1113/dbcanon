@@ -9,9 +9,12 @@ pub mod metadata;
 pub mod models;
 pub mod ollama;
 pub mod openai_compatible;
+pub mod orchestrator;
 pub mod parse;
+pub mod privacy;
 pub mod provider;
 pub mod secret;
+pub mod studio;
 
 #[cfg(test)]
 pub(crate) mod testing;

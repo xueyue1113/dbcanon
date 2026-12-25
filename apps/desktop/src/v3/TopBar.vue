@@ -31,6 +31,7 @@ const crumb = computed(() => {
   if (state.surface === "issues") return t("navIssues");
   if (state.surface === "semantic") return t("navSemantic");
   if (state.surface === "lineage") return t("navLineage");
+  if (state.surface === "ai") return t("navAiStudio");
   if (state.surface === "patrol") return t("navPatrol");
   return t("navOverview");
 });

@@ -990,7 +990,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-ai"
-version = "0.1.19"
+version = "0.1.22"
 dependencies = [
  "async-trait",
  "dbcanon-types",
@@ -1003,7 +1003,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-cli"
-version = "0.1.19"
+version = "0.1.22"
 dependencies = [
  "async-trait",
  "clap",
@@ -1012,10 +1012,14 @@ dependencies = [
  "dbcanon-driver-doris",
  "dbcanon-driver-sqlite",
  "dbcanon-drivers",
+ "dbcanon-eval",
  "dbcanon-export",
+ "dbcanon-kb",
  "dbcanon-notify",
  "dbcanon-patrol",
+ "dbcanon-plugin",
  "dbcanon-sql",
+ "dbcanon-storage",
  "dbcanon-types",
  "serde",
  "serde_json",
@@ -1025,7 +1029,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-core"
-version = "0.1.19"
+version = "0.1.22"
 dependencies = [
  "async-trait",
  "dbcanon-ai",
@@ -1044,7 +1048,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-desktop"
-version = "0.1.19"
+version = "0.1.22"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -1058,11 +1062,15 @@ dependencies = [
  "dbcanon-driver-postgres",
  "dbcanon-driver-sqlite",
  "dbcanon-drivers",
+ "dbcanon-eval",
  "dbcanon-export",
+ "dbcanon-kb",
  "dbcanon-notify",
  "dbcanon-patrol",
+ "dbcanon-plugin",
  "dbcanon-query",
  "dbcanon-sql",
+ "dbcanon-storage",
  "dbcanon-types",
  "keyring",
  "rusqlite",
@@ -1081,7 +1089,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-driver"
-version = "0.1.19"
+version = "0.1.22"
 dependencies = [
  "async-trait",
  "dbcanon-types",
@@ -1091,7 +1099,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-driver-clickhouse"
-version = "0.1.19"
+version = "0.1.22"
 dependencies = [
  "async-trait",
  "dbcanon-driver",
@@ -1105,7 +1113,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-driver-doris"
-version = "0.1.19"
+version = "0.1.22"
 dependencies = [
  "async-trait",
  "dbcanon-driver",
@@ -1118,7 +1126,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-driver-mysql"
-version = "0.1.19"
+version = "0.1.22"
 dependencies = [
  "async-trait",
  "dbcanon-driver",
@@ -1131,7 +1139,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-driver-postgres"
-version = "0.1.19"
+version = "0.1.22"
 dependencies = [
  "async-trait",
  "dbcanon-driver",
@@ -1144,7 +1152,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-driver-sqlite"
-version = "0.1.19"
+version = "0.1.22"
 dependencies = [
  "async-trait",
  "dbcanon-driver",
@@ -1157,7 +1165,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-drivers"
-version = "0.1.19"
+version = "0.1.22"
 dependencies = [
  "dbcanon-driver",
  "dbcanon-driver-clickhouse",
@@ -1170,8 +1178,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbcanon-eval"
+version = "0.1.22"
+dependencies = [
+ "dbcanon-sql",
+ "hex",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "dbcanon-export"
-version = "0.1.19"
+version = "0.1.22"
 dependencies = [
  "dbcanon-sql",
  "dbcanon-types",
@@ -1181,8 +1202,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbcanon-kb"
+version = "0.1.22"
+dependencies = [
+ "dbcanon-types",
+ "hex",
+ "regex",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "dbcanon-notify"
-version = "0.1.19"
+version = "0.1.22"
 dependencies = [
  "dbcanon-types",
  "keyring",
@@ -1196,7 +1232,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-patrol"
-version = "0.1.19"
+version = "0.1.22"
 dependencies = [
  "dbcanon-core",
  "dbcanon-export",
@@ -1208,8 +1244,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbcanon-plugin"
+version = "0.1.22"
+dependencies = [
+ "hex",
+ "regex",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "dbcanon-query"
-version = "0.1.19"
+version = "0.1.22"
 dependencies = [
  "async-trait",
  "dbcanon-driver",
@@ -1223,7 +1272,7 @@ dependencies = [
 
 [[package]]
 name = "dbcanon-sql"
-version = "0.1.19"
+version = "0.1.22"
 dependencies = [
  "dbcanon-types",
  "serde",
@@ -1231,8 +1280,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbcanon-storage"
+version = "0.1.22"
+dependencies = [
+ "aes-gcm",
+ "async-trait",
+ "base64 0.22.1",
+ "dbcanon-types",
+ "hex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "walkdir",
+]
+
+[[package]]
 name = "dbcanon-types"
-version = "0.1.19"
+version = "0.1.22"
 dependencies = [
  "serde",
  "serde_json",

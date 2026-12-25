@@ -18,11 +18,15 @@ members = [
     "crates/dbcanon-desktop",
     "crates/dbcanon-patrol",
     "crates/dbcanon-notify",
+    "crates/dbcanon-storage",
+    "crates/dbcanon-kb",
+    "crates/dbcanon-eval",
+    "crates/dbcanon-plugin",
 ]
 default-members = ["crates/dbcanon-cli"]
 
 [workspace.package]
-version = "0.1.20"
+version = "0.1.22"
 edition = "2021"
 license = "Apache-2.0"
 authors = ["薛岳 <xueyue88888888@gmail.com>"]
@@ -42,6 +46,10 @@ dbcanon-ai = { path = "crates/dbcanon-ai" }
 dbcanon-export = { path = "crates/dbcanon-export" }
 dbcanon-patrol = { path = "crates/dbcanon-patrol" }
 dbcanon-notify = { path = "crates/dbcanon-notify" }
+dbcanon-storage = { path = "crates/dbcanon-storage" }
+dbcanon-kb = { path = "crates/dbcanon-kb" }
+dbcanon-eval = { path = "crates/dbcanon-eval" }
+dbcanon-plugin = { path = "crates/dbcanon-plugin" }
 keyring = { version = "3", default-features = false, features = ["windows-native", "apple-native", "linux-native"] }
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "rustls-tls", "builder", "hostname"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }

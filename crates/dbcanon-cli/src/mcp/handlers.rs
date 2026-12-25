@@ -90,6 +90,8 @@ impl<'a> McpServer<'a> {
             "audit_oltp_to_ods_parity" => self.call_audit_oltp_to_ods_parity(req_id, args),
             "verify_sql_metric_alignment" => self.call_verify_sql_metric_alignment(req_id, args),
             "propose_table_model" => self.call_propose_table_model(req_id, args),
+            "search_knowledge_base" => self.call_search_knowledge_base(req_id, args),
+            "read_knowledge_doc" => self.call_read_knowledge_doc(req_id, args),
             "query_readonly" => self.call_query_readonly(req_id, args),
             other => jsonrpc_error(
                 req_id,

@@ -525,6 +525,9 @@ function iconFor(kind: string): string {
         <button class="nav-item" :class="{ active: state.surface === 'patrol' }" :data-tip="t('navPatrol')" :title="t('navPatrol')" @click="go('patrol')">
           <span class="nav-item-left"><Icon name="patrol" :size="15" /><span>{{ t("navPatrol") }}</span></span>
         </button>
+        <button class="nav-item" :class="{ active: state.surface === 'ai' }" :data-tip="t('navAiStudio')" :title="t('navAiStudio')" @click="go('ai')">
+          <span class="nav-item-left"><Icon name="sparkles" :size="15" /><span>{{ t("navAiStudio") }}</span></span>
+        </button>
       </div>
     </nav>
 

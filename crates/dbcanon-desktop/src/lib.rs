@@ -24,6 +24,7 @@ mod secrets;
 mod semantic_cmd;
 mod shell;
 mod standards_cmd;
+mod studio_cmd;
 mod system_cmd;
 mod types_cmd;
 mod workspace_cmd;
@@ -92,6 +93,10 @@ use crate::standards_cmd::{
     confirm_logical_relation, export_model_diagram, get_governance_scorecard, get_standards_bundle,
     get_table_modeling, get_warehouse_audit, init_standards_pack, run_standard_lint, save_codesets,
     save_glossary,
+};
+use crate::studio_cmd::{
+    studio_benchmark, studio_kb_search, studio_plugins_list, studio_sanitize_outbound,
+    studio_schema_lock_check, studio_storage_health, studio_tool_count,
 };
 pub(crate) use crate::system_cmd::command_result;
 use crate::system_cmd::{
@@ -310,7 +315,14 @@ pub fn run() {
             enterprise_entity_codegen,
             enterprise_backfill_plan,
             enterprise_profiles_list,
-            enterprise_portal_html
+            enterprise_portal_html,
+            studio_tool_count,
+            studio_sanitize_outbound,
+            studio_kb_search,
+            studio_storage_health,
+            studio_plugins_list,
+            studio_schema_lock_check,
+            studio_benchmark
         ])
         .run(tauri::generate_context!())
         .expect("error while running dbcanon desktop");

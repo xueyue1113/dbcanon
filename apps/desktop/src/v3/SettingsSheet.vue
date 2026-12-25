@@ -6,10 +6,11 @@ import SettingsAi from "./settings/SettingsAi.vue";
 import SettingsConnections from "./settings/SettingsConnections.vue";
 import SettingsGeneral from "./settings/SettingsGeneral.vue";
 import SettingsNotify from "./settings/SettingsNotify.vue";
+import StorageMountModal from "./StorageMountModal.vue";
 import { aiConfig, state, t } from "./state";
 import { useModal } from "./useModal";
 
-type Section = "general" | "data" | "notify" | "ai" | "agents" | "update";
+type Section = "general" | "data" | "notify" | "ai" | "storage" | "agents" | "update";
 
 const SECTIONS: { key: Section; icon: string; label: string; hint: string; manual: boolean; keywords: string[] }[] = [
   {
@@ -43,6 +44,14 @@ const SECTIONS: { key: Section; icon: string; label: string; hint: string; manua
     hint: "settingPaneHintManual",
     manual: true,
     keywords: ["ai", "llm", "model", "provider", "openai", "claude", "anthropic", "deepseek", "ollama", "api", "key", "lineage", "模型", "服务商", "密钥", "血缘", "协作"],
+  },
+  {
+    key: "storage",
+    icon: "database",
+    label: "studioStorageSection",
+    hint: "settingPaneHintAuto",
+    manual: false,
+    keywords: ["storage", "mount", "s3", "sftp", "webdav", "git", "kb", "obsidian", "confluence", "feishu", "yuque", "notion", "rag", "air-gapped", "e2ee", "存储", "挂载", "知识库", "物理隔离", "加密"],
   },
   {
     key: "agents",
@@ -305,6 +314,7 @@ const discardModal = useModal({
                   @dirty-change="(v) => (childDirty.ai = v)"
                   @busy-change="(v) => (childBusy.ai = v)"
                 />
+                <StorageMountModal v-else-if="active === 'storage'" />
               </KeepAlive>
             </div>
 

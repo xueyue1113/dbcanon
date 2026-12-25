@@ -20,6 +20,7 @@ mod context;
 mod enterprise_tools;
 mod governance_tools;
 mod handlers;
+mod kb_tools;
 mod lineage_tools;
 mod protocol;
 mod query_tool;
