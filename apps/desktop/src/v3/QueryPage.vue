@@ -151,6 +151,7 @@ import { tauriQueryBackend } from "../api/query-backend";
 import { validateSql } from "../ipc";
 import type { ConnectionTarget, QueryHistoryListResult, SavedSqlEntry, TruncationReason } from "../types";
 import { catalogFields, tableDetail, type CatalogColumn } from "./api";
+import { maskDisplayCellValue } from "./activeMask";
 import {
   activeConnection,
   detail,
@@ -1259,8 +1260,12 @@ function rawCell(value: unknown): string {
   return String(value);
 }
 
+const privacyDemoMask = ref(false);
+
 function displayCell(value: unknown): string {
-  return isNullCell(value) ? t("queryCellNull") : rawCell(value);
+  if (isNullCell(value)) return t("queryCellNull");
+  const raw = rawCell(value);
+  return privacyDemoMask.value ? maskDisplayCellValue(raw) : raw;
 }
 
 function mdCell(text: string): string {
@@ -3263,6 +3268,16 @@ onMounted(() => {
               @click="clearSnapshot()"
             >
               <Icon name="close" :size="11" />
+            </button>
+            <button
+              v-if="resultView()"
+              type="button"
+              class="btn btn-sm"
+              :class="{ 'btn-primary': privacyDemoMask }"
+              :title="t('queryPrivacyDemoActive')"
+              @click="privacyDemoMask = !privacyDemoMask"
+            >
+              <span>{{ t("queryPrivacyDemo") }}</span>
             </button>
             <div v-if="resultView()" ref="exportMenuRef" class="query-col-picker-wrap">
               <button

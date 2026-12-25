@@ -301,6 +301,14 @@ export const ZH_COMMON = {
   shortcutsCmdkPrefixTables: "按层级或 Schema 筛选表",
   shortcutsQueryCloseTab: "关闭当前查询标签页",
   shortcutsQueryAutocomplete: "触发 SQL 自动补全",
+  queryPrivacyDemo: "隐私演示 / 脱敏 L3/L4",
+  queryPrivacyDemoActive: "仅界面脱敏显示，不修改原始数据",
+  patrolBloatTitle: "膨胀与影子表诊断",
+  patrolBloatRefresh: "刷新诊断",
+  patrolBloatFindings: (count: number) => `膨胀告警 ${count}`,
+  patrolBloatShadows: (count: number) => `影子表组 ${count}`,
+  patrolBloatEmpty: "未检测到表膨胀或影子备份表。",
+  patrolBloatLoadFailed: "加载膨胀诊断失败",
 };
 
 export const EN_COMMON = {
@@ -598,4 +606,12 @@ export const EN_COMMON = {
   shortcutsCmdkPrefixTables: "Filter tables by layer or schema",
   shortcutsQueryCloseTab: "Close active query tab",
   shortcutsQueryAutocomplete: "Trigger SQL autocomplete",
+  queryPrivacyDemo: "Privacy Demo / Mask L3/L4",
+  queryPrivacyDemoActive: "Display-only masking active; raw data unchanged",
+  patrolBloatTitle: "Bloat & Shadow Tables",
+  patrolBloatRefresh: "Refresh",
+  patrolBloatFindings: (count: number) => `Bloat findings ${count}`,
+  patrolBloatShadows: (count: number) => `Shadow groups ${count}`,
+  patrolBloatEmpty: "No bloat or shadow copy tables detected.",
+  patrolBloatLoadFailed: "Failed to load bloat diagnostics",
 };

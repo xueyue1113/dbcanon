@@ -3,9 +3,11 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
 import {
+  activeSecurityAudit,
   lineageAiRepairScript,
   lineageFeedbackApply,
   lineageFeedbackPreview,
+  type ActiveSecurityAuditPayloadView,
   type EvidenceRef,
   type LineageAiRepairCandidate,
   type LineageEdge,
@@ -43,6 +45,24 @@ const {
 
 const graph = ref<LineageGraph | null>(null);
 const selectedEdgeId = ref("");
+const taintOverlayOpen = ref(false);
+const taintBusy = ref(false);
+const taintAudit = ref<ActiveSecurityAuditPayloadView | null>(null);
+const taintError = ref("");
+
+async function toggleTaintOverlay(): Promise<void> {
+  taintOverlayOpen.value = !taintOverlayOpen.value;
+  if (!taintOverlayOpen.value || !root.value) return;
+  taintBusy.value = true;
+  taintError.value = "";
+  try {
+    taintAudit.value = await activeSecurityAudit(root.value, null);
+  } catch (err) {
+    taintError.value = err instanceof Error ? err.message : t("lineageTaintLoadFailed");
+  } finally {
+    taintBusy.value = false;
+  }
+}
 const selectedNodeId = ref("");
 const selectedFieldId = ref("");
 const qualityOpen = ref(false);
@@ -1166,6 +1186,15 @@ onBeforeUnmount(() => {
             <Icon name="search" :size="12" />
             <span>{{ t("lineageDetailToggleShort") }}</span>
           </button>
+          <button
+            class="btn btn-sm btn-quiet"
+            :class="{ 'btn-primary': taintOverlayOpen }"
+            type="button"
+            @click="toggleTaintOverlay()"
+          >
+            <Icon name="alert" :size="12" />
+            <span>{{ t("lineageTaintToggle") }}</span>
+          </button>
           <div class="lineage-more-wrap" @click.stop>
             <button class="btn btn-sm btn-quiet" type="button" :aria-expanded="moreOpen" @click="moreOpen = !moreOpen">
               <span>{{ t("lineageMoreActions") }} ⋯</span>
@@ -1221,6 +1250,27 @@ onBeforeUnmount(() => {
       </section>
 
       <ErrorBanner v-if="error" :summary="error" />
+
+      <section v-if="taintOverlayOpen" class="lineage-report lineage-report-compact" role="status">
+        <ErrorBanner v-if="taintError" :summary="taintError" />
+        <div v-else-if="taintAudit" class="lineage-report-chips">
+          <span class="badge lineage-chip lineage-chip-warn">
+            <span>{{ t("lineageTaintHits", taintAudit.extended_hits.length) }}</span>
+          </span>
+          <span class="badge lineage-chip">
+            <span>{{ t("lineageTaintQuasi", taintAudit.quasi_identifiers.length) }}</span>
+          </span>
+          <span
+            class="badge lineage-chip"
+            :class="taintAudit.taint.unsanitized_leaks.length ? 'lineage-chip-warn' : 'lineage-chip-parsed'"
+          >
+            <span>{{ t("lineageTaintLeaks", taintAudit.taint.unsanitized_leaks.length) }}</span>
+          </span>
+          <span v-if="!taintAudit.taint.unsanitized_leaks.length" class="section-note">
+            {{ t("lineageTaintClean") }}
+          </span>
+        </div>
+      </section>
 
       <section v-if="currentStale" class="lineage-stale" role="status">
         <div class="lineage-stale-main">

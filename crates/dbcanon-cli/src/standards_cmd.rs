@@ -192,6 +192,15 @@ pub enum ModelCommand {
         #[arg(long, value_name = "PATH", help = "Optional output file path.")]
         out: Option<PathBuf>,
     },
+    #[command(about = "Lint a SQL DDL draft for security risks and column lineage.")]
+    LintDdl {
+        #[arg(value_name = "SQL_FILE")]
+        sql_file: PathBuf,
+        #[arg(long, value_name = "DIR")]
+        project_dir: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = crate::active_cmd::ActiveTextJsonFormat::Text)]
+        format: crate::active_cmd::ActiveTextJsonFormat,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -211,6 +220,13 @@ pub enum WarehouseCommand {
         format: WarehouseAuditFormat,
         #[arg(long, value_name = "PATH", help = "Optional output file path.")]
         out: Option<PathBuf>,
+    },
+    #[command(about = "Report bloat tables and shadow copy groups in the catalog.")]
+    BloatReport {
+        #[arg(long, default_value = ".", value_name = "DIR")]
+        project_dir: PathBuf,
+        #[arg(long, value_enum, default_value_t = crate::active_cmd::BloatOutputFormat::Md)]
+        format: crate::active_cmd::BloatOutputFormat,
     },
 }
 
@@ -236,6 +252,17 @@ pub enum OwnersCommand {
         out: PathBuf,
         #[arg(long, value_enum, default_value_t = CodeownersSplitMode::Domain, help = "Ownership mapping granularity.")]
         split_mode: CodeownersSplitMode,
+    },
+    #[command(about = "Plan ownership handover from one owner to another.")]
+    Handover {
+        #[arg(long, default_value = ".", value_name = "DIR")]
+        project_dir: PathBuf,
+        #[arg(long, value_name = "OWNER")]
+        from: String,
+        #[arg(long, value_name = "OWNER")]
+        to: String,
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -947,6 +974,11 @@ pub fn run_model(command: ModelCommand) -> CliResult {
             };
             write_or_print(out.as_deref(), &rendered)
         }
+        ModelCommand::LintDdl {
+            sql_file,
+            project_dir,
+            format,
+        } => crate::active_cmd::run_model_lint_ddl(&sql_file, project_dir.as_deref(), format),
     }
 }
 
@@ -978,6 +1010,10 @@ pub fn run_warehouse(command: WarehouseCommand) -> CliResult {
             };
             write_or_print(out.as_deref(), &rendered)
         }
+        WarehouseCommand::BloatReport {
+            project_dir,
+            format,
+        } => crate::active_cmd::run_warehouse_bloat_report(&project_dir, format),
     }
 }
 
@@ -1001,6 +1037,12 @@ pub fn run_owners(command: OwnersCommand) -> CliResult {
             println!("wrote CODEOWNERS to {}", out.display());
             Ok(())
         }
+        OwnersCommand::Handover {
+            project_dir,
+            from,
+            to,
+            dry_run,
+        } => crate::active_cmd::run_owners_handover(&project_dir, &from, &to, dry_run),
     }
 }
 

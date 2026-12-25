@@ -7,6 +7,11 @@ import GovSwitch from "./GovSwitch.vue";
 import AiRequestsPanel from "./AiRequestsPanel.vue";
 import FieldStandardsPanel from "./FieldStandardsPanel.vue";
 import { aiRequestsList, type AiRequestCounts } from "./api/ai";
+import {
+  activeWaiverAdd,
+  activeWaiversList,
+  type WaiverSummaryView,
+} from "./api/active";
 import { hasOpenModal, useModal } from "./useModal";
 import {
   confirmGroup,
@@ -261,6 +266,71 @@ const batchTotal = ref(0);
 const batchUndoable = ref(false);
 const batchError = ref("");
 const batchEl = ref<HTMLElement | null>(null);
+const waiverOpen = ref(false);
+const waiverBusy = ref(false);
+const waiverError = ref("");
+const waiverTab = ref<"active" | "expiring" | "expired">("active");
+const waiverSummary = ref<WaiverSummaryView | null>(null);
+const waiverRuleId = ref("");
+const waiverTarget = ref("");
+const waiverReason = ref("");
+const waiverApprovedBy = ref("");
+const waiverExpiresAt = ref("");
+
+const waiverVisibleList = computed(() => {
+  if (!waiverSummary.value) return [];
+  if (waiverTab.value === "expiring") return waiverSummary.value.expiring_within_7d;
+  if (waiverTab.value === "expired") return waiverSummary.value.expired;
+  return waiverSummary.value.active;
+});
+
+async function openWaiverPanel(): Promise<void> {
+  waiverOpen.value = true;
+  waiverError.value = "";
+  const root = projectRoot.value;
+  if (!root) return;
+  waiverBusy.value = true;
+  try {
+    waiverSummary.value = await activeWaiversList(root);
+  } catch (err) {
+    waiverError.value = err instanceof Error ? err.message : t("stdSaveFailed");
+  } finally {
+    waiverBusy.value = false;
+  }
+}
+
+async function submitNewWaiver(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) return;
+  if (!waiverRuleId.value.trim() || !waiverTarget.value.trim()) {
+    waiverError.value = t("waiverRequiredHint");
+    return;
+  }
+  waiverBusy.value = true;
+  waiverError.value = "";
+  try {
+    await activeWaiverAdd(root, {
+      id: "",
+      rule_id: waiverRuleId.value.trim(),
+      target: waiverTarget.value.trim(),
+      reason: waiverReason.value.trim(),
+      approved_by: waiverApprovedBy.value.trim(),
+      expires_at: waiverExpiresAt.value.trim(),
+      created_at: "",
+    });
+    waiverRuleId.value = "";
+    waiverTarget.value = "";
+    waiverReason.value = "";
+    waiverApprovedBy.value = "";
+    waiverExpiresAt.value = "";
+    waiverSummary.value = await activeWaiversList(root);
+    showToast(t("waiverAdded"));
+  } catch (err) {
+    waiverError.value = err instanceof Error ? err.message : t("stdSaveFailed");
+  } finally {
+    waiverBusy.value = false;
+  }
+}
 const ignoreBusy = ref(false);
 const ignoreConfirmOpen = ref(false);
 const ignoreEl = ref<HTMLElement | null>(null);
@@ -1677,6 +1747,9 @@ onBeforeUnmount(() => {
         <p class="page-subtitle">{{ t("issueDesc") }}</p>
       </div>
       <div class="title-actions">
+        <button class="btn btn-sm" @click="openWaiverPanel()">
+          {{ t("waiverBtn") }}
+        </button>
         <button
           v-if="tab === 'open'"
           class="btn btn-sm"
@@ -1689,6 +1762,58 @@ onBeforeUnmount(() => {
         <button v-if="batchUndoable" class="btn btn-sm" @click="revertBatch()">{{ t("batchUndo") }}</button>
         <button v-if="undoTarget" class="btn btn-sm" @click="undo()">{{ t("undoLastGroup") }}</button>
         <span v-if="undoTarget" class="section-note">{{ t("undoHint") }}</span>
+      </div>
+    </div>
+
+    <div v-if="waiverOpen" class="backdrop" @click.self="waiverOpen = false">
+      <div class="modal-sheet waiver-sheet" role="dialog" aria-modal="true" :aria-label="t('waiverTitle')">
+        <div class="modal-head">
+          <div>
+            <div class="modal-title">{{ t("waiverTitle") }}</div>
+            <div v-if="waiverSummary" class="section-note tabular">
+              {{ t("waiverSummary", waiverSummary.active.length, waiverSummary.expiring_within_7d.length, waiverSummary.expired.length) }}
+            </div>
+          </div>
+          <button class="btn btn-sm modal-close" :aria-label="t('cancel')" @click="waiverOpen = false">
+            <Icon name="close" :size="14" />
+          </button>
+        </div>
+        <div class="modal-body waiver-body">
+          <div v-if="waiverError" class="section-note">{{ waiverError }}</div>
+          <div v-if="waiverSummary" class="waiver-tabs">
+            <button type="button" class="btn btn-sm" :class="{ 'btn-primary': waiverTab === 'active' }" @click="waiverTab = 'active'">
+              {{ t("waiverActiveTab", waiverSummary.active.length) }}
+            </button>
+            <button type="button" class="btn btn-sm" :class="{ 'btn-primary': waiverTab === 'expiring' }" @click="waiverTab = 'expiring'">
+              {{ t("waiverExpiringTab", waiverSummary.expiring_within_7d.length) }}
+            </button>
+            <button type="button" class="btn btn-sm" :class="{ 'btn-primary': waiverTab === 'expired' }" @click="waiverTab = 'expired'">
+              {{ t("waiverExpiredTab", waiverSummary.expired.length) }}
+            </button>
+          </div>
+          <p v-if="!waiverVisibleList.length" class="section-note">{{ t("waiverEmpty") }}</p>
+          <div v-else class="waiver-list">
+            <div v-for="item in waiverVisibleList" :key="item.id" class="waiver-row">
+              <strong class="mono">{{ item.rule_id }}</strong>
+              <span class="mono">{{ item.target }}</span>
+              <span class="section-note">{{ item.expires_at }}</span>
+              <span v-if="item.approved_by" class="section-note">{{ item.approved_by }}</span>
+            </div>
+          </div>
+          <div class="waiver-form">
+            <div class="waiver-form-title">{{ t("waiverAddTitle") }}</div>
+            <div class="waiver-form-grid">
+              <input v-model="waiverRuleId" class="input mono" type="text" :placeholder="t('waiverRuleId')" />
+              <input v-model="waiverTarget" class="input mono" type="text" :placeholder="t('waiverTarget')" />
+              <input v-model="waiverExpiresAt" class="input mono" type="text" :placeholder="t('waiverExpiresAt')" />
+              <input v-model="waiverApprovedBy" class="input" type="text" :placeholder="t('waiverApprovedBy')" />
+              <input v-model="waiverReason" class="input" type="text" :placeholder="t('waiverReason')" />
+            </div>
+            <button type="button" class="btn btn-sm btn-primary" :disabled="waiverBusy" @click="submitNewWaiver()">
+              {{ t("waiverSubmit") }}
+            </button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -2672,5 +2797,40 @@ onBeforeUnmount(() => {
   font-size: var(--dc-fs-xs);
   white-space: normal;
   line-height: 1.3;
+}
+.waiver-sheet {
+  max-width: 640px;
+}
+.waiver-body,
+.waiver-list,
+.waiver-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.waiver-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.waiver-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--dc-line-subtle);
+  border-radius: 6px;
+  background: var(--dc-inset);
+  font-size: var(--dc-fs-xs);
+}
+.waiver-form-title {
+  font-size: var(--dc-fs-sm);
+  font-weight: 600;
+}
+.waiver-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 6px;
 }
 </style>

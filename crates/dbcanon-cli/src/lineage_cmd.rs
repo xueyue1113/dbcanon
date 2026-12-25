@@ -108,6 +108,19 @@ pub enum LineageCommand {
         #[arg(long, help = "Emit output as JSON.")]
         json: bool,
     },
+    #[command(
+        about = "Trace column-level lineage and sanitization status for TABLE.COL in a SQL file."
+    )]
+    Trace {
+        #[arg(long, default_value = ".", value_name = "DIR")]
+        project_dir: PathBuf,
+        #[arg(long, value_name = "FILE")]
+        sql: PathBuf,
+        #[arg(long, value_name = "TABLE.COL")]
+        column: String,
+        #[arg(long, value_enum, default_value_t = crate::active_cmd::TraceDirection::Both)]
+        direction: crate::active_cmd::TraceDirection,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -905,6 +918,12 @@ pub fn run_lineage(command: LineageCommand) -> CliResult {
             println!("exported lineage to {}", out.display());
             Ok(())
         }
+        LineageCommand::Trace {
+            project_dir,
+            sql,
+            column,
+            direction,
+        } => crate::active_cmd::run_lineage_trace(&project_dir, &sql, &column, direction),
         LineageCommand::Feedback {
             project,
             apply_comments,

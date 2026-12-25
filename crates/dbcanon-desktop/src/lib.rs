@@ -1,3 +1,4 @@
+mod active_cmd;
 mod agent;
 mod ai;
 mod ai_requests_cmd;
@@ -28,6 +29,11 @@ mod workspace_cmd;
 
 use tauri::Manager;
 
+use crate::active_cmd::{
+    active_bloat_diagnostics, active_column_impact, active_masking_view_sql, active_merge_preview,
+    active_quality_recommend, active_quality_save_rules, active_security_audit, active_waiver_add,
+    active_waivers_list,
+};
 use crate::agent::{agent_config, agent_env};
 use crate::ai::{
     ai_config_get, ai_config_save, ai_draft_accept, ai_draft_accept_batch, ai_draft_comments,
@@ -281,7 +287,16 @@ pub fn run() {
             get_governance_scorecard,
             get_table_modeling,
             confirm_logical_relation,
-            export_model_diagram
+            export_model_diagram,
+            active_masking_view_sql,
+            active_column_impact,
+            active_quality_recommend,
+            active_quality_save_rules,
+            active_waivers_list,
+            active_waiver_add,
+            active_bloat_diagnostics,
+            active_security_audit,
+            active_merge_preview
         ])
         .run(tauri::generate_context!())
         .expect("error while running dbcanon desktop");

@@ -1,3 +1,4 @@
+pub mod column_lineage;
 pub mod dialect;
 pub mod extract;
 pub mod locate;

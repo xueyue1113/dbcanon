@@ -297,6 +297,95 @@ impl<'a> McpServer<'a> {
                     "additionalProperties": false
                 }
             }),
+            json!({
+                "name": "trace_column_lineage",
+                "description": "Trace column-level upstream/downstream lineage and sanitization status for a table column.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "table": { "type": "string", "description": "Table name." },
+                        "column": { "type": "string", "description": "Column name." },
+                        "sql": { "type": "string", "description": "Optional SQL statement to extract column lineage from." },
+                        "direction": { "type": "string", "description": "Trace direction: up, down, or both (default both)." }
+                    },
+                    "required": ["table", "column"],
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "audit_sql_security_risk",
+                "description": "Audit a SQL query for hardcoded secrets, sensitive column exposure, and taint propagation.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "sql": { "type": "string", "description": "SQL query to audit." },
+                        "dialect": { "type": "string", "description": "Optional SQL dialect." }
+                    },
+                    "required": ["sql"],
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "analyze_column_impact",
+                "description": "Analyze downstream column and metric impact when changing a table column.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "table": { "type": "string", "description": "Table name." },
+                        "column": { "type": "string", "description": "Column name." }
+                    },
+                    "required": ["table", "column"],
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "get_table_quality_status",
+                "description": "Return configured quality.yaml rules and recommended quality checks for one table.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "table": { "type": "string", "description": "Table name." }
+                    },
+                    "required": ["table"],
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "find_bloat_tables",
+                "description": "Detect bloat tables and shadow copy groups in the catalog.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Optional maximum bloat findings to return." }
+                    },
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "lint_ddl_draft",
+                "description": "Run shift-left security and column lineage lint on a DDL or SQL draft.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "sql": { "type": "string", "description": "SQL DDL draft text." },
+                        "dialect": { "type": "string", "description": "Optional SQL dialect." }
+                    },
+                    "required": ["sql"],
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "resolve_metric_sql",
+                "description": "Resolve a governed metric name into its canonical SQL formula.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "metric_name": { "type": "string", "description": "Metric ID or name." }
+                    },
+                    "required": ["metric_name"],
+                    "additionalProperties": false
+                }
+            }),
         ];
         if self.readonly.is_some() {
             tools.push(json!({

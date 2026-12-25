@@ -76,6 +76,13 @@ impl<'a> McpServer<'a> {
             "lookup_glossary_and_metrics" => self.call_lookup_glossary_and_metrics(req_id, args),
             "get_warehouse_architecture" => self.call_get_warehouse_architecture(req_id, args),
             "get_governance_scorecard" => self.call_get_governance_scorecard(req_id, args),
+            "trace_column_lineage" => self.call_trace_column_lineage(req_id, args),
+            "audit_sql_security_risk" => self.call_audit_sql_security_risk(req_id, args),
+            "analyze_column_impact" => self.call_analyze_column_impact(req_id, args),
+            "get_table_quality_status" => self.call_get_table_quality_status(req_id, args),
+            "find_bloat_tables" => self.call_find_bloat_tables(req_id, args),
+            "lint_ddl_draft" => self.call_lint_ddl_draft(req_id, args),
+            "resolve_metric_sql" => self.call_resolve_metric_sql(req_id, args),
             "query_readonly" => self.call_query_readonly(req_id, args),
             other => jsonrpc_error(
                 req_id,

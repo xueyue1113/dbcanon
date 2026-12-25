@@ -27,6 +27,10 @@ import {
 import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
 import { issueKindKey, objectKindKey } from "./i18n";
 import {
+  activeColumnImpact,
+  activeMaskingViewSql,
+  activeQualityRecommend,
+  activeQualitySaveRules,
   annotationSave,
   confirmLogicalRelation,
   exportModelDiagram,
@@ -39,8 +43,10 @@ import {
   tableQualityProbeRun,
   type CatalogColumn,
   type CatalogTable,
+  type ColumnImpactReportView,
   type ColumnQualityMetric,
   type EgoLineageResult,
+  type QualityRuleView,
   type TableModelingView,
   type TableProbeSqlPlan,
   type TableQualityProbeReport,
@@ -143,6 +149,116 @@ async function loadTableModeling(root: string, tableName: string): Promise<void>
     modeling.value = null;
   }
 }
+
+const activePanel = ref<"masking" | "impact" | "quality" | null>(null);
+const activeBusy = ref(false);
+const activeError = ref("");
+const activeMaskingSql = ref("");
+const activeImpactCol = ref("");
+const activeImpactReport = ref<ColumnImpactReportView | null>(null);
+const activeQualityRules = ref<QualityRuleView[]>([]);
+
+async function openActiveMasking(): Promise<void> {
+  if (activePanel.value === "masking") {
+    activePanel.value = null;
+    return;
+  }
+  const root = projectRoot.value;
+  const currentName = table.value?.name;
+  if (!root || !currentName) return;
+  activePanel.value = "masking";
+  activeError.value = "";
+  activeBusy.value = true;
+  try {
+    activeMaskingSql.value = await activeMaskingViewSql(root, currentName, null);
+  } catch (err) {
+    activeError.value = err instanceof Error ? err.message : t("activeLoadFailed");
+  } finally {
+    activeBusy.value = false;
+  }
+}
+
+async function copyActiveMaskingSql(): Promise<void> {
+  if (!activeMaskingSql.value) return;
+  const ok = await tryCopyText(activeMaskingSql.value);
+  if (ok) showToast(t("activeMaskingCopied"));
+}
+
+function openActiveImpact(): void {
+  if (activePanel.value === "impact") {
+    activePanel.value = null;
+    return;
+  }
+  activePanel.value = "impact";
+  activeError.value = "";
+  if (!activeImpactCol.value && columns.value.length) {
+    activeImpactCol.value = columns.value[0].name;
+  }
+}
+
+async function runActiveImpact(): Promise<void> {
+  const root = projectRoot.value;
+  const currentName = table.value?.name;
+  const col = activeImpactCol.value.trim();
+  if (!root || !currentName || !col) return;
+  activeError.value = "";
+  activeBusy.value = true;
+  try {
+    activeImpactReport.value = await activeColumnImpact(root, currentName, col);
+  } catch (err) {
+    activeError.value = err instanceof Error ? err.message : t("activeLoadFailed");
+  } finally {
+    activeBusy.value = false;
+  }
+}
+
+async function openActiveQuality(): Promise<void> {
+  if (activePanel.value === "quality") {
+    activePanel.value = null;
+    return;
+  }
+  const root = projectRoot.value;
+  const currentName = table.value?.name;
+  if (!root || !currentName) return;
+  activePanel.value = "quality";
+  activeError.value = "";
+  activeBusy.value = true;
+  try {
+    activeQualityRules.value = await activeQualityRecommend(root, currentName);
+  } catch (err) {
+    activeError.value = err instanceof Error ? err.message : t("activeLoadFailed");
+  } finally {
+    activeBusy.value = false;
+  }
+}
+
+async function saveActiveQuality(): Promise<void> {
+  const root = projectRoot.value;
+  const currentName = table.value?.name;
+  if (!root || !currentName || !activeQualityRules.value.length) return;
+  activeError.value = "";
+  activeBusy.value = true;
+  try {
+    await activeQualitySaveRules(root, currentName, activeQualityRules.value);
+    showToast(t("activeQualitySaved", activeQualityRules.value.length));
+  } catch (err) {
+    activeError.value = err instanceof Error ? err.message : t("activeLoadFailed");
+  } finally {
+    activeBusy.value = false;
+  }
+}
+
+watch(
+  () => table.value?.name,
+  () => {
+    activePanel.value = null;
+    activeMaskingSql.value = "";
+    activeImpactCol.value = "";
+    activeImpactReport.value = null;
+    activeQualityRules.value = [];
+    activeError.value = "";
+  },
+);
 
 async function handleConfirmRelation(
   rel: Record<string, unknown>,
@@ -2018,6 +2134,78 @@ function jumpToErNeighbor(name: string): void {
             </button>
           </div>
         </div>
+        <div class="mdl-bar">
+          <div class="mdl-bar-left">
+            <button type="button" class="dc-btn dc-btn--sm" :class="{ 'dc-btn--primary': activePanel === 'masking' }" @click="openActiveMasking()">
+              <span>{{ t("activeMaskingDraftBtn") }}</span>
+            </button>
+            <button type="button" class="dc-btn dc-btn--sm" :class="{ 'dc-btn--primary': activePanel === 'impact' }" @click="openActiveImpact()">
+              <span>{{ t("activeImpactBtn") }}</span>
+            </button>
+            <button type="button" class="dc-btn dc-btn--sm" :class="{ 'dc-btn--primary': activePanel === 'quality' }" @click="openActiveQuality()">
+              <span>{{ t("activeQualityBtn") }}</span>
+            </button>
+          </div>
+        </div>
+        <div v-if="activePanel" class="mdl-drawer">
+          <ErrorBanner v-if="activeError" :summary="activeError" />
+          <template v-if="activePanel === 'masking'">
+            <div class="active-panel-head">
+              <strong>{{ t("activeMaskingDraftTitle") }}</strong>
+              <button type="button" class="dc-btn dc-btn--sm" :disabled="!activeMaskingSql" @click="copyActiveMaskingSql()">
+                <Icon name="copy" :size="12" />
+                <span>{{ t("activeMaskingCopyBtn") }}</span>
+              </button>
+            </div>
+            <pre class="active-sql-preview mono">{{ activeMaskingSql }}</pre>
+          </template>
+          <template v-else-if="activePanel === 'impact'">
+            <div class="active-panel-head">
+              <strong>{{ t("activeImpactTitle") }}</strong>
+              <div class="active-impact-controls">
+                <select v-model="activeImpactCol" class="dc-input dc-input--sm mono">
+                  <option v-for="col in columns" :key="col.name" :value="col.name">{{ col.name }}</option>
+                </select>
+                <button type="button" class="dc-btn dc-btn--sm dc-btn--primary" :disabled="activeBusy || !activeImpactCol" @click="runActiveImpact()">
+                  {{ t("activeImpactRunBtn") }}
+                </button>
+              </div>
+            </div>
+            <div v-if="activeImpactReport" class="active-impact-body">
+              <div class="mdl-rel-info">
+                <span class="mdl-count-chip tabular">{{ t("activeImpactTables", activeImpactReport.downstream_tables.length) }}</span>
+                <span class="mdl-count-chip tabular">{{ t("activeImpactMetrics", activeImpactReport.impacted_metrics.length) }}</span>
+                <span class="mdl-sev-pill" :class="{ 'sev-error': activeImpactReport.risk_level === 'high' }">{{ t("activeImpactRisk", activeImpactReport.risk_level) }}</span>
+              </div>
+              <p v-if="!activeImpactReport.downstream_tables.length && !activeImpactReport.impacted_metrics.length" class="section-note">{{ t("activeImpactEmpty") }}</p>
+              <div v-else class="mdl-rel-list">
+                <div v-for="dc in activeImpactReport.downstream_columns.slice(0, 12)" :key="`${dc.table}.${dc.column}`" class="mdl-rel-row mono">
+                  <span>{{ dc.table }}.{{ dc.column }}</span>
+                  <span class="mdl-rel-status" :class="{ 'is-confirmed': dc.sanitized }">{{ dc.hops }}h</span>
+                </div>
+              </div>
+            </div>
+          </template>
+          <template v-else-if="activePanel === 'quality'">
+            <div class="active-panel-head">
+              <strong>{{ t("activeQualityTitle") }}</strong>
+              <button type="button" class="dc-btn dc-btn--sm dc-btn--primary" :disabled="activeBusy || !activeQualityRules.length" @click="saveActiveQuality()">
+                {{ t("activeQualitySaveBtn") }}
+              </button>
+            </div>
+            <p v-if="!activeQualityRules.length && !activeBusy" class="section-note">{{ t("activeQualityEmpty") }}</p>
+            <div v-else class="mdl-rel-list">
+              <div v-for="rule in activeQualityRules.slice(0, 20)" :key="rule.id" class="mdl-rel-row">
+                <div class="mdl-rel-info">
+                  <span class="mdl-rel-status">{{ rule.kind }}</span>
+                  <span class="mono">{{ rule.column || table.name }}</span>
+                </div>
+                <span class="mdl-sev-pill">{{ rule.severity }}</span>
+              </div>
+            </div>
+          </template>
+        </div>
+
         <div v-if="modeling" class="mdl-bar">
           <div class="mdl-bar-left">
             <button type="button" class="dc-btn dc-btn--sm dc-btn--ghost" @click="modelingOpen = !modelingOpen">
@@ -3391,5 +3579,34 @@ function jumpToErNeighbor(name: string): void {
 .mdl-rel-status.is-rejected {
   background: var(--dc-danger-soft);
   color: var(--dc-danger-ink);
+}
+
+.active-panel-head,
+.active-impact-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.active-sql-preview {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--dc-line-subtle);
+  border-radius: 8px;
+  background: var(--dc-inset);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
+}
+
+.active-impact-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
 }
 </style>

@@ -503,6 +503,12 @@ export const ZH_LINEAGE = {
   lineageMinimapClose: "收起缩略图",
   lineageDownloadSvgBtn: "下载 SVG",
   lineageDownloadSvgDone: (name: string) => `已导出矢量图 ${name}`,
+  lineageTaintToggle: "安全污点叠加",
+  lineageTaintHits: (count: number) => `敏感命中 ${count}`,
+  lineageTaintQuasi: (count: number) => `准标识符风险 ${count}`,
+  lineageTaintLeaks: (count: number) => `未脱敏扩散 ${count}`,
+  lineageTaintClean: "未发现未脱敏的敏感字段扩散路径。",
+  lineageTaintLoadFailed: "加载安全污点审计失败",
 };
 
 export const EN_LINEAGE = {
@@ -1010,4 +1016,10 @@ export const EN_LINEAGE = {
   lineageMinimapClose: "Hide Minimap",
   lineageDownloadSvgBtn: "Download SVG",
   lineageDownloadSvgDone: (name: string) => `Downloaded vector SVG ${name}`,
+  lineageTaintToggle: "Security Taint Overlay",
+  lineageTaintHits: (count: number) => `Sensitive hits ${count}`,
+  lineageTaintQuasi: (count: number) => `Quasi-ID risks ${count}`,
+  lineageTaintLeaks: (count: number) => `Unsanitized leaks ${count}`,
+  lineageTaintClean: "No unsanitized sensitive taint leaks detected.",
+  lineageTaintLoadFailed: "Failed to load security taint audit",
 };

@@ -1,3 +1,4 @@
+pub mod active_security;
 pub mod ai_requests;
 pub mod annotations;
 pub mod application;
@@ -21,6 +22,7 @@ pub mod lineage;
 pub mod modeling;
 pub mod project;
 pub mod publish;
+pub mod quality_loop;
 pub mod quality_probe;
 pub mod reports;
 pub mod scan;

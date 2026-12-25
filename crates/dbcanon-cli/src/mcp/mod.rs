@@ -13,6 +13,7 @@ use dbcanon_types::{Concept, ForeignKey, Metric, ScanSnapshot};
 
 use crate::CliResult;
 
+mod active_tools;
 mod ai_tools;
 mod catalog;
 mod context;

@@ -1,3 +1,4 @@
+mod active_cmd;
 mod ai_kb_cmd;
 mod assets_cmd;
 mod connection_args;
@@ -17,6 +18,7 @@ mod standards_cmd;
 
 use clap::{Parser, Subcommand};
 
+use active_cmd::{GitCommand, QualityCommand, SecurityCommand};
 use ai_kb_cmd::AiKbArgs;
 use assets_cmd::AssetsCommand;
 use connection_args::{print_drivers, AskConnectionArgs, ScanConnectionArgs};
@@ -348,6 +350,23 @@ enum Command {
         #[command(subcommand)]
         command: CiCommand,
     },
+    #[command(
+        about = "Run active security audits, quasi-identifier detection, and masking checks."
+    )]
+    Security {
+        #[command(subcommand)]
+        command: SecurityCommand,
+    },
+    #[command(about = "Evaluate and export data quality rules.")]
+    Quality {
+        #[command(subcommand)]
+        command: QualityCommand,
+    },
+    #[command(about = "Git governance helpers such as semantic 3-way YAML merge driver.")]
+    Git {
+        #[command(subcommand)]
+        command: GitCommand,
+    },
 }
 
 fn main() -> std::process::ExitCode {
@@ -485,6 +504,9 @@ fn run() -> CliResult {
         Some(Command::Warehouse { command }) => standards_cmd::run_warehouse(command)?,
         Some(Command::Owners { command }) => standards_cmd::run_owners(command)?,
         Some(Command::Ci { command }) => standards_cmd::run_ci(command)?,
+        Some(Command::Security { command }) => active_cmd::run_security(command)?,
+        Some(Command::Quality { command }) => active_cmd::run_quality(command)?,
+        Some(Command::Git { command }) => active_cmd::run_git(command)?,
     }
     Ok(())
 }

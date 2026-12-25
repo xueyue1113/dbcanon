@@ -314,7 +314,14 @@ fn mcp_stdio_lifecycle_and_five_readonly_tools_work_without_credentials() {
             "diff_environments",
             "lookup_glossary_and_metrics",
             "get_warehouse_architecture",
-            "get_governance_scorecard"
+            "get_governance_scorecard",
+            "trace_column_lineage",
+            "audit_sql_security_risk",
+            "analyze_column_impact",
+            "get_table_quality_status",
+            "find_bloat_tables",
+            "lint_ddl_draft",
+            "resolve_metric_sql"
         ]
     );
 
@@ -1305,7 +1312,7 @@ fn mcp_diff_environments_detects_table_and_column_drift() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(tool_names.len(), 23);
+    assert_eq!(tool_names.len(), 30);
     assert!(tool_names.contains(&"diff_environments"));
     assert!(tool_names.contains(&"lookup_glossary_and_metrics"));
     assert!(tool_names.contains(&"get_warehouse_architecture"));
@@ -1538,6 +1545,141 @@ fn mcp_standards_tools_and_describe_table_modeling_fields() {
             .len(),
         1
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v0119_active_mcp_tools_execute_and_return_structured_json() {
+    let dir = temp_dir("active-tools");
+    fs::create_dir_all(&dir).unwrap();
+    let paths = ProjectPaths::new(&dir);
+    let mut snap = sample_snapshot();
+    snap.catalog.tables.push(TableMeta {
+        name: "orders_bak".to_string(),
+        kind: "table".to_string(),
+        comment: None,
+        columns: snap.catalog.tables[0].columns.clone(),
+    });
+    fs::write(
+        paths.snapshot_path(),
+        serde_json::to_string_pretty(&snap).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("registry.json"),
+        serde_json::to_string_pretty(&sample_registry()).unwrap(),
+    )
+    .unwrap();
+
+    let runtime = test_runtime();
+    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+
+    let trace = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "trace_column_lineage",
+                "arguments": {
+                    "table": "orders",
+                    "column": "amount",
+                    "sql": "SELECT amount FROM orders",
+                    "direction": "down"
+                }
+            }
+        }))
+        .unwrap();
+    assert_eq!(trace["result"]["isError"], false);
+
+    let sec = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "audit_sql_security_risk",
+                "arguments": { "sql": "SELECT * FROM orders" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(sec["result"]["isError"], false);
+
+    let impact = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "analyze_column_impact",
+                "arguments": { "table": "orders", "column": "amount" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(impact["result"]["isError"], false);
+
+    let quality = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": {
+                "name": "get_table_quality_status",
+                "arguments": { "table": "orders" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(quality["result"]["isError"], false);
+    assert!(
+        parse_tool_json(&quality)["recommended_count"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+
+    let bloat = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": {
+                "name": "find_bloat_tables",
+                "arguments": { "limit": 5 }
+            }
+        }))
+        .unwrap();
+    assert_eq!(bloat["result"]["isError"], false);
+    assert!(parse_tool_json(&bloat)["total_findings"].as_u64().unwrap() >= 1);
+
+    let lint = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 15,
+            "method": "tools/call",
+            "params": {
+                "name": "lint_ddl_draft",
+                "arguments": { "sql": "SELECT id, amount FROM orders" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(lint["result"]["isError"], false);
+
+    let metric = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 16,
+            "method": "tools/call",
+            "params": {
+                "name": "resolve_metric_sql",
+                "arguments": { "metric_name": "sales_amount" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(metric["result"]["isError"], false);
+    let metric_payload = parse_tool_json(&metric);
+    assert_eq!(metric_payload["found"], true);
+    assert_eq!(metric_payload["formula_sql"], "SUM(amount)");
 
     let _ = fs::remove_dir_all(&dir);
 }

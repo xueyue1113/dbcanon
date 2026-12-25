@@ -25,6 +25,7 @@ import {
   type PatrolView,
 } from "./api";
 import { federationDiffEnvs, type FederationEnvDiffView } from "./api/ai";
+import { activeBloatDiagnostics, type BloatDiagnosticsPayloadView } from "./api/active";
 import { activeConnection, go, loadLedger, openTable, projectRoot, showToast, state, t, toast } from "./state";
 import { useQueryPreset } from "./queryBus";
 import { patrolDecisionLabel, patrolGitLabel } from "./i18n";
@@ -43,6 +44,31 @@ const scriptCopied = ref(false);
 const detail = ref<PatrolDetailView | null>(null);
 const diffText = ref("");
 const diffNote = ref("");
+const bloatDiag = ref<BloatDiagnosticsPayloadView | null>(null);
+const bloatBusy = ref(false);
+const bloatError = ref("");
+
+async function loadBloatDiagnostics(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) return;
+  bloatBusy.value = true;
+  bloatError.value = "";
+  try {
+    bloatDiag.value = await activeBloatDiagnostics(root);
+  } catch (err) {
+    bloatError.value = err instanceof Error ? err.message : t("patrolBloatLoadFailed");
+  } finally {
+    bloatBusy.value = false;
+  }
+}
+
+watch(
+  projectRoot,
+  (val) => {
+    if (val) void loadBloatDiagnostics();
+  },
+  { immediate: true },
+);
 const diffFrom = ref("");
 const diffTo = ref("");
 const preview = ref<DigestPreviewView | null>(null);
@@ -1052,6 +1078,33 @@ onMounted(() => {
           </span>
         </div>
       </div>
+
+      <section class="well patrol-well" :aria-label="t('patrolBloatTitle')">
+        <div class="section-head">
+          <h2 class="section-title">{{ t("patrolBloatTitle") }}</h2>
+          <button type="button" class="btn btn-sm" :disabled="bloatBusy" @click="loadBloatDiagnostics()">
+            {{ t("patrolBloatRefresh") }}
+          </button>
+        </div>
+        <ErrorBanner v-if="bloatError" :summary="bloatError" />
+        <div v-else-if="bloatDiag" class="patrol-delta-metrics tabular">
+          <span class="patrol-delta-pill">
+            {{ t("patrolBloatFindings", bloatDiag.bloat_findings.length) }}
+          </span>
+          <span class="patrol-delta-pill">
+            {{ t("patrolBloatShadows", bloatDiag.shadow_copies.length) }}
+          </span>
+          <span v-if="!bloatDiag.bloat_findings.length && !bloatDiag.shadow_copies.length" class="section-note">
+            {{ t("patrolBloatEmpty") }}
+          </span>
+        </div>
+        <div v-if="bloatDiag?.bloat_findings.length" class="patrol-impact-groups">
+          <div v-for="item in bloatDiag.bloat_findings.slice(0, 8)" :key="`${item.table}-${item.reason}`" class="patrol-impact-group">
+            <strong class="mono">{{ item.table }}</strong>
+            <span class="section-note">{{ item.reason }} ({{ item.column_count }})</span>
+          </div>
+        </div>
+      </section>
 
       <div v-if="impactGroups.length" class="well patrol-well patrol-impact-card" role="alert">
         <div class="section-head">
