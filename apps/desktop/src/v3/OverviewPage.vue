@@ -255,17 +255,74 @@ const artifacts = ref<ArtifactInfo[]>([]);
 const artifactDir = ref("");
 const artifactBusy = ref(false);
 
-const OBJECT_PAGE = 40;
-const objectPage = ref(0);
-const objectPages = computed(() => Math.max(1, Math.ceil(filteredTables.value.length / OBJECT_PAGE)));
-const pagedTables = computed(() => {
-  const start = objectPage.value * OBJECT_PAGE;
-  return filteredTables.value.slice(start, start + OBJECT_PAGE);
-});
-
 const PAGE = 80;
 const ROW = 34;
 const viewport = ref<HTMLDivElement | null>(null);
+
+function useVirtualWindow<T>(
+  items: { readonly value: readonly T[] },
+  options: { itemHeight: number; overscan?: number; minVirtualizeCount?: number },
+) {
+  const containerRef = ref<HTMLElement | null>(null);
+  const scrollTop = ref(0);
+  const viewportHeight = ref(0);
+  const overscan = options.overscan ?? 12;
+  const minCount = options.minVirtualizeCount ?? 60;
+  const h = Math.max(1, options.itemHeight);
+  let observer: ResizeObserver | null = null;
+  const measure = (): void => {
+    viewportHeight.value = containerRef.value?.clientHeight ?? 0;
+  };
+  watch(
+    containerRef,
+    (el) => {
+      observer?.disconnect();
+      observer = null;
+      if (!el) {
+        viewportHeight.value = 0;
+        return;
+      }
+      measure();
+      if (typeof ResizeObserver !== "undefined") {
+        observer = new ResizeObserver(measure);
+        observer.observe(el);
+      }
+    },
+    { immediate: true },
+  );
+  onBeforeUnmount(() => {
+    observer?.disconnect();
+    observer = null;
+  });
+  const range = computed(() => {
+    const total = items.value.length;
+    if (viewportHeight.value <= 0 || total < minCount) {
+      return { start: 0, end: total, topPad: 0, bottomPad: 0 };
+    }
+    const clamped = Math.max(0, Math.min(scrollTop.value, Math.max(0, total * h - viewportHeight.value)));
+    const start = Math.max(0, Math.floor(clamped / h) - overscan);
+    const end = Math.min(total, start + Math.ceil(viewportHeight.value / h) + overscan * 2);
+    return { start, end, topPad: start * h, bottomPad: Math.max(0, (total - end) * h) };
+  });
+  const visibleItems = computed(() => {
+    const list = items.value;
+    const { start, end } = range.value;
+    const out: { item: T; index: number }[] = new Array(Math.max(0, end - start));
+    for (let i = start; i < end; i += 1) out[i - start] = { item: list[i], index: i };
+    return out;
+  });
+  const topPad = computed(() => range.value.topPad);
+  const bottomPad = computed(() => range.value.bottomPad);
+  const onScroll = (event?: Event): void => {
+    const el = (event?.currentTarget as HTMLElement | null) ?? containerRef.value;
+    if (el) scrollTop.value = el.scrollTop;
+  };
+  const resetScroll = (): void => {
+    scrollTop.value = 0;
+    if (containerRef.value) containerRef.value.scrollTop = 0;
+  };
+  return { containerRef, visibleItems, topPad, bottomPad, onScroll, resetScroll };
+}
 
 const counts = computed(() => overview.value?.counts ?? null);
 const tables = computed(() => overview.value?.tables ?? []);
@@ -602,7 +659,7 @@ const filteredTables = computed(() => {
 });
 
 watch([tableQuery, prefixFilter, healthFilter, ownerFilter, coverageTier, layerFilter], () => {
-  objectPage.value = 0;
+  resetOvTableScroll();
 });
 
 const issueGroups = computed(() =>
@@ -811,7 +868,7 @@ watch(projectRoot, () => {
   layerFilter.value = "all";
   ownerFilter.value = "all";
   coverageTier.value = "all";
-  objectPage.value = 0;
+  resetOvTableScroll();
   if (tab.value === "dictionary") void loadDict(0);
   if (tab.value === "exports") void loadArtifacts();
 });
@@ -1010,8 +1067,17 @@ function groupKeyOf(table: { name: string; schema: string; column_count: number;
   return "";
 }
 
+const {
+  containerRef: ovTableScrollRef,
+  visibleItems: flatVirtualTables,
+  topPad: ovTableTopPad,
+  bottomPad: ovTableBottomPad,
+  onScroll: onOvTableScroll,
+  resetScroll: resetOvTableScroll,
+} = useVirtualWindow(filteredTables, { itemHeight: 40, overscan: 12, minVirtualizeCount: 60 });
+
 const groupedTableList = computed(() => {
-  const source = groupMode.value === "flat" ? pagedTables.value : filteredTables.value;
+  const source = filteredTables.value;
   if (groupMode.value === "flat") {
     return [{ key: "__flat__", label: "", items: source }];
   }
@@ -1046,13 +1112,13 @@ function toggleTableSelect(name: string): void {
 }
 
 const allVisibleSelected = computed(() => {
-  const list = groupMode.value === "flat" ? pagedTables.value : filteredTables.value;
+  const list = filteredTables.value;
   if (!list.length) return false;
   return list.every((tbl) => selectedTableNames.value.has(tbl.name));
 });
 
 function toggleSelectAllVisible(): void {
-  const list = groupMode.value === "flat" ? pagedTables.value : filteredTables.value;
+  const list = filteredTables.value;
   const next = new Set(selectedTableNames.value);
   if (allVisibleSelected.value) {
     for (const tbl of list) next.delete(tbl.name);
@@ -1120,7 +1186,6 @@ const maturityGovernedPct = computed(() => {
 
 const COL_FINDER_BATCH = 6;
 const COL_FINDER_CAP = 120;
-const COL_FINDER_MAX_ROWS = 200;
 
 interface IndexedColumnEntry {
   table: string;
@@ -1211,7 +1276,18 @@ const colFinderMatches = computed(() => {
   );
 });
 
-const colFinderDisplayRows = computed(() => colFinderMatches.value.slice(0, COL_FINDER_MAX_ROWS));
+const {
+  containerRef: colFinderScrollRef,
+  visibleItems: colFinderVirtualRows,
+  topPad: colFinderTopPad,
+  bottomPad: colFinderBottomPad,
+  onScroll: onColFinderScroll,
+  resetScroll: resetColFinderScroll,
+} = useVirtualWindow(colFinderMatches, { itemHeight: 38, overscan: 12, minVirtualizeCount: 60 });
+
+watch(colFinderQuery, () => {
+  resetColFinderScroll();
+});
 
 const colFinderCapped = computed(
   () => tables.value.length > COL_FINDER_CAP && colFinderIndexedCount.value < tables.value.length,
@@ -2294,7 +2370,7 @@ apply();
                 {{ t("ovBatchClear") }}
               </button>
             </div>
-            <div class="table-wrap ov-table-wrap">
+            <div ref="ovTableScrollRef" class="table-wrap ov-table-wrap ov-virt-scroll" @scroll="onOvTableScroll">
               <table class="precision-table">
                 <thead>
                   <tr>
@@ -2327,9 +2403,83 @@ apply();
                       </div>
                     </td>
                   </tr>
-                  <template v-for="grp in groupedTableList" :key="grp.key">
+                  <template v-if="groupMode === 'flat'">
+                    <tr v-if="ovTableTopPad > 0" aria-hidden="true">
+                      <td :colspan="tableBatchMode ? 6 : 5" :style="{ height: `${ovTableTopPad}px`, padding: 0, border: 0 }"></td>
+                    </tr>
+                    <template v-for="{ item: table } in flatVirtualTables" :key="table.name">
+                      <tr class="clickable-row" :class="{ 'is-selected': isTableSelected(table.name) }" @click="openTable(table.name)">
+                        <td v-if="tableBatchMode" class="ov-check-col" @click.stop>
+                          <input
+                            type="checkbox"
+                            class="triage-item-check"
+                            :checked="isTableSelected(table.name)"
+                            :aria-label="`${t('ovSelectTable')} ${table.name}`"
+                            @change="toggleTableSelect(table.name)"
+                          />
+                        </td>
+                        <td>
+                          <div class="overview-object-name">
+                            <button
+                              class="dc-btn dc-btn--sm dc-btn--ghost overview-expand-btn"
+                              :aria-expanded="Boolean(expanded[table.name])"
+                              :aria-label="table.name"
+                              @click.stop="expanded[table.name] = !expanded[table.name]"
+                            >
+                              {{ expanded[table.name] ? '▾' : '▸' }}
+                            </button>
+                            <button
+                              type="button"
+                              class="dc-btn dc-btn--sm dc-btn--ghost ov-pin-btn"
+                              :class="{ 'is-pinned': isPinned(table.name) }"
+                              :title="isPinned(table.name) ? t('ovUnpinTable') : t('ovPinTable')"
+                              :aria-label="isPinned(table.name) ? t('ovUnpinTable') : t('ovPinTable')"
+                              :aria-pressed="isPinned(table.name)"
+                              @click.stop="togglePin(table.name)"
+                            >
+                              <Icon :name="isPinned(table.name) ? 'sparkle' : 'dot'" :size="12" />
+                            </button>
+                            <span class="col-ident">{{ table.name }}</span>
+                          </div>
+                        </td>
+                        <td class="kind-text">
+                          <span class="mono">{{ table.schema }}</span>
+                          <span class="summary-sep">·</span>
+                          <span>{{ table.kind }}</span>
+                        </td>
+                        <td class="mono tabular overview-cell-muted">{{ table.column_count }}</td>
+                        <td>
+                          <span class="dc-bar-row ov-table-bar">
+                            <span class="dc-bar">
+                              <span
+                                class="dc-bar__fill"
+                                :class="tableCoverage(table) >= 80 ? 'dc-bar__fill--ok' : tableCoverage(table) >= 50 ? 'dc-bar__fill--warn' : 'dc-bar__fill--danger'"
+                                :style="{ width: `${tableCoverage(table)}%` }"
+                              ></span>
+                            </span>
+                            <span class="dc-bar-row__value tabular">{{ tableCoverage(table).toFixed(1) }}%</span>
+                          </span>
+                        </td>
+                        <td class="overview-cell-comment">{{ table.comment ?? "—" }}</td>
+                      </tr>
+                      <tr v-if="expanded[table.name]" class="dossier-expand-row">
+                        <td :colspan="tableBatchMode ? 6 : 5" class="overview-expand-cell">
+                          <div class="overview-expand-meta">
+                            {{ table.column_count }} {{ t("tablePart") }} · {{ table.missing_count }} {{ t("tableMissing") }} ·
+                            {{ table.confirmed_count }} {{ t("statusConfirmed") }}
+                          </div>
+                          <button class="dc-btn dc-btn--sm overview-expand-open" @click.stop="openTable(table.name)">
+                            {{ t("openTable") }}
+                          </button>
+                        </td>
+                      </tr>
+                    </template>
+                    <tr v-if="ovTableBottomPad > 0" aria-hidden="true">
+                      <td :colspan="tableBatchMode ? 6 : 5" :style="{ height: `${ovTableBottomPad}px`, padding: 0, border: 0 }"></td>
+                    </tr>
+                  </template>
+                  <template v-else v-for="grp in groupedTableList" :key="grp.key">
                     <tr
-                      v-if="groupMode !== 'flat'"
                       class="ov-group-header-row"
                       @click="toggleGroupCollapse(grp.key)"
                     >
@@ -2341,7 +2491,7 @@ apply();
                         </div>
                       </td>
                     </tr>
-                    <template v-if="groupMode === 'flat' || !collapsedGroups[grp.key]">
+                    <template v-if="!collapsedGroups[grp.key]">
                       <template v-for="table in grp.items" :key="table.name">
                         <tr class="clickable-row" :class="{ 'is-selected': isTableSelected(table.name) }" @click="openTable(table.name)">
                           <td v-if="tableBatchMode" class="ov-check-col" @click.stop>
@@ -2414,15 +2564,6 @@ apply();
                 </tbody>
               </table>
             </div>
-          </div>
-          <div v-if="groupMode === 'flat' && objectPages > 1" class="pager-row ov-pager">
-            <button class="dc-btn dc-btn--sm" :disabled="objectPage === 0" @click="objectPage -= 1">
-              {{ t("pagePrev") }}
-            </button>
-            <span class="mono tabular section-note">{{ t("pageOf", objectPage + 1, objectPages, pagedTables.length) }}</span>
-            <button class="dc-btn dc-btn--sm" :disabled="objectPage + 1 >= objectPages" @click="objectPage += 1">
-              {{ t("pageNext") }}
-            </button>
           </div>
         </section>
         </div>
@@ -2679,11 +2820,8 @@ apply();
           <template v-if="colFinderTab === 'search'">
             <div class="ov-col-finder-meta tabular">
               <span class="section-note">{{ t("ovColFinderMatches", colFinderMatches.length, indexedColumns.length) }}</span>
-              <span v-if="colFinderMatches.length > COL_FINDER_MAX_ROWS" class="section-note">
-                {{ t("ovColFinderTruncated", COL_FINDER_MAX_ROWS, colFinderMatches.length) }}
-              </span>
             </div>
-            <div v-if="colFinderDisplayRows.length" class="table-wrap ov-col-finder-table-wrap">
+            <div v-if="colFinderMatches.length" ref="colFinderScrollRef" class="table-wrap ov-col-finder-table-wrap ov-col-finder-virt-scroll" @scroll="onColFinderScroll">
               <table class="precision-table">
                 <thead>
                   <tr>
@@ -2694,8 +2832,11 @@ apply();
                   </tr>
                 </thead>
                 <tbody>
+                  <tr v-if="colFinderTopPad > 0" aria-hidden="true">
+                    <td colspan="4" :style="{ height: `${colFinderTopPad}px`, padding: 0, border: 0 }"></td>
+                  </tr>
                   <tr
-                    v-for="row in colFinderDisplayRows"
+                    v-for="{ item: row } in colFinderVirtualRows"
                     :key="`${row.table}.${row.name}`"
                     class="clickable-row"
                     :title="t('ovColFinderJumpHint')"
@@ -2709,6 +2850,9 @@ apply();
                     <td><span class="ov-col-type-pill mono">{{ row.dataType || "—" }}</span></td>
                     <td class="mono ov-col-table-link">{{ row.table }}</td>
                     <td class="overview-cell-comment">{{ row.meaning || row.comment || "—" }}</td>
+                  </tr>
+                  <tr v-if="colFinderBottomPad > 0" aria-hidden="true">
+                    <td colspan="4" :style="{ height: `${colFinderBottomPad}px`, padding: 0, border: 0 }"></td>
                   </tr>
                 </tbody>
               </table>
@@ -2835,5 +2979,15 @@ apply();
 .ov-ent-error {
   color: var(--dc-danger);
   font-size: 12px;
+}
+
+.ov-virt-scroll {
+  max-height: 560px;
+  overflow: auto;
+}
+
+.ov-col-finder-virt-scroll {
+  max-height: 460px;
+  overflow: auto;
 }
 </style>

@@ -4,10 +4,14 @@ import Icon from "./Icon.vue";
 import { tryCopyText } from "./clipboard";
 import { useModal } from "./useModal";
 import { useQueryPreset } from "./queryBus";
+import { tauriQueryBackend } from "../api/query-backend";
+import type { SavedSqlEntry } from "../types";
+import { catalogFields, type CatalogColumn } from "./api";
 import {
   activeConnection,
   activeConnectionId,
   connections,
+  detail,
   go,
   lineageEnabled,
   openLineageForTable,
@@ -15,6 +19,7 @@ import {
   applyDocumentAttrs,
   overview,
   persistPreferences,
+  projectRoot,
   recentTables,
   resolvedTheme,
   runDemo,
@@ -30,8 +35,56 @@ import {
 } from "./state";
 
 const MAX_TABLES = 8;
+const MAX_COLUMNS = 8;
+const MAX_SAVED_SQL = 6;
 const MAX_RECENT_COMMANDS = 5;
 const RECENT_COMMANDS_KEY = "dbcanon.v3.recentCommands";
+
+function fuzzyScore(text: string, needleText: string): number {
+  const q = needleText.trim().toLowerCase();
+  if (!q) return 1;
+  const haystack = text.toLowerCase();
+  if (!haystack) return 0;
+  const idx = haystack.indexOf(q);
+  if (idx === 0) return 120 + Math.max(0, 40 - haystack.length);
+  if (idx > 0) {
+    const prev = haystack[idx - 1];
+    const boundary = prev === "_" || prev === "." || prev === "-" || prev === "/" || prev === " ";
+    return boundary ? 95 : 75;
+  }
+  let qi = 0;
+  let score = 0;
+  let consecutive = 0;
+  let first = -1;
+  for (let i = 0; i < haystack.length; i += 1) {
+    if (haystack[i] === q[qi]) {
+      if (first < 0) first = i;
+      score += 10 + consecutive * 6;
+      const prev = i > 0 ? haystack[i - 1] : "";
+      if (i === 0 || prev === "_" || prev === "." || prev === "-" || prev === "/" || prev === " ") {
+        score += 8;
+      }
+      consecutive += 1;
+      qi += 1;
+      if (qi === q.length) break;
+    } else {
+      consecutive = 0;
+    }
+  }
+  if (qi < q.length) return 0;
+  return Math.max(1, score - Math.min(20, Math.max(0, first)));
+}
+
+function bestFuzzyScore(fields: Array<string | null | undefined>, needleText: string): number {
+  if (!needleText) return 1;
+  let best = 0;
+  for (const field of fields) {
+    if (!field) continue;
+    const score = fuzzyScore(field, needleText);
+    if (score > best) best = score;
+  }
+  return best;
+}
 
 function readRecentCommands(): string[] {
   try {
@@ -48,23 +101,55 @@ function readRecentCommands(): string[] {
 
 const recentCommandIds = ref<string[]>(readRecentCommands());
 const pinnedVersion = ref(0);
+const savedQueries = ref<SavedSqlEntry[]>([]);
+const remoteColumns = ref<CatalogColumn[]>([]);
+let fieldSearchTimer: number | null = null;
+let fieldSearchSeq = 0;
 
 function onPinnedRefresh(): void {
   pinnedVersion.value += 1;
 }
 
+async function loadSavedQueries(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) {
+    savedQueries.value = [];
+    return;
+  }
+  try {
+    const list = await tauriQueryBackend.savedList(root);
+    savedQueries.value = Array.isArray(list) ? list : [];
+  } catch {
+    savedQueries.value = [];
+  }
+}
+
 onMounted(() => {
   window.addEventListener("dbcanon:pinned-changed", onPinnedRefresh);
   window.addEventListener("storage", onPinnedRefresh);
+  void loadSavedQueries();
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("dbcanon:pinned-changed", onPinnedRefresh);
   window.removeEventListener("storage", onPinnedRefresh);
+  if (fieldSearchTimer !== null) {
+    window.clearTimeout(fieldSearchTimer);
+    fieldSearchTimer = null;
+  }
 });
 
 function recordRecentCommand(id: string): void {
-  if (!id || id.startsWith("tbl-") || id.startsWith("pinned-") || id.startsWith("recent-")) return;
+  if (
+    !id ||
+    id.startsWith("tbl-") ||
+    id.startsWith("col-") ||
+    id.startsWith("sql-") ||
+    id.startsWith("pinned-") ||
+    id.startsWith("recent-")
+  ) {
+    return;
+  }
   const normalized = id.startsWith("rc-") ? id.slice(3) : id;
   const next = [normalized, ...recentCommandIds.value.filter((item) => item !== normalized)].slice(0, MAX_RECENT_COMMANDS);
   recentCommandIds.value = next;
@@ -94,6 +179,7 @@ interface PaletteItem {
   id: string;
   key: string;
   label: string;
+  detail?: string;
   keywords?: string;
   badge?: string;
   mono?: boolean;
@@ -253,10 +339,18 @@ const matchedTables = computed(() => {
   const list = overview.value?.tables ?? [];
   const value = needle.value;
   const exclude = highlightedTableNameSet.value;
-  return list.filter((table) => {
-    if (!value && exclude.has(table.name)) return false;
-    return !value || `${table.name} ${table.schema} ${table.comment ?? ""}`.toLowerCase().includes(value);
-  });
+  const scored: Array<{ table: (typeof list)[number]; score: number }> = [];
+  for (const table of list) {
+    if (!value && exclude.has(table.name)) continue;
+    const score = value
+      ? bestFuzzyScore([table.name, `${table.schema}.${table.name}`, table.comment ?? ""], value)
+      : 1;
+    if (score > 0) scored.push({ table, score });
+  }
+  if (value) {
+    scored.sort((a, b) => b.score - a.score || a.table.name.localeCompare(b.table.name));
+  }
+  return scored.map((entry) => entry.table);
 });
 
 const tableItems = computed<PaletteItem[]>(() =>
@@ -264,6 +358,7 @@ const tableItems = computed<PaletteItem[]>(() =>
     id: `tbl-${table.name}`,
     key: table.name,
     label: `${table.schema}.${table.name}`,
+    detail: table.comment ?? undefined,
     badge: table.kind.toUpperCase(),
     mono: true,
     run: () => void openTable(table.name),
@@ -272,28 +367,134 @@ const tableItems = computed<PaletteItem[]>(() =>
 
 const tableHidden = computed(() => Math.max(0, matchedTables.value.length - tableItems.value.length));
 
+watch(
+  [needle, modeFilter, projectRoot],
+  ([q, mode, root]) => {
+    if (fieldSearchTimer !== null) {
+      window.clearTimeout(fieldSearchTimer);
+      fieldSearchTimer = null;
+    }
+    if (!root || (mode !== "all" && mode !== "tables") || q.length < 2) {
+      fieldSearchSeq += 1;
+      remoteColumns.value = [];
+      return;
+    }
+    const seq = ++fieldSearchSeq;
+    fieldSearchTimer = window.setTimeout(() => {
+      void catalogFields({ project_root: root, q, limit: MAX_COLUMNS })
+        .then((page) => {
+          if (seq !== fieldSearchSeq) return;
+          remoteColumns.value = Array.isArray(page?.rows) ? page.rows : [];
+        })
+        .catch(() => {
+          if (seq === fieldSearchSeq) remoteColumns.value = [];
+        });
+    }, 120);
+  },
+  { immediate: true },
+);
+
+const columnItems = computed<PaletteItem[]>(() => {
+  const q = needle.value;
+  if (q.length < 2 || (modeFilter.value !== "all" && modeFilter.value !== "tables")) return [];
+  const merged = new Map<string, CatalogColumn>();
+  for (const col of remoteColumns.value) {
+    merged.set(`${col.table}.${col.name}`, col);
+  }
+  const localCols = detail.value?.columns ?? [];
+  for (const col of localCols) {
+    const score = bestFuzzyScore(
+      [col.name, col.source_comment, col.confirmed_note, col.meaning, col.draft_comment],
+      q,
+    );
+    if (score > 0 && !merged.has(`${col.table}.${col.name}`)) {
+      merged.set(`${col.table}.${col.name}`, col);
+    }
+  }
+  const ranked = Array.from(merged.values())
+    .map((col) => ({
+      col,
+      score: bestFuzzyScore(
+        [col.name, `${col.table}.${col.name}`, col.source_comment, col.confirmed_note, col.meaning],
+        q,
+      ),
+    }))
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => b.score - a.score || a.col.name.localeCompare(b.col.name))
+    .slice(0, MAX_COLUMNS);
+  return ranked.map(({ col }) => ({
+    id: `col-${col.table}-${col.name}`,
+    key: `${col.table}.${col.name}`,
+    label: `${col.table}.${col.name}`,
+    detail: col.confirmed_note || col.meaning || col.source_comment || undefined,
+    badge: col.data_type.toUpperCase(),
+    mono: true,
+    run: () => void openTable(col.table),
+  }));
+});
+
+const savedSqlItems = computed<PaletteItem[]>(() => {
+  if (modeFilter.value !== "all" && modeFilter.value !== "actions") return [];
+  const q = needle.value;
+  const list = savedQueries.value;
+  if (!list.length) return [];
+  const scored = list
+    .map((entry) => ({
+      entry,
+      score: q ? bestFuzzyScore([entry.title, entry.path, "sql 查询 保存"], q) : 1,
+    }))
+    .filter((item) => item.score > 0)
+    .sort((a, b) => b.score - a.score || a.entry.title.localeCompare(b.entry.title))
+    .slice(0, MAX_SAVED_SQL);
+  return scored.map(({ entry }) => ({
+    id: `sql-${entry.path}`,
+    key: entry.path,
+    label: entry.title,
+    detail: entry.path,
+    badge: "SQL",
+    run: () => {
+      void (async () => {
+        const root = projectRoot.value;
+        if (!root) return;
+        try {
+          const opened = await tauriQueryBackend.savedOpen(root, entry.path);
+          useQueryPreset(opened.sql, opened.title);
+          go("query");
+        } catch {
+          showToast(state.lang === "zh" ? "无法打开保存的查询" : "Failed to open saved query", { tone: "error" });
+        }
+      })();
+    },
+  }));
+});
+
 const viewItems = computed<PaletteItem[]>(() => {
   if (modeFilter.value === "tables" || modeFilter.value === "connections") return [];
   const list: PaletteItem[] = [
-    { id: "view-overview", key: "navOverview", label: t("navOverview"), keywords: "overview home dashboard", run: () => go("overview") },
-    { id: "view-issues", key: "navIssues", label: t("navIssues"), keywords: "issues comments governance", run: () => go("issues") },
-    { id: "view-semantic", key: "navSemantic", label: t("navSemantic"), keywords: "semantic audit check", run: () => go("semantic") },
-    { id: "view-query", key: "navQuery", label: t("navQuery"), keywords: "query sql editor console", run: () => go("query") },
+    { id: "view-overview", key: "navOverview", label: t("navOverview"), keywords: "overview home dashboard 概览 首页", run: () => go("overview") },
+    { id: "view-issues", key: "navIssues", label: t("navIssues"), keywords: "issues comments governance 问题 治理 缺失", run: () => go("issues") },
+    { id: "view-semantic", key: "navSemantic", label: t("navSemantic"), keywords: "semantic audit check 语义 审查", run: () => go("semantic") },
+    { id: "view-query", key: "navQuery", label: t("navQuery"), keywords: "query sql editor console 查询 编辑器", run: () => go("query") },
+    { id: "view-ai", key: "navAi", label: state.lang === "zh" ? "AI 工作台" : "AI Studio", keywords: "ai studio assistant agent 智能体 工作台", run: () => go("ai") },
     ...(lineageEnabled.value
-      ? [{ id: "view-lineage", key: "navLineage", label: t("navLineage"), keywords: "lineage graph dag sql", run: () => go("lineage") }]
+      ? [{ id: "view-lineage", key: "navLineage", label: t("navLineage"), keywords: "lineage graph dag sql 血缘", run: () => go("lineage") }]
       : []),
-    { id: "view-patrol", key: "navPatrol", label: t("navPatrol"), keywords: "patrol schedule monitor", run: () => go("patrol") },
+    { id: "view-patrol", key: "navPatrol", label: t("navPatrol"), keywords: "patrol schedule monitor 巡检 监控", run: () => go("patrol") },
   ];
-  return list.filter(
-    (item) => !needle.value || `${item.label} ${item.keywords ?? ""}`.toLowerCase().includes(needle.value),
-  );
+  return list
+    .map((item) => ({ item, score: bestFuzzyScore([item.label, item.keywords], needle.value) }))
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => (needle.value ? b.score - a.score : 0))
+    .map((entry) => entry.item);
 });
 
 const connectionItems = computed<PaletteItem[]>(() => {
   if (modeFilter.value === "tables" || modeFilter.value === "actions") return [];
   return connections.value
-    .filter((conn) => !needle.value || `${conn.name} ${conn.type_key}`.toLowerCase().includes(needle.value))
-    .map((conn) => ({
+    .map((conn) => ({ conn, score: bestFuzzyScore([conn.name, conn.type_key], needle.value) }))
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => (needle.value ? b.score - a.score : 0))
+    .map(({ conn }) => ({
       id: `conn-${conn.id}`,
       key: conn.id,
       label: conn.name,
@@ -306,12 +507,12 @@ const connectionItems = computed<PaletteItem[]>(() => {
 const actionItems = computed<PaletteItem[]>(() => {
   if (modeFilter.value === "tables" || modeFilter.value === "connections") return [];
   const list: PaletteItem[] = [
-    { id: "act-scan", key: "actionScan", label: t("actionScan"), keywords: "scan refresh metadata", run: () => void runScanAction() },
+    { id: "act-scan", key: "actionScan", label: t("actionScan"), keywords: "scan refresh metadata 扫描 刷新", run: () => void runScanAction() },
     {
       id: "act-pii-triage",
       key: "actionPiiTriage",
       label: t("actionPiiTriage"),
-      keywords: "pii sensitive triage privacy",
+      keywords: "pii sensitive triage privacy 敏感 隐私",
       run: () => {
         if (!activeConnection.value) {
           toast(t("emptyTitle"));
@@ -326,7 +527,7 @@ const actionItems = computed<PaletteItem[]>(() => {
       id: "act-export",
       key: "actionExport",
       label: t("actionExport"),
-      keywords: "export bundle studio markdown",
+      keywords: "export bundle studio markdown 导出 文档",
       run: () => {
         if (!activeConnection.value) {
           toast(t("emptyTitle"));
@@ -337,40 +538,42 @@ const actionItems = computed<PaletteItem[]>(() => {
         state.exportOpen = true;
       },
     },
-    { id: "act-settings", key: "actionSettings", label: t("actionSettings"), keywords: "settings preferences config", run: () => (state.settingsOpen = true) },
-    { id: "act-new-conn", key: "actionNewConn", label: t("actionNewConn"), keywords: "connection database new add", run: () => ((state.connEditId = ""), (state.connOpen = true)) },
-    { id: "act-shortcuts", key: "actionShortcuts", label: t("actionShortcuts"), keywords: "shortcuts keyboard hotkeys help", run: () => (state.shortcutsOpen = true) },
+    { id: "act-settings", key: "actionSettings", label: t("actionSettings"), keywords: "settings preferences config 设置 配置 偏好", run: () => (state.settingsOpen = true) },
+    { id: "act-new-conn", key: "actionNewConn", label: t("actionNewConn"), keywords: "connection database new add 连接 数据库 新建", run: () => ((state.connEditId = ""), (state.connOpen = true)) },
+    { id: "act-shortcuts", key: "actionShortcuts", label: t("actionShortcuts"), keywords: "shortcuts keyboard hotkeys help 快捷键 帮助", run: () => (state.shortcutsOpen = true) },
     {
       id: "act-density",
       key: "actionToggleDensity",
       label: t("actionToggleDensity"),
-      keywords: "density compact comfort",
+      keywords: "density compact comfort 密度 紧凑",
       run: () => {
         state.density = state.density === "compact" ? "comfort" : "compact";
         persistPreferences();
         applyDocumentAttrs();
       },
     },
-    { id: "act-rail", key: "railCollapse", label: t("railCollapse"), keywords: "sidebar rail collapse toggle", run: () => toggleRailCollapsed() },
+    { id: "act-rail", key: "railCollapse", label: t("railCollapse"), keywords: "sidebar rail collapse toggle 侧栏 折叠", run: () => toggleRailCollapsed() },
     {
       id: "act-theme",
       key: "actionToggleTheme",
       label: t("actionToggleTheme"),
-      keywords: "theme dark light mode",
+      keywords: "theme dark light mode 主题 暗色 亮色 深色 浅色",
       run: () => setTheme(resolvedTheme.value === "dark" ? "light" : "dark"),
     },
     {
       id: "act-lang",
       key: "actionToggleLang",
       label: t("actionToggleLang"),
-      keywords: "language english chinese zh en",
+      keywords: "language english chinese zh en 语言 中文 英文",
       run: () => setLang(state.lang === "zh" ? "en" : "zh"),
     },
-    { id: "act-demo", key: "actionDemo", label: t("actionDemo"), keywords: "demo sample sandbox", confirm: true, run: () => void runDemo() },
+    { id: "act-demo", key: "actionDemo", label: t("actionDemo"), keywords: "demo sample sandbox 演示 示例", confirm: true, run: () => void runDemo() },
   ];
-  return list.filter(
-    (item) => !needle.value || `${item.label} ${item.keywords ?? ""}`.toLowerCase().includes(needle.value),
-  );
+  return list
+    .map((item) => ({ item, score: bestFuzzyScore([item.label, item.keywords], needle.value) }))
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => (needle.value ? b.score - a.score : 0))
+    .map((entry) => entry.item);
 });
 
 const recentActionItems = computed<PaletteItem[]>(() => {
@@ -403,6 +606,20 @@ const groups = computed<PaletteGroup[]>(() => {
   }
   if (tableItems.value.length) {
     result.push({ id: "tables", label: t("cmdkTables"), items: tableItems.value, overflow: tableHidden.value });
+  }
+  if (columnItems.value.length) {
+    result.push({
+      id: "columns",
+      label: state.lang === "zh" ? "字段" : "Columns",
+      items: columnItems.value,
+    });
+  }
+  if (savedSqlItems.value.length) {
+    result.push({
+      id: "saved-sql",
+      label: state.lang === "zh" ? "保存的 SQL" : "Saved SQL",
+      items: savedSqlItems.value,
+    });
   }
   const recentSet = new Set(recentActionItems.value.map((item) => item.id.slice(3)));
   const remainingViews = recentSet.size ? viewItems.value.filter((item) => !recentSet.has(item.id)) : viewItems.value;
@@ -575,7 +792,10 @@ function onKeydown(event: KeyboardEvent): void {
             @mouseenter="activeIndex = indexMap.get(item.id) ?? 0"
             @click="pickItem(item)"
           >
-            <span :class="{ mono: item.mono }">{{ item.label }}</span>
+            <span class="cmdk-item-main">
+              <span :class="{ mono: item.mono }">{{ item.label }}</span>
+              <span v-if="item.detail" class="cmdk-item-detail">{{ item.detail }}</span>
+            </span>
             <span v-if="item.badge" class="badge mono">{{ item.badge }}</span>
           </button>
           <div v-if="group.overflow && group.overflow > 0" class="cmdk-note">{{ t("cmdkMore", group.overflow) }}</div>
@@ -585,3 +805,22 @@ function onKeydown(event: KeyboardEvent): void {
     </div>
   </div>
 </template>
+
+<style scoped>
+.cmdk-item-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+}
+
+.cmdk-item-detail {
+  font-size: 11px;
+  color: var(--dc-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 380px;
+}
+</style>

@@ -609,7 +609,7 @@ function iconFor(kind: string): string {
         <Icon name="search" :size="13" />
         <span>{{ t("searchShortcut") }}</span>
       </span>
-      <span class="kbd">{{ t("shortcutHint") }}</span>
+      <span v-if="!state.railCollapsed" class="kbd">{{ t("shortcutHint") }}</span>
     </button>
 
     <nav class="rail-nav" :aria-label="t('railPrimaryLabel')">
@@ -620,7 +620,7 @@ function iconFor(kind: string): string {
         </button>
         <button class="nav-item" :class="{ active: state.surface === 'issues' }" :data-tip="t('navIssues')" :title="t('navIssues')" @click="go('issues')">
           <span class="nav-item-left"><Icon name="issues" :size="15" /><span>{{ t("navIssues") }}</span></span>
-          <span v-if="issueCount > 0 || pendingAiCount > 0" class="nav-badges">
+          <span v-if="!state.railCollapsed && (issueCount > 0 || pendingAiCount > 0)" class="nav-badges">
             <span
               v-if="pendingAiCount > 0"
               class="nav-pill ai"

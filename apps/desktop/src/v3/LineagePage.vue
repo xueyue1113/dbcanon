@@ -271,11 +271,30 @@ const lg = useLineageGraph({
 
 const {
   hideScriptNodes, issueFilter, includeInfoIssues, graphSearch, selectedBranchKey,
-  focusNodeId, focusHistory, showAllLargeGraph, tablePage, hasScriptNodes, hasCatalog,
+  focusNodeId, focusHistory, hopLimit, showAllLargeGraph, tablePage, hasScriptNodes, hasCatalog,
   workingGraph, workingNodeMap, catalogMatchMap, visibleIssues, branchCatalog,
   filterCounts, filteredTableRows, totalTablePages, pagedTableRows, focusedStats,
   graphViewportInfo, displayGraph, focusNodeInGraph, stepBackFocus, clearLocalFocus, resetForGraph,
 } = lg;
+
+const HOP_OPTIONS: Array<number | null> = [1, 2, 3, null];
+
+function setHopLimit(hops: number | null): void {
+  hopLimit.value = hops;
+  if (hops !== null && !focusNodeId.value && selectedNodeId.value) {
+    focusNodeInGraph(selectedNodeId.value, false);
+  }
+}
+
+function handleSetPathEndpoint(nodeId: string): void {
+  if (!pathSourceId.value || pathSourceId.value === nodeId) {
+    pathSourceId.value = nodeId;
+    if (pathTargetId.value === nodeId) pathTargetId.value = "";
+  } else {
+    pathTargetId.value = nodeId;
+  }
+  activeInspector.value = "path";
+}
 
 const selectedEdge = computed(() =>
   (workingGraph.value?.edges ?? edges.value).find((e) => e.id === selectedEdgeId.value)
@@ -1463,6 +1482,18 @@ onBeforeUnmount(() => {
                   <button v-if="focusHistory.length > 0" type="button" class="btn btn-sm" @click="stepBackFocus">
                     <span>{{ t("lineageStepBackFocus") }}</span>
                   </button>
+                  <div class="lineage-hud-seg" role="group" :aria-label="state.lang === 'zh' ? '跳数范围' : 'Hop limit'">
+                    <button
+                      v-for="opt in HOP_OPTIONS"
+                      :key="opt === null ? 'all' : `fh${opt}`"
+                      type="button"
+                      class="lineage-history-chip tabular"
+                      :class="{ active: hopLimit === opt }"
+                      @click="setHopLimit(opt)"
+                    >
+                      {{ opt === null ? (state.lang === "zh" ? "全部" : "All") : `${opt}H` }}
+                    </button>
+                  </div>
                 </div>
                 <nav class="lineage-breadcrumbs" :aria-label="t('lineageFocusPathLabel')">
                   <button type="button" class="lineage-crumb" @click="clearLocalFocus">{{ t("lineageBreadcrumbAll") }}</button>
@@ -1887,6 +1918,9 @@ onBeforeUnmount(() => {
               :path-node-ids="pathHighlightNodeIds"
               :path-edge-keys="pathHighlightEdgeKeys"
               :focus-banner-label="canvasFocusLabel"
+              :hop-limit="hopLimit"
+              :focused-node-active="Boolean(focusedStats)"
+              :lang="state.lang"
               :has-catalog="hasCatalog"
               :match-by-node-id="catalogMatchMap"
               :viewer-failed="viewerFailed"
@@ -1903,6 +1937,7 @@ onBeforeUnmount(() => {
               @exit-focus="exitAnyFocus"
               @select-edge="selectEdge"
               @clear-selection="clearSelection"
+              @set-hop-limit="setHopLimit"
             />
           </template>
         </section>
@@ -1920,10 +1955,12 @@ onBeforeUnmount(() => {
           :repair-busy="repairBusy" :repair-error="repairError" :repair-need-sql="repairNeedSql"
           :repair-dirty="graphDirty && Boolean(graph?.id)" :repair-candidates="repairCandidates"
           :repair-quarantined="repairQuarantined" :repair-completed="repairCompleted"
+          :path-source-id="pathSourceId"
           @request-review="requestReview" @open-ego="openEgoGraph" @open-table="openTable"
           @verify-in-query="verifyNodeInQuery" @copy-node-context="copyNodeLineageContext"
           @request-repair="requestRepair" @accept-repair="acceptRepair" @reject-repair="rejectRepair"
           @request-save="requestSave" @save-repaired="saveRepairedGraph"
+          @set-path-endpoint="handleSetPathEndpoint"
         />
       </div>
     </template>

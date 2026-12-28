@@ -597,6 +597,94 @@ export function ensureRegistry(root: string): Promise<void> {
   return pendingRegistry;
 }
 
+export interface ScanTableDiffEntry {
+  name: string;
+  colDelta: number;
+  commentedDelta: number;
+}
+
+export interface ScanDiffSummary {
+  addedTables: string[];
+  removedTables: string[];
+  changedTables: ScanTableDiffEntry[];
+  timestamp: number;
+  hadBaseline: boolean;
+}
+
+export const lastScanDiff = ref<ScanDiffSummary | null>(null);
+
+export function dismissScanDiff(): void {
+  lastScanDiff.value = null;
+}
+
+interface TableBaselineEntry {
+  columns: number;
+  commented: number;
+}
+
+function snapshotOverviewBaseline(data: CatalogOverview | null): Map<string, TableBaselineEntry> | null {
+  if (!data || !data.ready || !Array.isArray(data.tables)) return null;
+  const map = new Map<string, TableBaselineEntry>();
+  for (const table of data.tables) {
+    map.set(table.name, {
+      columns: table.column_count,
+      commented: Math.max(0, table.column_count - table.missing_count),
+    });
+  }
+  return map;
+}
+
+function computeScanDiff(
+  before: Map<string, TableBaselineEntry> | null,
+  after: CatalogOverview | null,
+  hadBaseline: boolean,
+): ScanDiffSummary {
+  if (!hadBaseline || !before || !after || !after.ready || !Array.isArray(after.tables)) {
+    return {
+      addedTables: [],
+      removedTables: [],
+      changedTables: [],
+      timestamp: Date.now(),
+      hadBaseline: false,
+    };
+  }
+  const addedTables: string[] = [];
+  const removedTables: string[] = [];
+  const changedTables: ScanTableDiffEntry[] = [];
+  const seen = new Set<string>();
+  for (const table of after.tables) {
+    seen.add(table.name);
+    const prev = before.get(table.name);
+    const nextCommented = Math.max(0, table.column_count - table.missing_count);
+    if (!prev) {
+      addedTables.push(table.name);
+      continue;
+    }
+    const colDelta = table.column_count - prev.columns;
+    const commentedDelta = nextCommented - prev.commented;
+    if (colDelta !== 0 || commentedDelta !== 0) {
+      changedTables.push({ name: table.name, colDelta, commentedDelta });
+    }
+  }
+  for (const name of before.keys()) {
+    if (!seen.has(name)) removedTables.push(name);
+  }
+  addedTables.sort((a, b) => a.localeCompare(b));
+  removedTables.sort((a, b) => a.localeCompare(b));
+  changedTables.sort((a, b) => {
+    const da = Math.abs(a.colDelta) + Math.abs(a.commentedDelta);
+    const db = Math.abs(b.colDelta) + Math.abs(b.commentedDelta);
+    return db - da || a.name.localeCompare(b.name);
+  });
+  return {
+    addedTables,
+    removedTables,
+    changedTables,
+    timestamp: Date.now(),
+    hadBaseline: true,
+  };
+}
+
 export function selectConnection(id: string): void {
   activeConnectionId.value = id;
   try { localStorage.setItem("dbcanon.v3.connection", id); } catch { undefined; }
@@ -604,6 +692,7 @@ export function selectConnection(id: string): void {
   detail.value = null;
   inventory.value = null;
   workload.value = null;
+  lastScanDiff.value = null;
   state.piiTriageOpen = false;
   if (state.surface === "table") {
     state.surface = "overview";
@@ -685,6 +774,8 @@ export async function loadInventory(): Promise<void> {
 export async function runScan(trigger: "manual" | "auto" = "manual"): Promise<boolean> {
   const connection = activeConnection.value;
   if (!connection || state.busy) return false;
+  const baseline = snapshotOverviewBaseline(overview.value);
+  const hadBaseline = baseline !== null;
   state.busy = "scan";
   scanProgress.value = { phase: "connect", current: 0, total: 1, percent: 1, detail: null };
   let polling = true;
@@ -716,6 +807,9 @@ export async function runScan(trigger: "manual" | "auto" = "manual"): Promise<bo
     loadedRegistryRoot = connection.project_root;
     await loadProjectStatus();
     await loadOverview();
+    if (activeConnectionId.value === connection.id) {
+      lastScanDiff.value = hadBaseline ? computeScanDiff(baseline, overview.value, true) : null;
+    }
     if (state.surface === "table" && state.table) await loadTable(state.table);
     saveScanStatus({
       lastScanAt: new Date().toISOString(),

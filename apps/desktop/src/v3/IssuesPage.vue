@@ -48,6 +48,7 @@ import {
 import { formatStamp } from "./time";
 import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
 import { tryCopyText } from "./clipboard";
+import { useVirtualList } from "./composables/useVirtualList";
 import {
   aiExplainIssue,
   type AiExplainView,
@@ -251,9 +252,18 @@ const samples = ref<Record<string, SemanticCheckRow>>({});
 const sampleBusy = ref(false);
 const sampleError = ref("");
 const memberQuery = ref("");
-const listEl = ref<HTMLElement | null>(null);
 let groupSeq = 0;
 const TABLE_CHIP_LIMIT = 6;
+interface UndoSnapshot {
+  name: string;
+  meaning: string;
+  fields: number;
+  previousIndex: number;
+  members: { table: string; column: string; status: string; comment: string }[];
+}
+const UNDO_STACK_MAX = 20;
+const undoStack = ref<UndoSnapshot[]>([]);
+const activeUndoBanner = ref<UndoSnapshot | null>(null);
 const undoTarget = ref(false);
 const undoTimer = ref<number | null>(null);
 const customMeaning = ref("");
@@ -630,6 +640,19 @@ function entryGroupLabel(key: string, mode: IssueViewMode): string {
   if (mode === "table") return key;
   return statusLabel(key);
 }
+
+const {
+  containerRef: listEl,
+  visibleItems: visibleQueueItems,
+  topPad: queueTopPad,
+  bottomPad: queueBottomPad,
+  onScroll: onQueueScroll,
+  scrollToIndex: scrollQueueToIndex,
+} = useVirtualList(queueEntries, {
+  itemHeight: 66,
+  overscan: 12,
+  minVirtualizeCount: 60,
+});
 
 const groupedQueueEntries = computed(() => {
   if (viewMode.value === "flat") return [];
@@ -1208,6 +1231,33 @@ function undoToast(name: string, fields: number): void {
 
 const confirmBusy = ref(false);
 
+function dismissUndoBanner(): void {
+  activeUndoBanner.value = null;
+  if (undoTimer.value !== null) {
+    window.clearTimeout(undoTimer.value);
+    undoTimer.value = null;
+  }
+}
+
+function scheduleUndoBannerDismiss(): void {
+  if (undoTimer.value !== null) window.clearTimeout(undoTimer.value);
+  undoTimer.value = window.setTimeout(() => {
+    activeUndoBanner.value = null;
+    undoTimer.value = null;
+  }, 8000);
+}
+
+function focusCustomInput(): void {
+  pickCustom();
+  void nextTick(() => {
+    const input = detailEl.value?.querySelector<HTMLInputElement>(".meaning-custom-input");
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  });
+}
+
 async function applyDecision(): Promise<void> {
   const root = projectRoot.value;
   const row = selected.value;
@@ -1220,18 +1270,30 @@ async function applyDecision(): Promise<void> {
   const index = selectedEntryIndex.value;
   const fields = members.value.length;
   const name = row.name ?? "";
+  const snapshot: UndoSnapshot = {
+    name,
+    meaning: text,
+    fields,
+    previousIndex: index,
+    members: members.value.map((member) => ({
+      table: member.table,
+      column: member.column,
+      status: member.status,
+      comment: member.comment,
+    })),
+  };
   rememberActor();
   confirmBusy.value = true;
   try {
     summary.value = await confirmGroup(root, name, text, actor.value.trim());
+    undoStack.value = [...undoStack.value.slice(-(UNDO_STACK_MAX - 1)), snapshot];
+    activeUndoBanner.value = snapshot;
     undoTarget.value = true;
-    if (undoTimer.value !== null) window.clearTimeout(undoTimer.value);
-    undoTimer.value = window.setTimeout(() => {
-      undoTarget.value = false;
-    }, 10000);
+    scheduleUndoBannerDismiss();
     selected.value = null;
     await loadSummary();
     await loadPage(true, index);
+    if (selectedEntry.value) scrollEntryIntoView(selectedEntry.value.key);
     void loadOverview();
     undoToast(name, fields);
   } catch (reason) {
@@ -1315,14 +1377,26 @@ async function revertBatch(): Promise<void> {
 async function undo(): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
+  const snapshot = undoStack.value.length ? undoStack.value[undoStack.value.length - 1] : null;
   try {
     const result = await registryUndo(root);
     if (result.ok) {
       if (result.summary) summary.value = result.summary;
-      undoTarget.value = false;
+      if (snapshot) undoStack.value = undoStack.value.slice(0, -1);
+      dismissUndoBanner();
+      undoTarget.value = undoStack.value.length > 0;
       selected.value = null;
       await loadSummary();
-      await loadPage(true);
+      await loadPage(true, snapshot?.previousIndex ?? -1);
+      if (snapshot) {
+        const matchIndex = rows.value.findIndex((row) => (row.name ?? "") === snapshot.name);
+        if (matchIndex >= 0) {
+          await select(rows.value[matchIndex]);
+          if (selectedEntry.value) scrollEntryIntoView(selectedEntry.value.key);
+        } else if (selectedEntry.value) {
+          scrollEntryIntoView(selectedEntry.value.key);
+        }
+      }
       void loadOverview();
       toast(t("undoDone"));
     } else {
@@ -1558,14 +1632,21 @@ function toggleGuide(): void {
 }
 
 function scrollEntryIntoView(key: string): void {
+  const idx =
+    viewMode.value === "flat"
+      ? queueEntries.value.findIndex((entry) => entry.key === key)
+      : -1;
+  const escaped =
+    typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(key)
+      : key.replace(/["\\]/g, "\\$&");
+  const existing = listEl.value?.querySelector<HTMLElement>(`[data-entry="${escaped}"]`);
+  if (!existing && idx >= 0) {
+    scrollQueueToIndex(idx);
+  }
   void nextTick(() => {
-    const escaped =
-      typeof CSS !== "undefined" && typeof CSS.escape === "function"
-        ? CSS.escape(key)
-        : key.replace(/["\\]/g, "\\$&");
     const node = listEl.value?.querySelector<HTMLElement>(`[data-entry="${escaped}"]`);
-    if (!node) return;
-    if (typeof node.scrollIntoView === "function") node.scrollIntoView({ block: "nearest" });
+    if (node && typeof node.scrollIntoView === "function") node.scrollIntoView({ block: "nearest" });
   });
 }
 
@@ -1630,8 +1711,21 @@ function onKey(event: KeyboardEvent): void {
     searchInputEl.value?.select();
     return;
   }
-  if (lower === "u" && !event.ctrlKey && !event.metaKey && !event.altKey) {
-    if (undoTarget.value) void undo();
+  const isUndoChord =
+    lower === "z" &&
+    !event.shiftKey &&
+    !event.altKey &&
+    (confirmKeyUsesMeta ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey);
+  if ((lower === "u" && !event.ctrlKey && !event.metaKey && !event.altKey) || isUndoChord) {
+    if (undoTarget.value || undoStack.value.length > 0 || activeUndoBanner.value) {
+      event.preventDefault();
+      void undo();
+    }
+    return;
+  }
+  if (lower === "e" && !event.ctrlKey && !event.metaKey && !event.altKey && selected.value && !isConfirmedGroup.value) {
+    event.preventDefault();
+    focusCustomInput();
     return;
   }
   if (lower === "x" && !event.ctrlKey && !event.metaKey && !event.altKey && selected.value && !ignoreBusy.value) {
@@ -1733,6 +1827,8 @@ watch(projectRoot, () => {
   batchSelectMode.value = false;
   ignoreConfirmOpen.value = false;
   batchOpen.value = false;
+  undoStack.value = [];
+  dismissUndoBanner();
   undoTarget.value = false;
   rawLoaded.value = 0;
   void loadSummary();
@@ -2119,10 +2215,11 @@ onBeforeUnmount(() => {
         class="triage-split"
         :style="{ '--triage-left-w': `${triageLeft}px` }"
       >
-        <div class="triage-list" ref="listEl">
+        <div class="triage-list" ref="listEl" @scroll="onQueueScroll">
           <template v-if="viewMode === 'flat'">
+            <div v-if="queueTopPad > 0" :style="{ height: `${queueTopPad}px`, flexShrink: 0 }" aria-hidden="true"></div>
             <button
-              v-for="(entry, entryIndex) in queueEntries"
+              v-for="{ item: entry, index: entryIndex } in visibleQueueItems"
               :key="entry.key"
               :data-entry="entry.key"
               :data-status="entry.row.status ?? 'none'"
@@ -2154,6 +2251,7 @@ onBeforeUnmount(() => {
                 </span>
               </span>
             </button>
+            <div v-if="queueBottomPad > 0" :style="{ height: `${queueBottomPad}px`, flexShrink: 0 }" aria-hidden="true"></div>
           </template>
           <template v-else>
             <div v-for="grp in groupedQueueEntries" :key="grp.key" class="triage-group-block">
@@ -2774,6 +2872,27 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+    <div
+      v-if="activeUndoBanner"
+      class="triage-undo-toast"
+      role="status"
+      aria-live="polite"
+    >
+      <span class="triage-undo-toast-text">
+        {{ state.lang === "zh" ? `已确认 ${activeUndoBanner.name}` : `Confirmed ${activeUndoBanner.name}` }}
+      </span>
+      <button type="button" class="btn btn-sm btn-primary" @click="undo()">
+        {{ state.lang === "zh" ? "撤销 (U)" : "Undo (U)" }}
+      </button>
+      <button
+        type="button"
+        class="btn btn-sm btn-quiet"
+        :aria-label="t('cancel')"
+        @click="dismissUndoBanner()"
+      >
+        <Icon name="close" :size="12" />
+      </button>
+    </div>
   </div>
 </template>
 
@@ -2858,5 +2977,28 @@ onBeforeUnmount(() => {
   top: calc(100% + 4px);
   right: 0;
   min-width: 190px;
+}
+.triage-undo-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--dc-line-strong);
+  border-radius: 999px;
+  background: var(--dc-surface);
+  color: var(--dc-text);
+  box-shadow: var(--dc-shadow-md, 0 8px 24px rgba(0, 0, 0, 0.16));
+  font-size: var(--dc-fs-sm);
+}
+.triage-undo-toast-text {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>

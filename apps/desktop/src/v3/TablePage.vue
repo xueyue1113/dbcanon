@@ -577,16 +577,200 @@ const filteredColumns = computed(() => {
   });
 });
 
-const FIELD_PAGE = 40;
-const fieldPage = ref(0);
-const fieldPages = computed(() => Math.max(1, Math.ceil(filteredColumns.value.length / FIELD_PAGE)));
-const pagedColumns = computed(() => {
-  const start = fieldPage.value * FIELD_PAGE;
-  return filteredColumns.value.slice(start, start + FIELD_PAGE);
+const COL_ROW_H = 54;
+const COL_OVERSCAN = 12;
+const COL_MIN_VIRT = 60;
+const colTableScrollRef = ref<HTMLElement | null>(null);
+const colTableScrollTop = ref(0);
+const colTableViewportH = ref(0);
+let colTableObserver: ResizeObserver | null = null;
+
+function measureColTable(): void {
+  colTableViewportH.value = colTableScrollRef.value?.clientHeight ?? 0;
+}
+
+watch(
+  colTableScrollRef,
+  (el) => {
+    colTableObserver?.disconnect();
+    colTableObserver = null;
+    if (!el) {
+      colTableViewportH.value = 0;
+      return;
+    }
+    measureColTable();
+    if (typeof ResizeObserver !== "undefined") {
+      colTableObserver = new ResizeObserver(measureColTable);
+      colTableObserver.observe(el);
+    }
+  },
+  { immediate: true },
+);
+
+const colTableRange = computed(() => {
+  const total = filteredColumns.value.length;
+  if (colTableViewportH.value <= 0 || total < COL_MIN_VIRT) {
+    return { start: 0, end: total, topPad: 0, bottomPad: 0 };
+  }
+  const clamped = Math.max(0, Math.min(colTableScrollTop.value, Math.max(0, total * COL_ROW_H - colTableViewportH.value)));
+  const start = Math.max(0, Math.floor(clamped / COL_ROW_H) - COL_OVERSCAN);
+  const end = Math.min(total, start + Math.ceil(colTableViewportH.value / COL_ROW_H) + COL_OVERSCAN * 2);
+  return { start, end, topPad: start * COL_ROW_H, bottomPad: Math.max(0, (total - end) * COL_ROW_H) };
 });
 
+const visibleColumns = computed(() => {
+  const list = filteredColumns.value;
+  const { start, end } = colTableRange.value;
+  const out: { item: CatalogColumn; index: number }[] = new Array(Math.max(0, end - start));
+  for (let i = start; i < end; i += 1) out[i - start] = { item: list[i], index: i };
+  return out;
+});
+
+const colTableTopPad = computed(() => colTableRange.value.topPad);
+const colTableBottomPad = computed(() => colTableRange.value.bottomPad);
+
+function onColTableScroll(event?: Event): void {
+  const el = (event?.currentTarget as HTMLElement | null) ?? colTableScrollRef.value;
+  if (el) colTableScrollTop.value = el.scrollTop;
+}
+
+function scrollToColIndex(index: number): void {
+  const el = colTableScrollRef.value;
+  if (!el || index < 0) return;
+  const top = Math.max(0, Math.min(filteredColumns.value.length - 1, index)) * COL_ROW_H;
+  el.scrollTop = top;
+  colTableScrollTop.value = top;
+}
+
+function resetColTableScroll(): void {
+  colTableScrollTop.value = 0;
+  if (colTableScrollRef.value) colTableScrollRef.value.scrollTop = 0;
+}
+
+const inlineEditCol = ref<string | null>(null);
+const inlineEditDraft = ref("");
+const inlineEditSaving = ref(false);
+const inlineSavedCol = ref<string | null>(null);
+let inlineSavedTimer: number | null = null;
+let inlineCommittedByKey = false;
+
+onBeforeUnmount(() => {
+  colTableObserver?.disconnect();
+  colTableObserver = null;
+  if (inlineSavedTimer !== null) {
+    window.clearTimeout(inlineSavedTimer);
+    inlineSavedTimer = null;
+  }
+});
+
+function focusInlineInput(): void {
+  void nextTick(() => {
+    const input = colTableScrollRef.value?.querySelector<HTMLInputElement>('input[data-inline-note-input="true"]');
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  });
+}
+
+function startInlineEdit(row: CatalogColumn, index?: number): void {
+  inlineEditCol.value = row.name;
+  inlineEditDraft.value = businessOf(row);
+  inlineCommittedByKey = false;
+  if (typeof index === "number" && index >= 0 && colTableViewportH.value > 0 && filteredColumns.value.length >= COL_MIN_VIRT) {
+    const rowTop = index * COL_ROW_H;
+    const rowBottom = rowTop + COL_ROW_H;
+    if (rowTop < colTableScrollTop.value || rowBottom > colTableScrollTop.value + colTableViewportH.value) {
+      scrollToColIndex(index);
+    }
+  }
+  focusInlineInput();
+}
+
+function cancelInlineEdit(colName?: string): void {
+  inlineCommittedByKey = true;
+  inlineEditCol.value = null;
+  if (colName) {
+    void nextTick(() => {
+      const escaped = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(colName) : colName.replace(/"/g, '\\"');
+      const rowEl = colTableScrollRef.value?.querySelector<HTMLElement>(`tr[data-col-name="${escaped}"]`);
+      rowEl?.focus();
+    });
+  }
+}
+
+async function commitInlineEdit(row: CatalogColumn, moveDelta: -1 | 0 | 1): Promise<void> {
+  if (inlineEditSaving.value) return;
+  const cleaned = inlineEditDraft.value.trim();
+  const prevNote = businessOf(row);
+  const currentIdx = filteredColumns.value.findIndex((item) => item.name === row.name);
+  const nextTarget = moveDelta !== 0 && currentIdx >= 0 ? filteredColumns.value[currentIdx + moveDelta] : undefined;
+
+  inlineCommittedByKey = true;
+
+  if (cleaned !== prevNote) {
+    const root = projectRoot.value;
+    const current = table.value;
+    if (root && current) {
+      inlineEditSaving.value = true;
+      try {
+        const res = await annotationSave({
+          project_root: root,
+          table: current.name,
+          column: row.name,
+          note: cleaned || null,
+        });
+        if (detail.value && detail.value.table.name === current.name) {
+          const nextCols = detail.value.columns.map((item) => {
+            if (item.name !== row.name) return item;
+            return {
+              ...item,
+              meaning: cleaned || "",
+              note_updated_at: res.updated_at ?? item.note_updated_at,
+              note_updated_by: res.updated_by ?? item.note_updated_by,
+            };
+          });
+          detail.value = { ...detail.value, columns: nextCols };
+          if (drawer.value?.name === row.name) {
+            const refreshed = nextCols.find((item) => item.name === row.name);
+            if (refreshed) {
+              drawer.value = refreshed;
+              businessDraft.value = businessOf(refreshed);
+            }
+          }
+        }
+        draftByCol.delete(row.name);
+        inlineSavedCol.value = row.name;
+        if (inlineSavedTimer !== null) window.clearTimeout(inlineSavedTimer);
+        inlineSavedTimer = window.setTimeout(() => {
+          if (inlineSavedCol.value === row.name) inlineSavedCol.value = null;
+          inlineSavedTimer = null;
+        }, 1800);
+      } catch (err) {
+        showToast(String(err), { tone: "error" });
+      } finally {
+        inlineEditSaving.value = false;
+      }
+    }
+  }
+
+  if (nextTarget) {
+    startInlineEdit(nextTarget, currentIdx + moveDelta);
+  } else {
+    inlineEditCol.value = null;
+  }
+}
+
+function onInlineBlur(row: CatalogColumn): void {
+  if (inlineCommittedByKey) {
+    inlineCommittedByKey = false;
+    return;
+  }
+  void commitInlineEdit(row, 0);
+}
+
 watch([fieldFilterMode, typeFamilyFilter, columnQuery], () => {
-  fieldPage.value = 0;
+  resetColTableScroll();
 });
 
 watch(
@@ -596,7 +780,8 @@ watch(
     typeFamilyFilter.value = "all";
     colQueryInput.value = "";
     columnQuery.value = "";
-    fieldPage.value = 0;
+    inlineEditCol.value = null;
+    resetColTableScroll();
   },
 );
 
@@ -744,9 +929,11 @@ async function focusRequestedColumn(tableName: string): Promise<void> {
   if (!column) return;
   const index = columns.value.findIndex((item) => item.name === column);
   if (index < 0) return;
-  fieldPage.value = Math.floor(index / FIELD_PAGE);
   highlightColumn.value = column;
   openDrawer(columns.value[index]);
+  await nextTick();
+  const filteredIdx = filteredColumns.value.findIndex((item) => item.name === column);
+  if (filteredIdx >= 0) scrollToColIndex(filteredIdx);
   await nextTick();
   const row = document.querySelector(".precision-table tbody tr.is-focused");
   row?.scrollIntoView({ block: "nearest" });
@@ -757,7 +944,8 @@ watch(
   async (value) => {
     draftByCol.clear();
     drawer.value = null;
-    fieldPage.value = 0;
+    inlineEditCol.value = null;
+    resetColTableScroll();
     issueExpanded.value = false;
     highlightColumn.value = "";
     if (!value) return;
@@ -818,7 +1006,7 @@ function stepDrawer(delta: -1 | 1): void {
   const nextIndex = drawerIndex.value + delta;
   const target = filteredColumns.value[nextIndex];
   if (!target) return;
-  fieldPage.value = Math.floor(nextIndex / FIELD_PAGE);
+  scrollToColIndex(nextIndex);
   openDrawer(target);
   void nextTick(() => {
     const escaped = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(target.name) : target.name.replace(/"/g, '\\"');
@@ -1029,8 +1217,8 @@ async function jumpNextMissing(): Promise<void> {
   const currentName = drawer.value?.name ?? "";
   const curIdx = missing.findIndex((item) => item.name === currentName);
   const target = missing[(curIdx + 1) % missing.length];
-  const fullIdx = columns.value.findIndex((item) => item.name === target.name);
-  if (fullIdx >= 0) fieldPage.value = Math.floor(fullIdx / FIELD_PAGE);
+  const filteredIdx = filteredColumns.value.findIndex((item) => item.name === target.name);
+  if (filteredIdx >= 0) scrollToColIndex(filteredIdx);
   highlightColumn.value = target.name;
   drawerTab.value = "overview";
   openDrawer(target);
@@ -1283,8 +1471,8 @@ function maskPreviewText(): string {
 function openFirstSuspectedPii(): void {
   const target = suspectedPiiColumns.value[0];
   if (!target) return;
-  const idx = columns.value.findIndex((item) => item.name === target.name);
-  if (idx >= 0) fieldPage.value = Math.floor(idx / FIELD_PAGE);
+  const idx = filteredColumns.value.findIndex((item) => item.name === target.name);
+  if (idx >= 0) scrollToColIndex(idx);
   highlightColumn.value = target.name;
   openDrawer(target);
 }
@@ -2071,7 +2259,7 @@ function openErModal(): void {
         </div>
       </div>
 
-      <div class="table-wrap">
+      <div ref="colTableScrollRef" class="table-wrap col-virt-scroll" @scroll="onColTableScroll">
         <table class="precision-table">
           <thead>
             <tr>
@@ -2082,15 +2270,18 @@ function openErModal(): void {
             </tr>
           </thead>
           <tbody>
+            <tr v-if="colTableTopPad > 0" aria-hidden="true">
+              <td colspan="4" :style="{ height: `${colTableTopPad}px`, padding: 0, border: 0 }"></td>
+            </tr>
             <tr
-              v-for="row in pagedColumns"
+              v-for="{ item: row, index: rowIdx } in visibleColumns"
               :key="row.name"
               :data-col-name="row.name"
               class="clickable-row"
               :class="{ 'is-focused': highlightColumn === row.name, 'is-selected': drawer?.name === row.name }"
               tabindex="0"
               @click="openDrawer(row)"
-              @keydown.enter.prevent="openDrawer(row)"
+              @keydown.enter.prevent="startInlineEdit(row, rowIdx)"
               @keydown.space.prevent="openDrawer(row)"
             >
               <td>
@@ -2143,12 +2334,42 @@ function openErModal(): void {
                   </div>
                 </div>
               </td>
-              <td>
+              <td @dblclick.stop="startInlineEdit(row, rowIdx)">
                 <div class="meaning-cell">
-                  <div class="meaning-top">
+                  <div v-if="inlineEditCol === row.name" class="inline-note-editor" @click.stop>
+                    <input
+                      v-model="inlineEditDraft"
+                      data-inline-note-input="true"
+                      type="text"
+                      class="dc-input dc-input--sm inline-note-input"
+                      :placeholder="t('businessPlaceholder')"
+                      :disabled="inlineEditSaving"
+                      @click.stop
+                      @keydown.stop
+                      @keydown.enter.prevent="commitInlineEdit(row, 1)"
+                      @keydown.tab.exact.prevent="commitInlineEdit(row, 1)"
+                      @keydown.shift.tab.prevent="commitInlineEdit(row, -1)"
+                      @keydown.esc.prevent="cancelInlineEdit(row.name)"
+                      @blur="onInlineBlur(row)"
+                    />
+                    <span v-if="inlineEditSaving" class="inline-note-status">{{ t("businessSavingLabel") }}</span>
+                  </div>
+                  <div v-else class="meaning-top inline-note-row">
                     <span class="meaning-text" :class="{ missing: !businessOf(row) }">
                       {{ businessOf(row) || "—" }}
                     </span>
+                    <span v-if="inlineSavedCol === row.name" class="inline-note-saved">
+                      <Icon name="check" :size="11" />
+                    </span>
+                    <button
+                      type="button"
+                      class="col-copy-btn inline-note-edit-btn"
+                      :title="t('businessEditHint')"
+                      :aria-label="`${t('businessEditHint')} ${row.name}`"
+                      @click.stop="startInlineEdit(row, rowIdx)"
+                    >
+                      <Icon name="pencil" :size="11" />
+                    </button>
                   </div>
                   <div class="provenance-row">
                     <span class="status-mark dc-status" :class="statusTone(row)">
@@ -2166,7 +2387,10 @@ function openErModal(): void {
                 </div>
               </td>
             </tr>
-            <tr v-if="!pagedColumns.length && columns.length">
+            <tr v-if="colTableBottomPad > 0" aria-hidden="true">
+              <td colspan="4" :style="{ height: `${colTableBottomPad}px`, padding: 0, border: 0 }"></td>
+            </tr>
+            <tr v-if="!filteredColumns.length && columns.length">
               <td colspan="4" class="table-col-empty-cell">
                 <span>{{ t("tableColFilterEmpty") }}</span>
                 <button
@@ -2182,11 +2406,6 @@ function openErModal(): void {
         </table>
       </div>
     </template>
-    <div v-if="fieldPages > 1" class="pager-row">
-      <button class="dc-btn dc-btn--sm" :disabled="fieldPage === 0" @click="fieldPage -= 1">{{ t("pagePrev") }}</button>
-      <span class="mono tabular section-note">{{ t("pageOf", fieldPage + 1, fieldPages, pagedColumns.length) }}</span>
-      <button class="dc-btn dc-btn--sm" :disabled="fieldPage + 1 >= fieldPages" @click="fieldPage += 1">{{ t("pageNext") }}</button>
-    </div>
   </div>
 
   <div v-if="drawer" class="backdrop drawer-backdrop" @click.self="drawerModal.closeFromOverlay()">
@@ -2632,5 +2851,56 @@ function openErModal(): void {
   color: var(--dc-text-3);
   padding: 0 2px;
   white-space: nowrap;
+}
+
+.col-virt-scroll {
+  max-height: calc(100vh - 280px);
+  min-height: 320px;
+  overflow: auto;
+}
+
+.inline-note-editor {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.inline-note-input {
+  flex: 1 1 auto;
+  min-width: 160px;
+  height: 26px;
+  font-size: 12px;
+}
+
+.inline-note-status {
+  font-size: 11px;
+  color: var(--dc-text-3);
+  white-space: nowrap;
+}
+
+.inline-note-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.inline-note-saved {
+  display: inline-flex;
+  align-items: center;
+  color: var(--dc-ok);
+  flex-shrink: 0;
+}
+
+.inline-note-edit-btn {
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  flex-shrink: 0;
+}
+
+tr.clickable-row:hover .inline-note-edit-btn,
+tr.clickable-row:focus-within .inline-note-edit-btn,
+.inline-note-edit-btn:focus-visible {
+  opacity: 1;
 }
 </style>

@@ -69,16 +69,6 @@
   color: var(--dc-text);
 }
 
-.triage-detail {
-  min-width: 0;
-  max-height: calc(100vh - 180px);
-  overflow-y: auto;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  padding: 0 4px;
-}
-
 .facet-guide-item .status-mark {
   flex-shrink: 0;
   margin-top: 1px;
@@ -132,41 +122,6 @@
   color: var(--dc-text-2);
 }
 
-.facet-guide {
-  margin: 0 0 10px;
-  padding: 6px 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  border-bottom: 1px solid var(--dc-line-subtle);
-}
-
-.facet-guide-body {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 5px 16px;
-  margin-top: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--dc-line-subtle);
-}
-
-.facet-guide-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  font-size: var(--dc-fs-sm);
-  line-height: 1.55;
-  color: var(--dc-text-2);
-}
-
-.facet-guide-note {
-  grid-column: 1 / -1;
-  margin: 2px 0 0;
-  font-size: var(--dc-fs-xs);
-  line-height: 1.55;
-  color: var(--dc-text-3);
-}
-
 .issue-callout {
   margin: 16px 0 22px;
   padding: 14px 16px;
@@ -182,14 +137,6 @@
     max-height: none;
     overflow-y: visible;
   }
-}
-
-.triage-split {
-  display: grid;
-  grid-template-columns: var(--triage-left-w, 340px) 8px minmax(0, 1fr);
-  gap: 20px;
-  align-items: start;
-  margin-top: 14px;
 }
 
 @media (max-width: 980px) {
@@ -342,68 +289,6 @@
   display: inline-flex;
   align-items: center;
   color: var(--dc-text-3);
-}
-
-.triage-toolbar-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.triage-search {
-  width: 200px;
-}
-
-.triage-count {
-  font-size: var(--dc-fs-sm);
-  color: var(--dc-text-3);
-}
-
-.triage-sticky {
-  position: sticky;
-  bottom: 0;
-  z-index: var(--dc-z-sticky);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-top: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--dc-line-subtle);
-  border-radius: var(--dc-r-md);
-  background: var(--dc-surface);
-  box-shadow: var(--dc-shadow-card);
-}
-
-.triage-sticky-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
-.triage-sticky-reason {
-  font-size: var(--dc-fs-sm);
-  color: var(--dc-text-3);
-}
-
-.triage-sticky-actor {
-  width: 150px;
-}
-
-.triage-sticky-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.triage-sticky-label {
-  font-size: var(--dc-fs-sm);
-  color: var(--dc-text-2);
 }
 
 .issues-page .page-title-row {
@@ -611,7 +496,10 @@
 }
 
 .issues-page .triage-toolbar-group {
+  display: flex;
+  align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
 }
 
 .issues-page .triage-toolbar-right {
@@ -660,10 +548,10 @@
 }
 
 .issues-page .triage-search {
+  width: auto;
   flex: 1 1 180px;
   min-width: 160px;
   max-width: 320px;
-  width: auto;
 }
 
 .issues-page .triage-search .input {
@@ -738,6 +626,8 @@
 }
 
 .issues-page .facet-guide-item {
+  display: flex;
+  align-items: flex-start;
   gap: var(--dc-s3);
   font-size: var(--dc-fs-12);
   line-height: var(--dc-lh-normal);
@@ -745,6 +635,7 @@
 }
 
 .issues-page .facet-guide-note {
+  grid-column: 1 / -1;
   margin: var(--dc-s1) 0 0;
   font-size: var(--dc-fs-11);
   line-height: var(--dc-lh-normal);
@@ -1278,7 +1169,11 @@
 }
 
 .issues-page .triage-sticky-left {
+  display: flex;
+  align-items: center;
   gap: var(--dc-s3);
+  flex-wrap: wrap;
+  min-width: 0;
 }
 
 .issues-page .triage-sticky-reason {
@@ -1296,7 +1191,10 @@
 }
 
 .issues-page .triage-sticky-actions {
+  display: flex;
+  align-items: center;
   gap: var(--dc-s2);
+  flex-wrap: wrap;
 }
 
 .issues-page .cluster-panel {
@@ -1666,15 +1564,16 @@
   border: 1px solid var(--dc-border);
   border-radius: 14px;
   background: var(--dc-surface-1);
+  border-bottom: 1px solid var(--dc-line-subtle);
 }
 
 .issues-page .facet-guide-body {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: 8px 16px;
   margin-top: var(--dc-s3);
   padding-top: var(--dc-s3);
   border-top: 1px solid var(--dc-line-subtle);
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
 }
 
 .issues-page .triage-list {
@@ -1749,10 +1648,16 @@
   position: sticky;
   bottom: 0;
   z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
   margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--dc-border);
   border-radius: 12px;
   background: var(--dc-surface-1);
-  border: 1px solid var(--dc-border);
   box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.08);
 }
 
@@ -1772,23 +1677,6 @@
   min-width: 1040px;
 }
 
-.dc-liquid-shell .triage-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px;
-  border-radius: var(--dc-r-lg);
-  background: var(--dc-surface);
-  border: 1px solid var(--dc-line);
-}
-
-.dc-liquid-shell .triage-detail {
-  padding: 16px 18px;
-  border-radius: var(--dc-r-lg);
-  background: var(--dc-surface);
-  border: 1px solid var(--dc-line);
-}
-
 .triage-toolbar {
   display: flex;
   flex-direction: column;
@@ -1806,11 +1694,11 @@
 }
 
 .issues-page .triage-split {
-  margin-top: 0;
-  gap: var(--dc-gap);
-  align-items: start;
   display: grid;
   grid-template-columns: var(--triage-left-w, 340px) 8px minmax(0, 1fr);
+  gap: var(--dc-gap);
+  align-items: start;
+  margin-top: 0;
 }
 
 @media (max-width: 980px) {
@@ -1819,38 +1707,15 @@
   }
 }
 
-.dc-liquid-shell .triage-item {
-  position: relative;
-  border: 1px solid transparent;
-  border-radius: var(--dc-r-md);
-  background: transparent;
-  box-shadow: none;
-  padding: 9px 11px;
-  color: var(--dc-text);
-  transition: background var(--dc-dur-fast) var(--dc-ease), border-color var(--dc-dur-fast) var(--dc-ease);
-}
-
-.dc-liquid-shell .triage-item:hover {
-  background: var(--dc-hover);
-  border-color: var(--dc-line-subtle);
-}
-
-.dc-liquid-shell .triage-item.active {
-  background: var(--dc-selected);
-  border-color: var(--dc-line-strong);
-  box-shadow: none;
-  color: var(--dc-text);
-}
-
 .issues-page .triage-detail {
-  padding: var(--dc-s5) var(--dc-s6);
+  min-width: 0;
   max-height: calc(100vh - 208px);
   overflow-y: auto;
+  border: 1px solid var(--dc-line);
   border-radius: var(--dc-r-lg);
   background: var(--dc-surface-1);
-  border: 1px solid var(--dc-line);
+  padding: var(--dc-s5) var(--dc-s6);
   box-shadow: var(--dc-shadow-xs);
-  min-width: 0;
 }
 
 .issues-page .triage-detail .well:not(.triage-sticky) {

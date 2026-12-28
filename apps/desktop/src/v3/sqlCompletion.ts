@@ -42,6 +42,7 @@ export interface WordContext {
 }
 
 const WORD_CHAR = /[A-Za-z0-9_$]/;
+const IDENT_QUOTE_CLOSE = new Set(["`", '"', "]"]);
 const NON_ALIAS = new Set([
   "where",
   "join",
@@ -81,12 +82,79 @@ const NON_ALIAS = new Set([
   "as",
   "from",
   "select",
-  "with"
+  "with",
+  "distinct",
+  "lateral",
+  "into",
+  "returning"
 ]);
 
+function unquoteIdent(name: string): string {
+  const trimmed = name.trim();
+  if (trimmed.length >= 2) {
+    const first = trimmed[0];
+    const last = trimmed[trimmed.length - 1];
+    if ((first === "`" && last === "`") || (first === '"' && last === '"') || (first === "[" && last === "]")) {
+      return trimmed.slice(1, -1);
+    }
+  }
+  return trimmed;
+}
+
 function shortTable(name: string): string {
-  const dot = name.lastIndexOf(".");
-  return dot === -1 ? name : name.slice(dot + 1);
+  const parts = name.split(".").map((part) => unquoteIdent(part)).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : unquoteIdent(name);
+}
+
+function stripSqlNoise(sql: string): string {
+  let out = "";
+  let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+    if (ch === "-" && next === "-") {
+      while (i < sql.length && sql[i] !== "\n") {
+        out += " ";
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      out += "  ";
+      i += 2;
+      while (i < sql.length && !(sql[i] === "*" && sql[i + 1] === "/")) {
+        out += sql[i] === "\n" ? "\n" : " ";
+        i += 1;
+      }
+      if (i < sql.length) {
+        out += "  ";
+        i += 2;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      out += " ";
+      i += 1;
+      while (i < sql.length) {
+        if (sql[i] === "'" && sql[i + 1] === "'") {
+          out += "  ";
+          i += 2;
+          continue;
+        }
+        if (sql[i] === "'") {
+          out += " ";
+          i += 1;
+          break;
+        }
+        out += sql[i] === "\n" ? "\n" : " ";
+        i += 1;
+      }
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
 }
 
 export function buildSqlCatalog(
@@ -133,24 +201,69 @@ export function getWordContext(sql: string, caret: number): WordContext {
   if (start > 0 && sql[start - 1] === ".") {
     const dot = start - 1;
     let cursor = dot;
-    while (cursor > 0 && WORD_CHAR.test(sql[cursor - 1])) cursor -= 1;
-    if (cursor < dot) qualifier = sql.slice(cursor, dot);
+    if (cursor > 0 && IDENT_QUOTE_CLOSE.has(sql[cursor - 1])) {
+      const closeCh = sql[cursor - 1];
+      const openCh = closeCh === "]" ? "[" : closeCh;
+      cursor -= 1;
+      while (cursor > 0 && sql[cursor - 1] !== openCh) cursor -= 1;
+      if (cursor > 0 && sql[cursor - 1] === openCh) {
+        const inner = sql.slice(cursor, dot - 1);
+        if (inner) qualifier = inner;
+      }
+    } else {
+      while (cursor > 0 && WORD_CHAR.test(sql[cursor - 1])) cursor -= 1;
+      if (cursor < dot) qualifier = sql.slice(cursor, dot);
+    }
   }
   return { start, end, word: sql.slice(start, position), qualifier };
 }
 
+const IDENT_PART = "(?:`[^`]+`|\"[^\"]+\"|\\[[^\\]]+\\]|[A-Za-z_][A-Za-z0-9_$]*)";
+const TABLE_REF = `${IDENT_PART}(?:\\s*\\.\\s*${IDENT_PART})*`;
+
 export function extractAliases(sql: string): Map<string, string> {
+  const cleaned = stripSqlNoise(sql);
   const aliases = new Map<string, string>();
-  const pattern = /\b(?:from|join)\s+([A-Za-z_][A-Za-z0-9_$.]*)(?:\s+(?:as\s+)?([A-Za-z_][A-Za-z0-9_$]*))?/gi;
-  let match = pattern.exec(sql);
+  const pattern = new RegExp(
+    `\\b(?:from|join)\\s+(${TABLE_REF})(?:\\s+(?:as\\s+)?(${IDENT_PART}))?`,
+    "gi",
+  );
+  let match = pattern.exec(cleaned);
   while (match) {
     const table = shortTable(match[1]).toLowerCase();
     aliases.set(table, table);
-    const alias = match[2]?.toLowerCase();
+    const alias = match[2] ? unquoteIdent(match[2]).toLowerCase() : "";
     if (alias && !NON_ALIAS.has(alias)) aliases.set(alias, table);
-    match = pattern.exec(sql);
+    match = pattern.exec(cleaned);
+  }
+  const fromClausePattern = /\bfrom\s+([^;()]+?)(?=\b(?:where|join|left|right|inner|outer|full|cross|natural|group|order|having|limit|offset|fetch|union|intersect|except|window|qualify|set|into|returning)\b|$)/gi;
+  let fromMatch = fromClausePattern.exec(cleaned);
+  while (fromMatch) {
+    const parts = fromMatch[1].split(",");
+    for (let i = 1; i < parts.length; i += 1) {
+      const seg = parts[i].trim();
+      const segMatch = new RegExp(`^(${TABLE_REF})(?:\\s+(?:as\\s+)?(${IDENT_PART}))?`, "i").exec(seg);
+      if (!segMatch) continue;
+      const table = shortTable(segMatch[1]).toLowerCase();
+      if (!table || NON_ALIAS.has(table)) continue;
+      aliases.set(table, table);
+      const alias = segMatch[2] ? unquoteIdent(segMatch[2]).toLowerCase() : "";
+      if (alias && !NON_ALIAS.has(alias)) aliases.set(alias, table);
+    }
+    fromMatch = fromClausePattern.exec(cleaned);
   }
   return aliases;
+}
+
+export function inferSourceTable(sql: string): string | null {
+  const cleaned = stripSqlNoise(sql);
+  const pattern = new RegExp(`\\bfrom\\s+(${TABLE_REF})`, "i");
+  const match = pattern.exec(cleaned);
+  if (!match || !match[1]) return null;
+  const candidate = match[1].replace(/\s*\.\s*/g, ".").trim();
+  const bare = shortTable(candidate).toLowerCase();
+  if (!bare || NON_ALIAS.has(bare)) return null;
+  return candidate;
 }
 
 function matchesPrefix(value: string, prefix: string): boolean {

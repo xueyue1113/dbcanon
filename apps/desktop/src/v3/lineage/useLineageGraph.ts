@@ -244,7 +244,8 @@ export function buildNodeCatalogMatchMap(
 export function extractFullTableLineage(
   g: LineageGraph,
   centerId: string,
-): { graph: LineageGraph; upstreamCount: number; downstreamCount: number } {
+  maxHops: number | null = null,
+): { graph: LineageGraph; upstreamCount: number; downstreamCount: number; hopLimit: number | null } {
   const up = new Map<string, LineageEdge[]>();
   const down = new Map<string, LineageEdge[]>();
   for (const e of g.edges) {
@@ -264,16 +265,17 @@ export function extractFullTableLineage(
     bucket: Set<string>,
   ) => {
     const seen = new Set<string>([centerId]);
-    const queue = [centerId];
+    const queue: Array<{ id: string; depth: number }> = [{ id: centerId, depth: 0 }];
     while (queue.length) {
-      const cur = queue.shift()!;
+      const { id: cur, depth } = queue.shift()!;
+      if (maxHops !== null && depth >= maxHops) continue;
       for (const e of adj.get(cur) ?? []) {
         keepEdges.add(e.id);
         const nxt = pickNext(e);
         if (!seen.has(nxt)) {
           seen.add(nxt);
           bucket.add(nxt);
-          queue.push(nxt);
+          queue.push({ id: nxt, depth: depth + 1 });
         }
       }
     }
@@ -289,6 +291,7 @@ export function extractFullTableLineage(
     },
     upstreamCount: upNodes.size,
     downstreamCount: downNodes.size,
+    hopLimit: maxHops,
   };
 }
 
@@ -580,6 +583,7 @@ export function useLineageGraph(options: UseLineageGraphOptions) {
   const selectedBranchKey = ref("all");
   const focusNodeId = ref("");
   const focusHistory = ref<string[]>([]);
+  const hopLimit = ref<number | null>(null);
   const showAllLargeGraph = ref(false);
   const tablePage = ref(1);
 
@@ -738,7 +742,7 @@ export function useLineageGraph(options: UseLineageGraphOptions) {
   const focusedStats = computed(() => {
     const g = workingGraph.value;
     if (!g || !focusNodeId.value || !g.nodes.some((n) => n.id === focusNodeId.value)) return null;
-    const res = extractFullTableLineage(g, focusNodeId.value);
+    const res = extractFullTableLineage(g, focusNodeId.value, hopLimit.value);
     return {
       ...res,
       name: workingNodeMap.value.get(focusNodeId.value)?.name ?? focusNodeId.value,
@@ -832,6 +836,7 @@ export function useLineageGraph(options: UseLineageGraphOptions) {
   function resetForGraph(): void {
     focusNodeId.value = "";
     focusHistory.value = [];
+    hopLimit.value = null;
     selectedBranchKey.value = "all";
     showAllLargeGraph.value = false;
     tablePage.value = 1;
@@ -845,6 +850,7 @@ export function useLineageGraph(options: UseLineageGraphOptions) {
     selectedBranchKey,
     focusNodeId,
     focusHistory,
+    hopLimit,
     showAllLargeGraph,
     tablePage,
     hasScriptNodes,

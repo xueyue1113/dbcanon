@@ -13,6 +13,7 @@ import {
   type LineageReviewAction,
   type LineageVerificationStatus,
 } from "../api";
+import { annotationSave, tableDetail } from "../api/catalog";
 import { tryCopyText } from "../clipboard";
 import type { Lang } from "../i18n";
 import { t, toast, showToast } from "../state";
@@ -56,6 +57,7 @@ const props = defineProps<{
   repairCandidates?: LineageAiRepairCandidate[];
   repairQuarantined?: number;
   repairCompleted?: boolean;
+  pathSourceId?: string;
   nodeImpact?: {
     directUp: number;
     transitiveUp: number;
@@ -85,6 +87,7 @@ const emit = defineEmits<{
   rejectRepair: [candidate: LineageAiRepairCandidate];
   requestSave: [];
   saveRepaired: [];
+  setPathEndpoint: [nodeId: string];
 }>();
 
 function isRepairCandidateEdge(edge: LineageEdge): boolean {
@@ -108,7 +111,132 @@ function stepLocation(step: ColumnFormulaStep): string {
 const impactReport = ref<ColumnImpactReport | null>(null);
 const impactLoading = ref(false);
 const repairSqlDraft = ref("");
+const catalogColMeanings = ref<Map<string, Map<string, string>>>(new Map());
+const inheritBusy = ref(false);
+const inheritDoneKey = ref("");
 let impactRequestSeq = 0;
+let meaningRequestSeq = 0;
+
+function pickColumnMeaning(col: { confirmed_note: string | null; meaning: string; source_comment: string | null }): string {
+  return (col.confirmed_note || col.meaning || col.source_comment || "").trim();
+}
+
+async function ensureTableMeanings(root: string, tableName: string): Promise<Map<string, string>> {
+  const key = tableName.toLowerCase();
+  const cached = catalogColMeanings.value.get(key);
+  if (cached) return cached;
+  try {
+    const detail = await tableDetail(root, tableName);
+    const map = new Map<string, string>();
+    for (const col of detail.columns ?? []) {
+      const m = pickColumnMeaning(col);
+      if (m) map.set(col.name.toLowerCase(), m);
+    }
+    const next = new Map(catalogColMeanings.value);
+    next.set(key, map);
+    catalogColMeanings.value = next;
+    return map;
+  } catch {
+    return new Map<string, string>();
+  }
+}
+
+watch(
+  () => props.root,
+  () => {
+    catalogColMeanings.value = new Map();
+    inheritDoneKey.value = "";
+  },
+);
+
+watch(
+  () => [props.root, props.selectedNode?.name ?? "", props.selectedField?.name ?? "", props.upstreamFormula.length] as const,
+  async ([root, targetTable, targetColumn]) => {
+    const reqId = ++meaningRequestSeq;
+    inheritDoneKey.value = "";
+    if (!root || !targetTable || !targetColumn || !props.upstreamFormula.length) return;
+    const canonicalTarget = props.selectedNodeMatch?.canonicalTable || targetTable;
+    const upTables = Array.from(new Set(props.upstreamFormula.slice(0, 8).map((s) => s.sourceTable).filter(Boolean)));
+    const targets = [canonicalTarget, ...upTables];
+    for (const tbl of targets) {
+      if (reqId !== meaningRequestSeq) return;
+      await ensureTableMeanings(root, tbl);
+    }
+  },
+  { immediate: true },
+);
+
+const downstreamCurrentMeaning = computed(() => {
+  const node = props.selectedNode;
+  const field = props.selectedField;
+  if (!node || !field) return "";
+  const canonicalTarget = (props.selectedNodeMatch?.canonicalTable || node.name).toLowerCase();
+  const fromCatalog = catalogColMeanings.value.get(canonicalTarget)?.get(field.name.toLowerCase()) ?? "";
+  return (fromCatalog || field.description || "").trim();
+});
+
+const upstreamMeaningCandidate = computed(() => {
+  const field = props.selectedField;
+  if (!field || !props.upstreamFormula.length) return null;
+  const sorted = [...props.upstreamFormula].sort((a, b) => a.depth - b.depth);
+  for (const step of sorted) {
+    const srcMap = catalogColMeanings.value.get(step.sourceTable.toLowerCase());
+    const comment = srcMap?.get(step.sourceColumn.toLowerCase()) ?? "";
+    if (!comment) continue;
+    const sameAsCurrent = downstreamCurrentMeaning.value === comment;
+    return {
+      sourceTable: step.sourceTable,
+      sourceColumn: step.sourceColumn,
+      depth: step.depth,
+      comment,
+      sameAsCurrent,
+    };
+  }
+  return null;
+});
+
+async function inheritUpstreamMeaning(): Promise<void> {
+  const candidate = upstreamMeaningCandidate.value;
+  const node = props.selectedNode;
+  const field = props.selectedField;
+  if (!candidate || !node || !field || !props.root || inheritBusy.value) return;
+  const canonicalTarget = props.selectedNodeMatch?.canonicalTable || node.name;
+  inheritBusy.value = true;
+  try {
+    await annotationSave({
+      project_root: props.root,
+      table: canonicalTarget,
+      column: field.name,
+      note: candidate.comment,
+      actor: props.actor.trim() || null,
+    });
+    const key = canonicalTarget.toLowerCase();
+    const next = new Map(catalogColMeanings.value);
+    const colMap = new Map(next.get(key) ?? []);
+    colMap.set(field.name.toLowerCase(), candidate.comment);
+    next.set(key, colMap);
+    catalogColMeanings.value = next;
+    inheritDoneKey.value = `${key}.${field.name.toLowerCase()}`;
+    showToast(
+      props.lang === "zh"
+        ? `已将 ${candidate.sourceTable}.${candidate.sourceColumn} 口径继承到 ${canonicalTarget}.${field.name}`
+        : `Inherited meaning from ${candidate.sourceTable}.${candidate.sourceColumn}`,
+      { tone: "success" },
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    showToast(
+      props.lang === "zh" ? `继承上游口径失败：${msg}` : `Failed to inherit meaning: ${msg}`,
+      { tone: "error" },
+    );
+  } finally {
+    inheritBusy.value = false;
+  }
+}
+
+const isPathTargetMode = computed(() =>
+  Boolean(props.pathSourceId && props.selectedNode && props.pathSourceId !== props.selectedNode.id),
+);
 
 watch(
   () => props.selectedEdge?.id ?? "",
@@ -506,6 +634,14 @@ async function copyBlastBrief(): Promise<void> {
           <button
             type="button"
             class="btn btn-sm"
+            @click="emit('setPathEndpoint', selectedNode.id)"
+          >
+            <Icon name="link" :size="12" />
+            <span>{{ isPathTargetMode ? (lang === "zh" ? "设为终点" : "Path to here") : (lang === "zh" ? "设为起点" : "Path from here") }}</span>
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm"
             @click="emit('copyNodeContext')"
           >
             <Icon name="copy" :size="12" />
@@ -537,7 +673,33 @@ async function copyBlastBrief(): Promise<void> {
             <strong class="mono">{{ selectedField.name }}</strong>
             <span v-if="selectedField.data_type" class="mono section-note">{{ selectedField.data_type }}</span>
           </div>
-          <p v-if="selectedField.description" class="section-note">{{ selectedField.description }}</p>
+          <p v-if="downstreamCurrentMeaning" class="section-note">{{ downstreamCurrentMeaning }}</p>
+          <div v-if="root && upstreamMeaningCandidate" class="lineage-inherit-card">
+            <div class="lineage-inherit-head">
+              <span class="lineage-inherit-src mono">{{ upstreamMeaningCandidate.sourceTable }}.{{ upstreamMeaningCandidate.sourceColumn }}</span>
+              <span class="lineage-impact-hop tabular">{{ t("lineageFormulaHop", upstreamMeaningCandidate.depth) }}</span>
+            </div>
+            <p class="lineage-inherit-text">{{ upstreamMeaningCandidate.comment }}</p>
+            <div class="lineage-inherit-actions">
+              <span
+                v-if="upstreamMeaningCandidate.sameAsCurrent"
+                class="badge lineage-chip lineage-chip-parsed"
+              >
+                <Icon name="check" :size="11" />
+                <span>{{ lang === "zh" ? "已与上游口径一致" : "Inherited" }}</span>
+              </span>
+              <button
+                v-else
+                type="button"
+                class="btn btn-sm btn-primary"
+                :disabled="inheritBusy"
+                @click="inheritUpstreamMeaning()"
+              >
+                <Icon name="arrowLeft" :size="12" />
+                <span>{{ inheritBusy ? (lang === "zh" ? "保存中…" : "Saving…") : (lang === "zh" ? "继承上游口径" : "Inherit Upstream Meaning") }}</span>
+              </button>
+            </div>
+          </div>
           <div class="lineage-field-flows">
             <span class="badge lineage-chip lineage-chip-parsed">
               <Icon name="arrowLeft" :size="12" />
@@ -838,5 +1000,49 @@ async function copyBlastBrief(): Promise<void> {
   white-space: nowrap;
   color: var(--dc-text-3);
   font-size: 10px;
+}
+
+.lineage-inherit-card {
+  margin-top: var(--dc-s2);
+  padding: var(--dc-s2);
+  border: 1px solid var(--dc-accent-line);
+  border-radius: var(--dc-r-sm);
+  background: var(--dc-accent-soft);
+  display: flex;
+  flex-direction: column;
+  gap: var(--dc-s1);
+}
+
+.lineage-inherit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dc-s2);
+  min-width: 0;
+}
+
+.lineage-inherit-src {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--dc-fs-11);
+  color: var(--dc-accent-ink);
+  font-weight: var(--dc-fw-medium);
+}
+
+.lineage-inherit-text {
+  margin: 0;
+  font-size: var(--dc-fs-11);
+  color: var(--dc-text);
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.lineage-inherit-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--dc-s2);
+  margin-top: 2px;
 }
 </style>

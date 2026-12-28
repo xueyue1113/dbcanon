@@ -515,8 +515,8 @@
   box-shadow: none;
 }
 
-:root[data-theme="dark"] .dc-liquid-shell .table-drawer,
-:root[data-theme="dark"] .dc-liquid-shell .modal-sheet {
+:root[data-theme="dark"] .table-drawer,
+:root[data-theme="dark"] .modal-sheet {
   background: var(--dc-raised);
   border-color: var(--dc-line);
 }
@@ -531,9 +531,9 @@
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  .dc-liquid-shell .rail,
-  .dc-liquid-shell .top-header,
-  .dc-liquid-shell .desktop-statusbar,
+  .rail,
+  .top-header,
+  .desktop-statusbar,
   .modal-sheet,
   .tree-funnel {
     background: var(--dc-surface);

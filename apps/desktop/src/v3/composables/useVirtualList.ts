@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, onMounted, ref, type ComputedRef, type Ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch, type ComputedRef, type Ref } from "vue";
 
 export interface VirtualListOptions {
   itemHeight: number;
@@ -21,14 +21,32 @@ export function useVirtualList<T>(
   const h = Math.max(1, options.itemHeight);
   let observer: ResizeObserver | null = null;
   const measure = (): void => { viewportHeight.value = containerRef.value?.clientHeight ?? 0; };
-  onMounted(() => {
+  const detachObserver = (): void => {
+    observer?.disconnect();
+    observer = null;
+  };
+  const attachObserver = (el: HTMLElement | null): void => {
+    detachObserver();
     measure();
-    if (typeof ResizeObserver !== "undefined" && containerRef.value) {
+    if (el && typeof ResizeObserver !== "undefined") {
       observer = new ResizeObserver(measure);
-      observer.observe(containerRef.value);
+      observer.observe(el);
     }
+  };
+  watch(
+    containerRef,
+    (el, prev) => {
+      if (el === prev) return;
+      attachObserver(el);
+    },
+    { flush: "post" },
+  );
+  onMounted(() => {
+    attachObserver(containerRef.value);
   });
-  onBeforeUnmount(() => { observer?.disconnect(); observer = null; });
+  onBeforeUnmount(() => {
+    detachObserver();
+  });
   const range = computed(() => {
     const total = items.value.length;
     if (viewportHeight.value <= 0 || total < minCount) {

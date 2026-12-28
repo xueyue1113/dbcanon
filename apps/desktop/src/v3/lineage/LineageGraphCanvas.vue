@@ -51,6 +51,9 @@ const props = defineProps<{
   pathNodeIds?: Set<string> | null;
   pathEdgeKeys?: Set<string> | null;
   focusBannerLabel?: string;
+  hopLimit?: number | null;
+  focusedNodeActive?: boolean;
+  lang?: "zh" | "en";
 }>();
 
 const emit = defineEmits<{
@@ -66,7 +69,15 @@ const emit = defineEmits<{
   selectEdge: [edgeId: string];
   clearSelection: [];
   exitFocus: [];
+  setHopLimit: [hops: number | null];
 }>();
+
+const HOP_OPTIONS: Array<number | null> = [1, 2, 3, null];
+
+function hopOptionLabel(opt: number | null): string {
+  if (opt === null) return props.lang === "zh" ? "全部" : "All";
+  return `${opt}H`;
+}
 
 const swimlaneWrap = ref<HTMLElement | null>(null);
 const viewerHost = ref<HTMLElement | null>(null);
@@ -640,6 +651,22 @@ function nodeTitle(node: { id: string; name: string; layer: string; fieldCount: 
       <button type="button" class="lineage-hud-btn" :class="{ active: legendOpen }" @click="emit('update:legendOpen', !legendOpen)">
         {{ t("lineageLegendToggle") }}
       </button>
+      <template v-if="focusedNodeActive || selectedNodeId">
+        <span class="lineage-hud-sep"></span>
+        <div class="lineage-hud-seg" role="group" :aria-label="lang === 'zh' ? 'N 跳局部聚焦' : 'N-hop focus'">
+          <button
+            v-for="opt in HOP_OPTIONS"
+            :key="opt === null ? 'all' : `h${opt}`"
+            type="button"
+            class="lineage-hud-btn tabular"
+            :class="{ active: (hopLimit ?? null) === opt && focusedNodeActive }"
+            :title="lang === 'zh' ? (opt === null ? '显示全部跳数' : `聚焦上下游 ${opt} 跳`) : (opt === null ? 'Show all hops' : `Focus ${opt}-hop neighborhood`)"
+            @click="emit('setHopLimit', opt)"
+          >
+            {{ hopOptionLabel(opt) }}
+          </button>
+        </div>
+      </template>
       <span class="lineage-hud-sep"></span>
       <button type="button" class="lineage-hud-btn" @click="emit('zoomOut')">−</button>
       <button type="button" class="lineage-hud-btn tabular" :title="t('lineageZoomReset')" @click="emit('update:zoomLevel', 1)">{{ Math.round(zoomLevel * 100) }}%</button>

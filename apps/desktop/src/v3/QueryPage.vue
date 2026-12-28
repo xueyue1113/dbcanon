@@ -13,6 +13,7 @@ interface Tab {
   title: string;
   sql: string;
   baseline: string;
+  connectionId?: string;
   outcome: QueryOutcome | null;
   running: boolean;
   executionId: string;
@@ -26,7 +27,8 @@ interface QueryTabsSnapshot {
 }
 
 const DEFAULT_SQL = "select 1";
-const MAX_TABS = 6;
+const MAX_TABS = 12;
+const MAX_TAB_SQL_BYTES = 65536;
 const TAB_STORAGE_KEY = "dbcanon.v3.queryTabs";
 
 let tabCounter = 1;
@@ -76,11 +78,19 @@ function loadTabsSnapshot(scope = "default"): QueryTabsSnapshot {
     const restored: Tab[] = [];
     for (const item of parsed.tabs as Partial<Tab>[]) {
       if (!item || typeof item.id !== "string" || typeof item.sql !== "string") continue;
+      const safeSql = item.sql.length > MAX_TAB_SQL_BYTES ? item.sql.slice(0, MAX_TAB_SQL_BYTES) : item.sql;
+      const safeBaseline =
+        typeof item.baseline === "string"
+          ? item.baseline.length > MAX_TAB_SQL_BYTES
+            ? item.baseline.slice(0, MAX_TAB_SQL_BYTES)
+            : item.baseline
+          : safeSql;
       restored.push({
         id: item.id,
         title: typeof item.title === "string" && item.title ? item.title : item.id,
-        sql: item.sql,
-        baseline: typeof item.baseline === "string" ? item.baseline : item.sql,
+        sql: safeSql,
+        baseline: safeBaseline,
+        connectionId: typeof item.connectionId === "string" ? item.connectionId : undefined,
         outcome: null,
         running: false,
         executionId: "",
@@ -116,11 +126,12 @@ function saveTabsSnapshot(snapshot: QueryTabsSnapshot, scope = "default"): void 
       JSON.stringify({
         activeId: snapshot.activeId,
         counter: snapshot.counter,
-        tabs: snapshot.tabs.map((tab) => ({
+        tabs: snapshot.tabs.slice(0, MAX_TABS).map((tab) => ({
           id: tab.id,
           title: tab.title,
-          sql: tab.sql,
-          baseline: tab.baseline,
+          sql: tab.sql.length > MAX_TAB_SQL_BYTES ? tab.sql.slice(0, MAX_TAB_SQL_BYTES) : tab.sql,
+          baseline: tab.baseline.length > MAX_TAB_SQL_BYTES ? tab.baseline.slice(0, MAX_TAB_SQL_BYTES) : tab.baseline,
+          connectionId: tab.connectionId,
         })),
       }),
     );
@@ -148,6 +159,7 @@ import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
 import QueryVisualBuilder from "./query/QueryVisualBuilder.vue";
 import QueryInspectDrawer, { type CellPopoverState } from "./query/QueryInspectDrawer.vue";
+import QueryResultGrid from "./query/QueryResultGrid.vue";
 import { downloadBlob, tryCopyText } from "./clipboard";
 import { tauriQueryBackend } from "../api/query-backend";
 import { savedSqlDelete, savedSqlRename } from "../api";
@@ -194,8 +206,6 @@ const renamingSavedPath = ref<string | null>(null);
 const renamingSavedName = ref("");
 const savedActionBusy = ref(false);
 const confirmDeleteSavedPath = ref<string | null>(null);
-const colWidths = ref<Record<number, number>>({});
-let resizingCol: { index: number; startX: number; startWidth: number } | null = null;
 const closePending = ref<Tab | null>(null);
 const closePendingEl = ref<HTMLElement | null>(null);
 const closePendingOpen = computed(() => closePending.value !== null);
@@ -209,7 +219,12 @@ const closePendingModal = useModal({
 
 const editingTabId = ref("");
 const editingTabTitle = ref("");
-const tabScopeKey = computed(() => activeConnection.value?.id || "default");
+const tabScopeKey = computed(() => {
+  const root = projectRoot.value?.trim();
+  const connId = activeConnection.value?.id?.trim();
+  if (root && connId) return `${root}::${connId}`;
+  return root || connId || "default";
+});
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -224,10 +239,11 @@ function persistTabsSoon(): void {
   persistTimer = setTimeout(() => {
     persistTimer = null;
     persistTabs();
-  }, 250);
+  }, 400);
 }
 
 watch(tabs, () => persistTabsSoon(), { deep: true });
+watch(activeId, () => persistTabsSoon());
 
 function syncTabScope(scope: string): void {
   if (scope === loadedTabScope) return;
@@ -1620,63 +1636,6 @@ function togglePinCol(colIndex: number): void {
   }
 }
 
-function pinnedLeftPx(colIndex: number): string | undefined {
-  const pos = pinnedCols.value.indexOf(colIndex);
-  if (pos === -1) return undefined;
-  let offset = 0;
-  for (let i = 0; i < pos; i += 1) {
-    const prev = pinnedCols.value[i];
-    offset += colWidths.value[prev] ?? 160;
-  }
-  return `${offset}px`;
-}
-
-function thStyle(colIndex: number): Record<string, string> | undefined {
-  const style: Record<string, string> = {};
-  if (isColPinned(colIndex)) {
-    const left = pinnedLeftPx(colIndex);
-    if (left) style.left = left;
-  }
-  const w = colWidths.value[colIndex];
-  if (w) {
-    style.width = `${w}px`;
-    style.minWidth = `${w}px`;
-    style.maxWidth = `${w}px`;
-  }
-  return Object.keys(style).length ? style : undefined;
-}
-
-function onColResizeMove(event: MouseEvent): void {
-  if (!resizingCol) return;
-  const next = Math.max(64, Math.min(960, Math.round(resizingCol.startWidth + (event.clientX - resizingCol.startX))));
-  colWidths.value = { ...colWidths.value, [resizingCol.index]: next };
-}
-
-function onColResizeEnd(): void {
-  resizingCol = null;
-  window.removeEventListener("mousemove", onColResizeMove);
-  window.removeEventListener("mouseup", onColResizeEnd);
-}
-
-function startColResize(colIndex: number, event: MouseEvent): void {
-  const th = (event.currentTarget as HTMLElement | null)?.closest("th");
-  const measured = th ? th.getBoundingClientRect().width : 160;
-  resizingCol = {
-    index: colIndex,
-    startX: event.clientX,
-    startWidth: colWidths.value[colIndex] ?? Math.max(64, Math.round(measured)),
-  };
-  window.addEventListener("mousemove", onColResizeMove);
-  window.addEventListener("mouseup", onColResizeEnd);
-}
-
-function resetColWidth(colIndex: number): void {
-  if (!(colIndex in colWidths.value)) return;
-  const next = { ...colWidths.value };
-  delete next[colIndex];
-  colWidths.value = next;
-}
-
 interface QuerySnapshot {
   columns: string[];
   rows: string[][];
@@ -2607,6 +2566,27 @@ function openCellPopover(event: MouseEvent, rowIndex: number, colIndex: number):
 function closeCellPopover(): void {
   cellPopover.value = null;
 }
+
+function appendWhereToActiveSql(predicate: string, colName: string): void {
+  const current = active.value.sql.trim();
+  const withoutSemi = current.replace(/;\s*$/, "");
+  const suffixMatch = /\b(group\s+by|order\s+by|limit|offset|fetch)\b/i.exec(withoutSemi);
+  const head = suffixMatch ? withoutSemi.slice(0, suffixMatch.index).trimEnd() : withoutSemi;
+  const tail = suffixMatch ? `\n${withoutSemi.slice(suffixMatch.index).trimStart()}` : "";
+  const clause = /\bwhere\b/i.test(head) ? `AND ${predicate}` : `WHERE ${predicate}`;
+  active.value.sql = `${head}\n${clause}${tail}`;
+  toast(qText(`已追加 ${colName} 筛选条件`, `Appended filter on ${colName}`));
+}
+
+function openGroupByFollowup(sql: string, colName: string): void {
+  loadSqlSafely(sql, `dist-${colName}`);
+  toast(qText(`已生成 ${colName} 分布查询`, `Generated GROUP BY query for ${colName}`));
+}
+
+function bindResultScrollEl(el: HTMLElement | null): void {
+  resultScrollRef.value = el;
+}
+
 interface TabToolState {
   resultViewMode: ResultViewMode;
   resultQuery: string;
@@ -2762,7 +2742,6 @@ onBeforeUnmount(() => {
   window.removeEventListener("click", onColPickerDocClick);
   window.removeEventListener("click", onResultToolsDocClick);
   window.removeEventListener("click", onExportMenuDocClick);
-  onColResizeEnd();
 });
 
 onMounted(() => {
@@ -3898,108 +3877,39 @@ onMounted(() => {
             {{ qText("暂无可透视的结果数据。", "No rows available to pivot.") }}
           </div>
         </div>
-        <div v-else ref="resultScrollRef" class="table-wrap query-result-table" @scroll="onResultScroll">
-          <table v-if="resultView()" class="precision-table">
-            <thead>
-              <tr>
-                <th
-                  v-for="colIndex in visibleColumnIndices"
-                  :key="`${colIndex}-${resultView()?.columns[colIndex]?.name}`"
-                  class="query-sort-th"
-                  :class="{ 'is-col-pinned': isColPinned(colIndex) }"
-                  :style="thStyle(colIndex)"
-                >
-                  <div class="query-th-inner">
-                    <button type="button" class="query-sort-btn" @click="toggleSort(colIndex)">
-                      <span class="mono">{{ resultView()?.columns[colIndex]?.name }}</span>
-                      <span class="section-note"> {{ resultView()?.columns[colIndex]?.data_type }}</span>
-                      <Icon v-if="sortCol === colIndex && sortDir === 'asc'" name="chevronUp" :size="11" />
-                      <Icon v-else-if="sortCol === colIndex && sortDir === 'desc'" name="chevronDown" :size="11" />
-                    </button>
-                    <button
-                      type="button"
-                      class="query-col-pin-btn"
-                      :class="{ active: isColPinned(colIndex) }"
-                      :title="isColPinned(colIndex) ? t('queryUnpinCol') : t('queryPinCol')"
-                      :aria-label="isColPinned(colIndex) ? t('queryUnpinCol') : t('queryPinCol')"
-                      @click.stop="togglePinCol(colIndex)"
-                    >
-                      <Icon name="lock" :size="10" />
-                    </button>
-                    <button
-                      type="button"
-                      class="query-col-profile-btn"
-                      :class="{ active: profileCol === colIndex }"
-                      :title="t('queryProfileBtnTitle')"
-                      :aria-label="`${t('queryProfileBtnTitle')} ${resultView()?.columns[colIndex]?.name}`"
-                      @click.stop="toggleColumnProfile(colIndex)"
-                    >
-                      <Icon name="barChart" :size="11" />
-                    </button>
-                  </div>
-                  <span
-                    class="query-col-resize-handle"
-                    @mousedown.stop.prevent="startColResize(colIndex, $event)"
-                    @dblclick.stop="resetColWidth(colIndex)"
-                    @click.stop
-                  />
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-if="resultTopPad > 0" aria-hidden="true">
-                <td :colspan="visibleColumnIndices.length || 1" :style="{ height: `${resultTopPad}px`, padding: 0, border: 0 }"></td>
-              </tr>
-              <tr
-                v-for="vRow in virtualResultItems"
-                :key="vRow.item.origIndex"
-                class="clickable-row"
-                :class="{
-                  'is-selected': inspectedRowIndex === vRow.item.origIndex,
-                  'is-diff-added': snapshotDiff.active && snapshotDiff.addedRows.has(vRow.item.origIndex),
-                }"
-                @click="openRowInspector(vRow.item.origIndex)"
-              >
-                <td
-                  v-for="cellIndex in visibleColumnIndices"
-                  :key="cellIndex"
-                  class="mono tabular query-cell-td"
-                  :class="{
-                    'cell-null': isNullCell(vRow.item.row[cellIndex]),
-                    'is-col-pinned': isColPinned(cellIndex),
-                    'is-diff-changed': snapshotDiff.active && snapshotDiff.changedCells.has(`${vRow.item.origIndex}:${cellIndex}`),
-                  }"
-                  :style="thStyle(cellIndex)"
-                  @dblclick.stop="openCellPopover($event, vRow.item.origIndex, cellIndex)"
-                >
-                  <span class="query-cell-inner">
-                    <span class="query-cell-text">{{ displayCell(vRow.item.row[cellIndex], resultView()?.columns[cellIndex]?.name) }}</span>
-                    <button
-                      type="button"
-                      class="query-cell-inspect-btn"
-                      :title="qText('查看单元格 / JSON 格式化', 'Inspect cell / JSON')"
-                      :aria-label="qText('查看单元格', 'Inspect cell')"
-                      @click.stop="openCellPopover($event, vRow.item.origIndex, cellIndex)"
-                    >
-                      <Icon name="view" :size="10" />
-                    </button>
-                  </span>
-                </td>
-              </tr>
-              <tr v-if="resultBottomPad > 0" aria-hidden="true">
-                <td :colspan="visibleColumnIndices.length || 1" :style="{ height: `${resultBottomPad}px`, padding: 0, border: 0 }"></td>
-              </tr>
-              <tr v-if="!displayResultRows.length && (resultView()?.rows ?? []).length">
-                <td :colspan="visibleColumnIndices.length || 1" class="query-result-nomatch">
-                  {{ t("queryResultNoMatch") }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-          <div v-else class="query-result-empty">
-            <span>{{ t("resultEmpty") }}</span>
-          </div>
-        </div>
+        <QueryResultGrid
+          v-else
+          :has-result="Boolean(resultView())"
+          :columns="resultView()?.columns ?? []"
+          :total-rows="(resultView()?.rows ?? []).length"
+          :display-rows-count="displayResultRows.length"
+          :virtual-items="virtualResultItems"
+          :top-pad="resultTopPad"
+          :bottom-pad="resultBottomPad"
+          :visible-column-indices="visibleColumnIndices"
+          :pinned-cols="pinnedCols"
+          :sort-col="sortCol"
+          :sort-dir="sortDir"
+          :profile-col="profileCol"
+          :inspected-row-index="inspectedRowIndex"
+          :snapshot-diff="snapshotDiff"
+          :privacy-demo-mask="privacyDemoMask"
+          :current-sql="active.sql"
+          :is-null-cell="isNullCell"
+          :raw-cell="rawCell"
+          :display-cell="displayCell"
+          :export-cell-text="exportCellText"
+          :sql-literal-for-cell="sqlLiteralForCell"
+          @scroll-el="bindResultScrollEl"
+          @grid-scroll="onResultScroll"
+          @toggle-sort="toggleSort"
+          @toggle-pin="togglePinCol"
+          @toggle-profile="toggleColumnProfile"
+          @open-row="openRowInspector"
+          @open-cell-popover="openCellPopover"
+          @append-where="appendWhereToActiveSql"
+          @open-group-by="openGroupByFollowup"
+        />
       </div>
     </div>
     <QueryInspectDrawer

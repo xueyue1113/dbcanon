@@ -28,9 +28,11 @@ import {
   applyPrefs,
   canGoBack,
   canGoForward,
+  dismissScanDiff,
   go,
   goBack,
   goForward,
+  lastScanDiff,
   pauseToast,
   refreshConnections,
   resolvedTheme,
@@ -194,6 +196,38 @@ const surfaceKey = computed(() => {
 });
 
 watch(resolvedTheme, () => applyDocumentAttrs());
+
+const scanDiffCounts = computed(() => {
+  const diff = lastScanDiff.value;
+  if (!diff || !diff.hadBaseline) return null;
+  const added = diff.addedTables.length;
+  const removed = diff.removedTables.length;
+  const changed = diff.changedTables.length;
+  return { added, removed, changed, total: added + removed + changed };
+});
+
+const scanDiffChips = computed(() => {
+  const diff = lastScanDiff.value;
+  if (!diff || !diff.hadBaseline) return [];
+  const chips: Array<{ name: string; kind: "added" | "changed"; label: string }> = [];
+  for (const name of diff.addedTables) {
+    chips.push({ name, kind: "added", label: `+${name}` });
+    if (chips.length >= 6) return chips;
+  }
+  for (const entry of diff.changedTables) {
+    const parts: string[] = [];
+    if (entry.colDelta !== 0) parts.push(`${entry.colDelta > 0 ? "+" : ""}${entry.colDelta}c`);
+    if (entry.commentedDelta !== 0) parts.push(`${entry.commentedDelta > 0 ? "+" : ""}${entry.commentedDelta}d`);
+    chips.push({ name: entry.name, kind: "changed", label: parts.length ? `${entry.name} (${parts.join(" ")})` : entry.name });
+    if (chips.length >= 6) return chips;
+  }
+  return chips;
+});
+
+function openDiffTable(name: string): void {
+  dismissScanDiff();
+  openTable(name);
+}
 </script>
 
 <template>
@@ -243,6 +277,53 @@ watch(resolvedTheme, () => applyDocumentAttrs());
   <UpdateNotice />
   <AutoScan />
   <Transition name="dc-toast">
+    <section
+      v-if="lastScanDiff && lastScanDiff.hadBaseline && scanDiffCounts"
+      class="scan-diff-card"
+      role="status"
+      aria-live="polite"
+    >
+      <div class="scan-diff-head">
+        <div class="scan-diff-badges">
+          <template v-if="scanDiffCounts.total === 0">
+            <span class="badge">{{ state.lang === "zh" ? "结构无变更" : "No schema changes" }}</span>
+          </template>
+          <template v-else>
+            <span v-if="scanDiffCounts.added > 0" class="badge scan-diff-badge-add">
+              +{{ scanDiffCounts.added }} {{ state.lang === "zh" ? "新表" : "added" }}
+            </span>
+            <span v-if="scanDiffCounts.removed > 0" class="badge scan-diff-badge-rem">
+              -{{ scanDiffCounts.removed }} {{ state.lang === "zh" ? "删表" : "removed" }}
+            </span>
+            <span v-if="scanDiffCounts.changed > 0" class="badge scan-diff-badge-chg">
+              {{ scanDiffCounts.changed }} {{ state.lang === "zh" ? "变更" : "changed" }}
+            </span>
+          </template>
+        </div>
+        <button
+          type="button"
+          class="scan-diff-close"
+          :aria-label="state.lang === 'zh' ? '关闭' : 'Dismiss'"
+          @click="dismissScanDiff"
+        >
+          <Icon name="close" :size="12" />
+        </button>
+      </div>
+      <div v-if="scanDiffChips.length" class="scan-diff-chips">
+        <button
+          v-for="chip in scanDiffChips"
+          :key="`${chip.kind}:${chip.name}`"
+          type="button"
+          class="scan-diff-chip mono"
+          :class="chip.kind === 'added' ? 'is-added' : 'is-changed'"
+          @click="openDiffTable(chip.name)"
+        >
+          {{ chip.label }}
+        </button>
+      </div>
+    </section>
+  </Transition>
+  <Transition name="dc-toast">
     <div
       v-if="state.toastState"
       class="toast dc-pill-toast"
@@ -265,3 +346,103 @@ watch(resolvedTheme, () => applyDocumentAttrs());
     </div>
   </Transition>
 </template>
+
+<style scoped>
+.scan-diff-card {
+  position: fixed;
+  right: 16px;
+  bottom: 42px;
+  z-index: 60;
+  width: min(360px, calc(100vw - 32px));
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--dc-line-strong);
+  background: var(--dc-overlay);
+  color: var(--dc-text);
+  box-shadow: 0 12px 28px rgba(9, 9, 11, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.scan-diff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.scan-diff-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.scan-diff-badge-add {
+  background: var(--teal-wash);
+  border-color: var(--teal-line);
+  color: var(--teal);
+}
+
+.scan-diff-badge-rem {
+  background: var(--issue-wash);
+  border-color: var(--issue-line);
+  color: var(--issue);
+}
+
+.scan-diff-badge-chg {
+  background: var(--warn-wash);
+  border-color: var(--warn-line);
+  color: var(--warn);
+}
+
+.scan-diff-close {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dc-text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.scan-diff-close:hover {
+  background: var(--dc-hover);
+  color: var(--dc-text);
+}
+
+.scan-diff-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.scan-diff-chip {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--dc-line);
+  background: var(--dc-inset);
+  color: var(--dc-text-2);
+  cursor: pointer;
+}
+
+.scan-diff-chip:hover {
+  border-color: var(--dc-line-strong);
+  color: var(--dc-text);
+  background: var(--dc-hover);
+}
+
+.scan-diff-chip.is-added {
+  border-color: var(--teal-line);
+  color: var(--teal);
+}
+</style>
