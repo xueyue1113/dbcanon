@@ -30,6 +30,7 @@ const props = defineProps<{
   pasteName: string;
   pasteContent: string;
   useAi: boolean;
+  customFormatHint?: string;
   providerReady: boolean;
   aiModelLabel?: string;
   aiError?: string;
@@ -61,6 +62,7 @@ const emit = defineEmits<{
   "update:pasteName": [value: string];
   "update:pasteContent": [value: string];
   "update:useAi": [value: boolean];
+  "update:customFormatHint": [value: string];
   "update:savedQuery": [value: string];
   "update:egoFocusQuery": [value: string];
   "update:egoDirection": [value: "both" | "upstream" | "downstream"];
@@ -86,6 +88,37 @@ const emit = defineEmits<{
 const picker = ref<HTMLInputElement | null>(null);
 const dragOver = ref(false);
 const catalogGuideOpen = ref(true);
+
+const formatPresets = computed(() => [
+  {
+    key: "csv",
+    label: props.lang === "zh" ? "CSV 任务表" : "CSV ETL Sheet",
+    hint:
+      props.lang === "zh"
+        ? "按 CSV/TSV 行解析任务：识别任务名列、目标表列与 SQL/源表列，自动去掉周期后缀（如 _2h、_d）并忽略表头注释。"
+        : "Parse rows as ETL tasks: detect task name, target table, and SQL or source table columns; strip schedule suffixes such as _2h or _d.",
+  },
+  {
+    key: "python",
+    label: props.lang === "zh" ? "PySpark / Python" : "PySpark / Python",
+    hint:
+      props.lang === "zh"
+        ? "从 Python/PySpark/Shell 脚本中提取 spark.table、read.table、saveAsTable、insertInto 及 SQL 字符串里的读写表和字段映射。"
+        : "Extract read/write tables and column mappings from Python, PySpark, or Shell scripts including spark.table, saveAsTable, insertInto, and embedded SQL.",
+  },
+  {
+    key: "json",
+    label: props.lang === "zh" ? "JSON / 映射文档" : "JSON / Mapping Doc",
+    hint:
+      props.lang === "zh"
+        ? "从 JSON/YAML/Markdown/XML 映射文档中提取目标表、源表列表、字段映射表达式与血缘说明，输出标准任务结构。"
+        : "Extract target tables, source tables, column mapping expressions, and lineage notes from JSON, YAML, Markdown, or XML mapping documents.",
+  },
+]);
+
+function applyFormatPreset(hint: string): void {
+  emit("update:customFormatHint", hint);
+}
 
 function onDropFiles(event: DragEvent): void {
   dragOver.value = false;
@@ -285,7 +318,7 @@ async function copySqlSnippet(file: LineageInputFile): Promise<void> {
               class="lineage-file-input"
               type="file"
               multiple
-              accept=".sql,.hql,.ddl,.dml,.csv,.tsv,.json,.jsonl,.yaml,.yml,.markdown,.md,.txt,.xlsx"
+              accept=".sql,.csv,.tsv,.json,.jsonl,.yaml,.yml,.py,.sh,.md,.txt,.xml,.hql,.ddl,.dml,.markdown,.xlsx"
               @change="emit('pickFiles', $event)"
             />
             <button class="btn btn-sm" type="button" :disabled="busy" @click="picker?.click()">
@@ -464,8 +497,8 @@ async function copySqlSnippet(file: LineageInputFile): Promise<void> {
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
           <GovSwitch
             :model-value="useAi"
-            :label="t('lineageUseAi')"
-            :aria-label="t('lineageUseAi')"
+            :label="providerReady ? (lang === 'zh' ? 'AI 主导解析（自定义格式清洗）' : 'AI-First Parsing (Custom Format Cleaning)') : t('lineageUseAi')"
+            :aria-label="providerReady ? (lang === 'zh' ? 'AI 主导解析（自定义格式清洗）' : 'AI-First Parsing (Custom Format Cleaning)') : t('lineageUseAi')"
             :disabled="busy || !providerReady"
             @update:model-value="emit('update:useAi', $event)"
           />
@@ -479,7 +512,56 @@ async function copySqlSnippet(file: LineageInputFile): Promise<void> {
             {{ lang === "zh" ? "去配置 AI" : "Configure AI" }}
           </button>
         </div>
-        <p class="section-note">{{ providerReady ? t("lineageAiOnHint") : t("lineageAiNoProviderHint") }}</p>
+        <p class="section-note">
+          {{
+            providerReady
+              ? (lang === "zh"
+                ? "开启后由 AI 自动识别任意自定义格式并清洗为标准血缘任务与 SQL，支持 CSV、Python、JSON、Markdown、XML 等。"
+                : "AI automatically detects custom formats and normalizes them into standard lineage tasks and SQL for CSV, Python, JSON, Markdown, XML, and more.")
+              : t("lineageAiNoProviderHint")
+          }}
+        </p>
+        <div
+          v-if="useAi && providerReady"
+          style="display:flex;flex-direction:column;gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid var(--border-subtle, #e4e4e7);"
+        >
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+            <span class="section-note" style="font-weight:500;">
+              {{ lang === "zh" ? "自定义格式 / 清洗说明（可选）" : "Custom Format / Cleaning Hint (optional)" }}
+            </span>
+            <button
+              v-if="customFormatHint"
+              type="button"
+              class="btn btn-sm btn-quiet"
+              :disabled="busy"
+              @click="emit('update:customFormatHint', '')"
+            >
+              {{ lang === "zh" ? "清空" : "Clear" }}
+            </button>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;">
+            <button
+              v-for="preset in formatPresets"
+              :key="preset.key"
+              type="button"
+              class="lineage-history-chip"
+              :class="{ active: customFormatHint === preset.hint }"
+              :disabled="busy"
+              @click="applyFormatPreset(preset.hint)"
+            >
+              {{ preset.label }}
+            </button>
+          </div>
+          <textarea
+            class="input"
+            rows="2"
+            :value="customFormatHint ?? ''"
+            :placeholder="lang === 'zh' ? '例如：第 1 列是目标表，第 3 列是 SQL，去掉 _2h 周期后缀' : 'e.g. col 1 is target table, col 3 is SQL, strip _2h schedule suffix'"
+            :aria-label="lang === 'zh' ? '自定义格式与清洗说明' : 'Custom format and cleaning hint'"
+            :disabled="busy"
+            @input="emit('update:customFormatHint', ($event.target as HTMLTextAreaElement).value)"
+          ></textarea>
+        </div>
         <div
           v-if="aiError"
           class="lineage-ai-notice"

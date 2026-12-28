@@ -23,6 +23,7 @@ import {
   type LineageIndexEntry,
   type LineageReviewAction,
   type LineageStaleInfo,
+  type NormalizedLineageTaskView,
 } from "../api";
 import {
   buildAiLineagePrompt,
@@ -59,6 +60,10 @@ interface LineageSessionSnapshot {
   preEgoSnapshot: PreEgoSnapshot | null;
   aiUsed: boolean;
   aiError: string;
+  customFormatHint: string;
+  detectedFormat: string | null;
+  aiCleaningSummary: string | null;
+  normalizedTasks: NormalizedLineageTaskView[];
   focusNodeId: string;
   focusHistory: string[];
 }
@@ -107,6 +112,12 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
   const aiUsed = ref(false);
   const aiError = ref("");
   const useAi = ref(true);
+  const customFormatHint = ref("");
+  const detectedFormat = ref<string | null>(null);
+  const aiCleaningSummary = ref<string | null>(null);
+  const normalizedTasks = ref<NormalizedLineageTaskView[]>([]);
+  const normalizedJsonCopied = ref(false);
+  const normalizedSqlCopied = ref(false);
   const currentId = ref("");
   const saveName = ref("");
   const saved = ref<LineageIndexEntry[]>([]);
@@ -224,6 +235,47 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     else showToast(t("copyFailed"), { tone: "error" });
   }
 
+  function resetAiCleaningState(): void {
+    detectedFormat.value = null;
+    aiCleaningSummary.value = null;
+    normalizedTasks.value = [];
+  }
+
+  async function copyNormalizedJson(): Promise<void> {
+    if (!normalizedTasks.value.length) return;
+    const payload = JSON.stringify(
+      {
+        detected_format: detectedFormat.value,
+        ai_cleaning_summary: aiCleaningSummary.value,
+        normalized_tasks: normalizedTasks.value,
+      },
+      null,
+      2,
+    );
+    if (await tryCopyText(payload)) {
+      flashCopied(normalizedJsonCopied);
+      showToast(state.lang === "zh" ? "已复制标准 JSON" : "Copied normalized JSON", { tone: "success" });
+    } else {
+      showToast(t("copyFailed"), { tone: "error" });
+    }
+  }
+
+  async function copyNormalizedSql(): Promise<void> {
+    const blocks = normalizedTasks.value
+      .filter((task) => task.cleaned_sql && task.cleaned_sql.trim())
+      .map((task) => `-- ${task.task_name || task.target_table} -> ${task.target_table}\n${task.cleaned_sql!.trim()}`);
+    if (!blocks.length) {
+      showToast(state.lang === "zh" ? "当前没有可复制的清洗 SQL" : "No cleaned SQL available", { tone: "info" });
+      return;
+    }
+    if (await tryCopyText(blocks.join("\n\n"))) {
+      flashCopied(normalizedSqlCopied);
+      showToast(state.lang === "zh" ? "已复制标准 SQL" : "Copied normalized SQL", { tone: "success" });
+    } else {
+      showToast(t("copyFailed"), { tone: "error" });
+    }
+  }
+
   async function downloadSvg(): Promise<void> {
     const target = displayGraph.value ?? graph.value;
     if (!target) return;
@@ -304,13 +356,20 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     busy.value = true;
     state.busy = "lineage";
     try {
+      const aiFirst = useAi.value && providerReady.value;
+      const hint = customFormatHint.value.trim();
       const view = await lineageAnalyze({
         project_root: root.value,
         files: files.value.map((f) => prepareFilePayload(f, csvMappings.value[f.id])),
-        use_ai: useAi.value && providerReady.value,
+        use_ai: aiFirst,
+        custom_format_hint: hint || undefined,
+        ai_first: aiFirst,
       });
       aiUsed.value = view.ai_used;
       aiError.value = view.ai_error ?? "";
+      detectedFormat.value = view.detected_format ?? null;
+      aiCleaningSummary.value = view.ai_cleaning_summary ?? null;
+      normalizedTasks.value = Array.isArray(view.normalized_tasks) ? view.normalized_tasks : [];
       activeEgo.value = null;
       preEgoSnapshot.value = null;
       const next = reuseId ? { ...view.graph, id: reuseId } : view.graph;
@@ -343,6 +402,7 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
       saveName.value = loaded.name;
       aiUsed.value = false;
       aiError.value = "";
+      resetAiCleaningState();
       applyGraph(loaded);
       onAnalyzed?.();
     } catch {
@@ -388,6 +448,9 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
       const view = await lineageAutoFromCatalog(root.value, dialect, useAi.value && providerReady.value);
       aiUsed.value = view.ai_used;
       aiError.value = view.ai_error ?? "";
+      detectedFormat.value = view.detected_format ?? null;
+      aiCleaningSummary.value = view.ai_cleaning_summary ?? null;
+      normalizedTasks.value = Array.isArray(view.normalized_tasks) ? view.normalized_tasks : [];
       activeEgo.value = null;
       preEgoSnapshot.value = null;
       graphDirty.value = false;
@@ -470,6 +533,7 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
       saveName.value = loaded.name;
       aiUsed.value = false;
       aiError.value = "";
+      resetAiCleaningState();
       selectedEdgeId.value = "";
       selectedNodeId.value = "";
       selectedFieldId.value = "";
@@ -641,6 +705,7 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
       currentId.value = "";
       aiUsed.value = false;
       aiError.value = "";
+      resetAiCleaningState();
       selectedEdgeId.value = "";
       selectedNodeId.value = "";
       selectedFieldId.value = "";
@@ -699,6 +764,10 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
       preEgoSnapshot: preEgoSnapshot.value,
       aiUsed: aiUsed.value,
       aiError: aiError.value,
+      customFormatHint: customFormatHint.value,
+      detectedFormat: detectedFormat.value,
+      aiCleaningSummary: aiCleaningSummary.value,
+      normalizedTasks: normalizedTasks.value.slice(),
       focusNodeId: focusId,
       focusHistory: history.slice(),
     });
@@ -715,6 +784,10 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     preEgoSnapshot.value = snap.preEgoSnapshot;
     aiUsed.value = snap.aiUsed;
     aiError.value = snap.aiError;
+    customFormatHint.value = snap.customFormatHint ?? "";
+    detectedFormat.value = snap.detectedFormat ?? null;
+    aiCleaningSummary.value = snap.aiCleaningSummary ?? null;
+    normalizedTasks.value = Array.isArray(snap.normalizedTasks) ? snap.normalizedTasks.slice() : [];
     if (snap.graph) {
       applyGraph(snap.graph);
     }
@@ -731,6 +804,12 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     busy,
     error,
     useAi,
+    customFormatHint,
+    detectedFormat,
+    aiCleaningSummary,
+    normalizedTasks,
+    normalizedJsonCopied,
+    normalizedSqlCopied,
     currentId,
     saveName,
     saved,
@@ -778,6 +857,9 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     copyMermaid,
     copyAiPrompt,
     copyEgoBrief,
+    copyNormalizedJson,
+    copyNormalizedSql,
+    resetAiCleaningState,
     downloadSvg,
     downloadTableCsv,
     updateCsvMapping,

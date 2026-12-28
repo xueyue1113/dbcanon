@@ -19,6 +19,50 @@ pub struct LineageAnalyzeInput {
     pub dialect: Option<String>,
     #[serde(default)]
     pub use_ai: bool,
+    #[serde(default)]
+    pub custom_format_hint: String,
+    #[serde(default = "default_ai_first")]
+    pub ai_first: bool,
+}
+
+fn default_ai_first() -> bool {
+    true
+}
+
+impl Default for LineageAnalyzeInput {
+    fn default() -> Self {
+        Self {
+            project_root: String::new(),
+            files: Vec::new(),
+            dialect: None,
+            use_ai: false,
+            custom_format_hint: String::new(),
+            ai_first: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct NormalizedColumnMappingView {
+    pub source_table: String,
+    pub source_column: Option<String>,
+    pub target_column: Option<String>,
+    pub transform_type: Option<String>,
+    pub expression: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct NormalizedLineageTaskView {
+    pub task_name: String,
+    pub target_table: String,
+    pub target_kind: String,
+    pub cleaned_sql: Option<String>,
+    pub source_tables: Vec<String>,
+    pub column_mappings: Vec<NormalizedColumnMappingView>,
+    pub evidence_file: String,
+    pub evidence_quote: String,
+    pub notes: String,
+    pub confidence: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -107,6 +151,12 @@ pub struct LineageAnalyzeView {
     pub ai_used: bool,
     pub ai_error: Option<String>,
     pub ai_prompt_version: Option<String>,
+    #[serde(default)]
+    pub detected_format: Option<String>,
+    #[serde(default)]
+    pub ai_cleaning_summary: Option<String>,
+    #[serde(default)]
+    pub normalized_tasks: Vec<NormalizedLineageTaskView>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

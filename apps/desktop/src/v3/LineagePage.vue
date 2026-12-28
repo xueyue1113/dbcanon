@@ -248,6 +248,7 @@ function rejectRepair(candidate: LineageAiRepairCandidate): void {
 }
 
 const viewerFailed = ref(false);
+const aiCleanedOpen = ref(false);
 const canvasRef = ref<InstanceType<typeof LineageGraphCanvas> | null>(null);
 const searchInputRef = ref<HTMLInputElement | null>(null);
 
@@ -868,14 +869,15 @@ const focusBreadcrumbs = computed(() => {
 });
 
 const {
-  files, csvMappings, busy, error, useAi, currentId, saveName, saved, staleInfo, savedQuery,
+  files, csvMappings, busy, error, useAi, customFormatHint, detectedFormat, aiCleaningSummary, normalizedTasks,
+  normalizedJsonCopied, normalizedSqlCopied, currentId, saveName, saved, staleInfo, savedQuery,
   actor, catalogOverview, catalogBusy, catalogSqlSummary, catalogExtractBusy, egoFocusQuery, egoHistory, egoDirection, egoDepth,
   egoMaxNodes, activeDomainFilter, activeEgo, aiQuestion, mermaidCopied, aiPromptCopied,
   briefCopied, pasteName, pasteContent, clearOpen, saveOpen, deleteOpen, deleteTarget,
   reviewOpen, reviewAction, reviewNote, reviewBusy, batchReviewBusy, root, providerReady,
   aiModelLabel, aiError,
   canReview, currentStale, visibleSaved, runHint, aiNotice, egoTableOptions, filteredHubTables,
-  aiPromptText, copyMermaid, copyAiPrompt, copyEgoBrief, downloadSvg, downloadTableCsv,
+  aiPromptText, copyMermaid, copyAiPrompt, copyEgoBrief, copyNormalizedJson, copyNormalizedSql, resetAiCleaningState, downloadSvg, downloadTableCsv,
   updateCsvMapping, onPick, addDroppedFiles, addPasted, analyze, refreshSaved, autoLoadLatestSaved,
   refreshStale, refreshCatalogOverview, refreshCatalogSqlSummary, runAutoCatalogLineage, runSearch, requestSave, confirmSave, openSaved,
   confirmDelete, requestReview, quickReviewEdge, confirmReview, batchConfirmCleanEdges, openEgoGraph,
@@ -1488,7 +1490,7 @@ onBeforeUnmount(() => {
         <LineageSourcePanel
           v-show="!sideCollapsed"
           v-model:side-tab="sideTab" v-model:paste-name="pasteName" v-model:paste-content="pasteContent"
-          v-model:use-ai="useAi" v-model:saved-query="savedQuery" v-model:ego-focus-query="egoFocusQuery"
+          v-model:use-ai="useAi" v-model:custom-format-hint="customFormatHint" v-model:saved-query="savedQuery" v-model:ego-focus-query="egoFocusQuery"
           v-model:ego-direction="egoDirection" v-model:ego-depth="egoDepth" v-model:ego-max-nodes="egoMaxNodes"
           v-model:active-domain-filter="activeDomainFilter"
           :busy="busy" :error="error" :files="files" :csv-mappings="csvMappings" :provider-ready="providerReady"
@@ -1558,6 +1560,108 @@ onBeforeUnmount(() => {
                 <button v-if="activeEgo.impact_brief_markdown" type="button" class="btn btn-sm" @click="copyEgoBrief()"><Icon name="copy" :size="12" /><span>{{ briefCopied ? t("lineageEgoBriefCopied") : t("lineageEgoCopyBrief") }}</span></button>
               </div>
             </div>
+
+            <section
+              v-if="normalizedTasks.length > 0 || aiCleaningSummary"
+              role="region"
+              :aria-label="state.lang === 'zh' ? 'AI 清洗结果' : 'AI Cleaned Data'"
+              style="display:flex;flex-direction:column;gap:8px;padding:8px 12px;border-bottom:1px solid var(--border-subtle, #e4e4e7);background:var(--surface-subtle, #fafafa);"
+            >
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;flex:1;">
+                  <span class="badge lineage-chip lineage-chip-parsed" style="display:inline-flex;align-items:center;gap:4px;">
+                    <Icon name="sparkles" :size="12" />
+                    <span>{{ state.lang === "zh" ? "AI 清洗标准数据" : "AI Cleaned Data" }}</span>
+                  </span>
+                  <span v-if="detectedFormat" class="badge lineage-chip mono">{{ detectedFormat }}</span>
+                  <span v-if="normalizedTasks.length" class="badge lineage-chip tabular">
+                    {{ state.lang === "zh" ? `${normalizedTasks.length} 个标准任务` : `${normalizedTasks.length} tasks` }}
+                  </span>
+                  <span
+                    v-if="aiCleaningSummary"
+                    class="section-note"
+                    style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:480px;"
+                    :title="aiCleaningSummary"
+                  >
+                    {{ aiCleaningSummary }}
+                  </span>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap;">
+                  <button
+                    v-if="normalizedTasks.length"
+                    type="button"
+                    class="btn btn-sm"
+                    @click="copyNormalizedJson"
+                  >
+                    <Icon :name="normalizedJsonCopied ? 'check' : 'copy'" :size="12" />
+                    <span>{{ state.lang === "zh" ? "复制标准 JSON" : "Copy JSON" }}</span>
+                  </button>
+                  <button
+                    v-if="normalizedTasks.some((item) => item.cleaned_sql && item.cleaned_sql.trim())"
+                    type="button"
+                    class="btn btn-sm"
+                    @click="copyNormalizedSql"
+                  >
+                    <Icon :name="normalizedSqlCopied ? 'check' : 'copy'" :size="12" />
+                    <span>{{ state.lang === "zh" ? "复制标准 SQL" : "Copy SQL" }}</span>
+                  </button>
+                  <button
+                    v-if="normalizedTasks.length"
+                    type="button"
+                    class="btn btn-sm btn-quiet"
+                    :aria-expanded="aiCleanedOpen"
+                    @click="aiCleanedOpen = !aiCleanedOpen"
+                  >
+                    {{
+                      aiCleanedOpen
+                        ? (state.lang === "zh" ? "收起" : "Hide")
+                        : (state.lang === "zh" ? "查看明细" : "Inspect")
+                    }}
+                  </button>
+                </div>
+              </div>
+              <div
+                v-if="aiCleanedOpen && normalizedTasks.length"
+                style="display:flex;flex-direction:column;gap:8px;max-height:280px;overflow:auto;padding-top:4px;"
+              >
+                <div
+                  v-for="(task, idx) in normalizedTasks"
+                  :key="`${task.target_table}-${idx}`"
+                  style="display:flex;flex-direction:column;gap:4px;padding:8px 10px;border:1px solid var(--border-subtle, #e4e4e7);border-radius:6px;background:var(--surface, #ffffff);"
+                >
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">
+                      <strong class="mono" style="font-size:12px;">{{ task.target_table }}</strong>
+                      <span v-if="task.target_kind" class="badge lineage-chip mono">{{ task.target_kind }}</span>
+                      <span v-if="task.task_name && task.task_name !== task.target_table" class="section-note">{{ task.task_name }}</span>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <span class="badge lineage-chip tabular">
+                        {{ state.lang === "zh" ? `源表 ${task.source_tables.length}` : `${task.source_tables.length} sources` }}
+                      </span>
+                      <span class="badge lineage-chip tabular">
+                        {{ state.lang === "zh" ? `字段映射 ${task.column_mappings.length}` : `${task.column_mappings.length} mappings` }}
+                      </span>
+                      <span v-if="typeof task.confidence === 'number'" class="badge lineage-chip tabular">
+                        {{ Math.round(task.confidence * 100) }}%
+                      </span>
+                    </div>
+                  </div>
+                  <div v-if="task.source_tables.length" class="section-note mono" style="font-size:11px;word-break:break-all;">
+                    {{ state.lang === "zh" ? "源表：" : "Sources: " }}{{ task.source_tables.join(", ") }}
+                  </div>
+                  <div v-if="task.notes || task.evidence_file" class="section-note" style="font-size:11px;">
+                    <span v-if="task.evidence_file" class="mono">[{{ task.evidence_file }}]</span>
+                    <span v-if="task.notes"> {{ task.notes }}</span>
+                  </div>
+                  <pre
+                    v-if="task.cleaned_sql && task.cleaned_sql.trim()"
+                    class="mono"
+                    style="margin:2px 0 0;padding:6px 8px;border-radius:4px;background:var(--surface-subtle, #f4f4f5);border:1px solid var(--border-subtle, #e4e4e7);font-size:11px;white-space:pre-wrap;word-break:break-word;max-height:120px;overflow:auto;"
+                  >{{ task.cleaned_sql.trim() }}</pre>
+                </div>
+              </div>
+            </section>
 
             <div v-if="isUnsavedAnalysis" class="lineage-unsaved-banner" role="status">
               <div class="lineage-unsaved-text">
@@ -2085,7 +2189,7 @@ onBeforeUnmount(() => {
       :feedback-plan="feedbackPlan" :feedback-loading="feedbackLoading"
       :feedback-busy="feedbackBusy" :feedback-error="feedbackError"
       @cancel-review="reviewOpen = false; reviewAction = ''"
-      @confirm-clear="clearOpen = false; files = []" @confirm-save="confirmSave"
+      @confirm-clear="clearOpen = false; files = []; resetAiCleaningState(); aiCleanedOpen = false" @confirm-save="confirmSave"
       @confirm-delete="confirmDelete" @confirm-review="confirmReview"
       @confirm-feedback="confirmFeedback"
     />

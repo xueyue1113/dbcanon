@@ -32,6 +32,8 @@ mod tests {
             }],
             dialect: None,
             use_ai,
+            custom_format_hint: String::new(),
+            ai_first: false,
         }
     }
 
@@ -848,5 +850,115 @@ mod tests {
         assert!(!analyzed.ai_used);
         assert_eq!(analyzed.graph.files.len(), 2);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn analyze_input_defaults_to_ai_first_enabled() {
+        let parsed: LineageAnalyzeInput = serde_json::from_str("{}").unwrap();
+        assert!(parsed.ai_first);
+        assert!(parsed.custom_format_hint.is_empty());
+        assert!(LineageAnalyzeInput::default().ai_first);
+    }
+
+    #[test]
+    fn build_graph_from_normalized_tasks_handles_pyspark_without_csv_nodes() {
+        let inputs = vec![LineageInputFile::new(
+            "orders_job.py",
+            "df = spark.table('ods.orders').selectExpr('id as order_id', 'amount * 0.9 as net_amount')",
+        )];
+        let tasks = vec![NormalizedLineageTaskView {
+            task_name: "orders_etl".to_string(),
+            target_table: "dwd.orders".to_string(),
+            target_kind: "table".to_string(),
+            cleaned_sql: None,
+            source_tables: vec!["ods.orders".to_string(), "csv::should_skip".to_string()],
+            column_mappings: vec![
+                NormalizedColumnMappingView {
+                    source_table: "ods.orders".to_string(),
+                    source_column: Some("id".to_string()),
+                    target_column: Some("order_id".to_string()),
+                    transform_type: Some("rename".to_string()),
+                    expression: None,
+                },
+                NormalizedColumnMappingView {
+                    source_table: "ods.orders".to_string(),
+                    source_column: Some("amount".to_string()),
+                    target_column: Some("net_amount".to_string()),
+                    transform_type: Some("transform".to_string()),
+                    expression: Some("amount * 0.9".to_string()),
+                },
+            ],
+            evidence_file: "orders_job.py".to_string(),
+            evidence_quote: "spark.table('ods.orders')".to_string(),
+            notes: "PySpark column transform".to_string(),
+            confidence: Some(0.92),
+        }];
+        let graph = crate::lineage::ai_repair::build_graph_from_normalized_tasks(
+            &inputs,
+            &tasks,
+            "test-model",
+        );
+        assert!(graph.node("t:ods.orders").is_some());
+        assert!(graph.node("t:dwd.orders").is_some());
+        assert!(!graph
+            .nodes
+            .iter()
+            .any(|node| node.id.contains("csv::") || node.name.contains("csv::")));
+        assert!(graph.edges.iter().any(|edge| {
+            edge.source_node_id == "t:ods.orders"
+                && edge.target_node_id == "t:dwd.orders"
+                && edge.source_field_id.as_deref() == Some("id")
+                && edge.target_field_id.as_deref() == Some("order_id")
+                && edge.ai_model.as_deref() == Some("test-model")
+        }));
+        assert!(graph.edges.iter().any(|edge| {
+            edge.source_node_id == "t:ods.orders"
+                && edge.target_node_id == "t:dwd.orders"
+                && edge.source_field_id.as_deref() == Some("amount")
+                && edge.target_field_id.as_deref() == Some("net_amount")
+                && edge.expression.as_deref() == Some("amount * 0.9")
+        }));
+    }
+
+    #[test]
+    fn build_graph_from_normalized_tasks_wraps_bare_select_for_ast_lineage() {
+        let inputs = vec![LineageInputFile::new(
+            "custom_mapping.txt",
+            "target=dw.dwd_order\nsql=SELECT o.id AS order_id, SUM(o.amount) AS total FROM ods_order o GROUP BY o.id",
+        )];
+        let tasks = vec![NormalizedLineageTaskView {
+            task_name: "dwd_order_task".to_string(),
+            target_table: "dw.dwd_order".to_string(),
+            target_kind: "table".to_string(),
+            cleaned_sql: Some(
+                "SELECT o.id AS order_id, SUM(o.amount) AS total FROM ods_order o GROUP BY o.id"
+                    .to_string(),
+            ),
+            source_tables: vec!["ods_order".to_string()],
+            column_mappings: Vec::new(),
+            evidence_file: "custom_mapping.txt".to_string(),
+            evidence_quote: "SELECT o.id AS order_id".to_string(),
+            notes: "cleaned from custom txt".to_string(),
+            confidence: Some(0.95),
+        }];
+        let graph = crate::lineage::ai_repair::build_graph_from_normalized_tasks(
+            &inputs,
+            &tasks,
+            "test-model",
+        );
+        assert!(graph.node("t:dw.dwd_order").is_some());
+        assert!(graph.node("t:ods_order").is_some());
+        assert!(graph.edges.iter().any(|edge| {
+            edge.source_node_id == "t:ods_order"
+                && edge.target_node_id == "t:dw.dwd_order"
+                && edge.source_field_id.as_deref() == Some("amount")
+                && edge.target_field_id.as_deref() == Some("total")
+        }));
+        assert!(graph.edges.iter().any(|edge| {
+            edge.source_node_id == "t:ods_order"
+                && edge.target_node_id == "t:dw.dwd_order"
+                && edge.source_field_id.as_deref() == Some("id")
+                && edge.target_field_id.as_deref() == Some("order_id")
+        }));
     }
 }

@@ -64,3 +64,19 @@ test("v0.1.29 Settings provides beginner CLI install guide and 6 Agent MCP examp
   assert.match(settingsConn, /dbcanon-x86_64-pc-windows-msvc\.zip/);
   assert.doesNotMatch(settingsConn, /btn-teal/);
 });
+
+test("v0.1.30 AI-first lineage normalization cleans custom formats and returns structured tasks", () => {
+  const aiLineage = readRepo("crates/dbcanon-ai/src/lineage.rs");
+  const desktopAiRepair = readRepo("crates/dbcanon-desktop/src/lineage/ai_repair.rs");
+  const desktopAnalyze = readRepo("crates/dbcanon-desktop/src/lineage/analyze.rs");
+  const sourcePanel = readRepo("apps/desktop/src/v3/lineage/LineageSourcePanel.vue");
+  const lineagePage = readRepo("apps/desktop/src/v3/LineagePage.vue");
+  assert.match(aiLineage, /pub async fn normalize_lineage_with_ai/);
+  assert.match(aiLineage, /LINEAGE_NORMALIZE_PROMPT_VERSION/);
+  assert.match(desktopAiRepair, /analyze_ai_first/);
+  assert.match(desktopAiRepair, /build_graph_from_normalized_tasks/);
+  assert.match(desktopAnalyze, /input\.use_ai && input\.ai_first/);
+  assert.match(sourcePanel, /customFormatHint/);
+  assert.match(lineagePage, /normalizedTasks/);
+  assert.match(lineagePage, /copyNormalizedJson/);
+});

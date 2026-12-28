@@ -190,10 +190,34 @@ export interface LineageFileInput {
   content: string;
 }
 
+export interface NormalizedColumnMappingView {
+  source_table: string;
+  source_column?: string | null;
+  target_column?: string | null;
+  transform_type?: string | null;
+  expression?: string | null;
+}
+
+export interface NormalizedLineageTaskView {
+  task_name: string;
+  target_table: string;
+  target_kind: string;
+  cleaned_sql?: string | null;
+  source_tables: string[];
+  column_mappings: NormalizedColumnMappingView[];
+  evidence_file: string;
+  evidence_quote: string;
+  notes: string;
+  confidence?: number | null;
+}
+
 export interface LineageAnalyzeInput {
   project_root: string;
   files: LineageFileInput[];
+  dialect?: string | null;
   use_ai?: boolean;
+  custom_format_hint?: string;
+  ai_first?: boolean;
 }
 
 export interface LineageAnalyzeView {
@@ -201,6 +225,9 @@ export interface LineageAnalyzeView {
   ai_used: boolean;
   ai_error: string | null;
   ai_prompt_version: string | null;
+  detected_format?: string | null;
+  ai_cleaning_summary?: string | null;
+  normalized_tasks?: NormalizedLineageTaskView[];
 }
 
 export interface LineageSaveInput {

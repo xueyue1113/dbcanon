@@ -452,6 +452,223 @@ pub async fn analyze_lineage_with_evidence(
     parse_lineage_evidence_response(&response.content, infos, truncated)
 }
 
+pub const LINEAGE_NORMALIZE_PROMPT_VERSION: &str = "lineage-normalize-v1";
+
+pub const LINEAGE_NORMALIZE_SYSTEM_PROMPT: &str = "你是 dbcanon 的首席数据血缘清洗与标准化助手。用户会提供任意自定义格式的文件，包括但不限于：任意列名的 CSV/TSV、调度平台导出的 JSON/YAML、PySpark/Python/Shell 脚本、包含 ${biz_date} 或 #{param} 等变量的动态 SQL，以及 Markdown/TXT 血缘映射说明文档。请将其清洗并标准化为统一的任务级与字段级血缘结构。只输出一个 JSON 对象，不要输出 Markdown 代码块或任何额外解释。严格使用以下结构：{\"detected_format\":\"识别出的文件格式类型\",\"summary\":\"一句话总结清洗出多少个标准任务\",\"tasks\":[{\"task_name\":\"任务名\",\"target_table\":\"清洗后的真实目标表名(优先对齐Catalog中的真实库表，绝不使用csv::前缀)\",\"target_kind\":\"table|view|dataset\",\"cleaned_sql\":\"如果是SQL任务，清洗去除调度参数与非标准包装后的可执行标准SQL(若是纯SELECT则补全为 INSERT INTO target_table SELECT ...)；非SQL任务填null\",\"source_tables\":[\"上游源表1\"],\"column_mappings\":[{\"source_table\":\"上游源表\",\"source_column\":\"源字段\",\"target_column\":\"目标字段\",\"transform_type\":\"direct|rename|cast|aggregate|expression|case|lookup|unknown\",\"expression\":\"表达式或null\"}],\"evidence_file\":\"来源文件名\",\"evidence_quote\":\"来自原文件的真实片段\",\"notes\":\"业务/清洗说明\",\"confidence\":0.9}],\"warnings\":[]}。硬性要求：1) 绝对禁止输出 csv:xx 或 csv::xx 作为表名，CSV/JSON 行里的任务名通常代表目标表的加工逻辑，对齐真实 Catalog 表名时请去除 _2h、_0.5h、_i_d、_d 等调度后缀；2) 如果用户提供了自定义格式说明（custom_format_hint），请最优先遵循；3) 严格依据文件内容与 Catalog 摘要，禁止编造不存在的表或字段；4) 存在不确定信息时写入 warnings，confidence 取 0 到 1 之间的小数。";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct NormalizedColumnMapping {
+    #[serde(default)]
+    pub source_table: String,
+    #[serde(default)]
+    pub source_column: Option<String>,
+    #[serde(default)]
+    pub target_column: Option<String>,
+    #[serde(default)]
+    pub transform_type: Option<String>,
+    #[serde(default)]
+    pub expression: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct NormalizedLineageTask {
+    #[serde(default)]
+    pub task_name: String,
+    #[serde(default)]
+    pub target_table: String,
+    #[serde(default)]
+    pub target_kind: String,
+    #[serde(default)]
+    pub cleaned_sql: Option<String>,
+    #[serde(default)]
+    pub source_tables: Vec<String>,
+    #[serde(default)]
+    pub column_mappings: Vec<NormalizedColumnMapping>,
+    #[serde(default)]
+    pub evidence_file: String,
+    #[serde(default)]
+    pub evidence_quote: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub confidence: Option<f32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct LineageNormalizationResult {
+    #[serde(default)]
+    pub detected_format: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub tasks: Vec<NormalizedLineageTask>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub prompt_version: String,
+}
+
+fn strip_csv_prefix(value: &str) -> String {
+    let mut current = value.trim();
+    loop {
+        if let Some(prefix) = current.get(..5) {
+            if prefix.eq_ignore_ascii_case("csv::") {
+                current = current[5..].trim();
+                continue;
+            }
+        }
+        if let Some(prefix) = current.get(..4) {
+            if prefix.eq_ignore_ascii_case("csv:") {
+                current = current[4..].trim();
+                continue;
+            }
+        }
+        break;
+    }
+    current.to_string()
+}
+
+fn normalize_target_kind(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "view" => "view".to_string(),
+        "dataset" => "dataset".to_string(),
+        _ => "table".to_string(),
+    }
+}
+
+pub fn build_lineage_normalize_request(
+    files: &[LineageFile],
+    catalog_digest: &str,
+    custom_format_hint: &str,
+) -> (ChatRequest, Vec<LineageFileInfo>, bool) {
+    let (prepared, infos, truncated) = prepared_files(files);
+    let hint_text = custom_format_hint.trim();
+    let hint_text = if hint_text.is_empty() {
+        "（未提供，请自动识别文件格式与列含义）"
+    } else {
+        hint_text
+    };
+    let digest_text = catalog_digest.trim();
+    let digest_text = if digest_text.is_empty() {
+        "（无相关表目录摘要）"
+    } else {
+        digest_text
+    };
+    let mut user = String::from("用户自定义格式说明（若提供请最优先遵循）：\n");
+    user.push_str(hint_text);
+    user.push_str("\n\n真实表目录摘要（目标表与源表优先对齐到此目录）：\n");
+    user.push_str(digest_text);
+    user.push_str("\n\n请清洗并标准化以下文件中的血缘任务，只输出符合约定的单个 JSON 对象：\n");
+    for file in &prepared {
+        user.push_str(&format!(
+            "\n===== 文件: {} =====\n{}\n",
+            file.name, file.content
+        ));
+    }
+    let request = ChatRequest::new(vec![
+        ChatMessage::system(LINEAGE_NORMALIZE_SYSTEM_PROMPT),
+        ChatMessage::user(user),
+    ]);
+    (request, infos, truncated)
+}
+
+pub fn parse_lineage_normalize_response(
+    content: &str,
+) -> Result<LineageNormalizationResult, ModelError> {
+    let json = extract_json_object(content).ok_or_else(|| {
+        ModelError::Response(format!(
+            "模型没有返回 JSON 对象：{}",
+            response_preview(content)
+        ))
+    })?;
+    let mut result: LineageNormalizationResult = serde_json::from_str(json)
+        .map_err(|error| ModelError::Response(format!("血缘清洗标准化 JSON 解析失败：{error}")))?;
+    result.detected_format = result.detected_format.trim().to_string();
+    result.summary = result.summary.trim().to_string();
+    result.warnings = cleaned_strings(result.warnings);
+    let mut tasks = Vec::new();
+    for mut task in std::mem::take(&mut result.tasks) {
+        task.task_name = task.task_name.trim().to_string();
+        task.target_table = strip_csv_prefix(&task.target_table);
+        task.target_kind = normalize_target_kind(&task.target_kind);
+        task.cleaned_sql = trimmed_optional(task.cleaned_sql);
+        let target_key = task.target_table.to_ascii_lowercase();
+        let mut seen_sources = std::collections::HashSet::new();
+        let mut source_tables = Vec::new();
+        for raw_source in std::mem::take(&mut task.source_tables) {
+            let source = strip_csv_prefix(&raw_source);
+            if source.is_empty() {
+                continue;
+            }
+            let key = source.to_ascii_lowercase();
+            if !target_key.is_empty() && key == target_key {
+                continue;
+            }
+            if seen_sources.insert(key) {
+                source_tables.push(source);
+            }
+        }
+        task.source_tables = source_tables;
+        let mut mappings = Vec::new();
+        for mut mapping in std::mem::take(&mut task.column_mappings) {
+            mapping.source_table = strip_csv_prefix(&mapping.source_table);
+            mapping.source_column = trimmed_optional(mapping.source_column);
+            mapping.target_column = trimmed_optional(mapping.target_column);
+            mapping.transform_type =
+                trimmed_optional(mapping.transform_type).map(|value| value.to_ascii_lowercase());
+            mapping.expression = trimmed_optional(mapping.expression);
+            if mapping.source_table.is_empty()
+                && mapping.source_column.is_none()
+                && mapping.target_column.is_none()
+            {
+                continue;
+            }
+            mappings.push(mapping);
+        }
+        task.column_mappings = mappings;
+        task.evidence_file = task.evidence_file.trim().to_string();
+        task.evidence_quote = task.evidence_quote.trim().to_string();
+        task.notes = task.notes.trim().to_string();
+        task.confidence = clamp_confidence(task.confidence.map(f64::from));
+        if task.target_table.is_empty()
+            && task.cleaned_sql.is_none()
+            && task.source_tables.is_empty()
+        {
+            continue;
+        }
+        tasks.push(task);
+    }
+    result.tasks = tasks;
+    result.prompt_version = LINEAGE_NORMALIZE_PROMPT_VERSION.to_string();
+    if result.summary.is_empty() && result.tasks.is_empty() {
+        result.summary = "AI 未返回摘要，也未清洗出有效的标准血缘任务。".to_string();
+    }
+    Ok(result)
+}
+
+pub async fn normalize_lineage_with_ai(
+    model: &dyn Model,
+    files: &[LineageFile],
+    catalog_digest: &str,
+    custom_format_hint: &str,
+) -> Result<LineageNormalizationResult, ModelError> {
+    let (request, infos, truncated) =
+        build_lineage_normalize_request(files, catalog_digest, custom_format_hint);
+    if infos.is_empty() {
+        return Err(ModelError::Rejected(
+            "请先提供至少一个包含内容的文件".to_string(),
+        ));
+    }
+    let response = model.complete(&request).await?;
+    let mut result = parse_lineage_normalize_response(&response.content)?;
+    if truncated {
+        result
+            .warnings
+            .push("输入文件内容过长或数量超出限制，已截断部分内容".to_string());
+    }
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -756,5 +973,122 @@ mod evidence_tests {
         assert_eq!(analysis.files.len(), 1);
         assert!(!analysis.truncated);
         assert_eq!(analysis.prompt_version, LINEAGE_EVIDENCE_PROMPT_VERSION);
+    }
+}
+
+#[cfg(test)]
+mod normalize_tests {
+    use super::*;
+    use crate::testing::ScriptedModel;
+
+    fn custom_csv_files() -> Vec<LineageFile> {
+        vec![LineageFile {
+            name: "jobs.csv".to_string(),
+            content: "job_name,script_text\ndwd_orders_2h,\"SELECT order_id, CAST(amt AS DECIMAL) AS amount FROM ods_orders WHERE dt='${biz_date}'\"".to_string(),
+        }]
+    }
+
+    #[test]
+    fn normalize_request_embeds_hint_digest_and_files() {
+        let files = custom_csv_files();
+        let digest = "dwd_orders(order_id, amount)\nods_orders(order_id, amt)";
+        let hint = "job_name 为目标表加调度后缀，script_text 为清洗逻辑 SQL";
+        let (request, infos, truncated) = build_lineage_normalize_request(&files, digest, hint);
+        assert_eq!(infos.len(), 1);
+        assert!(!truncated);
+        assert_eq!(request.messages[0].content, LINEAGE_NORMALIZE_SYSTEM_PROMPT);
+        let user = &request.messages[1].content;
+        assert!(user.contains(hint));
+        assert!(user.contains(digest));
+        assert!(user.contains("===== 文件: jobs.csv ====="));
+        assert!(user.contains("dwd_orders_2h"));
+    }
+
+    #[test]
+    fn parses_normalize_response_cleans_prefixes_and_normalizes_fields() {
+        let raw = concat!(
+            "```json\n",
+            r#"{"detected_format":" custom-csv ","summary":" 清洗出 1 个标准任务 ","tasks":["#,
+            r#"{"task_name":" dwd_orders_2h ","target_table":" csv::dwd_orders ","target_kind":"VIEW","#,
+            r#""cleaned_sql":" INSERT INTO dwd_orders SELECT order_id, CAST(amt AS DECIMAL) AS amount FROM ods_orders ","#,
+            r#""source_tables":["csv:ods_orders","ODS_ORDERS","csv::dwd_orders","  ","dim_user"],"#,
+            r#""column_mappings":[{"source_table":"csv::ods_orders","source_column":" amt ","target_column":" amount ","transform_type":" CAST ","expression":" CAST(amt AS DECIMAL) "},{"source_table":"  ","source_column":"","target_column":""}],"#,
+            r#""evidence_file":" jobs.csv ","evidence_quote":" dwd_orders_2h ","notes":" 去除 _2h 后缀 ","confidence":1.4},"#,
+            r#"{"task_name":"empty_row","target_table":"csv::","target_kind":"table","cleaned_sql":"  ","source_tables":["  "]}"#,
+            r#"],"warnings":["  变量 dt 已移除  ",""]}"#,
+            "\n```"
+        );
+        let parsed = parse_lineage_normalize_response(raw).unwrap();
+        assert_eq!(parsed.detected_format, "custom-csv");
+        assert_eq!(parsed.summary, "清洗出 1 个标准任务");
+        assert_eq!(parsed.prompt_version, LINEAGE_NORMALIZE_PROMPT_VERSION);
+        assert_eq!(parsed.warnings, vec!["变量 dt 已移除"]);
+        assert_eq!(parsed.tasks.len(), 1);
+        let task = &parsed.tasks[0];
+        assert_eq!(task.task_name, "dwd_orders_2h");
+        assert_eq!(task.target_table, "dwd_orders");
+        assert_eq!(task.target_kind, "view");
+        assert_eq!(
+            task.cleaned_sql.as_deref(),
+            Some("INSERT INTO dwd_orders SELECT order_id, CAST(amt AS DECIMAL) AS amount FROM ods_orders")
+        );
+        assert_eq!(task.source_tables, vec!["ods_orders", "dim_user"]);
+        assert_eq!(task.column_mappings.len(), 1);
+        assert_eq!(task.column_mappings[0].source_table, "ods_orders");
+        assert_eq!(
+            task.column_mappings[0].source_column.as_deref(),
+            Some("amt")
+        );
+        assert_eq!(
+            task.column_mappings[0].target_column.as_deref(),
+            Some("amount")
+        );
+        assert_eq!(
+            task.column_mappings[0].transform_type.as_deref(),
+            Some("cast")
+        );
+        assert_eq!(
+            task.column_mappings[0].expression.as_deref(),
+            Some("CAST(amt AS DECIMAL)")
+        );
+        assert_eq!(task.evidence_file, "jobs.csv");
+        assert_eq!(task.evidence_quote, "dwd_orders_2h");
+        assert_eq!(task.notes, "去除 _2h 后缀");
+        assert_eq!(task.confidence, Some(1.0));
+    }
+
+    #[test]
+    fn normalize_target_kind_defaults_to_table_for_unknown_values() {
+        let raw = r#"{"detected_format":"sql","summary":"ok","tasks":[{"task_name":"t1","target_table":"dwd_a","target_kind":"materialized","source_tables":["ods_a"]}],"warnings":[]}"#;
+        let parsed = parse_lineage_normalize_response(raw).unwrap();
+        assert_eq!(parsed.tasks[0].target_kind, "table");
+    }
+
+    #[tokio::test]
+    async fn normalizes_lineage_with_ai_end_to_end() {
+        let reply = r#"{"detected_format":"custom-csv","summary":"清洗出 1 个标准任务","tasks":[{"task_name":"dwd_orders_2h","target_table":"csv::dwd_orders","target_kind":"table","cleaned_sql":"INSERT INTO dwd_orders SELECT order_id, amt FROM ods_orders","source_tables":["csv:ods_orders"],"column_mappings":[{"source_table":"csv::ods_orders","source_column":"amt","target_column":"amount","transform_type":"cast","expression":"CAST(amt AS DECIMAL)"}],"evidence_file":"jobs.csv","evidence_quote":"dwd_orders_2h","notes":"对齐目录表","confidence":0.92}],"warnings":[]}"#;
+        let model = ScriptedModel::new(vec![reply.to_string()]);
+        let files = custom_csv_files();
+        let result = normalize_lineage_with_ai(
+            &model,
+            &files,
+            "dwd_orders(order_id, amount)",
+            "首列为任务名，次列为 SQL",
+        )
+        .await
+        .unwrap();
+        assert_eq!(model.calls(), 1);
+        assert_eq!(result.detected_format, "custom-csv");
+        assert_eq!(result.prompt_version, LINEAGE_NORMALIZE_PROMPT_VERSION);
+        assert_eq!(result.tasks.len(), 1);
+        assert_eq!(result.tasks[0].target_table, "dwd_orders");
+        assert_eq!(result.tasks[0].source_tables, vec!["ods_orders"]);
+        assert_eq!(result.tasks[0].column_mappings.len(), 1);
+        assert_eq!(result.tasks[0].confidence, Some(0.92));
+
+        let err = normalize_lineage_with_ai(&model, &[], "", "")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ModelError::Rejected(_)));
     }
 }

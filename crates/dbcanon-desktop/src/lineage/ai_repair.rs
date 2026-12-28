@@ -24,6 +24,15 @@ const AI_FILES_TOTAL_MAX_CHARS: usize = 24_000;
 #[cfg(feature = "ai")]
 const AI_SINGLE_FILE_MAX_CHARS: usize = 6_000;
 
+#[cfg(feature = "ai")]
+const MAX_NORMALIZE_BATCHES: usize = 4;
+
+#[cfg(feature = "ai")]
+const NORMALIZE_BATCH_MAX_CHARS: usize = 16_000;
+
+#[cfg(feature = "ai")]
+const NORMALIZE_CATALOG_DIGEST_MAX_CHARS: usize = 6_000;
+
 #[cfg(not(feature = "ai"))]
 pub(super) const AI_DISABLED_TEXT: &str = "当前版本未包含 AI 协作";
 
@@ -237,14 +246,632 @@ pub(super) struct LineageAiOutcome {
     pub(super) prompt_version: String,
 }
 
+pub(super) struct AiFirstOutcome {
+    pub(super) graph: LineageGraph,
+    pub(super) prompt_version: String,
+    pub(super) detected_format: Option<String>,
+    pub(super) cleaning_summary: Option<String>,
+    pub(super) normalized_tasks: Vec<NormalizedLineageTaskView>,
+}
+
+#[cfg(any(feature = "ai", test))]
+fn sanitize_task_slug(raw: &str) -> String {
+    let slug: String = raw
+        .trim()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' {
+                ch.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = slug.trim_matches('_');
+    if trimmed.is_empty() {
+        "task".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[cfg(any(feature = "ai", test))]
+fn strip_leading_sql_comments(sql: &str) -> &str {
+    let mut rest = sql;
+    loop {
+        let trimmed = rest.trim_start();
+        if let Some(after_dash) = trimmed.strip_prefix("--") {
+            match after_dash.find('\n') {
+                Some(idx) => rest = &after_dash[idx + 1..],
+                None => return "",
+            }
+            continue;
+        }
+        if let Some(after_open) = trimmed.strip_prefix("/*") {
+            match after_open.find("*/") {
+                Some(idx) => rest = &after_open[idx + 2..],
+                None => return "",
+            }
+            continue;
+        }
+        return trimmed;
+    }
+}
+
+#[cfg(any(feature = "ai", test))]
+fn sql_needs_insert_wrapper(sql: &str) -> bool {
+    let body = strip_leading_sql_comments(sql);
+    let first_word = body
+        .split(|ch: char| ch.is_whitespace() || ch == '(')
+        .find(|token| !token.is_empty());
+    let Some(word) = first_word else {
+        return false;
+    };
+    word.eq_ignore_ascii_case("SELECT") || word.eq_ignore_ascii_case("WITH")
+}
+
+#[cfg(any(feature = "ai", test))]
+fn parse_target_kind(raw: &str) -> dbcanon_core::lineage::NodeKind {
+    use dbcanon_core::lineage::NodeKind;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "view" | "materialized view" | "materialized_view" => NodeKind::View,
+        "dataset" => NodeKind::Dataset,
+        "report" => NodeKind::Report,
+        "file" => NodeKind::File,
+        "job" => NodeKind::Job,
+        "custom" => NodeKind::Custom,
+        _ => NodeKind::Table,
+    }
+}
+
+#[cfg(any(feature = "ai", test))]
+fn parse_normalized_transform_type(raw: &str) -> Option<dbcanon_core::lineage::TransformType> {
+    use dbcanon_core::lineage::TransformType;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "passthrough" | "direct" => Some(TransformType::Passthrough),
+        "rename" => Some(TransformType::Rename),
+        "aggregate" => Some(TransformType::Aggregate),
+        "transform" | "cast" | "expression" | "case" | "lookup" => Some(TransformType::Transform),
+        "unknown" => Some(TransformType::Unknown),
+        _ => TransformType::parse(raw),
+    }
+}
+
+#[cfg(any(feature = "ai", test))]
+fn is_forbidden_csv_node_ref(raw: &str) -> bool {
+    raw.trim().to_ascii_lowercase().contains("csv::")
+}
+
+#[cfg(any(feature = "ai", test))]
+fn non_empty_trimmed(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+#[cfg(any(feature = "ai", test))]
+fn edge_match_key(
+    source_node_id: &str,
+    target_node_id: &str,
+    source_field_id: Option<&str>,
+    target_field_id: Option<&str>,
+) -> (String, String, Option<String>, Option<String>) {
+    (
+        source_node_id.to_ascii_lowercase(),
+        target_node_id.to_ascii_lowercase(),
+        source_field_id.map(|s| s.to_ascii_lowercase()),
+        target_field_id.map(|s| s.to_ascii_lowercase()),
+    )
+}
+
+#[cfg(any(feature = "ai", test))]
+fn resolve_evidence_file_ref(graph: &LineageGraph, evidence_file: &str) -> (String, String) {
+    let needle = evidence_file.trim();
+    if !needle.is_empty() {
+        if let Some(found) = graph
+            .files
+            .iter()
+            .find(|f| f.name.eq_ignore_ascii_case(needle))
+        {
+            return (found.file_id.clone(), found.sha256.clone());
+        }
+        if let Some(found) = graph
+            .files
+            .iter()
+            .find(|f| f.name.ends_with(needle) || needle.ends_with(&f.name))
+        {
+            return (found.file_id.clone(), found.sha256.clone());
+        }
+    }
+    if let Some(first) = graph.files.first() {
+        (first.file_id.clone(), first.sha256.clone())
+    } else {
+        ("f1".to_string(), String::new())
+    }
+}
+
+#[cfg(any(feature = "ai", test))]
+fn append_missing_file_refs(
+    graph: &mut LineageGraph,
+    det_files: &[dbcanon_core::lineage::LineageFileRef],
+) {
+    if graph.files.is_empty() {
+        graph.files = det_files.to_vec();
+        return;
+    }
+    let mut existing_ids: std::collections::HashSet<String> =
+        graph.files.iter().map(|f| f.file_id.clone()).collect();
+    let existing_names: std::collections::HashSet<String> = graph
+        .files
+        .iter()
+        .map(|f| f.name.to_ascii_lowercase())
+        .collect();
+    let mut next_idx = 1usize;
+    for file in det_files {
+        if existing_names.contains(&file.name.to_ascii_lowercase()) {
+            continue;
+        }
+        let mut file_id = format!("orig-{next_idx}");
+        while existing_ids.contains(&file_id) {
+            next_idx += 1;
+            file_id = format!("orig-{next_idx}");
+        }
+        next_idx += 1;
+        existing_ids.insert(file_id.clone());
+        let mut cloned = file.clone();
+        cloned.file_id = file_id;
+        graph.files.push(cloned);
+    }
+}
+
+#[cfg(any(feature = "ai", test))]
+fn recompute_quality_report(graph: &mut LineageGraph, model_name: &str, task_count: usize) {
+    use dbcanon_core::lineage::VerificationStatus;
+    let mut parsed = 0usize;
+    let mut inferred = 0usize;
+    let mut review_required = 0usize;
+    let mut rejected = 0usize;
+    for edge in &graph.edges {
+        match edge.verification_status {
+            VerificationStatus::Parsed | VerificationStatus::Accepted => parsed += 1,
+            VerificationStatus::Inferred => inferred += 1,
+            VerificationStatus::ReviewRequired => review_required += 1,
+            VerificationStatus::Rejected => rejected += 1,
+            VerificationStatus::Superseded => {}
+        }
+    }
+    graph.quality.files_total = graph.files.len();
+    graph.quality.files_parsed = graph.files.len();
+    graph.quality.files_unparsed = 0;
+    graph.quality.edges_parsed = parsed;
+    graph.quality.edges_inferred = inferred;
+    graph.quality.edges_review_required = review_required;
+    graph.quality.edges_rejected = rejected;
+    graph.quality.issues_count = graph.issues.len();
+    graph.quality.coverage_note =
+        format!("AI-First 清洗归一化：识别 {task_count} 个任务（模型：{model_name}）");
+}
+
+#[cfg(any(feature = "ai", test))]
+pub(super) fn build_graph_from_normalized_tasks(
+    inputs: &[LineageInputFile],
+    tasks: &[NormalizedLineageTaskView],
+    model_name: &str,
+) -> LineageGraph {
+    use dbcanon_core::lineage::builder::GraphBuilder;
+    use dbcanon_core::lineage::{
+        ConfidenceLevel, EvidenceRef, EvidenceType, FieldOrigin, LineageEdge as CoreLineageEdge,
+        NodeKind, RelationType, TransformType, VerificationStatus,
+    };
+    use std::collections::HashSet;
+
+    let mut virtual_sql_inputs = Vec::new();
+    for (idx, task) in tasks.iter().enumerate() {
+        let Some(raw_sql) = task.cleaned_sql.as_deref() else {
+            continue;
+        };
+        let trimmed = raw_sql.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let target_table = task.target_table.trim();
+        let sql = if !target_table.is_empty()
+            && !is_forbidden_csv_node_ref(target_table)
+            && sql_needs_insert_wrapper(trimmed)
+        {
+            let body = trimmed.trim_end_matches(';');
+            format!("INSERT INTO {target_table}\n{body};")
+        } else {
+            trimmed.to_string()
+        };
+        let slug_source = if !target_table.is_empty() {
+            target_table
+        } else if !task.task_name.trim().is_empty() {
+            task.task_name.trim()
+        } else {
+            "task"
+        };
+        let safe_target = sanitize_task_slug(slug_source);
+        virtual_sql_inputs.push(LineageInputFile::new(
+            format!("ai-cleaned::{idx}_{safe_target}.sql"),
+            sql,
+        ));
+    }
+
+    let mut graph = if !virtual_sql_inputs.is_empty() {
+        dbcanon_core::lineage::analyze_files(&virtual_sql_inputs)
+    } else {
+        let seed_name = inputs
+            .first()
+            .map(|f| f.name.as_str())
+            .unwrap_or("ai_lineage");
+        dbcanon_core::lineage::new_draft(seed_name)
+    };
+    let det_graph = dbcanon_core::lineage::analyze_files(inputs);
+    append_missing_file_refs(&mut graph, &det_graph.files);
+
+    let run_id = graph.analysis_run_id.clone();
+    let created_at = graph.created_at.clone();
+
+    let mut existing_edge_keys: HashSet<(String, String, Option<String>, Option<String>)> = graph
+        .edges
+        .iter()
+        .map(|edge| {
+            edge_match_key(
+                &edge.source_node_id,
+                &edge.target_node_id,
+                edge.source_field_id.as_deref(),
+                edge.target_field_id.as_deref(),
+            )
+        })
+        .collect();
+    let mut existing_table_pairs: HashSet<(String, String)> = graph
+        .edges
+        .iter()
+        .map(|edge| {
+            (
+                edge.source_node_id.to_ascii_lowercase(),
+                edge.target_node_id.to_ascii_lowercase(),
+            )
+        })
+        .collect();
+
+    let task_evidence_refs: Vec<EvidenceRef> = tasks
+        .iter()
+        .map(|task| {
+            let (file_id, file_version) = resolve_evidence_file_ref(&graph, &task.evidence_file);
+            EvidenceRef {
+                file_id,
+                file_version,
+                start_line: 1,
+                end_line: 1,
+                quote: task.evidence_quote.trim().to_string(),
+            }
+        })
+        .collect();
+
+    let mut builder = GraphBuilder::new(&mut graph, &run_id, &created_at);
+    for (task, ev) in tasks.iter().zip(task_evidence_refs.into_iter()) {
+        let target_raw = task.target_table.trim();
+        if target_raw.is_empty() || is_forbidden_csv_node_ref(target_raw) {
+            continue;
+        }
+        let target_id = builder.ensure_node(
+            target_raw,
+            parse_target_kind(&task.target_kind),
+            Some(ev.clone()),
+        );
+        let confidence_level = ConfidenceLevel::from_score(task.confidence);
+        let inference_reason = non_empty_trimmed(&task.notes);
+        let ai_model = Some(model_name.to_string());
+
+        for src_raw in &task.source_tables {
+            let src = src_raw.trim();
+            if src.is_empty() || is_forbidden_csv_node_ref(src) {
+                continue;
+            }
+            let src_id = builder.ensure_node(src, NodeKind::Table, Some(ev.clone()));
+            if src_id == target_id {
+                continue;
+            }
+            let key = edge_match_key(&src_id, &target_id, None, None);
+            if !existing_edge_keys.contains(&key) {
+                existing_edge_keys.insert(key);
+                existing_table_pairs
+                    .insert((src_id.to_ascii_lowercase(), target_id.to_ascii_lowercase()));
+                builder.push_edge(CoreLineageEdge {
+                    source_node_id: src_id,
+                    target_node_id: target_id.clone(),
+                    source_field_id: None,
+                    target_field_id: None,
+                    relation_type: RelationType::Read,
+                    transform_type: None,
+                    expression: None,
+                    evidence_type: EvidenceType::AiInference,
+                    evidence_refs: vec![ev.clone()],
+                    ai_model: ai_model.clone(),
+                    verification_status: VerificationStatus::Inferred,
+                    inference_reason: inference_reason.clone(),
+                    confidence_level,
+                    ..CoreLineageEdge::default()
+                });
+            }
+        }
+
+        for mapping in &task.column_mappings {
+            let src_raw = mapping.source_table.trim();
+            if src_raw.is_empty() || is_forbidden_csv_node_ref(src_raw) {
+                continue;
+            }
+            let src_id = builder.ensure_node(src_raw, NodeKind::Table, Some(ev.clone()));
+            let src_col = mapping.source_column.as_deref().and_then(non_empty_trimmed);
+            let tgt_col = mapping.target_column.as_deref().and_then(non_empty_trimmed);
+            if let Some(ref sc) = src_col {
+                builder.add_field(&src_id, sc, None, FieldOrigin::Declared);
+            }
+            if let Some(ref tc) = tgt_col {
+                builder.add_field(&target_id, tc, None, FieldOrigin::Declared);
+            }
+
+            if src_id != target_id {
+                let table_key = edge_match_key(&src_id, &target_id, None, None);
+                if !existing_edge_keys.contains(&table_key) {
+                    existing_edge_keys.insert(table_key);
+                    existing_table_pairs
+                        .insert((src_id.to_ascii_lowercase(), target_id.to_ascii_lowercase()));
+                    builder.push_edge(CoreLineageEdge {
+                        source_node_id: src_id.clone(),
+                        target_node_id: target_id.clone(),
+                        relation_type: RelationType::Read,
+                        evidence_type: EvidenceType::AiInference,
+                        evidence_refs: vec![ev.clone()],
+                        ai_model: ai_model.clone(),
+                        verification_status: VerificationStatus::Inferred,
+                        inference_reason: inference_reason.clone(),
+                        confidence_level,
+                        ..CoreLineageEdge::default()
+                    });
+                }
+            }
+
+            if src_col.is_none() && tgt_col.is_none() {
+                continue;
+            }
+            let field_key =
+                edge_match_key(&src_id, &target_id, src_col.as_deref(), tgt_col.as_deref());
+            if existing_edge_keys.contains(&field_key) {
+                continue;
+            }
+            existing_edge_keys.insert(field_key);
+            let transform_type = mapping
+                .transform_type
+                .as_deref()
+                .and_then(parse_normalized_transform_type);
+            let relation_type = match transform_type {
+                Some(TransformType::Aggregate) => RelationType::Aggregate,
+                Some(TransformType::Transform) => RelationType::Transform,
+                Some(TransformType::Rename) => RelationType::Rename,
+                _ => RelationType::FieldMapping,
+            };
+            builder.push_edge(CoreLineageEdge {
+                source_node_id: src_id,
+                target_node_id: target_id.clone(),
+                source_field_id: src_col,
+                target_field_id: tgt_col,
+                relation_type,
+                transform_type,
+                expression: mapping.expression.as_deref().and_then(non_empty_trimmed),
+                evidence_type: EvidenceType::AiInference,
+                evidence_refs: vec![ev.clone()],
+                ai_model: ai_model.clone(),
+                verification_status: VerificationStatus::Inferred,
+                inference_reason: inference_reason.clone(),
+                confidence_level,
+                ..CoreLineageEdge::default()
+            });
+        }
+    }
+
+    let kept_det_edges: Vec<&CoreLineageEdge> = det_graph
+        .edges
+        .iter()
+        .filter(|edge| {
+            if is_forbidden_csv_node_ref(&edge.source_node_id)
+                || is_forbidden_csv_node_ref(&edge.target_node_id)
+            {
+                return false;
+            }
+            if edge.source_field_id.is_none() && edge.target_field_id.is_none() {
+                let pair = (
+                    edge.source_node_id.to_ascii_lowercase(),
+                    edge.target_node_id.to_ascii_lowercase(),
+                );
+                if existing_table_pairs.contains(&pair) {
+                    return false;
+                }
+            }
+            let key = edge_match_key(
+                &edge.source_node_id,
+                &edge.target_node_id,
+                edge.source_field_id.as_deref(),
+                edge.target_field_id.as_deref(),
+            );
+            !existing_edge_keys.contains(&key)
+        })
+        .collect();
+    let referenced_det_nodes: HashSet<&str> = kept_det_edges
+        .iter()
+        .flat_map(|edge| [edge.source_node_id.as_str(), edge.target_node_id.as_str()])
+        .collect();
+    for node in &det_graph.nodes {
+        if is_forbidden_csv_node_ref(&node.id) || is_forbidden_csv_node_ref(&node.name) {
+            continue;
+        }
+        let include_node = if tasks.is_empty() {
+            true
+        } else {
+            referenced_det_nodes.contains(node.id.as_str())
+        };
+        if !include_node {
+            continue;
+        }
+        let exists = builder.graph().node(&node.id).is_some();
+        if exists {
+            if let Some(existing_node) = builder.graph_mut().node_mut(&node.id) {
+                if existing_node.schema.is_none() {
+                    existing_node.schema = node.schema.clone();
+                }
+                if existing_node.display_name.is_none() {
+                    existing_node.display_name = node.display_name.clone();
+                }
+                if existing_node.description.is_none() {
+                    existing_node.description = node.description.clone();
+                }
+            }
+            for field in &node.fields {
+                builder.add_field(&node.id, &field.name, field.data_type.clone(), field.origin);
+            }
+        } else {
+            builder.graph_mut().nodes.push(node.clone());
+        }
+    }
+    for edge in kept_det_edges {
+        let key = edge_match_key(
+            &edge.source_node_id,
+            &edge.target_node_id,
+            edge.source_field_id.as_deref(),
+            edge.target_field_id.as_deref(),
+        );
+        if existing_edge_keys.insert(key) {
+            builder.push_edge(edge.clone());
+        }
+    }
+
+    graph.nodes.retain(|node| {
+        !is_forbidden_csv_node_ref(&node.id) && !is_forbidden_csv_node_ref(&node.name)
+    });
+    graph.edges.retain(|edge| {
+        !is_forbidden_csv_node_ref(&edge.source_node_id)
+            && !is_forbidden_csv_node_ref(&edge.target_node_id)
+    });
+
+    recompute_quality_report(&mut graph, model_name, tasks.len());
+    graph
+}
+
 #[cfg(feature = "ai")]
-fn clipped_digest(digest: String) -> String {
-    if digest.chars().count() <= AI_DIGEST_MAX_CHARS {
+fn clipped_digest_with_limit(digest: String, limit: usize) -> String {
+    if digest.chars().count() <= limit {
         return digest;
     }
-    let mut clipped: String = digest.chars().take(AI_DIGEST_MAX_CHARS).collect();
+    let mut clipped: String = digest.chars().take(limit).collect();
     clipped.push_str("\n[digest truncated]\n");
     clipped
+}
+
+#[cfg(feature = "ai")]
+fn clipped_digest(digest: String) -> String {
+    clipped_digest_with_limit(digest, AI_DIGEST_MAX_CHARS)
+}
+
+#[cfg(feature = "ai")]
+fn split_text_by_lines(text: &str, max_chars: usize) -> Vec<String> {
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    let mut current_len = 0usize;
+    for line in text.lines() {
+        let line_len = line.chars().count() + 1;
+        if !current.is_empty() && current_len + line_len > max_chars {
+            chunks.push(current);
+            current = String::new();
+            current_len = 0;
+        }
+        if line_len > max_chars {
+            let clipped: String = line.chars().take(max_chars).collect();
+            chunks.push(clipped);
+            continue;
+        }
+        current.push_str(line);
+        current.push('\n');
+        current_len += line_len;
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}
+
+#[cfg(feature = "ai")]
+fn build_normalize_batches(
+    inputs: &[LineageInputFile],
+) -> Vec<Vec<dbcanon_ai::lineage::LineageFile>> {
+    let mut segments: Vec<dbcanon_ai::lineage::LineageFile> = Vec::new();
+    for input in inputs {
+        if input.content.trim().is_empty() {
+            continue;
+        }
+        if input.content.chars().count() <= NORMALIZE_BATCH_MAX_CHARS {
+            segments.push(dbcanon_ai::lineage::LineageFile {
+                name: input.name.clone(),
+                content: input.content.clone(),
+            });
+            continue;
+        }
+        let expanded = dbcanon_core::lineage::expand_input_files(std::slice::from_ref(input));
+        let expanded_changed = expanded.len() > 1
+            || expanded.first().is_some_and(|item| {
+                item.name != input.name || item.content.len() != input.content.len()
+            });
+        let candidates = if expanded_changed {
+            expanded
+        } else {
+            vec![input.clone()]
+        };
+        for candidate in candidates {
+            if candidate.content.trim().is_empty() {
+                continue;
+            }
+            if candidate.content.chars().count() <= NORMALIZE_BATCH_MAX_CHARS {
+                segments.push(dbcanon_ai::lineage::LineageFile {
+                    name: candidate.name,
+                    content: candidate.content,
+                });
+            } else {
+                let parts = split_text_by_lines(&candidate.content, NORMALIZE_BATCH_MAX_CHARS);
+                let total = parts.len();
+                for (idx, part) in parts.into_iter().enumerate() {
+                    segments.push(dbcanon_ai::lineage::LineageFile {
+                        name: format!("{} [part {}/{}]", candidate.name, idx + 1, total),
+                        content: part,
+                    });
+                }
+            }
+        }
+    }
+
+    let mut batches: Vec<Vec<dbcanon_ai::lineage::LineageFile>> = Vec::new();
+    let mut current: Vec<dbcanon_ai::lineage::LineageFile> = Vec::new();
+    let mut current_chars = 0usize;
+    for seg in segments {
+        let seg_chars = seg.content.chars().count();
+        if !current.is_empty() && current_chars + seg_chars > NORMALIZE_BATCH_MAX_CHARS {
+            batches.push(current);
+            if batches.len() >= MAX_NORMALIZE_BATCHES {
+                return batches;
+            }
+            current = Vec::new();
+            current_chars = 0;
+        }
+        current_chars += seg_chars;
+        current.push(seg);
+    }
+    if !current.is_empty() && batches.len() < MAX_NORMALIZE_BATCHES {
+        batches.push(current);
+    }
+    batches
 }
 
 #[cfg(feature = "ai")]
@@ -517,6 +1144,137 @@ pub(super) async fn analyze_with_ai(
     graph: &mut LineageGraph,
 ) -> Result<LineageAiOutcome, String> {
     let _ = (project_root, inputs, graph);
+    Err(AI_DISABLED_TEXT.to_string())
+}
+
+#[cfg(feature = "ai")]
+pub(super) async fn analyze_ai_first(
+    project_root: &str,
+    inputs: &[LineageInputFile],
+    custom_format_hint: &str,
+) -> Result<AiFirstOutcome, String> {
+    let stored = read_ai_config()?;
+    ensure_ai_configured(&stored)?;
+    let client = ai_client(&stored)?;
+    let model_name = client.identity().model.clone();
+    let batches = build_normalize_batches(inputs);
+    if batches.is_empty() {
+        return Err("输入文件内容为空，无法执行 AI 清洗".to_string());
+    }
+    let catalog_snapshot = if !project_root.trim().is_empty() {
+        let paths = ProjectPaths::new(project_root.trim());
+        paths.annotated_snapshot().ok()
+    } else {
+        None
+    };
+    let catalog_digest = if let Some(ref snap) = catalog_snapshot {
+        let paths = ProjectPaths::new(project_root.trim());
+        let gov = paths.load_governance().ok();
+        let registry = paths.load_registry().ok();
+        let seed_graph = dbcanon_core::lineage::new_draft("seed");
+        let grounding = dbcanon_core::lineage::scale::build_catalog_grounding_digest(
+            inputs,
+            &seed_graph,
+            snap,
+            gov.as_ref(),
+            registry.as_ref(),
+            NORMALIZE_CATALOG_DIGEST_MAX_CHARS,
+        );
+        clipped_digest_with_limit(grounding, NORMALIZE_CATALOG_DIGEST_MAX_CHARS)
+    } else {
+        String::new()
+    };
+
+    let mut detected_format: Option<String> = None;
+    let mut prompt_version = String::new();
+    let mut summaries: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut normalized_tasks: Vec<NormalizedLineageTaskView> = Vec::new();
+
+    for batch in batches {
+        let model = client.configured().model();
+        let digest_req = catalog_digest.clone();
+        let hint_req = custom_format_hint.to_string();
+        let result = call_model(LINEAGE_DEADLINE_SECS, async move {
+            dbcanon_ai::lineage::normalize_lineage_with_ai(
+                model.as_ref(),
+                &batch,
+                &digest_req,
+                &hint_req,
+            )
+            .await
+        })
+        .await?;
+        if detected_format.is_none() && !result.detected_format.trim().is_empty() {
+            detected_format = Some(result.detected_format.trim().to_string());
+        }
+        if prompt_version.is_empty() && !result.prompt_version.trim().is_empty() {
+            prompt_version = result.prompt_version.trim().to_string();
+        }
+        if !result.summary.trim().is_empty() {
+            summaries.push(result.summary.trim().to_string());
+        }
+        for w in result.warnings {
+            if !w.trim().is_empty() {
+                warnings.push(w.trim().to_string());
+            }
+        }
+        for task in result.tasks {
+            normalized_tasks.push(NormalizedLineageTaskView {
+                task_name: task.task_name,
+                target_table: task.target_table,
+                target_kind: task.target_kind,
+                cleaned_sql: task.cleaned_sql,
+                source_tables: task.source_tables,
+                column_mappings: task
+                    .column_mappings
+                    .into_iter()
+                    .map(|m| NormalizedColumnMappingView {
+                        source_table: m.source_table,
+                        source_column: m.source_column,
+                        target_column: m.target_column,
+                        transform_type: m.transform_type,
+                        expression: m.expression,
+                    })
+                    .collect(),
+                evidence_file: task.evidence_file,
+                evidence_quote: task.evidence_quote,
+                notes: task.notes,
+                confidence: task.confidence,
+            });
+        }
+    }
+
+    let mut graph = build_graph_from_normalized_tasks(inputs, &normalized_tasks, &model_name);
+    if let Some(ref snap) = catalog_snapshot {
+        let _ = dbcanon_core::lineage::scale::verify_graph_against_catalog(&mut graph, snap);
+    }
+    let cleaning_summary = if summaries.is_empty() && warnings.is_empty() {
+        None
+    } else {
+        let mut parts = summaries;
+        if !warnings.is_empty() {
+            parts.push(format!("提示：{}", warnings.join("；")));
+        }
+        Some(parts.join("\n"))
+    };
+
+    Ok(AiFirstOutcome {
+        graph,
+        prompt_version,
+        detected_format,
+        cleaning_summary,
+        normalized_tasks,
+    })
+}
+
+#[cfg(not(feature = "ai"))]
+pub(super) async fn analyze_ai_first(
+    project_root: &str,
+    inputs: &[LineageInputFile],
+    custom_format_hint: &str,
+) -> Result<AiFirstOutcome, String> {
+    let _ = (project_root, inputs, custom_format_hint);
     Err(AI_DISABLED_TEXT.to_string())
 }
 

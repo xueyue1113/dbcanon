@@ -3,7 +3,7 @@ use dbcanon_core::project::ProjectPaths;
 
 use crate::command_result;
 
-use super::ai_repair::analyze_with_ai;
+use super::ai_repair::{analyze_ai_first, analyze_with_ai};
 use super::types::*;
 
 pub(super) async fn lineage_analyze_impl(
@@ -15,6 +15,41 @@ pub(super) async fn lineage_analyze_impl(
         .iter()
         .map(|file| LineageInputFile::new(file.name.clone(), file.content.clone()))
         .collect();
+    if input.use_ai && input.ai_first {
+        match analyze_ai_first(&input.project_root, &inputs, &input.custom_format_hint).await {
+            Ok(outcome) => {
+                return Ok(LineageAnalyzeView {
+                    graph: outcome.graph,
+                    ai_used: true,
+                    ai_error: None,
+                    ai_prompt_version: Some(outcome.prompt_version),
+                    detected_format: outcome.detected_format,
+                    ai_cleaning_summary: outcome.cleaning_summary,
+                    normalized_tasks: outcome.normalized_tasks,
+                });
+            }
+            Err(message) => {
+                let mut graph = dbcanon_core::lineage::analyze_files(&inputs);
+                if !input.project_root.trim().is_empty() {
+                    let paths = ProjectPaths::new(input.project_root.trim());
+                    if let Ok(snap) = paths.annotated_snapshot() {
+                        let _ = dbcanon_core::lineage::scale::verify_graph_against_catalog(
+                            &mut graph, &snap,
+                        );
+                    }
+                }
+                return Ok(LineageAnalyzeView {
+                    graph,
+                    ai_used: false,
+                    ai_error: Some(message),
+                    ai_prompt_version: None,
+                    detected_format: None,
+                    ai_cleaning_summary: None,
+                    normalized_tasks: Vec::new(),
+                });
+            }
+        }
+    }
     let mut graph = dbcanon_core::lineage::analyze_files(&inputs);
     if !input.project_root.trim().is_empty() {
         let paths = ProjectPaths::new(input.project_root.trim());
@@ -39,6 +74,9 @@ pub(super) async fn lineage_analyze_impl(
         ai_used,
         ai_error,
         ai_prompt_version,
+        detected_format: None,
+        ai_cleaning_summary: None,
+        normalized_tasks: Vec::new(),
     })
 }
 
@@ -134,6 +172,8 @@ pub(super) async fn lineage_auto_from_catalog_impl(
         files,
         dialect: input.dialect,
         use_ai: input.use_ai,
+        custom_format_hint: String::new(),
+        ai_first: input.use_ai,
     })
     .await
 }
