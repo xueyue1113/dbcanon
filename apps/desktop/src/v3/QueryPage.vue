@@ -183,6 +183,7 @@ import {
 } from "./state";
 import { formatStamp } from "./time";
 import { pendingQueryIntent, pendingSql, type QueryIntent } from "./queryBus";
+import { askAiWithContext } from "./aiBus";
 import {
   applyCompletion,
   buildSqlCatalog,
@@ -997,6 +998,21 @@ const aiPrompt = ref("");
 const aiBusy = ref(false);
 const aiResult = ref<AiSqlAssistView | null>(null);
 const aiError = ref("");
+
+function askQueryInAiStudio(): void {
+  const sqlText = active.value?.sql?.trim() ?? "";
+  const errText = error.value?.message?.trim() ?? "";
+  const snippetParts: string[] = [];
+  if (sqlText) snippetParts.push(sqlText);
+  if (errText) snippetParts.push(`Error: ${errText}`);
+  askAiWithContext({
+    prompt: errText
+      ? (state.lang === "zh" ? "请帮我分析并修复这条 SQL 的报错，保持只读安全。" : "Analyze and fix the error in this read-only SQL.")
+      : (state.lang === "zh" ? "请帮我审阅或优化这条只读 SQL。" : "Review or optimize this read-only SQL."),
+    snippet: snippetParts.join("\n\n"),
+    autoSend: false,
+  });
+}
 
 async function runAiSqlAssist(mode: "generate" | "fix"): Promise<void> {
   const tab = active.value;
@@ -3127,6 +3143,13 @@ onMounted(() => {
             >
               {{ aiBusy ? t("queryAiWorking") : t("queryAiGenerate") }}
             </button>
+            <button
+              type="button"
+              class="btn btn-sm btn-quiet"
+              @click="askQueryInAiStudio"
+            >
+              {{ state.lang === "zh" ? "带 SQL 问 AI" : "Ask AI Studio" }}
+            </button>
           </div>
           <div v-if="aiResult || aiError" style="display:flex;align-items:center;gap:8px;justify-content:space-between;">
             <span v-if="aiError" class="section-note" style="color:var(--dc-danger,#c0392b);margin:0;">{{ aiError }}</span>
@@ -3324,6 +3347,13 @@ onMounted(() => {
           >
             <Icon name="sparkles" :size="12" />
             <span>{{ aiBusy ? t("queryAiWorking") : t("queryAiFixBtn") }}</span>
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm btn-quiet"
+            @click="askQueryInAiStudio"
+          >
+            {{ state.lang === "zh" ? "带 SQL 问 AI" : "Ask AI Studio" }}
           </button>
         </div>
         <pre v-if="errorSuggestion" class="query-error-suggestion"><code>{{ errorSuggestion }}</code></pre>

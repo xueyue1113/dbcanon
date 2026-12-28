@@ -16,6 +16,12 @@ pub(super) async fn lineage_analyze_impl(
         .map(|file| LineageInputFile::new(file.name.clone(), file.content.clone()))
         .collect();
     let mut graph = dbcanon_core::lineage::analyze_files(&inputs);
+    if !input.project_root.trim().is_empty() {
+        let paths = ProjectPaths::new(input.project_root.trim());
+        if let Ok(snap) = paths.annotated_snapshot() {
+            let _ = dbcanon_core::lineage::scale::verify_graph_against_catalog(&mut graph, &snap);
+        }
+    }
     let mut ai_used = false;
     let mut ai_error = None;
     let mut ai_prompt_version = None;
@@ -127,7 +133,7 @@ pub(super) async fn lineage_auto_from_catalog_impl(
         project_root: input.project_root,
         files,
         dialect: input.dialect,
-        use_ai: false,
+        use_ai: input.use_ai,
     })
     .await
 }

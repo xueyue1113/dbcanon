@@ -247,9 +247,10 @@ export function lineageCatalogSqlCount(project_root: string): Promise<LineageCat
 export function lineageAutoFromCatalog(
   project_root: string,
   dialect?: string | null,
+  use_ai?: boolean,
 ): Promise<LineageAnalyzeView> {
   return invoke<LineageAnalyzeView>("lineage_auto_from_catalog", {
-    input: { project_root, dialect: dialect ?? null },
+    input: { project_root, dialect: dialect ?? null, use_ai: use_ai === true },
   });
 }
 

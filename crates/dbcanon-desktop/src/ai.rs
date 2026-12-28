@@ -33,6 +33,12 @@ const EXPLAIN_DEADLINE_SECS: u64 = 30;
 #[cfg(feature = "ai")]
 const DRAFT_DEADLINE_SECS: u64 = 60;
 #[cfg(feature = "ai")]
+const SQL_ASSIST_DEADLINE_SECS: u64 = 60;
+#[cfg(feature = "ai")]
+const STUDIO_CHAT_DEADLINE_SECS: u64 = 120;
+#[cfg(feature = "ai")]
+const STUDIO_CONTEXT_MAX_CHARS: usize = 14_000;
+#[cfg(feature = "ai")]
 const LINEAGE_DEADLINE_SECS: u64 = 120;
 
 fn config_path() -> PathBuf {
@@ -1727,6 +1733,257 @@ fn table_matches_name(table_name: &str, target: &str) -> bool {
 }
 
 #[cfg(feature = "ai")]
+fn is_cjk_char(ch: char) -> bool {
+    matches!(ch, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}')
+}
+
+#[cfg(feature = "ai")]
+fn contains_cjk(text: &str) -> bool {
+    text.chars().any(is_cjk_char)
+}
+
+#[cfg(feature = "ai")]
+fn extract_at_mentions(query_text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw in query_text.split(|ch: char| {
+        ch.is_whitespace()
+            || matches!(
+                ch,
+                ',' | '，' | '。' | ';' | '；' | '(' | ')' | '（' | '）' | '?' | '？' | '!' | '！'
+            )
+    }) {
+        let trimmed = raw.trim().trim_matches(|ch| matches!(ch, '"' | '\'' | '`'));
+        let lower = trimmed.to_ascii_lowercase();
+        let target = if lower.starts_with("@table:") {
+            &trimmed["@table:".len()..]
+        } else if lower.starts_with("@lineage:") {
+            &trimmed["@lineage:".len()..]
+        } else {
+            continue;
+        };
+        let cleaned = target.trim();
+        if !cleaned.is_empty() && seen.insert(cleaned.to_ascii_lowercase()) {
+            out.push(cleaned.to_string());
+        }
+    }
+    out
+}
+
+#[cfg(feature = "ai")]
+fn extract_search_tokens(query_text: &str) -> (Vec<String>, Vec<String>) {
+    let stop_ascii = [
+        "the", "and", "for", "are", "with", "from", "what", "how", "can", "you", "that", "this",
+        "have", "has", "show", "list", "table", "tables", "column", "columns", "field", "fields",
+        "sql", "select", "where", "into", "join", "left", "right", "inner", "outer", "order",
+        "group", "limit", "all", "about", "please", "tell", "give", "find",
+    ];
+    let stop_cjk = [
+        "哪些",
+        "什么",
+        "如何",
+        "怎么",
+        "一下",
+        "帮我",
+        "查询",
+        "给我",
+        "是否",
+        "现在",
+        "目前",
+        "这个",
+        "那个",
+        "可以",
+        "请问",
+        "谢谢",
+        "字段",
+        "数据",
+        "所有",
+        "多少",
+        "有没有",
+        "以及",
+        "关于",
+        "查看",
+        "分析",
+        "统计",
+        "有哪些",
+        "表的",
+        "里面",
+        "其中",
+    ];
+
+    let mut ascii_tokens = Vec::new();
+    let mut ascii_seen = std::collections::HashSet::new();
+    let mut current_ascii = String::new();
+    for ch in query_text.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            current_ascii.push(ch.to_ascii_lowercase());
+        } else if !current_ascii.is_empty() {
+            let tok = std::mem::take(&mut current_ascii);
+            if tok.len() >= 2
+                && !stop_ascii.contains(&tok.as_str())
+                && ascii_seen.insert(tok.clone())
+            {
+                ascii_tokens.push(tok.clone());
+            }
+            for part in tok.split('_') {
+                if part.len() >= 3
+                    && !stop_ascii.contains(&part)
+                    && ascii_seen.insert(part.to_string())
+                {
+                    ascii_tokens.push(part.to_string());
+                }
+            }
+        }
+    }
+    if !current_ascii.is_empty() {
+        if current_ascii.len() >= 2
+            && !stop_ascii.contains(&current_ascii.as_str())
+            && ascii_seen.insert(current_ascii.clone())
+        {
+            ascii_tokens.push(current_ascii.clone());
+        }
+        for part in current_ascii.split('_') {
+            if part.len() >= 3 && !stop_ascii.contains(&part) && ascii_seen.insert(part.to_string())
+            {
+                ascii_tokens.push(part.to_string());
+            }
+        }
+    }
+
+    let mut cjk_tokens = Vec::new();
+    let mut cjk_seen = std::collections::HashSet::new();
+    let mut cjk_run: Vec<char> = Vec::new();
+    let flush_cjk = |run: &mut Vec<char>,
+                     tokens: &mut Vec<String>,
+                     seen: &mut std::collections::HashSet<String>| {
+        if run.len() >= 2 {
+            for win in run.windows(2) {
+                let gram: String = win.iter().collect();
+                if !stop_cjk.contains(&gram.as_str()) && seen.insert(gram.clone()) {
+                    tokens.push(gram);
+                }
+            }
+            if run.len() >= 3 && run.len() <= 6 {
+                let whole: String = run.iter().collect();
+                if !stop_cjk.contains(&whole.as_str()) && seen.insert(whole.clone()) {
+                    tokens.push(whole);
+                }
+            }
+        }
+        run.clear();
+    };
+    for ch in query_text.chars() {
+        if is_cjk_char(ch) {
+            cjk_run.push(ch);
+        } else if !cjk_run.is_empty() {
+            flush_cjk(&mut cjk_run, &mut cjk_tokens, &mut cjk_seen);
+        }
+    }
+    if !cjk_run.is_empty() {
+        flush_cjk(&mut cjk_run, &mut cjk_tokens, &mut cjk_seen);
+    }
+
+    (ascii_tokens, cjk_tokens)
+}
+
+#[cfg(feature = "ai")]
+fn score_table_for_query(
+    table: &dbcanon_types::TableMeta,
+    prioritized: &[String],
+    lower_query: &str,
+    ascii_tokens: &[String],
+    cjk_tokens: &[String],
+) -> i32 {
+    let mut score = 0i32;
+    let lower_name = table.name.to_ascii_lowercase();
+    let bare = lower_name
+        .rsplit_once('.')
+        .map(|(_, b)| b)
+        .unwrap_or(&lower_name);
+
+    if prioritized
+        .iter()
+        .any(|name| table_matches_name(&table.name, name))
+    {
+        score += 10_000;
+    }
+
+    let at_table = format!("@table:{lower_name}");
+    let bare_table = format!("@table:{bare}");
+    let at_lineage = format!("@lineage:{lower_name}");
+    let bare_lineage = format!("@lineage:{bare}");
+    if lower_query.contains(&at_table)
+        || lower_query.contains(&bare_table)
+        || lower_query.contains(&at_lineage)
+        || lower_query.contains(&bare_lineage)
+    {
+        score += 5_000;
+    }
+
+    if (lower_name.len() >= 3 && lower_query.contains(&lower_name))
+        || (bare.len() >= 3 && lower_query.contains(bare))
+    {
+        score += 500;
+    }
+
+    for tok in ascii_tokens {
+        if lower_name.contains(tok) {
+            score += 40;
+        }
+    }
+
+    if let Some(comment) = table
+        .comment
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+    {
+        let comment_lower = comment.to_ascii_lowercase();
+        for tok in ascii_tokens {
+            if comment_lower.contains(tok) {
+                score += 25;
+            }
+        }
+        for gram in cjk_tokens {
+            if comment.contains(gram) {
+                score += if gram.chars().count() >= 3 { 60 } else { 30 };
+            }
+        }
+    }
+
+    let mut col_score = 0i32;
+    let mut matched_ascii_cols = std::collections::HashSet::new();
+    let mut matched_cjk_cols = std::collections::HashSet::new();
+    for col in &table.columns {
+        let col_lower = col.name.to_ascii_lowercase();
+        for tok in ascii_tokens {
+            if col_lower.contains(tok) && matched_ascii_cols.insert(tok.as_str()) {
+                col_score += 15;
+            }
+        }
+        if let Some(comment) = col
+            .comment
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+        {
+            let comment_lower = comment.to_ascii_lowercase();
+            for tok in ascii_tokens {
+                if comment_lower.contains(tok) && matched_ascii_cols.insert(tok.as_str()) {
+                    col_score += 12;
+                }
+            }
+            for gram in cjk_tokens {
+                if comment.contains(gram) && matched_cjk_cols.insert(gram.as_str()) {
+                    col_score += if gram.chars().count() >= 3 { 36 } else { 18 };
+                }
+            }
+        }
+    }
+    score + col_score.min(180)
+}
+
+#[cfg(feature = "ai")]
 fn build_schema_context(
     catalog: &dbcanon_types::Catalog,
     prioritized: &[String],
@@ -1735,62 +1992,57 @@ fn build_schema_context(
     max_cols_per_table: usize,
 ) -> (String, Vec<AiStudioCitation>) {
     let lower_query = query_text.to_ascii_lowercase();
-    let mut selected_indices = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let (ascii_tokens, cjk_tokens) = extract_search_tokens(query_text);
 
-    for (idx, table) in catalog.tables.iter().enumerate() {
-        if prioritized
-            .iter()
-            .any(|name| table_matches_name(&table.name, name))
-            && seen.insert(idx)
-        {
-            selected_indices.push(idx);
-        }
-    }
-
-    for (idx, table) in catalog.tables.iter().enumerate() {
-        if selected_indices.len() >= max_tables {
-            break;
-        }
-        let lower_name = table.name.to_ascii_lowercase();
-        let bare = lower_name
-            .rsplit_once('.')
-            .map(|(_, b)| b)
-            .unwrap_or(&lower_name);
-        let at_ref = format!("@table:{lower_name}");
-        let bare_ref = format!("@table:{bare}");
-        let mentioned = lower_query.contains(&at_ref)
-            || lower_query.contains(&bare_ref)
-            || (lower_name.len() >= 3 && lower_query.contains(&lower_name))
-            || (bare.len() >= 3 && lower_query.contains(bare));
-        if mentioned && seen.insert(idx) {
-            selected_indices.push(idx);
-        }
-    }
-
-    for (idx, _) in catalog.tables.iter().enumerate() {
-        if selected_indices.len() >= max_tables {
-            break;
-        }
-        if seen.insert(idx) {
-            selected_indices.push(idx);
-        }
-    }
+    let mut scored: Vec<(i32, usize)> = catalog
+        .tables
+        .iter()
+        .enumerate()
+        .map(|(idx, table)| {
+            (
+                score_table_for_query(table, prioritized, &lower_query, &ascii_tokens, &cjk_tokens),
+                idx,
+            )
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
 
     let mut lines = Vec::new();
     let mut citations = Vec::new();
-    for idx in selected_indices.into_iter().take(max_tables) {
+    for (_, idx) in scored.into_iter().take(max_tables) {
         let table = &catalog.tables[idx];
         citations.push(AiStudioCitation {
             label: table.name.clone(),
             target: "table".to_string(),
             ref_id: table.name.clone(),
         });
-        let cols = table
+        let mut col_order: Vec<(u8, usize)> = table
             .columns
             .iter()
+            .enumerate()
+            .map(|(c_idx, col)| {
+                let col_lower = col.name.to_ascii_lowercase();
+                let comment = col.comment.as_deref().unwrap_or("");
+                let comment_lower = comment.to_ascii_lowercase();
+                let matched = ascii_tokens
+                    .iter()
+                    .any(|tok| col_lower.contains(tok) || comment_lower.contains(tok))
+                    || cjk_tokens.iter().any(|gram| comment.contains(gram));
+                (if matched || col.primary_key { 0 } else { 1 }, c_idx)
+            })
+            .collect();
+        col_order.sort_by_key(|(rank, c_idx)| (*rank, *c_idx));
+        let mut chosen_indices: Vec<usize> = col_order
+            .into_iter()
             .take(max_cols_per_table)
-            .map(|col| {
+            .map(|(_, c_idx)| c_idx)
+            .collect();
+        chosen_indices.sort_unstable();
+
+        let cols = chosen_indices
+            .into_iter()
+            .map(|c_idx| {
+                let col = &table.columns[c_idx];
                 let mut part = format!("{} {}", col.name, col.data_type);
                 if col.primary_key {
                     part.push_str(" PK");
@@ -1819,6 +2071,316 @@ fn build_schema_context(
         lines.push(format!("- {}{}: {}", table.name, table_comment, cols));
     }
     (lines.join("\n"), citations)
+}
+
+#[cfg(feature = "ai")]
+fn build_catalog_posture_summary(catalog: &dbcanon_types::Catalog) -> String {
+    if catalog.tables.is_empty() {
+        return String::new();
+    }
+    let mut total_tables = 0usize;
+    let mut total_views = 0usize;
+    let mut total_columns = 0usize;
+    let mut annotated_columns = 0usize;
+    for table in &catalog.tables {
+        if table.kind.to_ascii_lowercase().contains("view") {
+            total_views += 1;
+        } else {
+            total_tables += 1;
+        }
+        for col in &table.columns {
+            total_columns += 1;
+            if col
+                .comment
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|c| !c.is_empty())
+            {
+                annotated_columns += 1;
+            }
+        }
+    }
+    let unannotated = total_columns.saturating_sub(annotated_columns);
+    let pct = if total_columns == 0 {
+        0.0
+    } else {
+        (annotated_columns as f64 / total_columns as f64) * 100.0
+    };
+    format!(
+        "Tables: {total_tables}, Views: {total_views}, Columns: {total_columns}, Comment coverage: {pct:.1}% ({unannotated} unannotated)"
+    )
+}
+
+#[cfg(feature = "ai")]
+fn asset_status_label(status: AssetStatus) -> &'static str {
+    match status {
+        AssetStatus::Confirmed => "confirmed",
+        AssetStatus::Inferred => "inferred",
+        AssetStatus::Conflict => "conflict",
+        AssetStatus::Pending => "pending",
+    }
+}
+
+#[cfg(feature = "ai")]
+fn build_governance_issues_context(paths: &ProjectPaths) -> String {
+    let Ok(registry) = paths.load_registry() else {
+        return String::new();
+    };
+    let mut lines = Vec::new();
+
+    let mut groups: std::collections::BTreeMap<
+        String,
+        (
+            String,
+            std::collections::HashSet<String>,
+            std::collections::HashSet<String>,
+            bool,
+            bool,
+        ),
+    > = std::collections::BTreeMap::new();
+    for mapping in &registry.field_mappings {
+        let key = mapping.field.column.to_ascii_lowercase();
+        let entry = groups.entry(key).or_insert_with(|| {
+            (
+                mapping.field.column.clone(),
+                std::collections::HashSet::new(),
+                std::collections::HashSet::new(),
+                false,
+                false,
+            )
+        });
+        entry.1.insert(mapping.field.table.clone());
+        if let Some(concept_id) = mapping
+            .concept_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            entry.2.insert(concept_id.to_string());
+        }
+        if mapping.status == AssetStatus::Conflict {
+            entry.3 = true;
+        }
+        if mapping.status != AssetStatus::Confirmed {
+            entry.4 = true;
+        }
+    }
+    let mut open_groups: Vec<(bool, usize, String, &'static str)> = groups
+        .into_values()
+        .filter(|(_, _, concepts, has_conflict, has_unconfirmed)| {
+            *has_conflict || *has_unconfirmed || concepts.len() > 1
+        })
+        .map(|(col_name, tables, concepts, has_conflict, _)| {
+            let divergent = has_conflict || concepts.len() > 1;
+            let status = if has_conflict {
+                "conflict"
+            } else if concepts.len() > 1 {
+                "divergent"
+            } else {
+                "unconfirmed"
+            };
+            (divergent, tables.len(), col_name, status)
+        })
+        .collect();
+    open_groups.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+
+    if !open_groups.is_empty() {
+        lines.push("Top divergent/unconfirmed column groups:".to_string());
+        for (_, table_count, name, status) in open_groups.into_iter().take(8) {
+            lines.push(format!("- {name} (tables={table_count}, status={status})"));
+        }
+    }
+
+    let open_issues: Vec<_> = registry
+        .issues
+        .iter()
+        .filter(|issue| issue.status != AssetStatus::Confirmed)
+        .collect();
+    if !open_issues.is_empty() {
+        lines.push(format!(
+            "Open registry issues (total={}):",
+            open_issues.len()
+        ));
+        for issue in open_issues.into_iter().take(8) {
+            let summary = issue
+                .evidence
+                .first()
+                .map(|ev| truncate_chars(&ev.summary, 80))
+                .unwrap_or_default();
+            lines.push(format!(
+                "- [{}/{}] {} (refs={}): {}",
+                issue.severity,
+                asset_status_label(issue.status),
+                issue.kind,
+                issue.evidence.len(),
+                summary
+            ));
+        }
+    }
+
+    lines.join("\n")
+}
+
+#[cfg(feature = "ai")]
+fn build_lineage_workspace_context(
+    project_root: &str,
+    focus_tables: &[String],
+) -> (String, Vec<AiStudioCitation>) {
+    let root = Path::new(project_root);
+    let Ok(entries) = dbcanon_core::lineage::list_graphs(root) else {
+        return (String::new(), Vec::new());
+    };
+    if entries.is_empty() {
+        return (String::new(), Vec::new());
+    }
+
+    let mut lines = Vec::new();
+    let mut lineage_citations = Vec::new();
+    let target_tables: Vec<&str> = focus_tables.iter().take(8).map(String::as_str).collect();
+    let mut matched_any_table = false;
+
+    for entry in entries.iter().take(3) {
+        let Ok(graph) = dbcanon_core::lineage::load_graph(root, &entry.id) else {
+            continue;
+        };
+        let node_names: std::collections::HashMap<&str, String> = graph
+            .nodes
+            .iter()
+            .map(|node| {
+                let full = match node
+                    .schema
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(schema) if !node.name.contains('.') => format!("{schema}.{}", node.name),
+                    _ => node.name.clone(),
+                };
+                (node.id.as_str(), full)
+            })
+            .collect();
+        let mut graph_lines = Vec::new();
+
+        let matches_table = |node_name: &str, target: &str| -> bool {
+            if table_matches_name(node_name, target) {
+                return true;
+            }
+            let target_bare = target.rsplit_once('.').map(|(_, b)| b).unwrap_or(target);
+            let node_bare = node_name
+                .rsplit_once('.')
+                .map(|(_, b)| b)
+                .unwrap_or(node_name);
+            node_bare.eq_ignore_ascii_case(target_bare)
+        };
+
+        for target in &target_tables {
+            let mut upstream: Vec<String> = Vec::new();
+            let mut downstream: Vec<String> = Vec::new();
+            let mut up_seen = std::collections::HashSet::new();
+            let mut down_seen = std::collections::HashSet::new();
+            for edge in &graph.edges {
+                let src_name = node_names
+                    .get(edge.source_node_id.as_str())
+                    .map(String::as_str)
+                    .unwrap_or(edge.source_node_id.as_str());
+                let dst_name = node_names
+                    .get(edge.target_node_id.as_str())
+                    .map(String::as_str)
+                    .unwrap_or(edge.target_node_id.as_str());
+                if matches_table(dst_name, target)
+                    && !matches_table(src_name, target)
+                    && up_seen.insert(src_name)
+                {
+                    upstream.push(src_name.to_string());
+                }
+                if matches_table(src_name, target)
+                    && !matches_table(dst_name, target)
+                    && down_seen.insert(dst_name)
+                {
+                    downstream.push(dst_name.to_string());
+                }
+            }
+            if !upstream.is_empty() || !downstream.is_empty() {
+                matched_any_table = true;
+                upstream.truncate(8);
+                downstream.truncate(8);
+                let up_text = if upstream.is_empty() {
+                    "-".to_string()
+                } else {
+                    upstream.join(", ")
+                };
+                let down_text = if downstream.is_empty() {
+                    "-".to_string()
+                } else {
+                    downstream.join(", ")
+                };
+                graph_lines.push(format!(
+                    "- {target}: upstream=[{up_text}] | downstream=[{down_text}]"
+                ));
+            }
+        }
+
+        if !graph_lines.is_empty() {
+            lines.push(format!(
+                "Graph '{}' (nodes={}, edges={}):",
+                graph.name,
+                graph.nodes.len(),
+                graph.edges.len()
+            ));
+            lines.extend(graph_lines);
+            lineage_citations.push(AiStudioCitation {
+                label: format!("lineage:{}", graph.name),
+                target: "lineage".to_string(),
+                ref_id: graph.id.clone(),
+            });
+        } else if !matched_any_table && lines.len() < 8 {
+            lines.push(format!(
+                "Graph '{}' (nodes={}, edges={})",
+                graph.name,
+                graph.nodes.len(),
+                graph.edges.len()
+            ));
+            let mut edge_seen = std::collections::HashSet::new();
+            for edge in &graph.edges {
+                if edge_seen.len() >= 6 {
+                    break;
+                }
+                let src = node_names
+                    .get(edge.source_node_id.as_str())
+                    .map(String::as_str)
+                    .unwrap_or(edge.source_node_id.as_str());
+                let dst = node_names
+                    .get(edge.target_node_id.as_str())
+                    .map(String::as_str)
+                    .unwrap_or(edge.target_node_id.as_str());
+                let pair = format!("{src} -> {dst}");
+                if edge_seen.insert(pair.clone()) {
+                    lines.push(format!("- {pair}"));
+                }
+            }
+            lineage_citations.push(AiStudioCitation {
+                label: format!("lineage:{}", graph.name),
+                target: "lineage".to_string(),
+                ref_id: graph.id.clone(),
+            });
+        }
+    }
+
+    (lines.join("\n"), lineage_citations)
+}
+
+#[cfg(feature = "ai")]
+fn truncate_block_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut clipped: String = text.chars().take(max_chars).collect();
+    clipped.push_str("\n...");
+    clipped
 }
 
 #[cfg(feature = "ai")]
@@ -1936,13 +2498,32 @@ async fn run_studio_chat(input: AiStudioChatInput) -> Result<AiStudioChatView, A
         let sanitized_prompt = sanitized.text;
 
         let root_str = input.project_root.trim();
+        let mut prioritized = input.pinned_tables.clone();
+        for mention in extract_at_mentions(&sanitized_prompt) {
+            if !prioritized
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&mention))
+            {
+                prioritized.push(mention);
+            }
+        }
         let mut citations = Vec::new();
+        let mut posture_block = String::new();
         let mut schema_block = String::new();
+        let mut issues_block = String::new();
+        let mut lineage_block = String::new();
         if !root_str.is_empty() {
+            let paths = ProjectPaths::new(root_str);
             if let Ok(snapshot) = annotated_snapshot(Path::new(root_str)) {
+                let raw_posture = build_catalog_posture_summary(&snapshot.catalog);
+                if !raw_posture.is_empty() {
+                    let san_posture = sanitizer.sanitize(&raw_posture);
+                    redactions_count += san_posture.redactions_count;
+                    posture_block = san_posture.text;
+                }
                 let (raw_schema, found_citations) = build_schema_context(
                     &snapshot.catalog,
-                    &input.pinned_tables,
+                    &prioritized,
                     &sanitized_prompt,
                     12,
                     24,
@@ -1951,6 +2532,29 @@ async fn run_studio_chat(input: AiStudioChatInput) -> Result<AiStudioChatView, A
                 redactions_count += san_schema.redactions_count;
                 schema_block = san_schema.text;
                 citations = found_citations;
+            }
+            let raw_issues = build_governance_issues_context(&paths);
+            if !raw_issues.is_empty() {
+                let san_issues = sanitizer.sanitize(&raw_issues);
+                redactions_count += san_issues.redactions_count;
+                issues_block = san_issues.text;
+            }
+            let mut lineage_focus: Vec<String> = prioritized.clone();
+            for cite in &citations {
+                if !lineage_focus
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(&cite.ref_id))
+                {
+                    lineage_focus.push(cite.ref_id.clone());
+                }
+            }
+            let (raw_lineage, lineage_citations) =
+                build_lineage_workspace_context(root_str, &lineage_focus);
+            if !raw_lineage.is_empty() {
+                let san_lineage = sanitizer.sanitize(&raw_lineage);
+                redactions_count += san_lineage.redactions_count;
+                lineage_block = san_lineage.text;
+                citations.extend(lineage_citations);
             }
         }
 
@@ -1983,18 +2587,36 @@ async fn run_studio_chat(input: AiStudioChatInput) -> Result<AiStudioChatView, A
             kb_block = kb_lines.join("\n");
         }
 
+        let language_rule = if contains_cjk(&sanitized_prompt) {
+            "Respond in Simplified Chinese."
+        } else {
+            "Respond in the same language as the user's question."
+        };
         let mut system_parts = vec![
             persona_system_prompt(&input.persona).to_string(),
-            "Rules: provide read-only governance guidance only. Cite real table names from the schema context. If proposing a read-only SELECT or WITH query, put it in a single ```sql fenced block. Never fabricate tables or emit destructive DML/DDL.".to_string(),
+            format!(
+                "Rules: {language_rule} Provide read-only governance guidance grounded strictly in the workspace context below (catalog posture, schema, governance issues, lineage, and knowledge base). Cite real table and column names from context. If proposing a read-only SELECT or WITH query, put it in a single ```sql fenced block. Never fabricate tables or emit destructive DML/DDL."
+            ),
         ];
+        if !posture_block.is_empty() {
+            system_parts.push(format!("Catalog posture:\n{posture_block}"));
+        }
         if !schema_block.is_empty() {
             system_parts.push(format!("Workspace schema:\n{schema_block}"));
+        }
+        if !issues_block.is_empty() {
+            system_parts.push(format!("Open governance issues:\n{issues_block}"));
+        }
+        if !lineage_block.is_empty() {
+            system_parts.push(format!("Saved lineage context:\n{lineage_block}"));
         }
         if !kb_block.is_empty() {
             system_parts.push(format!("Knowledge base snippets:\n{kb_block}"));
         }
+        let system_prompt =
+            truncate_block_chars(&system_parts.join("\n\n"), STUDIO_CONTEXT_MAX_CHARS);
 
-        let mut messages = vec![ChatMessage::system(system_parts.join("\n\n"))];
+        let mut messages = vec![ChatMessage::system(system_prompt)];
         let history_skip = input.history.len().saturating_sub(10);
         for item in input.history.iter().skip(history_skip) {
             let trimmed = item.content.trim();
@@ -2016,7 +2638,7 @@ async fn run_studio_chat(input: AiStudioChatInput) -> Result<AiStudioChatView, A
         let provider = identity.kind.code().to_string();
         let model = identity.model;
         let request = ChatRequest::new(messages);
-        let response = model_call(EXPLAIN_DEADLINE_SECS, async move {
+        let response = model_call(STUDIO_CHAT_DEADLINE_SECS, async move {
             client.complete(&request).await
         })
         .await?;
@@ -2120,7 +2742,7 @@ async fn run_sql_assist(input: AiSqlAssistInput) -> Result<AiSqlAssistView, AiEr
         let provider = identity.kind.code().to_string();
         let model = identity.model;
         let request = ChatRequest::exchange(system, user_parts.join("\n\n"));
-        let response = model_call(EXPLAIN_DEADLINE_SECS, async move {
+        let response = model_call(SQL_ASSIST_DEADLINE_SECS, async move {
             client.complete(&request).await
         })
         .await?;
@@ -2571,5 +3193,83 @@ mod tests {
         }));
         assert!(matches!(outcome, deadline::Outcome::TimedOut));
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[cfg(feature = "ai")]
+    #[test]
+    fn schema_context_matches_chinese_comments_and_lineage_mentions() {
+        let catalog = dbcanon_types::Catalog {
+            tables: vec![
+                dbcanon_types::TableMeta {
+                    name: "ods.sys_log".to_string(),
+                    kind: "TABLE".to_string(),
+                    comment: Some("系统日志".to_string()),
+                    columns: vec![dbcanon_types::ColumnMeta {
+                        name: "id".to_string(),
+                        data_type: "BIGINT".to_string(),
+                        nullable: false,
+                        comment: Some("主键".to_string()),
+                        primary_key: true,
+                        unique: true,
+                        comment_source: None,
+                    }],
+                },
+                dbcanon_types::TableMeta {
+                    name: "dw.dwd_store_sales".to_string(),
+                    kind: "TABLE".to_string(),
+                    comment: Some("门店日销量明细表".to_string()),
+                    columns: vec![dbcanon_types::ColumnMeta {
+                        name: "sales_qty".to_string(),
+                        data_type: "DECIMAL".to_string(),
+                        nullable: true,
+                        comment: Some("门店销量".to_string()),
+                        primary_key: false,
+                        unique: false,
+                        comment_source: None,
+                    }],
+                },
+            ],
+            foreign_keys: dbcanon_types::ForeignKeys::default(),
+        };
+        let mentions = extract_at_mentions(
+            "看看 @lineage:ods.sys_log 和 @table:dw.dwd_store_sales，有哪些字段？",
+        );
+        assert_eq!(
+            mentions,
+            vec!["ods.sys_log".to_string(), "dw.dwd_store_sales".to_string()]
+        );
+        let (ctx, cites) = build_schema_context(&catalog, &[], "门店销量表有哪些字段", 1, 10);
+        assert!(ctx.contains("dw.dwd_store_sales"));
+        assert_eq!(cites[0].ref_id, "dw.dwd_store_sales");
+        let posture = build_catalog_posture_summary(&catalog);
+        assert!(posture.contains("Tables: 2"));
+        assert!(posture.contains("Comment coverage: 100.0%"));
+    }
+
+    #[cfg(feature = "ai")]
+    #[test]
+    fn workspace_grounding_loads_issues_and_saved_lineage() {
+        let dir = fixture("studioctx");
+        let paths = ProjectPaths::new(&dir);
+        let mut reg = paths.load_registry().unwrap();
+        reg.field_mappings[0].concept_id = Some("c_member".to_string());
+        reg.field_mappings[0].status = AssetStatus::Conflict;
+        paths.save_registry_replace(&reg).unwrap();
+        let issues_ctx = build_governance_issues_context(&paths);
+        assert!(issues_ctx.contains("member_code"));
+        assert!(issues_ctx.contains("conflict"));
+
+        let graph =
+            dbcanon_core::lineage::analyze_files(&[dbcanon_core::lineage::LineageInputFile::new(
+                "etl.sql",
+                "INSERT INTO dw.dwd_order (id) SELECT o.id FROM ods.ods_order o;",
+            )]);
+        let mut saved = graph;
+        dbcanon_core::lineage::save_graph(&dir, "订单血缘", &mut saved).unwrap();
+        let (lineage_ctx, cites) =
+            build_lineage_workspace_context(&dir.to_string_lossy(), &["dw.dwd_order".to_string()]);
+        assert!(lineage_ctx.contains("ods.ods_order"));
+        assert!(cites.iter().any(|c| c.target == "lineage"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

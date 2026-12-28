@@ -41,6 +41,7 @@ const AI_MODEL_PLACEHOLDERS: Record<string, string> = {
 };
 
 const aiKeyVisible = ref(false);
+const lastAiKind = ref("disabled");
 const aiForm = reactive({
   kind: "disabled",
   base_url: "",
@@ -48,6 +49,13 @@ const aiForm = reactive({
   api_key: "",
   lineage_enabled: false,
 });
+
+function onAiKindChange(): void {
+  if (lastAiKind.value === "disabled" && aiForm.kind !== "disabled") {
+    aiForm.lineage_enabled = true;
+  }
+  lastAiKind.value = aiForm.kind;
+}
 
 const aiBasePlaceholder = computed(
   () => AI_BASE_DEFAULTS[aiForm.kind] ?? "https://api.example.com/v1",
@@ -149,6 +157,7 @@ function applyAiView(view: AiConfigView): void {
   aiView.value = view;
   aiConfig.value = view;
   aiForm.kind = normalizeAiKind(view.kind);
+  lastAiKind.value = aiForm.kind;
   aiForm.base_url = view.base_url ?? "";
   aiForm.model = view.model ?? "";
   aiForm.api_key = "";
@@ -380,7 +389,7 @@ defineExpose({
     <div class="setting-row">
       <span class="setting-label">{{ t("settingAiFormat") }}</span>
       <div class="setting-model-control ai-wide-control">
-        <select v-model="aiForm.kind" class="select" :aria-label="t('settingAiFormat')">
+        <select v-model="aiForm.kind" class="select" :aria-label="t('settingAiFormat')" @change="onAiKindChange">
           <option v-for="kind in AI_FORMATS" :key="kind" :value="kind">{{ aiFormatLabel(kind) }}</option>
         </select>
         <span class="section-note">{{ t("settingAiFormatHint") }}</span>

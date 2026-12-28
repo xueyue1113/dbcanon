@@ -8,6 +8,7 @@ export interface AiContextPayload {
   slashCommand?: string;
   snippet?: string;
   persona?: string;
+  autoSend?: boolean;
 }
 
 export const pendingAiContext = ref<AiContextPayload | null>(null);

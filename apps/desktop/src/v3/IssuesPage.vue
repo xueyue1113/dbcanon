@@ -48,11 +48,9 @@ import {
 import { formatStamp } from "./time";
 import { handleHorizontalResizeKey, startHorizontalResize } from "./resize";
 import { tryCopyText } from "./clipboard";
+import { askAiWithContext } from "./aiBus";
 import { useVirtualList } from "./composables/useVirtualList";
-import {
-  aiExplainIssue,
-  type AiExplainView,
-} from "./api";
+import { aiExplainIssue, type AiExplainView } from "./api";
 import {
   semanticReopen,
   semanticReport,
@@ -1209,6 +1207,30 @@ function toggleTables(key: string): void {
   expandedTables.value = { ...expandedTables.value, [key]: !expandedTables.value[key] };
 }
 
+function openIssueInAiStudio(): void {
+  const row = selected.value;
+  if (!row) {
+    askAiWithContext({
+      prompt: state.lang === "zh" ? "请分析当前字段口径冲突并给出统一命名与注释建议。" : "Analyze current field meaning conflicts and suggest unified naming and comments.",
+      autoSend: false,
+    });
+    return;
+  }
+  const tables = Array.from(new Set(members.value.map((m) => m.table).filter(Boolean))).slice(0, 10);
+  const meanings = Array.from(new Set(members.value.map((m) => (m.comment ?? "").trim()).filter(Boolean))).slice(0, 6);
+  const snippet = [
+    `Field group: ${row.name ?? ""}`,
+    tables.length ? `Affected tables: ${tables.join(", ")}` : "",
+    meanings.length ? `Conflicting meanings: ${meanings.join(" | ")}` : "",
+  ].filter(Boolean).join("\n");
+  askAiWithContext({
+    table: tables[0],
+    prompt: state.lang === "zh" ? `请帮我收敛字段「${row.name ?? ""}」的口径冲突，并给出推荐标准含义与治理建议。` : `Help resolve meaning conflicts for field "${row.name ?? ""}" and propose a standard definition.`,
+    snippet,
+    autoSend: false,
+  });
+}
+
 function rememberActor(): void {
   try {
     localStorage.setItem("dbcanon.v3.actor", actor.value.trim());
@@ -1907,7 +1929,7 @@ onBeforeUnmount(() => {
           v-if="tab === 'ai_requests'"
           type="button"
           class="btn btn-sm btn-primary"
-          @click="go('ai')"
+          @click="openIssueInAiStudio()"
         >
           <Icon name="sparkles" :size="12" />
           <span>{{ t("issueOpenAiStudio") }}</span>

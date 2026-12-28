@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onActivated, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import { consumePendingAiContext, formatContextPrompt, pendingAiContext } from "./aiBus";
 import {
@@ -27,6 +27,7 @@ import {
   type AiStudioKbHit,
   type MentionCandidate,
   type StudioCitation,
+  type StudioMessage,
   type StudioPersonaId,
   type StudioSession,
   type YamlDiffCard,
@@ -35,6 +36,7 @@ import { useQueryPreset } from "./queryBus";
 import {
   aiConfig,
   go,
+  loadAiConfig,
   openLineageForTable,
   openTable,
   overview,
@@ -63,6 +65,8 @@ const renamingSessionId = ref("");
 const renamingTitle = ref("");
 const confirmDeleteId = ref("");
 const draft = ref("");
+const composerRef = ref<HTMLTextAreaElement | null>(null);
+const providerErrorIds = ref<Record<string, boolean>>({});
 const sending = ref(false);
 const editingDiffId = ref("");
 const editingDiffText = ref("");
@@ -94,8 +98,7 @@ const tableNames = computed<string[]>(() => {
 const isAiConfigured = computed(() => {
   const cfg = aiConfig.value;
   if (!cfg || !cfg.feature_enabled) return false;
-  if (!cfg.kind || cfg.kind === "disabled") return false;
-  return Boolean(cfg.has_key || cfg.kind === "ollama" || cfg.base_url);
+  return Boolean(cfg.kind && cfg.kind !== "disabled");
 });
 
 const mentionCandidates = computed<MentionCandidate[]>(() => {
@@ -257,7 +260,29 @@ function applySlashCommand(template: string): void {
 
 function runStarterPrompt(promptText: string): void {
   draft.value = promptText;
-  sendPrompt();
+  if (isAiConfigured.value && !storageSettings.value.airGappedMode) {
+    void sendPrompt();
+  } else {
+    composerRef.value?.focus();
+  }
+}
+
+function onComposerKeydown(e: KeyboardEvent): void {
+  if (e.isComposing) return;
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    void sendPrompt();
+    return;
+  }
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    void sendPrompt();
+  }
+}
+
+function isProviderErrorMessage(msg: StudioMessage): boolean {
+  if (msg.role !== "assistant") return false;
+  return Boolean(providerErrorIds.value[msg.id]) || msg.content.startsWith(t("studioProviderErrorPrefix"));
 }
 
 function insertMention(item: MentionCandidate): void {
@@ -469,12 +494,15 @@ async function sendPrompt(): Promise<void> {
   } catch (err) {
     if (seq !== requestSeq) return;
     const message = err instanceof Error ? err.message : String(err);
-    if (message.includes("NOT_CONFIGURED") || message.includes("FEATURE_DISABLED")) {
+    const lowerMessage = message.toLowerCase();
+    if (lowerMessage.includes("not_configured") || lowerMessage.includes("feature_disabled")) {
       await runLocalFallbackSearch(session, sanitized.sanitized, seq, t("studioConfigBannerUnconfigured"));
       return;
     }
+    const errMsgId = `a-${Date.now().toString(36)}`;
+    providerErrorIds.value = { ...providerErrorIds.value, [errMsgId]: true };
     session.messages.push({
-      id: `a-${Date.now().toString(36)}`,
+      id: errMsgId,
       role: "assistant",
       content: `${t("studioProviderErrorPrefix")}${message}`,
       createdAt: new Date().toISOString(),
@@ -541,10 +569,22 @@ function applyIncomingContext(): void {
     });
     persist();
   }
+  if (payload.autoSend && isAiConfigured.value && !storageSettings.value.airGappedMode) {
+    void sendPrompt();
+  } else {
+    composerRef.value?.focus();
+  }
 }
 
 onMounted(() => {
   storageSettings.value = loadStorageSettings();
+  void loadAiConfig();
+  applyIncomingContext();
+});
+
+onActivated(() => {
+  storageSettings.value = loadStorageSettings();
+  void loadAiConfig();
   applyIncomingContext();
 });
 
@@ -568,7 +608,10 @@ function planStepLabel(step: { id: string; role: string; title: string }): strin
 watch(
   () => state.settingsOpen,
   (open) => {
-    if (!open) storageSettings.value = loadStorageSettings();
+    if (!open) {
+      storageSettings.value = loadStorageSettings();
+      void loadAiConfig();
+    }
   },
 );
 </script>
@@ -820,6 +863,12 @@ watch(
             </div>
           </div>
           <div class="studio-msg-body">{{ msg.content }}</div>
+          <div v-if="isProviderErrorMessage(msg)" class="studio-card-actions" style="margin-top:6px;">
+            <button type="button" class="btn btn-sm btn-primary" @click="openAiSettings">
+              <Icon name="settings" :size="12" />
+              <span>{{ state.lang === "zh" ? "打开 AI 设置" : "Open AI Settings" }}</span>
+            </button>
+          </div>
 
           <div v-if="msg.kbHits && msg.kbHits.length" class="studio-card">
             <div class="studio-card-head">{{ t("studioKbHitsTitle") }} ({{ msg.kbHits.length }})</div>
@@ -884,13 +933,13 @@ watch(
               <button
                 v-if="editingDiffId === msg.diffCard.id"
                 type="button"
-                class="btn btn-sm btn-teal"
+                class="btn btn-sm btn-primary"
                 @click="saveDiffEdit(msg.diffCard)"
               >
                 {{ t("studioDiffSaveEdit") }}
               </button>
               <template v-else>
-                <button type="button" class="btn btn-sm btn-teal" @click="setDiffDecision(msg.diffCard, 'accepted')">
+                <button type="button" class="btn btn-sm btn-primary" @click="setDiffDecision(msg.diffCard, 'accepted')">
                   {{ t("studioDiffAccept") }}
                 </button>
                 <button type="button" class="btn btn-sm" @click="startDiffEdit(msg.diffCard)">
@@ -918,15 +967,25 @@ watch(
 
           <div v-if="msg.citations.length" class="studio-citations">
             <span class="studio-section-label">{{ t("studioCitationsTitle") }}</span>
-            <button
-              v-for="cit in msg.citations"
-              :key="cit.id"
-              type="button"
-              class="studio-citation-chip"
-              @click="openCitation(cit)"
-            >
-              {{ cit.label }}
-            </button>
+            <template v-for="cit in msg.citations" :key="cit.id">
+              <button
+                type="button"
+                class="studio-citation-chip"
+                @click="openCitation(cit)"
+              >
+                {{ cit.label }}
+              </button>
+              <button
+                v-if="cit.target === 'table'"
+                type="button"
+                class="studio-citation-chip"
+                :title="state.lang === 'zh' ? '查看血缘' : 'Open Lineage'"
+                @click="openLineageForTable(cit.ref)"
+              >
+                <Icon name="link" :size="10" />
+                <span>{{ state.lang === "zh" ? "血缘" : "Lineage" }}</span>
+              </button>
+            </template>
           </div>
         </article>
       </div>
@@ -960,16 +1019,16 @@ watch(
 
         <div class="studio-composer-row">
           <textarea
+            ref="composerRef"
             v-model="draft"
             class="studio-textarea"
             :placeholder="t('studioComposerPlaceholder')"
-            @keydown.ctrl.enter.prevent="sendPrompt"
-            @keydown.meta.enter.prevent="sendPrompt"
+            @keydown="onComposerKeydown"
           ></textarea>
           <button v-if="sending" type="button" class="btn" @click="stopGeneration">
             {{ t("studioStop") }}
           </button>
-          <button v-else type="button" class="btn btn-teal" :disabled="!draft.trim()" @click="sendPrompt">
+          <button v-else type="button" class="btn btn-primary" :disabled="!draft.trim()" @click="sendPrompt">
             {{ t("studioSend") }}
           </button>
         </div>

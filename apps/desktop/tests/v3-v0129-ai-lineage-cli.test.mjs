@@ -1,0 +1,66 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const desktopRoot = path.resolve(here, "..");
+const repoRoot = path.resolve(desktopRoot, "..", "..");
+
+function readRepo(rel) {
+  return fs.readFileSync(path.join(repoRoot, rel), "utf8");
+}
+
+test("v0.1.29 core lineage strips csv:: prefixes and retargets schedule suffixes to catalog", () => {
+  const builder = readRepo("crates/dbcanon-core/src/lineage/builder.rs");
+  const parseSql = readRepo("crates/dbcanon-core/src/lineage/parse_sql.rs");
+  const scale = readRepo("crates/dbcanon-core/src/lineage/scale.rs");
+  assert.match(builder, /pub fn extract_container_task_name/);
+  assert.match(parseSql, /container_task/);
+  assert.match(scale, /retarget_nodes_to_catalog/);
+});
+
+test("v0.1.29 desktop lineage AI removes hidden lineage_enabled gate and expands CSV inputs", () => {
+  const aiRepair = readRepo("crates/dbcanon-desktop/src/lineage/ai_repair.rs");
+  const analyze = readRepo("crates/dbcanon-desktop/src/lineage/analyze.rs");
+  assert.match(aiRepair, /ensure_ai_configured/);
+  assert.match(aiRepair, /expand_input_files/);
+  assert.match(aiRepair, /select_ai_files/);
+  assert.doesNotMatch(aiRepair, /if !stored\.lineage_enabled/);
+  assert.match(analyze, /verify_graph_against_catalog/);
+  assert.match(analyze, /use_ai:\s*input\.use_ai/);
+});
+
+test("v0.1.29 AI Studio supports Enter send, 120s deadline, bilingual grounding, and cross-page wiring", () => {
+  const aiRs = readRepo("crates/dbcanon-desktop/src/ai.rs");
+  const studio = readRepo("apps/desktop/src/v3/AiWorkspacePage.vue");
+  const table = readRepo("apps/desktop/src/v3/TablePage.vue");
+  const lineage = readRepo("apps/desktop/src/v3/LineagePage.vue");
+  const issues = readRepo("apps/desktop/src/v3/IssuesPage.vue");
+  const query = readRepo("apps/desktop/src/v3/QueryPage.vue");
+  assert.match(aiRs, /STUDIO_CHAT_DEADLINE_SECS:\s*u64\s*=\s*120/);
+  assert.match(aiRs, /build_lineage_workspace_context/);
+  assert.match(aiRs, /build_governance_issues_context/);
+  assert.match(studio, /onComposerKeydown/);
+  assert.match(studio, /loadAiConfig/);
+  assert.doesNotMatch(studio, /btn-teal/);
+  assert.match(table, /askAiWithContext/);
+  assert.match(lineage, /askAiWithContext/);
+  assert.match(issues, /askAiWithContext/);
+  assert.match(query, /askAiWithContext/);
+});
+
+test("v0.1.29 Settings provides beginner CLI install guide and 6 Agent MCP examples including WorkBuddy and Antigravity", () => {
+  const agentRs = readRepo("crates/dbcanon-desktop/src/agent.rs");
+  const settingsConn = readRepo("apps/desktop/src/v3/settings/SettingsConnections.vue");
+  assert.match(agentRs, /WorkBuddy/);
+  assert.match(agentRs, /workbuddy/);
+  assert.match(agentRs, /antigravity/);
+  assert.match(settingsConn, /WorkBuddy/);
+  assert.match(settingsConn, /Codex/);
+  assert.match(settingsConn, /Claude/);
+  assert.match(settingsConn, /Antigravity/);
+  assert.match(settingsConn, /dbcanon-x86_64-pc-windows-msvc\.zip/);
+  assert.doesNotMatch(settingsConn, /btn-teal/);
+});

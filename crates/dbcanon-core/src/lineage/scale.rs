@@ -8,10 +8,11 @@ use dbcanon_types::governance::{
 use dbcanon_types::{AssetStatus, ScanSnapshot, TableMeta};
 use serde::{Deserialize, Serialize};
 
+use crate::lineage::builder::push_evidence;
 use crate::lineage::model::{
-    ConfidenceLevel, EvidenceType, FieldOrigin, GraphStatus, IssueSeverity, LineageEdge,
-    LineageField, LineageGraph, LineageIssue, LineageNode, NodeKind, QualityReport, RelationType,
-    VerificationStatus,
+    edge_id, merge_field, node_id_for, split_schema, ConfidenceLevel, EvidenceType, FieldOrigin,
+    GraphStatus, IssueSeverity, LineageEdge, LineageField, LineageGraph, LineageIssue, LineageNode,
+    NodeKind, QualityReport, RelationType, VerificationStatus,
 };
 use crate::lineage::LineageInputFile;
 
@@ -1177,6 +1178,253 @@ pub fn build_catalog_grounding_digest(
     out
 }
 
+const SCHEDULE_SUFFIXES: [&str; 18] = [
+    "_hourly", "_daily", "_0.5h", "_i_2h", "_12h", "_24h", "_full", "_i_d", "_f_d", "_inc", "_1h",
+    "_2h", "_4h", "_6h", "_d", "_h", "_m", "_w",
+];
+
+fn full_node_name(node: &LineageNode) -> String {
+    match node
+        .schema
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(schema) => format!("{schema}.{}", node.name.trim()),
+        None => node.name.trim().to_string(),
+    }
+}
+
+fn node_kind_rank(kind: NodeKind) -> u8 {
+    match kind {
+        NodeKind::View => 5,
+        NodeKind::Table => 4,
+        NodeKind::Dataset => 3,
+        NodeKind::Job => 2,
+        NodeKind::File | NodeKind::Report | NodeKind::Custom => 1,
+    }
+}
+
+fn append_original_task_name(description: &mut Option<String>, original: &str) {
+    let trimmed = original.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let tag = format!("原任务名：{trimmed}");
+    match description {
+        Some(existing) if !existing.trim().is_empty() => {
+            if !existing.contains(&tag) {
+                existing.push('；');
+                existing.push_str(&tag);
+            }
+        }
+        _ => {
+            *description = Some(tag);
+        }
+    }
+}
+
+fn merge_node_into(target: &mut LineageNode, source: LineageNode, original_label: Option<&str>) {
+    if node_kind_rank(source.kind) > node_kind_rank(target.kind) {
+        target.kind = source.kind;
+    }
+    if target.display_name.is_none() {
+        target.display_name = source.display_name;
+    }
+    if let Some(src_desc) = source
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        match &mut target.description {
+            Some(existing) if !existing.trim().is_empty() => {
+                if !existing.contains(src_desc) {
+                    existing.push('；');
+                    existing.push_str(src_desc);
+                }
+            }
+            _ => {
+                target.description = Some(src_desc.to_string());
+            }
+        }
+    }
+    if let Some(label) = original_label {
+        append_original_task_name(&mut target.description, label);
+    }
+    for field in source.fields {
+        merge_field(target, field);
+    }
+    for reference in source.evidence_refs {
+        push_evidence(&mut target.evidence_refs, reference);
+    }
+}
+
+fn resolve_canonical_table_with_suffix(
+    raw: &str,
+    exact: &BTreeMap<String, String>,
+    unique_bare: &BTreeMap<String, String>,
+) -> Option<(String, bool)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(found) = exact.get(&lower) {
+        return Some((found.clone(), false));
+    }
+    let bare = lower.rsplit('.').next().unwrap_or(&lower);
+    if let Some(found) = unique_bare.get(bare) {
+        return Some((found.clone(), false));
+    }
+    for suffix in SCHEDULE_SUFFIXES {
+        if let Some(stripped) = lower.strip_suffix(suffix) {
+            let stripped = stripped.trim();
+            if stripped.is_empty() {
+                continue;
+            }
+            if let Some(found) = exact.get(stripped) {
+                return Some((found.clone(), true));
+            }
+            let stripped_bare = stripped.rsplit('.').next().unwrap_or(stripped);
+            if let Some(found) = unique_bare.get(stripped_bare) {
+                return Some((found.clone(), true));
+            }
+        }
+    }
+    None
+}
+
+fn retarget_nodes_to_catalog(
+    graph: &mut LineageGraph,
+    exact: &BTreeMap<String, String>,
+    unique_bare: &BTreeMap<String, String>,
+) {
+    let mut remap: BTreeMap<String, String> = BTreeMap::new();
+    let mut canonical_names: BTreeMap<String, String> = BTreeMap::new();
+    let mut renamed_labels: BTreeMap<String, String> = BTreeMap::new();
+
+    for node in &graph.nodes {
+        if !matches!(
+            node.kind,
+            NodeKind::Table | NodeKind::View | NodeKind::Dataset
+        ) {
+            continue;
+        }
+        let full = full_node_name(node);
+        let Some((canonical, suffix_stripped)) =
+            resolve_canonical_table_with_suffix(&full, exact, unique_bare)
+        else {
+            continue;
+        };
+        let canonical_id = node_id_for(&canonical);
+        if canonical_id != node.id {
+            if suffix_stripped || !full.eq_ignore_ascii_case(&canonical) {
+                renamed_labels.insert(node.id.clone(), full);
+            }
+            remap.insert(node.id.clone(), canonical_id.clone());
+            canonical_names.entry(canonical_id).or_insert(canonical);
+        }
+    }
+
+    if remap.is_empty() {
+        return;
+    }
+
+    let mut new_nodes: Vec<LineageNode> = Vec::with_capacity(graph.nodes.len());
+    let mut seen_nodes: BTreeMap<String, usize> = BTreeMap::new();
+
+    for mut node in std::mem::take(&mut graph.nodes) {
+        let old_id = node.id.clone();
+        if let Some(canonical_id) = remap.get(&old_id).cloned() {
+            let label = renamed_labels.get(&old_id).map(String::as_str);
+            if let Some(&idx) = seen_nodes.get(&canonical_id) {
+                merge_node_into(&mut new_nodes[idx], node, label);
+            } else {
+                let canonical = canonical_names
+                    .get(&canonical_id)
+                    .cloned()
+                    .unwrap_or_else(|| node.name.clone());
+                let (new_schema, new_bare) = split_schema(&canonical);
+                node.id = canonical_id.clone();
+                node.schema = new_schema;
+                node.name = if new_bare.is_empty() {
+                    canonical
+                } else {
+                    new_bare
+                };
+                if let Some(original) = label {
+                    append_original_task_name(&mut node.description, original);
+                }
+                seen_nodes.insert(canonical_id, new_nodes.len());
+                new_nodes.push(node);
+            }
+        } else if let Some(&idx) = seen_nodes.get(&old_id) {
+            merge_node_into(&mut new_nodes[idx], node, None);
+        } else {
+            seen_nodes.insert(old_id, new_nodes.len());
+            new_nodes.push(node);
+        }
+    }
+    graph.nodes = new_nodes;
+
+    let mut new_edges: Vec<LineageEdge> = Vec::with_capacity(graph.edges.len());
+    let mut seen_edges: BTreeMap<String, usize> = BTreeMap::new();
+    let mut edge_id_remap: BTreeMap<String, String> = BTreeMap::new();
+
+    for mut edge in std::mem::take(&mut graph.edges) {
+        let src_changed = if let Some(new_src) = remap.get(&edge.source_node_id) {
+            edge.source_node_id = new_src.clone();
+            true
+        } else {
+            false
+        };
+        let tgt_changed = if let Some(new_tgt) = remap.get(&edge.target_node_id) {
+            edge.target_node_id = new_tgt.clone();
+            true
+        } else {
+            false
+        };
+        if (src_changed || tgt_changed) && edge.source_node_id == edge.target_node_id {
+            continue;
+        }
+        if src_changed || tgt_changed {
+            let old_edge_id = edge.id.clone();
+            edge.id = edge_id(
+                &edge.source_node_id,
+                &edge.target_node_id,
+                edge.source_field_id.as_deref(),
+                edge.target_field_id.as_deref(),
+                edge.relation_type,
+            );
+            edge_id_remap.insert(old_edge_id, edge.id.clone());
+        }
+        if let Some(&idx) = seen_edges.get(&edge.id) {
+            let existing = &mut new_edges[idx];
+            for reference in edge.evidence_refs {
+                push_evidence(&mut existing.evidence_refs, reference);
+            }
+            if existing.inference_reason.is_none() {
+                existing.inference_reason = edge.inference_reason;
+            }
+        } else {
+            seen_edges.insert(edge.id.clone(), new_edges.len());
+            new_edges.push(edge);
+        }
+    }
+    graph.edges = new_edges;
+
+    if !edge_id_remap.is_empty() {
+        for issue in &mut graph.issues {
+            if let Some(old_id) = issue.edge_id.as_deref() {
+                if let Some(new_id) = edge_id_remap.get(old_id) {
+                    issue.edge_id = Some(new_id.clone());
+                }
+            }
+        }
+    }
+}
+
 pub fn verify_graph_against_catalog(
     graph: &mut LineageGraph,
     snapshot: &ScanSnapshot,
@@ -1187,6 +1435,7 @@ pub fn verify_graph_against_catalog(
     }
 
     let (exact, unique_bare) = build_catalog_name_map(snapshot);
+    retarget_nodes_to_catalog(graph, &exact, &unique_bare);
     let mut table_columns: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for table in &snapshot.catalog.tables {
         let cols = table
@@ -1200,7 +1449,7 @@ pub fn verify_graph_against_catalog(
     let node_by_id: BTreeMap<String, (String, NodeKind)> = graph
         .nodes
         .iter()
-        .map(|n| (n.id.clone(), (n.name.clone(), n.kind)))
+        .map(|n| (n.id.clone(), (full_node_name(n), n.kind)))
         .collect();
 
     let mut new_issues = Vec::new();
@@ -1786,5 +2035,119 @@ mod tests {
         assert!(graph.issues.iter().any(
             |i| i.code == "ai_phantom_column" && i.edge_id.as_deref() == Some("e_hallucinated")
         ));
+    }
+
+    #[test]
+    fn verify_graph_merges_schedule_suffix_nodes_onto_unique_catalog_tables() {
+        let snap = ScanSnapshot {
+            catalog: Catalog {
+                tables: vec![
+                    TableMeta {
+                        name: "dw.dwd_trd_member_consume".to_string(),
+                        kind: "table".to_string(),
+                        comment: None,
+                        columns: vec![ColumnMeta {
+                            name: "member_id".to_string(),
+                            data_type: "bigint".to_string(),
+                            nullable: false,
+                            comment: None,
+                            primary_key: true,
+                            unique: false,
+                            comment_source: None,
+                        }],
+                    },
+                    TableMeta {
+                        name: "ods.ods_member_consume".to_string(),
+                        kind: "table".to_string(),
+                        comment: None,
+                        columns: vec![],
+                    },
+                    TableMeta {
+                        name: "dw.dwd_ambiguous".to_string(),
+                        kind: "table".to_string(),
+                        comment: None,
+                        columns: vec![],
+                    },
+                    TableMeta {
+                        name: "bak.dwd_ambiguous".to_string(),
+                        kind: "table".to_string(),
+                        comment: None,
+                        columns: vec![],
+                    },
+                ],
+                foreign_keys: ForeignKeys {
+                    constraints: vec![],
+                    unavailable_reason: None,
+                },
+            },
+            routines: vec![],
+            profiles: vec![],
+        };
+        let mut graph = LineageGraph {
+            nodes: vec![
+                LineageNode {
+                    id: "t:ods_member_consume".to_string(),
+                    kind: NodeKind::Table,
+                    name: "ods_member_consume".to_string(),
+                    ..Default::default()
+                },
+                LineageNode {
+                    id: "t:dwd_trd_member_consume_i_2h".to_string(),
+                    kind: NodeKind::Table,
+                    name: "dwd_trd_member_consume_i_2h".to_string(),
+                    description: Some(
+                        "加工脚本：ym_runsql.csv::dwd_trd_member_consume_i_2h.sql".to_string(),
+                    ),
+                    ..Default::default()
+                },
+                LineageNode {
+                    id: "t:dwd_ambiguous_i_d".to_string(),
+                    kind: NodeKind::Table,
+                    name: "dwd_ambiguous_i_d".to_string(),
+                    ..Default::default()
+                },
+            ],
+            edges: vec![
+                LineageEdge {
+                    id: "t:ods_member_consume|t:dwd_trd_member_consume_i_2h|||read".to_string(),
+                    source_node_id: "t:ods_member_consume".to_string(),
+                    target_node_id: "t:dwd_trd_member_consume_i_2h".to_string(),
+                    relation_type: RelationType::Read,
+                    ..Default::default()
+                },
+                LineageEdge {
+                    id: "t:dwd_trd_member_consume_i_2h|t:dw.dwd_trd_member_consume|||read"
+                        .to_string(),
+                    source_node_id: "t:dwd_trd_member_consume_i_2h".to_string(),
+                    target_node_id: "t:dw.dwd_trd_member_consume".to_string(),
+                    relation_type: RelationType::Read,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let _ = verify_graph_against_catalog(&mut graph, &snap);
+
+        assert!(graph.node("t:dwd_trd_member_consume_i_2h").is_none());
+        assert!(graph.node("t:ods_member_consume").is_none());
+        let merged = graph
+            .node("t:dw.dwd_trd_member_consume")
+            .expect("merged canonical node");
+        assert_eq!(merged.schema.as_deref(), Some("dw"));
+        assert_eq!(merged.name, "dwd_trd_member_consume");
+        assert!(merged
+            .description
+            .as_deref()
+            .unwrap_or("")
+            .contains("原任务名：dwd_trd_member_consume_i_2h"));
+        assert!(graph.node("t:dwd_ambiguous_i_d").is_some());
+        assert_eq!(graph.edges.len(), 1);
+        assert_eq!(
+            graph.edges[0].id,
+            "t:ods.ods_member_consume|t:dw.dwd_trd_member_consume|||read"
+        );
+        assert_eq!(graph.edges[0].source_node_id, "t:ods.ods_member_consume");
+        assert_eq!(graph.edges[0].target_node_id, "t:dw.dwd_trd_member_consume");
     }
 }

@@ -842,6 +842,7 @@ mod tests {
             tauri::async_runtime::block_on(lineage_auto_from_catalog(LineageAutoCatalogInput {
                 project_root: root.to_string_lossy().to_string(),
                 dialect: Some("sqlite".to_string()),
+                use_ai: false,
             }))
             .unwrap();
         assert!(!analyzed.ai_used);

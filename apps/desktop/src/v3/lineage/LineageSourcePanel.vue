@@ -12,7 +12,7 @@ import type {
   LineageStaleInfo,
 } from "../api";
 import type { Lang } from "../i18n";
-import { t, toast, showToast } from "../state";
+import { state, t, toast, showToast } from "../state";
 import { formatStamp } from "../time";
 import type { CsvMappingConfig } from "./useLineageGraph";
 
@@ -31,6 +31,8 @@ const props = defineProps<{
   pasteContent: string;
   useAi: boolean;
   providerReady: boolean;
+  aiModelLabel?: string;
+  aiError?: string;
   runHint: string;
   sideTab: "sources" | "saved" | "catalog";
   saved: LineageIndexEntry[];
@@ -459,14 +461,51 @@ async function copySqlSnippet(file: LineageInputFile): Promise<void> {
       </section>
 
       <section class="lineage-card">
-        <GovSwitch
-          :model-value="useAi"
-          :label="t('lineageUseAi')"
-          :aria-label="t('lineageUseAi')"
-          :disabled="busy || !providerReady"
-          @update:model-value="emit('update:useAi', $event)"
-        />
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <GovSwitch
+            :model-value="useAi"
+            :label="t('lineageUseAi')"
+            :aria-label="t('lineageUseAi')"
+            :disabled="busy || !providerReady"
+            @update:model-value="emit('update:useAi', $event)"
+          />
+          <span v-if="providerReady && aiModelLabel" class="badge lineage-chip mono">{{ aiModelLabel }}</span>
+          <button
+            v-else-if="!providerReady"
+            type="button"
+            class="btn btn-sm btn-quiet"
+            @click="state.settingsSection = 'ai'; state.settingsOpen = true"
+          >
+            {{ lang === "zh" ? "去配置 AI" : "Configure AI" }}
+          </button>
+        </div>
         <p class="section-note">{{ providerReady ? t("lineageAiOnHint") : t("lineageAiNoProviderHint") }}</p>
+        <div
+          v-if="aiError"
+          class="lineage-ai-notice"
+          role="alert"
+          style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:6px;"
+        >
+          <span>{{ aiError }}</span>
+          <div style="display:flex;gap:6px;flex-shrink:0;">
+            <button
+              type="button"
+              class="btn btn-sm"
+              :disabled="busy"
+              @click="files.length ? emit('analyze') : emit('autoExtractCatalog')"
+            >
+              {{ lang === "zh" ? "重试" : "Retry" }}
+            </button>
+            <button
+              v-if="/auth|key|config|disabled|provider|401|403/i.test(aiError)"
+              type="button"
+              class="btn btn-sm btn-quiet"
+              @click="state.settingsSection = 'ai'; state.settingsOpen = true"
+            >
+              {{ lang === "zh" ? "AI 设置" : "AI Settings" }}
+            </button>
+          </div>
+        </div>
 
         <div class="lineage-run-bar">
           <span class="lineage-run-hint">

@@ -264,7 +264,7 @@ fn kind_rank(kind: NodeKind) -> u8 {
     }
 }
 
-fn push_evidence(refs: &mut Vec<EvidenceRef>, reference: EvidenceRef) {
+pub(crate) fn push_evidence(refs: &mut Vec<EvidenceRef>, reference: EvidenceRef) {
     if refs.iter().any(|existing| {
         existing.file_id == reference.file_id
             && existing.start_line == reference.start_line
@@ -276,9 +276,38 @@ fn push_evidence(refs: &mut Vec<EvidenceRef>, reference: EvidenceRef) {
     refs.push(reference);
 }
 
+pub fn extract_container_task_name(name: &str) -> Option<String> {
+    let (_, after) = name.rsplit_once("::")?;
+    let trimmed = after.trim();
+    let without_ext = if trimmed
+        .get(trimmed.len().saturating_sub(4)..)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(".sql"))
+    {
+        &trimmed[..trimmed.len() - 4]
+    } else {
+        trimmed
+    };
+    let task = without_ext.trim();
+    if task.is_empty()
+        || task.eq_ignore_ascii_case("non_sql_tasks")
+        || task.eq_ignore_ascii_case("non_sql_tasks.md")
+    {
+        return None;
+    }
+    Some(task.to_string())
+}
+
 /// File name without its last extension.
 pub fn file_stem(name: &str) -> String {
-    let base = name.rsplit(['/', '\\']).next().unwrap_or(name).to_string();
+    let stripped = name
+        .rsplit_once("::")
+        .map(|(_, after)| after)
+        .unwrap_or(name);
+    let base = stripped
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(stripped)
+        .to_string();
     match base.rsplit_once('.') {
         Some((stem, _)) if !stem.is_empty() => stem.to_string(),
         _ => base,
@@ -372,6 +401,35 @@ mod tests {
         assert_eq!(file_stem("a/b/etl_order.sql"), "etl_order");
         assert_eq!(file_stem("orders"), "orders");
         assert_eq!(file_stem("weird."), "weird");
+        assert_eq!(
+            file_stem("ym_runsql.csv::dwd_trd_member_consume_i_2h.sql"),
+            "dwd_trd_member_consume_i_2h"
+        );
+        assert_eq!(
+            file_stem("ym_runsql.csv::dwd_stf_base_info_0.5h.sql"),
+            "dwd_stf_base_info_0.5h"
+        );
+        assert_eq!(
+            file_stem("ym_runsql.csv::non_sql_tasks.md"),
+            "non_sql_tasks"
+        );
+        assert_eq!(
+            extract_container_task_name("ym_runsql.csv::dwd_trd_member_consume_i_2h.sql"),
+            Some("dwd_trd_member_consume_i_2h".to_string())
+        );
+        assert_eq!(
+            extract_container_task_name("ym_runsql.csv::dwd_stf_base_info_0.5h.SQL"),
+            Some("dwd_stf_base_info_0.5h".to_string())
+        );
+        assert_eq!(
+            extract_container_task_name("ym_runsql.csv::non_sql_tasks.sql"),
+            None
+        );
+        assert_eq!(
+            extract_container_task_name("ym_runsql.csv::non_sql_tasks.md"),
+            None
+        );
+        assert_eq!(extract_container_task_name("plain_task.sql"), None);
         assert_eq!(file_extension("a/b/etl_order.SQL"), Some("sql".to_string()));
         assert_eq!(file_extension("orders"), None);
     }

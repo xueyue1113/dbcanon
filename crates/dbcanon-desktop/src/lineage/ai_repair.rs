@@ -15,6 +15,15 @@ const LINEAGE_DEADLINE_SECS: u64 = 120;
 #[cfg(feature = "ai")]
 const AI_DIGEST_MAX_CHARS: usize = 24_000;
 
+#[cfg(feature = "ai")]
+const AI_FILES_MAX_COUNT: usize = 16;
+
+#[cfg(feature = "ai")]
+const AI_FILES_TOTAL_MAX_CHARS: usize = 24_000;
+
+#[cfg(feature = "ai")]
+const AI_SINGLE_FILE_MAX_CHARS: usize = 6_000;
+
 #[cfg(not(feature = "ai"))]
 pub(super) const AI_DISABLED_TEXT: &str = "当前版本未包含 AI 协作";
 
@@ -110,9 +119,7 @@ pub(super) async fn lineage_ai_repair_script_impl(
         return Err("SQL 脚本内容为空，无法执行 AI 补全".to_string());
     }
     let stored = read_ai_config()?;
-    if !stored.lineage_enabled {
-        return Err("数据血缘 AI 分析未开启，请在「设置 → AI 协作」中开启后再试".to_string());
-    }
+    ensure_ai_configured(&stored)?;
     let existing_graph =
         if !input.project_root.trim().is_empty() && !input.graph_id.trim().is_empty() {
             dbcanon_core::lineage::load_graph(
@@ -261,6 +268,7 @@ struct AiStoredConfig {
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
+    #[allow(dead_code)]
     lineage_enabled: bool,
 }
 
@@ -274,6 +282,113 @@ impl Default for AiStoredConfig {
             lineage_enabled: false,
         }
     }
+}
+
+#[cfg(feature = "ai")]
+fn ensure_ai_configured(stored: &AiStoredConfig) -> Result<(), String> {
+    let kind = stored.kind.trim();
+    if kind.is_empty() || kind.eq_ignore_ascii_case("disabled") {
+        return Err("AI 尚未配置，请在「设置 → AI 协作」中连接模型后再试".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "ai")]
+fn truncate_prompt_text(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let marker = "\n[truncated]\n";
+    let body_limit = max_chars.saturating_sub(marker.chars().count());
+    let mut clipped: String = text.chars().take(body_limit).collect();
+    clipped.push_str(marker);
+    clipped
+}
+
+#[cfg(feature = "ai")]
+fn select_ai_files(expanded: &[LineageInputFile], graph: &LineageGraph) -> Vec<LineageInputFile> {
+    use std::collections::{HashMap, HashSet};
+
+    let id_to_name: HashMap<&str, &str> = graph
+        .files
+        .iter()
+        .map(|file| (file.file_id.as_str(), file.name.as_str()))
+        .collect();
+    let name_to_kind: HashMap<&str, dbcanon_core::lineage::FileKind> = graph
+        .files
+        .iter()
+        .map(|file| (file.name.as_str(), file.kind))
+        .collect();
+
+    let mut issue_files: HashSet<&str> = HashSet::new();
+    let mut priority_issue_files: HashSet<&str> = HashSet::new();
+    for issue in &graph.issues {
+        if let Some(file_id) = issue.file_id.as_deref() {
+            if let Some(name) = id_to_name.get(file_id) {
+                issue_files.insert(*name);
+                let code = issue.code.to_ascii_lowercase();
+                if code.contains("unparsed") || code.contains("dynamic") {
+                    priority_issue_files.insert(*name);
+                }
+            }
+        }
+    }
+
+    let mut file_ids_with_edges: HashSet<&str> = HashSet::new();
+    for edge in &graph.edges {
+        for evidence in &edge.evidence_refs {
+            file_ids_with_edges.insert(evidence.file_id.as_str());
+        }
+    }
+    let files_with_edges: HashSet<&str> = file_ids_with_edges
+        .into_iter()
+        .filter_map(|id| id_to_name.get(id).copied())
+        .collect();
+
+    let mut ranked: Vec<(u8, usize, &LineageInputFile)> = expanded
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| !file.content.trim().is_empty())
+        .map(|(idx, file)| {
+            let name = file.name.as_str();
+            let is_sql = name_to_kind
+                .get(name)
+                .copied()
+                .is_some_and(|kind| kind == dbcanon_core::lineage::FileKind::Sql)
+                || name.to_ascii_lowercase().ends_with(".sql");
+            let has_edges = files_with_edges.contains(name);
+            let tier = if priority_issue_files.contains(name) {
+                0
+            } else if issue_files.contains(name) {
+                1
+            } else if is_sql && !has_edges {
+                2
+            } else if is_sql {
+                3
+            } else {
+                4
+            };
+            (tier, idx, file)
+        })
+        .collect();
+    ranked.sort_by_key(|(tier, idx, _)| (*tier, *idx));
+
+    let mut selected = Vec::new();
+    let mut used_chars = 0usize;
+    for (_, _, file) in ranked {
+        if selected.len() >= AI_FILES_MAX_COUNT || used_chars >= AI_FILES_TOTAL_MAX_CHARS {
+            break;
+        }
+        let remaining = AI_FILES_TOTAL_MAX_CHARS - used_chars;
+        let limit = AI_SINGLE_FILE_MAX_CHARS.min(remaining);
+        if limit < 400 && !selected.is_empty() {
+            break;
+        }
+        let content = truncate_prompt_text(&file.content, limit);
+        used_chars += content.chars().count();
+        selected.push(LineageInputFile::new(file.name.clone(), content));
+    }
+    selected
 }
 
 #[cfg(feature = "ai")]
@@ -330,19 +445,19 @@ pub(super) async fn analyze_with_ai(
     graph: &mut LineageGraph,
 ) -> Result<LineageAiOutcome, String> {
     let stored = read_ai_config()?;
-    if !stored.lineage_enabled {
-        return Err("数据血缘 AI 分析未开启，请在「设置 → AI 协作」中开启后再试".to_string());
-    }
+    ensure_ai_configured(&stored)?;
     let client = ai_client(&stored)?;
     let model_name = client.identity().model.clone();
-    let files: Vec<dbcanon_ai::lineage::LineageFile> = inputs
+    let expanded = dbcanon_core::lineage::expand_input_files(inputs);
+    let selected_inputs = select_ai_files(&expanded, graph);
+    let files: Vec<dbcanon_ai::lineage::LineageFile> = selected_inputs
         .iter()
         .map(|file| dbcanon_ai::lineage::LineageFile {
             name: file.name.clone(),
             content: file.content.clone(),
         })
         .collect();
-    let mut raw_digest = dbcanon_core::lineage::build_ai_digest(inputs, graph);
+    let mut raw_digest = dbcanon_core::lineage::build_ai_digest(&expanded, graph);
     let catalog_snapshot = if !project_root.trim().is_empty() {
         let paths = ProjectPaths::new(project_root.trim());
         let snapshot = paths.annotated_snapshot().ok();
@@ -350,7 +465,7 @@ pub(super) async fn analyze_with_ai(
             let gov = paths.load_governance().ok();
             let registry = paths.load_registry().ok();
             let grounding = dbcanon_core::lineage::scale::build_catalog_grounding_digest(
-                inputs,
+                &expanded,
                 graph,
                 snap,
                 gov.as_ref(),
@@ -386,7 +501,7 @@ pub(super) async fn analyze_with_ai(
             confidence: edge.confidence,
         })
         .collect();
-    dbcanon_core::lineage::apply_ai_candidates(inputs, graph, &candidates, &model_name, true);
+    dbcanon_core::lineage::apply_ai_candidates(&expanded, graph, &candidates, &model_name, true);
     if let Some(ref snap) = catalog_snapshot {
         let _ = dbcanon_core::lineage::scale::verify_graph_against_catalog(graph, snap);
     }
@@ -403,4 +518,62 @@ pub(super) async fn analyze_with_ai(
 ) -> Result<LineageAiOutcome, String> {
     let _ = (project_root, inputs, graph);
     Err(AI_DISABLED_TEXT.to_string())
+}
+
+#[cfg(all(test, feature = "ai"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ensure_ai_configured_does_not_require_lineage_enabled() {
+        let configured = AiStoredConfig {
+            kind: "openai_compatible".to_string(),
+            base_url: Some("http://127.0.0.1:11434/v1".to_string()),
+            model: Some("deepseek-r1".to_string()),
+            lineage_enabled: false,
+        };
+        assert!(ensure_ai_configured(&configured).is_ok());
+
+        let disabled = AiStoredConfig::default();
+        assert!(ensure_ai_configured(&disabled).is_err());
+    }
+
+    #[test]
+    fn select_ai_files_prioritizes_issues_and_unparsed_and_bounds_budget() {
+        let mut inputs = Vec::new();
+        for i in 0..24 {
+            inputs.push(LineageInputFile::new(
+                format!("batch.csv::task_{i}.sql"),
+                format!("SELECT {i} FROM ods_t_{i};"),
+            ));
+        }
+        inputs.push(LineageInputFile::new(
+            "batch.csv::huge_issue.sql",
+            "SELECT * FROM dynamic_tbl;\n".repeat(400),
+        ));
+        let mut graph = dbcanon_core::lineage::analyze_files(&inputs);
+        let huge_id = graph
+            .files
+            .iter()
+            .find(|f| f.name == "batch.csv::huge_issue.sql")
+            .unwrap()
+            .file_id
+            .clone();
+        graph.issues.push(dbcanon_core::lineage::LineageIssue {
+            id: "i1".to_string(),
+            severity: dbcanon_core::lineage::IssueSeverity::Warning,
+            code: "unparsed_statement".to_string(),
+            message: "dynamic".to_string(),
+            file_id: Some(huge_id),
+            line: Some(1),
+            edge_id: None,
+        });
+
+        let selected = select_ai_files(&inputs, &graph);
+        assert!(selected.len() <= AI_FILES_MAX_COUNT);
+        assert_eq!(selected[0].name, "batch.csv::huge_issue.sql");
+        assert!(selected[0].content.chars().count() <= AI_SINGLE_FILE_MAX_CHARS);
+        let total: usize = selected.iter().map(|f| f.content.chars().count()).sum();
+        assert!(total <= AI_FILES_TOTAL_MAX_CHARS);
+    }
 }

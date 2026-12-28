@@ -12,7 +12,7 @@ use sqlparser::ast::{
 use sqlparser::dialect::{GenericDialect, MySqlDialect, PostgreSqlDialect};
 use sqlparser::parser::Parser;
 
-use crate::lineage::builder::GraphBuilder;
+use crate::lineage::builder::{extract_container_task_name, GraphBuilder};
 use crate::lineage::model::{
     edge_id, find_field, normalize_name, ConfidenceLevel, EvidenceRef, EvidenceType, FieldOrigin,
     IssueSeverity, LineageEdge, LineageFileRef, LineageGraph, NodeKind, RelationType,
@@ -275,11 +275,13 @@ pub fn parse_sql_file(
     run_id: &str,
     now: &str,
 ) -> SqlFileReport {
+    let container_task = extract_container_task_name(&file.name);
     let mut extractor = Extractor {
         builder: GraphBuilder::new(graph, run_id, now),
         file: file.clone(),
         ctes: Vec::new(),
         job_node: None,
+        container_task,
         evidence: EvidenceRef {
             file_id: file.file_id.clone(),
             file_version: file.sha256.clone(),
@@ -296,6 +298,7 @@ struct Extractor<'a> {
     file: LineageFileRef,
     ctes: Vec<HashMap<String, Vec<OutputColumn>>>,
     job_node: Option<String>,
+    container_task: Option<String>,
     evidence: EvidenceRef,
 }
 
@@ -418,6 +421,34 @@ impl<'a> Extractor<'a> {
         id
     }
 
+    fn set_task_description_if_empty(&mut self, node_id: &str) {
+        if let Some(node) = self.builder.graph_mut().node_mut(node_id) {
+            if node.description.is_none() {
+                node.description = Some(format!("加工脚本：{}", self.file.name));
+            }
+        }
+    }
+
+    fn container_target_node(&mut self, task_name: &str) -> String {
+        let evidence = self.evidence.clone();
+        let target = self
+            .builder
+            .ensure_node(task_name, NodeKind::Table, Some(evidence));
+        if let Some(node) = self.builder.graph_mut().node_mut(&target) {
+            if node.schema.as_deref().is_some_and(|s| {
+                s.ends_with(|c: char| c.is_ascii_digit())
+                    && node.name.starts_with(|c: char| c.is_ascii_digit())
+            }) {
+                node.schema = None;
+                node.name = task_name.to_string();
+            }
+            if node.description.is_none() {
+                node.description = Some(format!("加工脚本：{}", self.file.name));
+            }
+        }
+        target
+    }
+
     fn handle_statement(&mut self, statement: &Statement, chunk: &StatementChunk) {
         match statement {
             Statement::Query(query) => {
@@ -437,9 +468,13 @@ impl<'a> Extractor<'a> {
                 if resolved.reads.is_empty() {
                     return;
                 }
-                let job = self.job_node();
-                self.emit_reads(&resolved.reads, &job);
-                self.emit_outputs(&resolved, &job, &[], chunk);
+                let target = if let Some(task_name) = self.container_task.clone() {
+                    self.container_target_node(&task_name)
+                } else {
+                    self.job_node()
+                };
+                self.emit_reads_excluding(&resolved.reads, &target);
+                self.emit_outputs(&resolved, &target, &[], chunk);
             }
             Statement::Insert(insert) => {
                 let Some(target_raw) = insert_target(&insert.table) else {
@@ -454,8 +489,12 @@ impl<'a> Extractor<'a> {
                     self.builder
                         .add_field(&target, &column.value, None, FieldOrigin::Parsed);
                 }
-                let job = self.job_node();
-                self.emit_write(&job, &target);
+                if self.container_task.is_some() {
+                    self.set_task_description_if_empty(&target);
+                } else {
+                    let job = self.job_node();
+                    self.emit_write(&job, &target);
+                }
                 let Some(source) = &insert.source else {
                     return;
                 };
@@ -493,8 +532,12 @@ impl<'a> Extractor<'a> {
                     return;
                 };
                 let resolved = self.resolve_query(query);
-                let job = self.job_node();
-                self.emit_write(&job, &target);
+                if self.container_task.is_some() {
+                    self.set_task_description_if_empty(&target);
+                } else {
+                    let job = self.job_node();
+                    self.emit_write(&job, &target);
+                }
                 self.emit_reads_excluding(&resolved.reads, &target);
                 self.emit_outputs(&resolved, &target, &[], chunk);
             }
@@ -505,8 +548,12 @@ impl<'a> Extractor<'a> {
                     .builder
                     .ensure_node(&raw, NodeKind::View, Some(evidence));
                 let resolved = self.resolve_query(query);
-                let job = self.job_node();
-                self.emit_write(&job, &target);
+                if self.container_task.is_some() {
+                    self.set_task_description_if_empty(&target);
+                } else {
+                    let job = self.job_node();
+                    self.emit_write(&job, &target);
+                }
                 self.emit_reads_excluding(&resolved.reads, &target);
                 self.emit_outputs(&resolved, &target, &[], chunk);
             }
@@ -543,12 +590,6 @@ impl<'a> Extractor<'a> {
         }
         let edge = self.skeleton(job, target, None, None, RelationType::Write, None);
         self.builder.push_edge(edge);
-    }
-
-    fn emit_reads(&mut self, reads: &[ReadRef], target: &str) {
-        for read in reads {
-            self.emit_read(read, target);
-        }
     }
 
     fn emit_reads_excluding(&mut self, reads: &[ReadRef], target: &str) {
@@ -2199,5 +2240,110 @@ mod tests {
         assert!(reads.contains(&"t:ods.a".to_string()), "{reads:?}");
         assert!(reads.contains(&"t:ods.b".to_string()), "{reads:?}");
         assert!(reads.contains(&"t:ods.c".to_string()), "{reads:?}");
+    }
+
+    #[test]
+    fn csv_container_bare_select_targets_table_without_csv_job_node() {
+        let file = LineageFileRef {
+            file_id: "f1".to_string(),
+            name: "ym_runsql.csv::dwd_trd_member_consume_i_2h.sql".to_string(),
+            sha256: "a".repeat(64),
+            chars: 64,
+            kind: crate::lineage::model::FileKind::Sql,
+            parser: PARSER_LABEL.to_string(),
+        };
+        let mut graph = LineageGraph::default();
+        parse_sql_file(
+            &mut graph,
+            &file,
+            "SELECT member_id, amount FROM ods_member_consume;",
+            "run",
+            "now",
+        );
+        assert!(
+            !graph.nodes.iter().any(|n| n.name.contains("csv::")
+                || n.id.contains("csv::")
+                || n.kind == NodeKind::Job),
+            "{:?}",
+            graph.nodes
+        );
+        let target = graph
+            .node("t:dwd_trd_member_consume_i_2h")
+            .expect("target table node");
+        assert_eq!(target.kind, NodeKind::Table);
+        assert_eq!(target.name, "dwd_trd_member_consume_i_2h");
+        assert!(target
+            .description
+            .as_deref()
+            .unwrap_or("")
+            .contains("ym_runsql.csv::dwd_trd_member_consume_i_2h.sql"));
+        assert!(graph.edges.iter().any(|e| {
+            e.source_node_id == "t:ods_member_consume"
+                && e.target_node_id == "t:dwd_trd_member_consume_i_2h"
+                && e.relation_type == RelationType::Read
+        }));
+    }
+
+    #[test]
+    fn csv_container_decimal_suffix_keeps_full_task_name() {
+        let file = LineageFileRef {
+            file_id: "f1".to_string(),
+            name: "ym_runsql.csv::dwd_stf_base_info_0.5h.sql".to_string(),
+            sha256: "a".repeat(64),
+            chars: 64,
+            kind: crate::lineage::model::FileKind::Sql,
+            parser: PARSER_LABEL.to_string(),
+        };
+        let mut graph = LineageGraph::default();
+        parse_sql_file(
+            &mut graph,
+            &file,
+            "SELECT staff_id FROM ods_staff;",
+            "run",
+            "now",
+        );
+        let target = graph
+            .node("t:dwd_stf_base_info_0.5h")
+            .expect("target table node");
+        assert_eq!(target.schema, None);
+        assert_eq!(target.name, "dwd_stf_base_info_0.5h");
+        assert_eq!(target.kind, NodeKind::Table);
+    }
+
+    #[test]
+    fn csv_container_insert_omits_redundant_job_node() {
+        let file = LineageFileRef {
+            file_id: "f1".to_string(),
+            name: "ym_runsql.csv::dwd_order_i_d.sql".to_string(),
+            sha256: "a".repeat(64),
+            chars: 64,
+            kind: crate::lineage::model::FileKind::Sql,
+            parser: PARSER_LABEL.to_string(),
+        };
+        let mut graph = LineageGraph::default();
+        parse_sql_file(
+            &mut graph,
+            &file,
+            "INSERT OVERWRITE TABLE dwd_order SELECT id FROM ods_order;",
+            "run",
+            "now",
+        );
+        assert!(
+            !graph
+                .nodes
+                .iter()
+                .any(|n| n.kind == NodeKind::Job || n.name.contains("csv::")),
+            "{:?}",
+            graph.nodes
+        );
+        assert!(graph.edges.iter().any(|e| {
+            e.source_node_id == "t:ods_order"
+                && e.target_node_id == "t:dwd_order"
+                && e.relation_type == RelationType::Read
+        }));
+        assert!(!graph
+            .edges
+            .iter()
+            .any(|e| e.relation_type == RelationType::Write));
     }
 }

@@ -146,7 +146,12 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
   let searchToken = 0;
 
   const root = computed(() => projectRoot.value);
-  const providerReady = computed(() => Boolean(aiConfig.value && aiConfig.value.kind !== "disabled"));
+  const providerReady = computed(() =>
+    Boolean(aiConfig.value && aiConfig.value.feature_enabled && aiConfig.value.kind !== "disabled"),
+  );
+  const aiModelLabel = computed(() =>
+    providerReady.value ? [aiConfig.value?.kind, aiConfig.value?.model].filter(Boolean).join(" / ") : "",
+  );
   const canReview = computed(() => Boolean(graph.value && graph.value.status === "saved" && graph.value.id));
   const currentStale = computed(() => staleInfo.value.find((item) => item.id === currentId.value && item.stale) ?? null);
   const visibleSaved = computed(() => searchHits.value ?? saved.value);
@@ -380,7 +385,7 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     state.busy = "lineage";
     try {
       const dialect = activeConnection.value?.type_key || null;
-      const view = await lineageAutoFromCatalog(root.value, dialect);
+      const view = await lineageAutoFromCatalog(root.value, dialect, useAi.value && providerReady.value);
       aiUsed.value = view.ai_used;
       aiError.value = view.ai_error ?? "";
       activeEgo.value = null;
@@ -760,6 +765,8 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     batchReviewBusy,
     root,
     providerReady,
+    aiModelLabel,
+    aiError,
     canReview,
     currentStale,
     visibleSaved,

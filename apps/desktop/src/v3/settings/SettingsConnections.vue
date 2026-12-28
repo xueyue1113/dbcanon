@@ -74,13 +74,20 @@ const cachePending = ref(false);
 const cacheEl = ref<HTMLElement | null>(null);
 const dataConfirmEl = ref<HTMLElement | null>(null);
 
-const AGENT_TARGETS = ["claude", "cursor", "codex", "windsurf", "antigravity"];
-const agentTarget = ref("claude");
+const AGENT_TARGETS = ["claude", "codex", "workbuddy", "antigravity", "cursor", "windsurf"] as const;
+const agentTarget = ref<string>("claude");
 const agentReadonly = ref(false);
 const agentEnvView = ref<AgentEnvView | null>(null);
 const agentConfigView = ref<AgentConfigView | null>(null);
 const agentBusy = ref(false);
 const agentError = ref("");
+const cliGuideExpanded = ref(true);
+
+function aText(zh: string, en: string): string {
+  return state.lang === "zh" ? zh : en;
+}
+
+const CLI_RELEASE_URL = "https://github.com/xueyue1113/dbcanon/releases/latest";
 
 type ChangelogSection = { heading: string; items: string[] };
 type ChangelogEntry = { id: string; version: string; date: string; sections: ChangelogSection[] };
@@ -288,14 +295,222 @@ async function loadAgent(): Promise<void> {
 
 function quoteShellArg(raw: string): string {
   if (!raw) return '""';
-  if (!/[\s"'$`\\]/.test(raw)) return raw;
+  if (!/[\s\x22\x27$\x60\\]/.test(raw)) return raw;
   const escaped = raw.replace(/"/g, '\\"').replace(/\\+$/, (m) => m + m);
   return `"${escaped}"`;
 }
 
+watch(
+  () => agentEnvView.value?.cli_path,
+  (val) => {
+    cliGuideExpanded.value = !val;
+  },
+  { immediate: true },
+);
+
+const cliDownloads = computed(() => [
+  {
+    os: "Windows",
+    file: "dbcanon-x86_64-pc-windows-msvc.zip",
+    tip: aText("解压得到 dbcanon.exe", "Extract dbcanon.exe"),
+  },
+  {
+    os: "macOS (M1/M2/M3/M4)",
+    file: "dbcanon-aarch64-apple-darwin.tar.gz",
+    tip: aText("Apple Silicon", "Apple Silicon"),
+  },
+  {
+    os: "macOS (Intel)",
+    file: "dbcanon-x86_64-apple-darwin.tar.gz",
+    tip: aText("Intel 芯片", "Intel Mac"),
+  },
+  {
+    os: "Linux",
+    file: "dbcanon-x86_64-unknown-linux-gnu.tar.gz",
+    tip: aText("x86_64", "x86_64"),
+  },
+]);
+
+type AgentMetaItem = {
+  id: string;
+  label: string;
+  shortLabel: string;
+  format: "json" | "toml";
+  suggestedPath: string;
+  entryZh: string;
+  entryEn: string;
+  quickAdd?: "claude" | "codex";
+};
+
+const AGENT_META: AgentMetaItem[] = [
+  {
+    id: "claude",
+    label: "Claude Code",
+    shortLabel: "Claude Code",
+    format: "json",
+    suggestedPath: ".mcp.json",
+    entryZh: "方式一：终端执行下方 claude mcp add 命令；方式二：写入项目根目录 .mcp.json 或 ~/.claude.json 后重启会话。",
+    entryEn: "Option 1: run the claude mcp add command below. Option 2: save to project .mcp.json or ~/.claude.json and restart.",
+    quickAdd: "claude",
+  },
+  {
+    id: "codex",
+    label: "Codex CLI",
+    shortLabel: "Codex CLI",
+    format: "toml",
+    suggestedPath: "~/.codex/config.toml",
+    entryZh: "方式一：终端执行下方 codex mcp add 命令；方式二：写入 ~/.codex/config.toml（Windows 为 %USERPROFILE%\\.codex\\config.toml）后重启 Codex。",
+    entryEn: "Option 1: run the codex mcp add command below. Option 2: save to ~/.codex/config.toml (Windows: %USERPROFILE%\\.codex\\config.toml) and restart Codex.",
+    quickAdd: "codex",
+  },
+  {
+    id: "workbuddy",
+    label: "WorkBuddy",
+    shortLabel: "WorkBuddy",
+    format: "json",
+    suggestedPath: "~/.workbuddy/mcp.json",
+    entryZh: "在 WorkBuddy「设置 → MCP 服务器 → 导入/编辑 JSON」中粘贴以下配置并保存即可生效。",
+    entryEn: "Open WorkBuddy Settings -> MCP Servers -> Import/Edit JSON, paste the config below, and save.",
+  },
+  {
+    id: "antigravity",
+    label: "Antigravity（反重力）",
+    shortLabel: "Antigravity",
+    format: "json",
+    suggestedPath: "~/.gemini/antigravity/mcp_config.json",
+    entryZh: "打开反重力（Antigravity）右上角「MCP Servers → Manage MCP Servers → View raw config」，粘贴保存后点 Refresh 即可。",
+    entryEn: "Open Antigravity top-right MCP Servers -> Manage MCP Servers -> View raw config, paste, save, and click Refresh.",
+  },
+  {
+    id: "cursor",
+    label: "Cursor",
+    shortLabel: "Cursor",
+    format: "json",
+    suggestedPath: ".cursor/mcp.json",
+    entryZh: "写入项目 .cursor/mcp.json（或全局 ~/.cursor/mcp.json），在 Cursor 设置 → MCP 中点击刷新即可。",
+    entryEn: "Save to project .cursor/mcp.json (or global ~/.cursor/mcp.json), then refresh in Cursor Settings -> MCP.",
+  },
+  {
+    id: "windsurf",
+    label: "Windsurf",
+    shortLabel: "Windsurf",
+    format: "json",
+    suggestedPath: "~/.codeium/windsurf/mcp_config.json",
+    entryZh: "写入 Windsurf 的 mcp_config.json（或在 Cascade MCP 面板点击 View raw config），保存后刷新即可。",
+    entryEn: "Save to Windsurf mcp_config.json (or click View raw config in Cascade MCP panel) and refresh.",
+  },
+];
+
+const selectedAgentMeta = computed<AgentMetaItem>(
+  () => AGENT_META.find((item) => item.id === agentTarget.value) ?? AGENT_META[0],
+);
+
+function escapeJsonString(raw: string): string {
+  return raw.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+function escapeTomlString(raw: string): string {
+  return raw.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+const resolvedCliBin = computed(() => agentEnvView.value?.cli_path || "dbcanon");
+
+const resolvedProjectRoot = computed(
+  () => projectRoot.value || aText("<你的项目目录>", "<your-project-root>"),
+);
+
+function needsShellQuote(raw: string): boolean {
+  return /[\s\x22\x27$\x60]/.test(raw);
+}
+
+const verifyCliCommand = computed(() => {
+  const binRaw = resolvedCliBin.value;
+  const bin = needsShellQuote(binRaw) ? quoteShellArg(binRaw) : binRaw;
+  return `${bin} --version`;
+});
+
+const effectiveAgentConfig = computed(() => {
+  const meta = selectedAgentMeta.value;
+  const cli = resolvedCliBin.value;
+  const root = resolvedProjectRoot.value;
+  const args = ["mcp", root];
+  if (agentReadonly.value) args.push("--allow-readonly-query");
+
+  const binShell = needsShellQuote(cli) ? quoteShellArg(cli) : cli;
+  const rootShell = needsShellQuote(root) ? quoteShellArg(root) : root;
+  const roFlag = agentReadonly.value ? " --allow-readonly-query" : "";
+  const fallbackLaunchCommand = `${binShell} mcp ${rootShell}${roFlag}`;
+  const backend = agentConfigView.value && agentConfigView.value.target === meta.id ? agentConfigView.value : null;
+  const launchCommand = backend?.command || fallbackLaunchCommand;
+  const quickAddCommand =
+    meta.quickAdd === "claude"
+      ? `claude mcp add dbcanon -- ${launchCommand}`
+      : meta.quickAdd === "codex"
+        ? `codex mcp add dbcanon -- ${launchCommand}`
+        : "";
+
+  const fallbackContent =
+    meta.format === "toml"
+      ? `[mcp_servers.dbcanon]\ncommand = "${escapeTomlString(cli)}"\nargs = [${args.map((item) => `"${escapeTomlString(item)}"`).join(", ")}]\n`
+      : `{\n  "mcpServers": {\n    "dbcanon": {\n      "command": "${escapeJsonString(cli)}",\n      "args": [${args.map((item) => `"${escapeJsonString(item)}"`).join(", ")}]\n    }\n  }\n}\n`;
+
+  return {
+    target: meta.id,
+    format: backend?.format || meta.format,
+    suggestedPath: backend?.suggested_path || meta.suggestedPath,
+    note: backend?.note || aText(meta.entryZh, meta.entryEn),
+    content: backend?.content || fallbackContent,
+    launchCommand,
+    quickAddCommand,
+  };
+});
+
+const agentPrompts = computed(() => [
+  {
+    id: "dict",
+    label: aText("查字段与口径", "Lookup fields & definitions"),
+    text: aText(
+      "请用 dbcanon MCP 查一下当前库里订单相关表有哪些字段，以及各自的业务口径",
+      "Use dbcanon MCP to list columns and business definitions for order-related tables in the current database.",
+    ),
+  },
+  {
+    id: "conflict",
+    label: aText("排查口径冲突", "Find definition conflicts"),
+    text: aText(
+      "请用 dbcanon MCP 找出当前数仓里所有字段口径冲突，按影响表数量排序给我治理建议",
+      "Use dbcanon MCP to find all field definition conflicts sorted by affected table count and suggest fixes.",
+    ),
+  },
+  {
+    id: "lineage",
+    label: aText("血缘与敏感分级", "Lineage & PII check"),
+    text: aText(
+      "请用 dbcanon MCP 分析 dwd_order_detail 的上下游血缘影响，并检查有没有 L3/L4 敏感字段",
+      "Use dbcanon MCP to analyze upstream/downstream lineage for dwd_order_detail and check for L3/L4 sensitive columns.",
+    ),
+  },
+]);
+
+function selectAgentTarget(id: string): void {
+  if (agentTarget.value === id) return;
+  agentTarget.value = id;
+  void loadAgent();
+}
+
+const agentCliStatusLabel = computed(() => {
+  if (!agentEnvView.value?.cli_path) {
+    return aText("未安装 CLI（3 步搞定）", "CLI not installed (3 steps)");
+  }
+  const ver = agentEnvView.value.cli_version?.trim();
+  return ver
+    ? aText(`已就绪 (${ver})`, `Ready (${ver})`)
+    : aText("已就绪", "Ready");
+});
+
 const cliExamples = computed(() => {
-  const binRaw = agentEnvView.value?.cli_path || "dbcanon";
-  const bin = /[\s"'$`]/.test(binRaw) ? quoteShellArg(binRaw) : binRaw;
+  const binRaw = resolvedCliBin.value;
+  const bin = needsShellQuote(binRaw) ? quoteShellArg(binRaw) : binRaw;
   const rootArg = projectRoot.value ? ` --project ${quoteShellArg(projectRoot.value)}` : "";
   const roFlag = agentReadonly.value ? " --allow-readonly-query" : "";
   return [
@@ -322,10 +537,10 @@ async function toggleAgentReadonly(): Promise<void> {
 }
 
 async function copyAgentConfig(): Promise<void> {
-  const config = agentConfigView.value;
-  if (!config) return;
+  const content = effectiveAgentConfig.value.content;
+  if (!content) return;
   try {
-    if (!(await tryCopyText(config.content))) { showToast(t("copyFailed"), { tone: "error" }); return; }
+    if (!(await tryCopyText(content))) { showToast(t("copyFailed"), { tone: "error" }); return; }
     toast(t("settingAgentCopied"));
   } catch {
     agentError.value = String(t("copyFailed"));
@@ -702,7 +917,7 @@ defineExpose({
             :placeholder="t('settingPathPlaceholder')"
             :disabled="!activeConnection"
           />
-          <button class="btn btn-sm btn-teal" :disabled="dataPathBusy || !activeConnection" @click="saveDataRoot()">
+          <button class="btn btn-sm btn-primary" :disabled="dataPathBusy || !activeConnection" @click="saveDataRoot()">
             {{ t("settingPathSave") }}
           </button>
           <button class="btn btn-sm" :disabled="!projectRoot" @click="openDataRoot()">
@@ -721,7 +936,7 @@ defineExpose({
         </div>
         <div class="setting-path-edit">
           <input v-model="archiveDraft" class="input mono" type="text" :disabled="!projectRoot" />
-          <button class="btn btn-sm btn-teal" :disabled="archivePathBusy || !projectRoot" @click="saveArchiveDir()">
+          <button class="btn btn-sm btn-primary" :disabled="archivePathBusy || !projectRoot" @click="saveArchiveDir()">
             {{ t("settingPathSave") }}
           </button>
         </div>
@@ -846,13 +1061,39 @@ defineExpose({
 
   <template v-else-if="section === 'agents'">
     <div class="settings-group">
-      <h3 class="settings-group-title">{{ t("settingAgentClient") }}</h3>
-      <div class="setting-row">
-        <span class="setting-label">{{ t("settingAgentCli") }}</span>
-        <div class="agent-val-row">
-          <span class="mono section-note agent-val-text">{{ agentEnvView?.cli_path ?? t("settingAgentCliMissing") }}</span>
+      <div class="agent-card-head">
+        <div class="agent-card-title-row">
+          <h3 class="settings-group-title agent-card-title">
+            {{ aText("第一步：下载并安装 CLI（给其他 Agent 调用的桥）", "Step 1: Download & Install CLI") }}
+          </h3>
+          <span
+            class="agent-status-badge"
+            :class="agentEnvView?.cli_path ? 'is-ready' : 'is-missing'"
+          >
+            <Icon :name="agentEnvView?.cli_path ? 'check' : 'alert'" :size="12" />
+            <span>{{ agentCliStatusLabel }}</span>
+          </span>
+        </div>
+        <div class="agent-card-actions">
+          <button type="button" class="btn btn-sm" :disabled="agentBusy" @click="loadAgent()">
+            {{ aText("重新检测", "Re-detect") }}
+          </button>
           <button
             v-if="agentEnvView?.cli_path"
+            type="button"
+            class="btn btn-sm"
+            @click="cliGuideExpanded = !cliGuideExpanded"
+          >
+            {{ cliGuideExpanded ? aText("收起安装指引", "Hide guide") : aText("展开安装指引", "Show guide") }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="agentEnvView?.cli_path" class="setting-row">
+        <span class="setting-label">{{ t("settingAgentCli") }}</span>
+        <div class="agent-val-row">
+          <span class="mono section-note agent-val-text">{{ agentEnvView.cli_path }}</span>
+          <button
             type="button"
             class="btn btn-sm"
             @click="copySnippet(agentEnvView.cli_path)"
@@ -862,12 +1103,108 @@ defineExpose({
           </button>
         </div>
       </div>
-      <div class="setting-row">
-        <label class="setting-label" for="agent-target">{{ t("settingAgentTarget") }}</label>
-        <select id="agent-target" v-model="agentTarget" class="select" @change="loadAgent()">
-          <option v-for="item in AGENT_TARGETS" :key="item" :value="item">{{ item }}</option>
-        </select>
+
+      <div v-if="cliGuideExpanded || !agentEnvView?.cli_path" class="agent-guide-steps">
+        <div class="agent-step-card">
+          <div class="agent-step-head">
+            <span class="agent-step-num">1</span>
+            <span class="agent-step-title">{{ aText("下载对应系统的 CLI 压缩包", "Download the CLI archive for your OS") }}</span>
+          </div>
+          <div class="agent-step-body">
+            <button type="button" class="btn btn-sm btn-primary" @click="openAboutLink(CLI_RELEASE_URL)">
+              <Icon name="download" :size="13" />
+              <span>{{ aText("打开官方下载页 (Releases)", "Open Releases Page") }}</span>
+            </button>
+            <div class="agent-dl-grid">
+              <div v-for="dl in cliDownloads" :key="dl.os" class="agent-dl-row">
+                <span class="agent-dl-os">{{ dl.os }}</span>
+                <code class="mono agent-cmd-code">{{ dl.file }}</code>
+                <span class="section-note">{{ dl.tip }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="agent-step-card">
+          <div class="agent-step-head">
+            <span class="agent-step-num">2</span>
+            <span class="agent-step-title">{{ aText("放置位置（最简单免配环境变量做法）", "Where to put it (no PATH setup needed)") }}</span>
+          </div>
+          <div class="agent-step-body">
+            <p class="section-note">
+              {{
+                aText(
+                  "最简单：直接把解压出来的 dbcanon.exe（macOS/Linux 为 dbcanon）放到本桌面程序所在文件夹里（如 D:\\Program Files\\dbcanon\\），无需配置系统环境变量，点「重新检测」就会自动识别！",
+                  "Easiest: place the extracted dbcanon.exe (or dbcanon on macOS/Linux) right next to this desktop app executable. No PATH setup required.",
+                )
+              }}
+            </p>
+            <p class="section-note">
+              {{
+                aText(
+                  "或者放到任意目录（如 D:\\tools\\）并加入 PATH，然后可在终端运行下方命令验证是否安装成功：",
+                  "Or place it in any folder added to your PATH, then verify in terminal:",
+                )
+              }}
+            </p>
+            <div class="agent-inline-copy">
+              <code class="mono agent-cmd-code">{{ verifyCliCommand }}</code>
+              <button type="button" class="btn btn-sm" @click="copySnippet(verifyCliCommand)">
+                <Icon name="copy" :size="12" />
+                <span>{{ aText("复制验证命令", "Copy command") }}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="agent-step-card">
+          <div class="agent-step-head">
+            <span class="agent-step-num">3</span>
+            <span class="agent-step-title">{{ aText("回到这里点「重新检测」", "Come back and click Re-detect") }}</span>
+          </div>
+          <div class="agent-step-body">
+            <p class="section-note">
+              {{
+                aText(
+                  "检测到路径后，下方所有 Agent 的 MCP 配置会自动把 command 替换成你的真实 CLI 路径和当前项目目录。",
+                  "Once detected, every Agent MCP snippet below will automatically use your real CLI path and current project directory.",
+                )
+              }}
+            </p>
+          </div>
+        </div>
       </div>
+
+      <p v-if="agentEnvView?.hint" class="section-note">{{ agentEnvView.hint }}</p>
+    </div>
+
+    <div class="settings-group">
+      <div class="agent-card-head">
+        <div>
+          <h3 class="settings-group-title agent-card-title">
+            {{ aText("第二步：接入常见 Agent（MCP 案例）", "Step 2: Connect Popular Agents (MCP)") }}
+          </h3>
+          <p class="section-note">
+            {{ aText("选择你正在使用的 AI 工具，复制配置粘贴即可直接查询你的数据字典、口径冲突和血缘影响。", "Choose your AI agent, copy the config, and start querying your dictionary, conflicts, and lineage.") }}
+          </p>
+        </div>
+      </div>
+
+      <div class="agent-pill-bar" role="tablist" :aria-label="t('settingAgentTarget')">
+        <button
+          v-for="item in AGENT_META"
+          :key="item.id"
+          type="button"
+          role="tab"
+          class="agent-pill"
+          :class="{ 'is-active': agentTarget === item.id }"
+          :aria-selected="agentTarget === item.id"
+          @click="selectAgentTarget(item.id)"
+        >
+          {{ state.lang === "zh" ? item.label : item.shortLabel }}
+        </button>
+      </div>
+
       <div class="setting-row">
         <div>
           <div class="setting-label">{{ t("settingAgentReadonly") }}</div>
@@ -880,8 +1217,91 @@ defineExpose({
           @update:model-value="toggleAgentReadonly()"
         />
       </div>
-      <p v-if="agentEnvView" class="section-note">{{ agentEnvView.hint }}</p>
+
+      <div class="agent-case-panel">
+        <div class="agent-case-section">
+          <div class="agent-case-label">{{ aText("1. 配置文件位置 / 打开入口", "1. Config location / where to paste") }}</div>
+          <p class="section-note">{{ effectiveAgentConfig.note }}</p>
+          <div class="agent-inline-copy">
+            <code class="mono agent-cmd-code">{{ effectiveAgentConfig.suggestedPath }}</code>
+            <button type="button" class="btn btn-sm" @click="copySnippet(effectiveAgentConfig.suggestedPath)">
+              <Icon name="copy" :size="12" />
+              <span>{{ t("settingAgentCopyPath") }}</span>
+            </button>
+          </div>
+        </div>
+
+        <div v-if="effectiveAgentConfig.quickAddCommand" class="agent-case-section">
+          <div class="agent-case-label">
+            {{ aText("2. 最快捷一行接入命令（推荐）", "2. Quick one-line add command (recommended)") }}
+          </div>
+          <div class="agent-inline-copy agent-inline-copy-wide">
+            <code class="mono agent-cmd-code agent-cmd-wrap">{{ effectiveAgentConfig.quickAddCommand }}</code>
+            <button type="button" class="btn btn-sm btn-primary" @click="copySnippet(effectiveAgentConfig.quickAddCommand)">
+              <Icon name="copy" :size="12" />
+              <span>{{ aText("复制命令", "Copy") }}</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="agent-case-section">
+          <div class="agent-case-label">
+            {{
+              effectiveAgentConfig.quickAddCommand
+                ? aText("3. 完整 MCP 配置片段（方式二：手动粘贴）", "3. Full MCP config snippet (Option 2: manual paste)")
+                : aText("2. 完整 MCP 配置片段（复制粘贴到客户端）", "2. Full MCP config snippet (copy & paste)")
+            }}
+          </div>
+          <VimViewer
+            :text="effectiveAgentConfig.content"
+            :filename="effectiveAgentConfig.suggestedPath"
+            max-height="220px"
+          />
+          <div class="patrol-detail-actions">
+            <button class="btn btn-sm btn-primary" @click="copyAgentConfig()">
+              <Icon name="copy" :size="12" />
+              <span>{{ t("settingAgentCopyConfig") }}</span>
+            </button>
+            <button class="btn btn-sm" :disabled="agentBusy" @click="loadAgent()">
+              {{ aText("重新检测 / 刷新", "Re-detect / Refresh") }}
+            </button>
+          </div>
+        </div>
+
+        <div class="agent-case-section">
+          <div class="agent-case-label">{{ aText("启动命令（调试用）", "Server launch command (for debugging)") }}</div>
+          <div class="agent-inline-copy agent-inline-copy-wide">
+            <code class="mono agent-cmd-code agent-cmd-wrap">{{ effectiveAgentConfig.launchCommand }}</code>
+            <button type="button" class="btn btn-sm" @click="copySnippet(effectiveAgentConfig.launchCommand)">
+              <Icon name="copy" :size="12" />
+              <span>{{ t("settingAgentCopyCmd") }}</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="agent-case-section">
+          <div class="agent-case-label">{{ aText("接好后，在 Agent 里直接这样问（实战案例）", "Try asking your Agent (examples)") }}</div>
+          <div class="agent-prompt-list">
+            <div v-for="prompt in agentPrompts" :key="prompt.id" class="agent-prompt-card">
+              <div class="agent-prompt-copy">
+                <div class="agent-prompt-tag">{{ prompt.label }}</div>
+                <div class="agent-prompt-text">{{ prompt.text }}</div>
+              </div>
+              <button type="button" class="btn btn-sm" @click="copySnippet(prompt.text)">
+                <Icon name="copy" :size="12" />
+                <span>{{ aText("复制", "Copy") }}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <p v-if="agentError" class="setting-inline-error" role="alert">
+        <Icon name="alert" :size="12" />
+        <span>{{ agentError }}</span>
+      </p>
     </div>
+
     <div class="settings-group">
       <h3 class="settings-group-title">{{ t("settingAgentCliGuide") }}</h3>
       <p class="section-note">{{ t("settingAgentCliGuideHint") }}</p>
@@ -895,67 +1315,6 @@ defineExpose({
           </button>
         </div>
       </div>
-    </div>
-    <div class="settings-group">
-      <h3 class="settings-group-title">{{ t("settingAgentMcp") }}</h3>
-      <div class="agent-steps">
-        <div class="section-note">{{ t("settingAgentMcpStep1") }}</div>
-        <div class="section-note">{{ t("settingAgentMcpStep2") }}</div>
-        <div class="section-note">{{ t("settingAgentMcpStep3") }}</div>
-      </div>
-      <div class="setting-row">
-        <span class="setting-label">{{ t("settingAgentFile") }}</span>
-        <div class="agent-val-row">
-          <span class="mono section-note agent-val-text">{{ agentConfigView?.suggested_path ?? "—" }}</span>
-          <button
-            v-if="agentConfigView?.suggested_path"
-            type="button"
-            class="btn btn-sm"
-            @click="copySnippet(agentConfigView.suggested_path)"
-          >
-            <Icon name="copy" :size="12" />
-            <span>{{ t("settingAgentCopyPath") }}</span>
-          </button>
-        </div>
-      </div>
-      <div class="setting-row">
-        <span class="setting-label">{{ t("settingAgentCommand") }}</span>
-        <div class="agent-val-row">
-          <span class="mono section-note agent-val-text">{{ agentConfigView?.command ?? "—" }}</span>
-          <button
-            v-if="agentConfigView?.command"
-            type="button"
-            class="btn btn-sm"
-            @click="copySnippet(agentConfigView.command)"
-          >
-            <Icon name="copy" :size="12" />
-            <span>{{ t("settingAgentCopyCmd") }}</span>
-          </button>
-        </div>
-      </div>
-      <div class="setting-row">
-        <span class="setting-label">{{ t("settingAgentTools") }}</span>
-        <span class="section-note">{{ t("settingAgentToolsHint") }}</span>
-      </div>
-      <p v-if="agentConfigView" class="section-note">{{ agentConfigView.note }}</p>
-      <VimViewer
-        v-if="agentConfigView"
-        :text="agentConfigView.content"
-        :filename="agentConfigView.suggested_path"
-        max-height="220px"
-      />
-      <div class="patrol-detail-actions">
-        <button class="btn btn-sm btn-teal" :disabled="agentBusy || !agentConfigView" @click="copyAgentConfig()">
-          {{ t("settingAgentCopyConfig") }}
-        </button>
-        <button class="btn btn-sm" :disabled="agentBusy" @click="loadAgent()">
-          {{ t("retry") }}
-        </button>
-      </div>
-      <p v-if="agentError" class="setting-inline-error" role="alert">
-        <Icon name="alert" :size="12" />
-        <span>{{ agentError }}</span>
-      </p>
     </div>
   </template>
 
@@ -1018,7 +1377,7 @@ defineExpose({
             </button>
             <button
               v-if="updateState === 'found' || updateState === 'installing'"
-              class="btn btn-sm btn-teal"
+              class="btn btn-sm btn-primary"
               :disabled="updateState === 'installing' || updateFlow.installing.value"
               @click="onInstallUpdate()"
             >
@@ -1026,7 +1385,7 @@ defineExpose({
             </button>
             <button
               v-if="updateState === 'installed' || updateFlow.installed.value"
-              class="btn btn-sm btn-teal"
+              class="btn btn-sm btn-primary"
               @click="restartApp()"
             >
               {{ t("updateRestartNow") }}
@@ -1151,7 +1510,7 @@ defineExpose({
             <button class="btn btn-sm" @click="copyAboutLink(link.url)">
               {{ t("aboutCopyLink") }}
             </button>
-            <button class="btn btn-sm btn-teal" @click="openAboutLink(link.url)">
+            <button class="btn btn-sm btn-primary" @click="openAboutLink(link.url)">
               {{ t("aboutOpenLink") }}
             </button>
           </span>
@@ -1193,7 +1552,7 @@ defineExpose({
       </div>
       <div class="modal-foot">
         <button class="btn" :disabled="dataPathBusy" @click="dataConfirmModal.close()">{{ t("cancel") }}</button>
-        <button class="btn btn-teal" :disabled="dataPathBusy" @click="confirmDataRoot()">
+        <button class="btn btn-primary" :disabled="dataPathBusy" @click="confirmDataRoot()">
           {{ t("settingPathConfirmApply") }}
         </button>
       </div>
@@ -1220,7 +1579,7 @@ defineExpose({
       </div>
       <div class="modal-foot">
         <button class="btn" @click="cacheModal.close()">{{ t("cancel") }}</button>
-        <button class="btn btn-teal" @click="confirmClearCache()">{{ t("settingCacheClearConfirm") }}</button>
+        <button class="btn btn-primary" @click="confirmClearCache()">{{ t("settingCacheClearConfirm") }}</button>
       </div>
     </div>
   </div>
@@ -1268,6 +1627,203 @@ defineExpose({
   margin: 4px 0 8px;
   border-radius: var(--dc-r-md);
   background: var(--dc-inset);
+}
+.agent-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.agent-card-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.agent-card-title {
+  margin: 0;
+}
+.agent-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.agent-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--dc-fs-xs);
+  font-weight: 500;
+  border: 1px solid var(--dc-line);
+}
+.agent-status-badge.is-ready {
+  color: var(--dc-ok);
+  border-color: color-mix(in srgb, var(--dc-ok) 35%, transparent);
+  background: color-mix(in srgb, var(--dc-ok) 10%, transparent);
+}
+.agent-status-badge.is-missing {
+  color: var(--dc-warn);
+  border-color: color-mix(in srgb, var(--dc-warn) 35%, transparent);
+  background: color-mix(in srgb, var(--dc-warn) 10%, transparent);
+}
+.agent-guide-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 8px 0;
+}
+.agent-step-card {
+  padding: 10px 12px;
+  border: 1px solid var(--dc-line);
+  border-radius: var(--dc-r-md);
+  background: var(--dc-inset);
+}
+.agent-step-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.agent-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  font-size: var(--dc-fs-xs);
+  font-weight: 600;
+  color: #fff;
+  background: var(--dc-accent);
+  flex-shrink: 0;
+}
+.agent-step-title {
+  font-size: var(--dc-fs-sm);
+  font-weight: 600;
+  color: var(--dc-ink);
+}
+.agent-step-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-left: 28px;
+}
+.agent-dl-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.agent-dl-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: var(--dc-fs-xs);
+}
+.agent-dl-os {
+  min-width: 140px;
+  font-weight: 600;
+  color: var(--dc-ink);
+}
+.agent-pill-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 12px;
+}
+.agent-pill {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--dc-line);
+  background: var(--dc-surface);
+  color: var(--dc-ink);
+  font-size: var(--dc-fs-xs);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.agent-pill:hover {
+  border-color: var(--dc-accent);
+}
+.agent-pill.is-active {
+  background: var(--dc-accent);
+  border-color: var(--dc-accent);
+  color: #fff;
+}
+.agent-case-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 8px;
+  padding: 12px;
+  border: 1px solid var(--dc-line);
+  border-radius: var(--dc-r-md);
+  background: var(--dc-surface);
+}
+.agent-case-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.agent-case-label {
+  font-size: var(--dc-fs-xs);
+  font-weight: 600;
+  color: var(--dc-ink);
+}
+.agent-inline-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.agent-inline-copy-wide {
+  justify-content: space-between;
+  padding: 6px 8px;
+  border-radius: var(--dc-r-sm);
+  background: var(--dc-inset);
+}
+.agent-cmd-wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: left;
+  flex: 1 1 240px;
+}
+.agent-prompt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.agent-prompt-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--dc-line);
+  border-radius: var(--dc-r-md);
+  background: var(--dc-inset);
+}
+.agent-prompt-copy {
+  min-width: 0;
+  flex: 1;
+}
+.agent-prompt-tag {
+  font-size: var(--dc-fs-xs);
+  font-weight: 600;
+  color: var(--dc-accent);
+  margin-bottom: 2px;
+}
+.agent-prompt-text {
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-ink);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 .ai-status-warn {
   color: var(--dc-warn);

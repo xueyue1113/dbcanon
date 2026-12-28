@@ -82,6 +82,7 @@ const emit = defineEmits<{
   openTable: [tableName: string];
   verifyInQuery: [tableName: string];
   copyNodeContext: [];
+  askAiWithNode: [];
   requestRepair: [edge: LineageEdge, overrideSql?: string];
   acceptRepair: [candidate: LineageAiRepairCandidate];
   rejectRepair: [candidate: LineageAiRepairCandidate];
@@ -646,6 +647,14 @@ async function copyBlastBrief(): Promise<void> {
           >
             <Icon name="copy" :size="12" />
             <span>{{ t("lineageCopyNodeContext") }}</span>
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm btn-primary"
+            @click="emit('askAiWithNode')"
+          >
+            <Icon name="sparkles" :size="12" />
+            <span>{{ lang === "zh" ? "在 AI 工作台提问" : "Ask in AI Studio" }}</span>
           </button>
         </div>
       </div>

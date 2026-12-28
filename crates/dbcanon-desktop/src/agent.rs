@@ -16,6 +16,7 @@ pub enum AgentTarget {
     Claude,
     Cursor,
     Codex,
+    WorkBuddy,
     Windsurf,
     Antigravity,
 }
@@ -26,6 +27,7 @@ impl AgentTarget {
             "claude" | "claude-code" | "claude_code" => Some(Self::Claude),
             "cursor" => Some(Self::Cursor),
             "codex" | "codex-cli" => Some(Self::Codex),
+            "workbuddy" | "work-buddy" | "work_buddy" => Some(Self::WorkBuddy),
             "windsurf" => Some(Self::Windsurf),
             "antigravity" | "gemini-antigravity" => Some(Self::Antigravity),
             _ => None,
@@ -37,6 +39,7 @@ impl AgentTarget {
             Self::Claude => "claude",
             Self::Cursor => "cursor",
             Self::Codex => "codex",
+            Self::WorkBuddy => "workbuddy",
             Self::Windsurf => "windsurf",
             Self::Antigravity => "antigravity",
         }
@@ -46,9 +49,10 @@ impl AgentTarget {
         match self {
             Self::Claude => ".mcp.json",
             Self::Cursor => ".cursor/mcp.json",
-            Self::Codex => "config.toml",
-            Self::Windsurf => "mcp_config.json",
-            Self::Antigravity => "mcp_config.json",
+            Self::Codex => "~/.codex/config.toml",
+            Self::WorkBuddy => "~/.workbuddy/mcp.json",
+            Self::Windsurf => "~/.codeium/windsurf/mcp_config.json",
+            Self::Antigravity => "~/.gemini/antigravity/mcp_config.json",
         }
     }
 
@@ -61,11 +65,12 @@ impl AgentTarget {
 
     fn note(self) -> &'static str {
         match self {
-            Self::Antigravity => "不同版本的 Antigravity 配置文件位置可能不同，请以客户端提示为准",
-            Self::Claude => "项目级 .mcp.json 可随仓库分发；也可写入用户级配置",
-            Self::Cursor => "项目级 .cursor/mcp.json 可随仓库分发",
-            Self::Codex => "写入 Codex CLI 的 config.toml 后重启会话",
-            Self::Windsurf => "写入 Windsurf 的 mcp_config.json 后重启客户端",
+            Self::Claude => "方式一：终端执行下方 claude mcp add 命令；方式二：写入项目根目录 .mcp.json 或 ~/.claude.json 后重启会话",
+            Self::Codex => "方式一：终端执行 codex mcp add 命令；方式二：写入 ~/.codex/config.toml（Windows 为 %USERPROFILE%\\.codex\\config.toml）后重启 Codex",
+            Self::WorkBuddy => "在 WorkBuddy「设置 → MCP 服务器 → 导入/编辑 JSON」中粘贴以下配置并保存即可生效",
+            Self::Antigravity => "打开反重力（Antigravity）右上角「MCP Servers → Manage MCP Servers → View raw config」粘贴保存后点 Refresh 即可",
+            Self::Cursor => "写入项目 .cursor/mcp.json（或全局 ~/.cursor/mcp.json），在 Cursor 设置 → MCP 中点击刷新即可",
+            Self::Windsurf => "写入 Windsurf 的 mcp_config.json（或在 Cascade MCP 面板点击 View raw config）保存后刷新即可",
         }
     }
 }
@@ -167,7 +172,7 @@ pub fn agent_env(input: AgentRootInput) -> Result<AgentEnv, String> {
             project_root: root.to_string_lossy().into_owned(),
             hint: match (detected, &input.allow_readonly_query) {
                 (false, _) => {
-                    format!("未在 PATH 中找到 {CLI_NAME}；请安装 CLI 或设置环境变量 {CLI_ENV}")
+                    "未检测到 dbcanon CLI。请点击下方「打开下载页」下载对应系统的 CLI 压缩包，解压出 dbcanon.exe（macOS/Linux 为 dbcanon）放到本应用安装目录旁或任意目录并加入 PATH，然后点「重新检测」。".to_string()
                 }
                 (true, true) => {
                     "已允许只读查询：外部 Agent 可执行经 AST 白名单校验的只读 SQL，仍禁止任何写操作"
@@ -224,7 +229,7 @@ fn write_target(
     target: AgentTarget,
     content: &str,
 ) -> Result<Option<String>, DbCanonError> {
-    if target == AgentTarget::Codex {
+    if !matches!(target, AgentTarget::Claude | AgentTarget::Cursor) {
         return Ok(None);
     }
     let path = root.join(target.suggested_path());
@@ -242,7 +247,7 @@ pub fn agent_config(input: AgentRootInput) -> Result<AgentConfig, String> {
         let target_name = input.target.as_deref().unwrap_or("claude");
         let target = AgentTarget::parse(target_name).ok_or_else(|| {
             DbCanonError::InvalidInput(format!(
-                "未知的外部 Agent: {target_name}；可选 claude / cursor / codex / windsurf / antigravity"
+                "未知的外部 Agent: {target_name}；可选 claude / codex / workbuddy / antigravity / cursor / windsurf"
             ))
         })?;
         let project = root.to_string_lossy().into_owned();
@@ -301,6 +306,31 @@ mod tests {
             ".cursor/mcp.json"
         );
         assert_eq!(AgentTarget::parse("codex").unwrap().format(), "toml");
+        assert_eq!(
+            AgentTarget::parse("workbuddy").unwrap().suggested_path(),
+            "~/.workbuddy/mcp.json"
+        );
+        assert_eq!(
+            AgentTarget::parse("work-buddy").unwrap().as_str(),
+            "workbuddy"
+        );
+        assert_eq!(AgentTarget::parse("workbuddy").unwrap().format(), "json");
+        assert!(AgentTarget::parse("workbuddy")
+            .unwrap()
+            .note()
+            .contains("WorkBuddy"));
+        assert_eq!(
+            AgentTarget::parse("antigravity").unwrap().suggested_path(),
+            "~/.gemini/antigravity/mcp_config.json"
+        );
+        assert_eq!(
+            AgentTarget::parse("gemini-antigravity").unwrap().as_str(),
+            "antigravity"
+        );
+        assert!(AgentTarget::parse("antigravity")
+            .unwrap()
+            .note()
+            .contains("Antigravity"));
         assert!(AgentTarget::parse("unknown").is_none());
     }
 
@@ -326,6 +356,27 @@ mod tests {
         .unwrap();
         assert!(!codex.writable);
         assert!(codex.content.contains(READONLY_FLAG));
+        let workbuddy = agent_config(AgentRootInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            target: Some("workbuddy".to_string()),
+            allow_readonly_query: false,
+        })
+        .unwrap();
+        assert!(!workbuddy.writable);
+        assert_eq!(workbuddy.format, "json");
+        assert_eq!(workbuddy.suggested_path, "~/.workbuddy/mcp.json");
+        let antigravity = agent_config(AgentRootInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            target: Some("antigravity".to_string()),
+            allow_readonly_query: false,
+        })
+        .unwrap();
+        assert!(!antigravity.writable);
+        assert_eq!(antigravity.format, "json");
+        assert_eq!(
+            antigravity.suggested_path,
+            "~/.gemini/antigravity/mcp_config.json"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

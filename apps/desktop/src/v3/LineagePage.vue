@@ -22,6 +22,7 @@ import {
 import { downloadBlob, tryCopyText } from "./clipboard";
 import { hasOpenModal } from "./useModal";
 import { useQueryPreset } from "./queryBus";
+import { askAiWithContext } from "./aiBus";
 import { activeConnection, go, lineageEnabled, lineageFocusTable, loadOverview, openTable, overview, showToast, state, t, toast } from "./state";
 import LineageSourcePanel from "./lineage/LineageSourcePanel.vue";
 import LineageBranchTable from "./lineage/LineageBranchTable.vue";
@@ -872,6 +873,7 @@ const {
   egoMaxNodes, activeDomainFilter, activeEgo, aiQuestion, mermaidCopied, aiPromptCopied,
   briefCopied, pasteName, pasteContent, clearOpen, saveOpen, deleteOpen, deleteTarget,
   reviewOpen, reviewAction, reviewNote, reviewBusy, batchReviewBusy, root, providerReady,
+  aiModelLabel, aiError,
   canReview, currentStale, visibleSaved, runHint, aiNotice, egoTableOptions, filteredHubTables,
   aiPromptText, copyMermaid, copyAiPrompt, copyEgoBrief, downloadSvg, downloadTableCsv,
   updateCsvMapping, onPick, addDroppedFiles, addPasted, analyze, refreshSaved, autoLoadLatestSaved,
@@ -1148,6 +1150,97 @@ function verifyNodeInQuery(tableName: string): void {
   go("query");
 }
 
+function askLineageAiStudio(): void {
+  const focus = activeEgo.value?.focus_table || selectedNode.value?.name || "";
+  const defaultQ = state.lang === "zh" ? "请分析这段血缘链路的关键影响与潜在风险。" : "Analyze the key impact and risks of this lineage graph.";
+  const imp = selectedNodeImpact.value;
+  const snippetLines: string[] = [];
+  if (activeEgo.value) {
+    snippetLines.push(`Focus: ${activeEgo.value.focus_table} (${activeEgo.value.graph.nodes.length} nodes, ${activeEgo.value.graph.edges.length} edges)`);
+  }
+  if (imp) {
+    snippetLines.push(`Upstream: ${imp.directUp} direct / ${imp.transitiveUp} transitive`);
+    snippetLines.push(`Downstream: ${imp.directDown} direct / ${imp.transitiveDown} transitive`);
+  }
+  askAiWithContext({
+    table: focus || undefined,
+    mention: focus ? `@lineage:${focus}` : undefined,
+    prompt: aiQuestion.value.trim() || defaultQ,
+    snippet: snippetLines.join("\n") || aiPromptText.value.slice(0, 1200),
+    autoSend: true,
+  });
+}
+
+function askNodeInAiStudio(): void {
+  const node = selectedNode.value;
+  if (!node) return;
+  const imp = selectedNodeImpact.value;
+  const snippet = [
+    `Table: ${node.schema ? `${node.schema}.${node.name}` : node.name}`,
+    imp ? `Upstream: ${imp.directUp} direct / ${imp.transitiveUp} transitive` : "",
+    imp ? `Downstream: ${imp.directDown} direct / ${imp.transitiveDown} transitive` : "",
+    node.description ? `Description: ${node.description}` : "",
+  ].filter(Boolean).join("\n");
+  askAiWithContext({
+    table: node.name,
+    mention: `@lineage:${node.name}`,
+    prompt: aiQuestion.value.trim() || (state.lang === "zh" ? "请解释该节点的上下游血缘影响与字段风险。" : "Explain upstream/downstream impact and field risks for this node."),
+    snippet,
+    autoSend: true,
+  });
+}
+
+async function repairIssuesWithAi(): Promise<void> {
+  const g = graph.value;
+  if (!g || !providerReady.value || repairBusy.value) return;
+  const firstIssue = visibleIssues.value[0] ?? g.issues[0];
+  const fileMeta = (firstIssue?.file_id ? g.files.find((f) => f.file_id === firstIssue.file_id) : undefined) ?? g.files[0];
+  const matchedInput = fileMeta?.name
+    ? (files.value.find((f) => f.name === fileMeta.name) ?? files.value.find((f) => f.name.endsWith(fileMeta.name)))
+    : files.value[0];
+  const sqlText = matchedInput?.content ?? "";
+  if (!sqlText.trim()) {
+    const targetEdge = (firstIssue?.edge_id ? g.edges.find((e) => e.id === firstIssue.edge_id) : undefined) ?? g.edges[0];
+    if (targetEdge) {
+      selectedEdgeId.value = targetEdge.id;
+      detailCollapsed.value = false;
+      repairNeedSql.value = true;
+      repairError.value = t("lineageRepairNoSql");
+    } else {
+      showToast(t("lineageRepairNoSql"), { tone: "warn" });
+    }
+    return;
+  }
+  repairBusy.value = true;
+  repairError.value = "";
+  repairNeedSql.value = false;
+  repairCandidates.value = [];
+  repairQuarantined.value = 0;
+  repairCompleted.value = false;
+  try {
+    const result = await lineageAiRepairScript({
+      project_root: root.value,
+      graph_id: g.id ?? "",
+      file_id: fileMeta?.name ?? matchedInput?.name ?? firstIssue?.file_id ?? "",
+      sql_text: sqlText,
+    });
+    repairCandidates.value = result.candidates;
+    repairQuarantined.value = result.quarantined_count;
+    repairCompleted.value = true;
+    detailCollapsed.value = false;
+    if (result.candidates.length) {
+      showToast(state.lang === "zh" ? `AI 已生成 ${result.candidates.length} 条修复候选` : `AI generated ${result.candidates.length} repair candidates`, { tone: "success" });
+    } else {
+      showToast(t("lineageRepairEmpty"), { tone: "info" });
+    }
+  } catch (err) {
+    repairError.value = err instanceof Error ? err.message : String(err);
+    showToast(repairError.value, { tone: "error" });
+  } finally {
+    repairBusy.value = false;
+  }
+}
+
 async function copyNodeLineageContext(): Promise<void> {
   const node = selectedNode.value;
   const g = graph.value;
@@ -1399,6 +1492,7 @@ onBeforeUnmount(() => {
           v-model:ego-direction="egoDirection" v-model:ego-depth="egoDepth" v-model:ego-max-nodes="egoMaxNodes"
           v-model:active-domain-filter="activeDomainFilter"
           :busy="busy" :error="error" :files="files" :csv-mappings="csvMappings" :provider-ready="providerReady"
+          :ai-model-label="aiModelLabel" :ai-error="aiError"
           :run-hint="runHint" :saved="saved" :visible-saved="visibleSaved" :current-id="currentId" :stale-info="staleInfo"
           :catalog-overview="catalogOverview" :catalog-busy="catalogBusy"
           :catalog-sql-summary="catalogSqlSummary" :catalog-extract-busy="catalogExtractBusy"
@@ -1862,7 +1956,11 @@ onBeforeUnmount(() => {
                 <strong>{{ t("lineageAiTitle") }}</strong>
                 <div class="lineage-head-actions">
                   <button v-if="activeEgo?.focus_table" class="btn btn-sm" type="button" @click="openTable(activeEgo.focus_table)">{{ t("lineageOpenFocusTable") }}</button>
-                  <button class="btn btn-sm btn-primary" type="button" @click="copyAiPrompt"><span>{{ aiPromptCopied ? t("lineageAiCopied") : t("lineageAiCopy") }}</span></button>
+                  <button class="btn btn-sm btn-primary" type="button" @click="askLineageAiStudio">
+                    <Icon name="sparkles" :size="12" />
+                    <span>{{ state.lang === "zh" ? "在 AI 工作台提问" : "Ask in AI Studio" }}</span>
+                  </button>
+                  <button class="btn btn-sm" type="button" @click="copyAiPrompt"><span>{{ aiPromptCopied ? t("lineageAiCopied") : t("lineageAiCopy") }}</span></button>
                   <button class="btn btn-sm btn-quiet" type="button" :aria-label="t('cancel')" @click="activeInspector = ''"><Icon name="close" :size="12" /></button>
                 </div>
               </div>
@@ -1875,7 +1973,19 @@ onBeforeUnmount(() => {
             </div>
 
             <div v-if="issueFilter === 'problems' && visibleIssues.length > 0" class="lineage-issues-strip">
-              <div class="lineage-issues-strip-head"><Icon name="alert" :size="13" /><span>{{ t("lineageIssuesStripTitle", visibleIssues.length) }}</span></div>
+              <div class="lineage-issues-strip-head" style="justify-content:space-between;flex-wrap:wrap;gap:8px;">
+                <span style="display:inline-flex;align-items:center;gap:6px;"><Icon name="alert" :size="13" /><span>{{ t("lineageIssuesStripTitle", visibleIssues.length) }}</span></span>
+                <button
+                  v-if="providerReady"
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  :disabled="repairBusy"
+                  @click="repairIssuesWithAi"
+                >
+                  <Icon name="sparkles" :size="12" />
+                  <span>{{ repairBusy ? t("lineageRepairBusy") : (state.lang === "zh" ? "AI 协助补全未解析 SQL" : "AI Repair Unparsed SQL") }}</span>
+                </button>
+              </div>
               <div class="lineage-issues-strip-list">
                 <div v-for="iss in visibleIssues.slice(0, 12)" :key="iss.id" class="lineage-issue-pill-row">
                   <span class="badge" :class="iss.severity === 'error' ? 'is-danger' : iss.severity === 'warning' ? 'is-warn' : 'is-muted'">{{ severityLabel(iss.severity) }} · {{ iss.code }}</span>
@@ -1957,7 +2067,7 @@ onBeforeUnmount(() => {
           :repair-quarantined="repairQuarantined" :repair-completed="repairCompleted"
           :path-source-id="pathSourceId"
           @request-review="requestReview" @open-ego="openEgoGraph" @open-table="openTable"
-          @verify-in-query="verifyNodeInQuery" @copy-node-context="copyNodeLineageContext"
+          @verify-in-query="verifyNodeInQuery" @copy-node-context="copyNodeLineageContext" @ask-ai-with-node="askNodeInAiStudio"
           @request-repair="requestRepair" @accept-repair="acceptRepair" @reject-repair="rejectRepair"
           @request-save="requestSave" @save-repaired="saveRepairedGraph"
           @set-path-endpoint="handleSetPathEndpoint"

@@ -57,6 +57,7 @@ import {
 } from "./api";
 import { modelRoleI18nKey } from "./standardsHelpers";
 import { useQueryPreset } from "./queryBus";
+import { askAiWithContext } from "./aiBus";
 import { registerDismissable, useModal } from "./useModal";
 
 const drawer = ref<CatalogColumn | null>(null);
@@ -1126,6 +1127,25 @@ function buildRecipePrompt(kind: "join" | "quality" | "doc"): string {
     .join("\n");
 }
 
+function askTableInAiStudio(): void {
+  const current = table.value;
+  if (!current) return;
+  const full = current.schema ? `${current.schema}.${current.name}` : current.name;
+  const missingCount = columns.value.filter(isMissingColumn).length;
+  const snippet = [
+    `Table: ${full}`,
+    current.comment ? `Comment: ${current.comment}` : "",
+    `Columns: ${columns.value.length}, Missing descriptions: ${missingCount}`,
+  ].filter(Boolean).join("\n");
+  recipeMenuOpen.value = false;
+  askAiWithContext({
+    table: current.name,
+    prompt: state.lang === "zh" ? `请解释表 ${full} 的核心字段口径、敏感字段与缺失说明补全建议。` : `Explain core column semantics, sensitive fields, and missing description suggestions for ${full}.`,
+    snippet,
+    autoSend: false,
+  });
+}
+
 async function copyAiRecipe(kind: "join" | "quality" | "doc"): Promise<void> {
   const prompt = buildRecipePrompt(kind);
   if (!prompt) return;
@@ -1781,6 +1801,7 @@ function openErModal(): void {
                 <Icon name="chevronDown" :size="11" />
               </button>
               <div v-if="recipeMenuOpen" class="recipe-menu-pop" role="menu">
+                <button type="button" class="recipe-menu-item" role="menuitem" @click="askTableInAiStudio()">{{ state.lang === "zh" ? "问 AI 工作台" : "Ask AI Studio" }}</button>
                 <button type="button" class="recipe-menu-item" role="menuitem" @click="copyAiRecipe('join')">{{ t("tableRecipeJoin") }}</button>
                 <button type="button" class="recipe-menu-item" role="menuitem" @click="copyAiRecipe('quality')">{{ t("tableRecipeQuality") }}</button>
                 <button type="button" class="recipe-menu-item" role="menuitem" @click="copyAiRecipe('doc')">{{ t("tableRecipeDoc") }}</button>

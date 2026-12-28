@@ -33,6 +33,8 @@ pub struct LineageAutoCatalogInput {
     pub project_root: String,
     #[serde(default)]
     pub dialect: Option<String>,
+    #[serde(default)]
+    pub use_ai: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
