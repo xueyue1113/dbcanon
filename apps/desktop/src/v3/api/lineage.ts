@@ -615,3 +615,49 @@ export function tableQualityProbeRun(
 ): Promise<TableQualityProbeReport> {
   return invoke<TableQualityProbeReport>("table_quality_probe_run", { input });
 }
+
+export interface LineageProgressEvent {
+  phase: "preparing" | "ai_cleaning" | "ast_merging" | "catalog_align" | "done" | "fallback" | string;
+  current_batch: number;
+  total_batches: number;
+  total_files: number;
+  processed_files: number;
+  cleaned_tasks: number;
+  percent: number;
+  elapsed_ms: number;
+  message: string;
+}
+
+export interface LineageCleaningRuleItem {
+  id: string;
+  name: string;
+  hint: string;
+  updated_at?: string;
+}
+
+export interface LineageCleaningRulesStore {
+  active_rule_id: string | null;
+  last_hint: string;
+  rules: LineageCleaningRuleItem[];
+}
+
+export interface LineageCleaningRulesSaveInput {
+  project_root: string;
+  active_rule_id: string | null;
+  last_hint: string;
+  rules: LineageCleaningRuleItem[];
+}
+
+export function lineageCleaningRulesGet(
+  projectRoot: string,
+): Promise<LineageCleaningRulesStore> {
+  return invoke<LineageCleaningRulesStore>("lineage_cleaning_rules_get", {
+    input: { project_root: projectRoot },
+  });
+}
+
+export function lineageCleaningRulesSave(
+  input: LineageCleaningRulesSaveInput,
+): Promise<LineageCleaningRulesStore> {
+  return invoke<LineageCleaningRulesStore>("lineage_cleaning_rules_save", { input });
+}

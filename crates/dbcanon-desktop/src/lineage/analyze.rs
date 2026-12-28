@@ -6,17 +6,30 @@ use crate::command_result;
 use super::ai_repair::{analyze_ai_first, analyze_with_ai};
 use super::types::*;
 
-pub(super) async fn lineage_analyze_impl(
+pub(super) async fn lineage_analyze_with_progress<F>(
     input: LineageAnalyzeInput,
-) -> Result<LineageAnalyzeView, String> {
+    mut on_progress: F,
+) -> Result<LineageAnalyzeView, String>
+where
+    F: FnMut(LineageProgressEvent) + Send,
+{
+    let started = std::time::Instant::now();
     let _ = &input.dialect;
     let inputs: Vec<LineageInputFile> = input
         .files
         .iter()
         .map(|file| LineageInputFile::new(file.name.clone(), file.content.clone()))
         .collect();
+    let total_files = inputs.len();
     if input.use_ai && input.ai_first {
-        match analyze_ai_first(&input.project_root, &inputs, &input.custom_format_hint).await {
+        match analyze_ai_first(
+            &input.project_root,
+            &inputs,
+            &input.custom_format_hint,
+            &mut on_progress,
+        )
+        .await
+        {
             Ok(outcome) => {
                 return Ok(LineageAnalyzeView {
                     graph: outcome.graph,
@@ -29,6 +42,17 @@ pub(super) async fn lineage_analyze_impl(
                 });
             }
             Err(message) => {
+                on_progress(LineageProgressEvent {
+                    phase: "fallback".to_string(),
+                    current_batch: 0,
+                    total_batches: 0,
+                    total_files,
+                    processed_files: 0,
+                    cleaned_tasks: 0,
+                    percent: 80,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    message: "AI 清洗失败，正在回退到本地规则解析".to_string(),
+                });
                 let mut graph = dbcanon_core::lineage::analyze_files(&inputs);
                 if !input.project_root.trim().is_empty() {
                     let paths = ProjectPaths::new(input.project_root.trim());
@@ -38,6 +62,17 @@ pub(super) async fn lineage_analyze_impl(
                         );
                     }
                 }
+                on_progress(LineageProgressEvent {
+                    phase: "done".to_string(),
+                    current_batch: 0,
+                    total_batches: 0,
+                    total_files,
+                    processed_files: total_files,
+                    cleaned_tasks: 0,
+                    percent: 100,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    message: "血缘解析完成（已回退到本地规则）".to_string(),
+                });
                 return Ok(LineageAnalyzeView {
                     graph,
                     ai_used: false,
@@ -50,10 +85,32 @@ pub(super) async fn lineage_analyze_impl(
             }
         }
     }
+    on_progress(LineageProgressEvent {
+        phase: "ast_merging".to_string(),
+        current_batch: 0,
+        total_batches: 0,
+        total_files,
+        processed_files: 0,
+        cleaned_tasks: 0,
+        percent: 50,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        message: "正在解析 SQL 字段级血缘".to_string(),
+    });
     let mut graph = dbcanon_core::lineage::analyze_files(&inputs);
     if !input.project_root.trim().is_empty() {
         let paths = ProjectPaths::new(input.project_root.trim());
         if let Ok(snap) = paths.annotated_snapshot() {
+            on_progress(LineageProgressEvent {
+                phase: "catalog_align".to_string(),
+                current_batch: 0,
+                total_batches: 0,
+                total_files,
+                processed_files: total_files,
+                cleaned_tasks: 0,
+                percent: 90,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                message: "正在与库表目录对齐真实表名".to_string(),
+            });
             let _ = dbcanon_core::lineage::scale::verify_graph_against_catalog(&mut graph, &snap);
         }
     }
@@ -69,6 +126,17 @@ pub(super) async fn lineage_analyze_impl(
             Err(message) => ai_error = Some(message),
         }
     }
+    on_progress(LineageProgressEvent {
+        phase: "done".to_string(),
+        current_batch: 0,
+        total_batches: 0,
+        total_files,
+        processed_files: total_files,
+        cleaned_tasks: 0,
+        percent: 100,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        message: "血缘解析完成".to_string(),
+    });
     Ok(LineageAnalyzeView {
         graph,
         ai_used,
@@ -78,6 +146,13 @@ pub(super) async fn lineage_analyze_impl(
         ai_cleaning_summary: None,
         normalized_tasks: Vec::new(),
     })
+}
+
+#[allow(dead_code)]
+pub(super) async fn lineage_analyze_impl(
+    input: LineageAnalyzeInput,
+) -> Result<LineageAnalyzeView, String> {
+    lineage_analyze_with_progress(input, |_| {}).await
 }
 
 fn is_view_kind(kind: &str) -> bool {
@@ -154,9 +229,13 @@ pub(super) fn lineage_catalog_sql_count_impl(
     })
 }
 
-pub(super) async fn lineage_auto_from_catalog_impl(
+pub(super) async fn lineage_auto_from_catalog_with_progress<F>(
     input: LineageAutoCatalogInput,
-) -> Result<LineageAnalyzeView, String> {
+    on_progress: F,
+) -> Result<LineageAnalyzeView, String>
+where
+    F: FnMut(LineageProgressEvent) + Send,
+{
     let paths = ProjectPaths::new(input.project_root.trim());
     let snapshot = command_result(|| paths.load_snapshot())?;
     let files: Vec<LineageFileInput> = snapshot
@@ -167,13 +246,24 @@ pub(super) async fn lineage_auto_from_catalog_impl(
     if files.is_empty() {
         return Err("no view or routine definitions found in scanned snapshot".to_string());
     }
-    lineage_analyze_impl(LineageAnalyzeInput {
-        project_root: input.project_root,
-        files,
-        dialect: input.dialect,
-        use_ai: input.use_ai,
-        custom_format_hint: String::new(),
-        ai_first: input.use_ai,
-    })
+    lineage_analyze_with_progress(
+        LineageAnalyzeInput {
+            project_root: input.project_root,
+            files,
+            dialect: input.dialect,
+            use_ai: input.use_ai,
+            custom_format_hint: String::new(),
+            ai_first: input.use_ai,
+        },
+        on_progress,
+    )
     .await
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+pub(super) async fn lineage_auto_from_catalog_impl(
+    input: LineageAutoCatalogInput,
+) -> Result<LineageAnalyzeView, String> {
+    lineage_auto_from_catalog_with_progress(input, |_| {}).await
 }

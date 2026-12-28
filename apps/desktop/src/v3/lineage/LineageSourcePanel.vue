@@ -7,8 +7,10 @@ import type {
   CatalogLineageOverview,
   EgoLineageResult,
   HubTableRank,
+  LineageCleaningRuleItem,
   LineageIndexEntry,
   LineageCatalogSqlSummary,
+  LineageProgressEvent,
   LineageStaleInfo,
 } from "../api";
 import type { Lang } from "../i18n";
@@ -31,6 +33,11 @@ const props = defineProps<{
   pasteContent: string;
   useAi: boolean;
   customFormatHint?: string;
+  analyzeProgress?: LineageProgressEvent | null;
+  analyzeElapsedSec?: number;
+  savedCleaningRules?: LineageCleaningRuleItem[];
+  activeCleaningRuleId?: string | null;
+  hasProjectRoot?: boolean;
   providerReady: boolean;
   aiModelLabel?: string;
   aiError?: string;
@@ -83,11 +90,66 @@ const emit = defineEmits<{
   autoExtractCatalog: [];
   openEgo: [tableName: string];
   updateCsvMapping: [fileId: number, patch: Partial<CsvMappingConfig>];
+  selectCleaningRule: [rule: LineageCleaningRuleItem];
+  saveCleaningRule: [name: string];
+  deleteCleaningRule: [id: string];
 }>();
 
 const picker = ref<HTMLInputElement | null>(null);
 const dragOver = ref(false);
 const catalogGuideOpen = ref(true);
+const ruleSaveOpen = ref(false);
+const ruleSaveName = ref("");
+
+const progressPercent = computed(() => {
+  const raw = props.analyzeProgress?.percent ?? 0;
+  return Math.max(4, Math.min(100, Math.round(raw)));
+});
+
+const progressPhaseLabel = computed(() => {
+  const p = props.analyzeProgress;
+  if (!p) return "";
+  if (p.phase === "ai_cleaning") {
+    if (p.total_batches > 0) {
+      return props.lang === "zh"
+        ? `AI 分批清洗 ${p.current_batch}/${p.total_batches}`
+        : `AI Cleaning ${p.current_batch}/${p.total_batches}`;
+    }
+    return props.lang === "zh" ? "AI 清洗中" : "AI Cleaning";
+  }
+  if (p.phase === "ast_merging") {
+    return props.lang === "zh" ? "AST 构建中" : "AST Merging";
+  }
+  if (p.phase === "catalog_align") {
+    return props.lang === "zh" ? "Catalog 对齐" : "Catalog Align";
+  }
+  if (p.phase === "fallback") {
+    return props.lang === "zh" ? "规则回退解析" : "Rule Fallback";
+  }
+  if (p.phase === "done") {
+    return props.lang === "zh" ? "完成" : "Done";
+  }
+  return props.lang === "zh" ? "准备中" : "Preparing";
+});
+
+function openRuleSave(): void {
+  const active = props.savedCleaningRules?.find((r) => r.id === props.activeCleaningRuleId);
+  ruleSaveName.value = active?.name ?? "";
+  ruleSaveOpen.value = true;
+}
+
+function submitRuleSave(): void {
+  const clean = ruleSaveName.value.trim();
+  if (!clean) return;
+  emit("saveCleaningRule", clean);
+  ruleSaveOpen.value = false;
+  ruleSaveName.value = "";
+}
+
+function cancelRuleSave(): void {
+  ruleSaveOpen.value = false;
+  ruleSaveName.value = "";
+}
 
 const formatPresets = computed(() => [
   {
@@ -523,23 +585,83 @@ async function copySqlSnippet(file: LineageInputFile): Promise<void> {
         </p>
         <div
           v-if="useAi && providerReady"
-          style="display:flex;flex-direction:column;gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid var(--border-subtle, #e4e4e7);"
+          class="lineage-format-box"
         >
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
-            <span class="section-note" style="font-weight:500;">
+          <div class="lineage-format-head">
+            <span class="section-note lineage-format-title">
               {{ lang === "zh" ? "自定义格式 / 清洗说明（可选）" : "Custom Format / Cleaning Hint (optional)" }}
             </span>
-            <button
-              v-if="customFormatHint"
-              type="button"
-              class="btn btn-sm btn-quiet"
-              :disabled="busy"
-              @click="emit('update:customFormatHint', '')"
-            >
-              {{ lang === "zh" ? "清空" : "Clear" }}
+            <div class="lineage-format-actions">
+              <button
+                type="button"
+                class="btn btn-sm btn-quiet"
+                :disabled="busy || !customFormatHint?.trim() || !hasProjectRoot"
+                @click="openRuleSave"
+              >
+                {{ lang === "zh" ? "保存到项目" : "Save to Project" }}
+              </button>
+              <button
+                v-if="customFormatHint"
+                type="button"
+                class="btn btn-sm btn-quiet"
+                :disabled="busy"
+                @click="emit('update:customFormatHint', '')"
+              >
+                {{ lang === "zh" ? "清空" : "Clear" }}
+              </button>
+            </div>
+          </div>
+          <div v-if="ruleSaveOpen" class="lineage-rule-save-row">
+            <input
+              v-model="ruleSaveName"
+              class="input input-sm"
+              type="text"
+              :placeholder="lang === 'zh' ? '规则名称，如：数仓 CSV 任务表' : 'Rule name, e.g. DW CSV ETL Sheet'"
+              :aria-label="lang === 'zh' ? '清洗规则名称' : 'Cleaning rule name'"
+              @keydown.enter.prevent="submitRuleSave"
+              @keydown.esc.prevent="cancelRuleSave"
+            />
+            <button type="button" class="btn btn-sm btn-primary" :disabled="!ruleSaveName.trim()" @click="submitRuleSave">
+              {{ lang === "zh" ? "保存" : "Save" }}
+            </button>
+            <button type="button" class="btn btn-sm btn-quiet" @click="cancelRuleSave">
+              {{ lang === "zh" ? "取消" : "Cancel" }}
             </button>
           </div>
-          <div style="display:flex;flex-wrap:wrap;gap:6px;">
+          <div v-if="savedCleaningRules && savedCleaningRules.length > 0" class="lineage-saved-rules">
+            <div class="lineage-saved-rules-head">
+              <span class="section-note">{{ lang === "zh" ? "项目已保存规则" : "Project Rules" }}</span>
+              <span class="section-note mono">.dbcanon/lineage-cleaning-rules.json</span>
+            </div>
+            <div class="lineage-saved-rules-list">
+              <div
+                v-for="rule in savedCleaningRules"
+                :key="rule.id"
+                class="lineage-rule-pill"
+                :class="{ active: activeCleaningRuleId === rule.id }"
+              >
+                <button
+                  type="button"
+                  class="lineage-rule-pill-btn"
+                  :disabled="busy"
+                  :title="rule.hint"
+                  @click="emit('selectCleaningRule', rule)"
+                >
+                  {{ rule.name }}
+                </button>
+                <button
+                  type="button"
+                  class="lineage-rule-pill-del"
+                  :disabled="busy"
+                  :aria-label="lang === 'zh' ? `删除规则 ${rule.name}` : `Delete rule ${rule.name}`"
+                  @click.stop="emit('deleteCleaningRule', rule.id)"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="lineage-preset-row">
             <button
               v-for="preset in formatPresets"
               :key="preset.key"
@@ -598,6 +720,25 @@ async function copySqlSnippet(file: LineageInputFile): Promise<void> {
             <Icon :name="busy ? 'scan' : 'play'" :size="13" />
             <span>{{ busy ? t("lineageAnalyzingShort") : t("lineageAnalyze") }}</span>
           </button>
+        </div>
+
+        <div v-if="busy && analyzeProgress" class="lineage-progress-card" role="status" aria-live="polite">
+          <div class="lineage-progress-top">
+            <span class="badge lineage-chip mono">{{ progressPhaseLabel }}</span>
+            <span class="lineage-progress-metrics tabular">
+              <strong>{{ progressPercent }}%</strong>
+              <span>{{ analyzeElapsedSec ?? 0 }}s</span>
+            </span>
+          </div>
+          <div class="lineage-progress-track">
+            <div class="lineage-progress-fill" :style="{ width: `${progressPercent}%` }"></div>
+          </div>
+          <div class="lineage-progress-meta">
+            <span class="lineage-progress-msg">{{ analyzeProgress.message }}</span>
+            <span v-if="analyzeProgress.cleaned_tasks > 0" class="tabular">
+              {{ lang === "zh" ? `已清洗 ${analyzeProgress.cleaned_tasks} 条任务` : `${analyzeProgress.cleaned_tasks} tasks cleaned` }}
+            </span>
+          </div>
         </div>
       </section>
     </div>
@@ -889,3 +1030,184 @@ async function copySqlSnippet(file: LineageInputFile): Promise<void> {
     </div>
   </aside>
 </template>
+
+<style scoped>
+.lineage-format-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--dc-line);
+}
+
+.lineage-format-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.lineage-format-title {
+  font-weight: 500;
+  color: var(--dc-text-2);
+}
+
+.lineage-format-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lineage-rule-save-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lineage-rule-save-row .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.lineage-saved-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--dc-line);
+  border-radius: var(--dc-r-sm);
+  background: var(--dc-inset);
+}
+
+.lineage-saved-rules-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.lineage-saved-rules-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.lineage-rule-pill {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--dc-line);
+  border-radius: 999px;
+  background: var(--dc-surface);
+  color: var(--dc-text-2);
+  overflow: hidden;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.lineage-rule-pill:hover {
+  border-color: var(--dc-line-strong);
+  color: var(--dc-text);
+}
+
+.lineage-rule-pill.active {
+  border-color: var(--dc-text);
+  background: var(--dc-text);
+  color: var(--dc-surface);
+}
+
+.lineage-rule-pill-btn {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  line-height: 1.2;
+  padding: 3px 6px 3px 9px;
+  cursor: pointer;
+}
+
+.lineage-rule-pill-del {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.65;
+  font-size: 12px;
+  line-height: 1;
+  padding: 3px 7px 3px 2px;
+  cursor: pointer;
+}
+
+.lineage-rule-pill-del:hover {
+  opacity: 1;
+}
+
+.lineage-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.lineage-progress-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--dc-line);
+  border-radius: var(--dc-r-sm);
+  background: var(--dc-inset);
+}
+
+.lineage-progress-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lineage-progress-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--dc-text-2);
+}
+
+.lineage-progress-metrics strong {
+  color: var(--dc-text);
+  font-weight: 600;
+}
+
+.lineage-progress-track {
+  position: relative;
+  height: 5px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--dc-line);
+  overflow: hidden;
+}
+
+.lineage-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--dc-text);
+  transition: width 0.35s ease;
+}
+
+.lineage-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--dc-text-3);
+}
+
+.lineage-progress-msg {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+</style>

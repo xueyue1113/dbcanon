@@ -168,6 +168,49 @@ pub struct LineageSaveInput {
     pub graph: LineageGraph,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LineageProgressEvent {
+    pub phase: String,
+    pub current_batch: usize,
+    pub total_batches: usize,
+    pub total_files: usize,
+    pub processed_files: usize,
+    pub cleaned_tasks: usize,
+    pub percent: u8,
+    pub elapsed_ms: u64,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LineageCleaningRuleItem {
+    pub id: String,
+    pub name: String,
+    pub hint: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LineageCleaningRulesStore {
+    #[serde(default)]
+    pub active_rule_id: Option<String>,
+    #[serde(default)]
+    pub last_hint: String,
+    #[serde(default)]
+    pub rules: Vec<LineageCleaningRuleItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LineageCleaningRulesSaveInput {
+    pub project_root: String,
+    #[serde(default)]
+    pub active_rule_id: Option<String>,
+    #[serde(default)]
+    pub last_hint: String,
+    #[serde(default)]
+    pub rules: Vec<LineageCleaningRuleItem>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct LineageProjectInput {
     pub project_root: String,

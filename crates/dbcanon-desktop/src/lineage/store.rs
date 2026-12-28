@@ -203,6 +203,85 @@ pub(super) fn lineage_staleness_impl(
     command_result(|| dbcanon_core::lineage::staleness(Path::new(&input.project_root)))
 }
 
+const MAX_CLEANING_RULES: usize = 50;
+
+fn cleaning_rules_path(project_root: &str) -> std::path::PathBuf {
+    Path::new(project_root)
+        .join(".dbcanon")
+        .join("lineage-cleaning-rules.json")
+}
+
+pub(super) fn lineage_cleaning_rules_get_impl(
+    input: LineageProjectInput,
+) -> Result<LineageCleaningRulesStore, String> {
+    let root = input.project_root.trim();
+    if root.is_empty() {
+        return Ok(LineageCleaningRulesStore::default());
+    }
+    let path = cleaning_rules_path(root);
+    let content = match std::fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(LineageCleaningRulesStore::default());
+        }
+        Err(err) => return Err(format!("读取清洗规则配置失败：{err}")),
+    };
+    serde_json::from_str::<LineageCleaningRulesStore>(&content)
+        .map_err(|err| format!("解析清洗规则配置失败：{err}"))
+}
+
+pub(super) fn lineage_cleaning_rules_save_impl(
+    input: LineageCleaningRulesSaveInput,
+) -> Result<LineageCleaningRulesStore, String> {
+    let root = input.project_root.trim();
+    if root.is_empty() {
+        return Err("project_root 不能为空".to_string());
+    }
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut sanitized_rules = Vec::new();
+    for item in input.rules {
+        let id = item.id.trim().to_string();
+        let name = item.name.trim().to_string();
+        let hint = item.hint.trim().to_string();
+        let updated_at = item.updated_at.trim().to_string();
+        if id.is_empty() || name.is_empty() || hint.is_empty() {
+            continue;
+        }
+        if !seen_ids.insert(id.clone()) {
+            continue;
+        }
+        sanitized_rules.push(LineageCleaningRuleItem {
+            id,
+            name,
+            hint,
+            updated_at,
+        });
+        if sanitized_rules.len() >= MAX_CLEANING_RULES {
+            break;
+        }
+    }
+    let active_rule_id = input
+        .active_rule_id
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty() && sanitized_rules.iter().any(|rule| rule.id == *id));
+    let store = LineageCleaningRulesStore {
+        active_rule_id,
+        last_hint: input.last_hint.trim().to_string(),
+        rules: sanitized_rules,
+    };
+    command_result(|| {
+        let target = cleaning_rules_path(root);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| dbcanon_types::DbCanonError::Io(err.to_string()))?;
+        }
+        let payload = serde_json::to_string_pretty(&store)
+            .map_err(|err| dbcanon_types::DbCanonError::Parse(err.to_string()))?;
+        dbcanon_export::write_text_atomic(&target, &payload)?;
+        Ok(store)
+    })
+}
+
 pub(super) fn lineage_export_file_impl(input: LineageExportFileInput) -> Result<String, String> {
     command_result(|| {
         let safe_name: String = input

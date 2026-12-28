@@ -38,7 +38,7 @@ mod tests {
     }
 
     fn run_analyze(input: LineageAnalyzeInput) -> LineageAnalyzeView {
-        tauri::async_runtime::block_on(lineage_analyze(input)).unwrap()
+        tauri::async_runtime::block_on(lineage_analyze_impl(input)).unwrap()
     }
 
     #[test]
@@ -840,13 +840,14 @@ mod tests {
         assert_eq!(summary.routine_count, 1);
         assert_eq!(summary.total, 2);
 
-        let analyzed =
-            tauri::async_runtime::block_on(lineage_auto_from_catalog(LineageAutoCatalogInput {
+        let analyzed = tauri::async_runtime::block_on(lineage_auto_from_catalog_impl(
+            LineageAutoCatalogInput {
                 project_root: root.to_string_lossy().to_string(),
                 dialect: Some("sqlite".to_string()),
                 use_ai: false,
-            }))
-            .unwrap();
+            },
+        ))
+        .unwrap();
         assert!(!analyzed.ai_used);
         assert_eq!(analyzed.graph.files.len(), 2);
         let _ = fs::remove_dir_all(&root);
@@ -960,5 +961,117 @@ mod tests {
                 && edge.source_field_id.as_deref() == Some("id")
                 && edge.target_field_id.as_deref() == Some("order_id")
         }));
+    }
+
+    #[test]
+    fn lineage_cleaning_rules_round_trip_sanitizes_and_validates_active_id() {
+        let dir = std::env::temp_dir().join(format!(
+            "dbcanon-cleaning-rules-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let root = dir.to_string_lossy().to_string();
+
+        let empty = lineage_cleaning_rules_get_impl(LineageProjectInput {
+            project_root: root.clone(),
+        })
+        .expect("missing file returns default");
+        assert_eq!(empty, LineageCleaningRulesStore::default());
+
+        let mut rules = vec![
+            LineageCleaningRuleItem {
+                id: " r1 ".to_string(),
+                name: " 规则一 ".to_string(),
+                hint: " 按逗号分隔 ".to_string(),
+                updated_at: " 2026-12-28 ".to_string(),
+            },
+            LineageCleaningRuleItem {
+                id: "r1".to_string(),
+                name: "重复ID".to_string(),
+                hint: "应被去重".to_string(),
+                updated_at: String::new(),
+            },
+            LineageCleaningRuleItem {
+                id: "r2".to_string(),
+                name: "   ".to_string(),
+                hint: "空名称应丢弃".to_string(),
+                updated_at: String::new(),
+            },
+            LineageCleaningRuleItem {
+                id: "r3".to_string(),
+                name: "空提示应丢弃".to_string(),
+                hint: "   ".to_string(),
+                updated_at: String::new(),
+            },
+        ];
+        for i in 0..55 {
+            rules.push(LineageCleaningRuleItem {
+                id: format!("bulk-{i}"),
+                name: format!("Bulk {i}"),
+                hint: format!("Hint {i}"),
+                updated_at: String::new(),
+            });
+        }
+
+        let saved = lineage_cleaning_rules_save_impl(LineageCleaningRulesSaveInput {
+            project_root: root.clone(),
+            active_rule_id: Some("missing-id".to_string()),
+            last_hint: "  last hint  ".to_string(),
+            rules,
+        })
+        .expect("save rules");
+        assert_eq!(saved.active_rule_id, None);
+        assert_eq!(saved.last_hint, "last hint");
+        assert_eq!(saved.rules.len(), 50);
+        assert_eq!(saved.rules[0].id, "r1");
+        assert_eq!(saved.rules[0].name, "规则一");
+        assert_eq!(saved.rules[0].hint, "按逗号分隔");
+        assert_eq!(saved.rules[0].updated_at, "2026-12-28");
+
+        let json_path = dir.join(".dbcanon").join("lineage-cleaning-rules.json");
+        assert!(json_path.is_file());
+
+        let reloaded = lineage_cleaning_rules_get_impl(LineageProjectInput {
+            project_root: root.clone(),
+        })
+        .expect("reload rules");
+        assert_eq!(reloaded, saved);
+
+        let saved_active = lineage_cleaning_rules_save_impl(LineageCleaningRulesSaveInput {
+            project_root: root,
+            active_rule_id: Some(" r1 ".to_string()),
+            last_hint: "updated".to_string(),
+            rules: saved.rules,
+        })
+        .expect("save active rule");
+        assert_eq!(saved_active.active_rule_id.as_deref(), Some("r1"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn lineage_analyze_with_progress_emits_done_at_100_percent() {
+        let mut events = Vec::new();
+        let view = lineage_analyze_with_progress(
+            LineageAnalyzeInput {
+                project_root: String::new(),
+                files: vec![LineageFileInput {
+                    name: "demo.sql".to_string(),
+                    content: "CREATE TABLE dwd_orders AS SELECT id FROM ods_orders;".to_string(),
+                }],
+                dialect: None,
+                use_ai: false,
+                custom_format_hint: String::new(),
+                ai_first: false,
+            },
+            |event| events.push(event),
+        )
+        .await
+        .expect("analyze succeeds");
+        assert!(view.graph.node("t:dwd_orders").is_some());
+        assert!(!events.is_empty());
+        let last = events.last().expect("has last event");
+        assert_eq!(last.phase, "done");
+        assert_eq!(last.percent, 100);
     }
 }

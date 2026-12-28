@@ -1,3 +1,5 @@
+use tauri::Emitter;
+
 mod ai_repair;
 mod analyze;
 mod probe;
@@ -20,8 +22,15 @@ pub async fn lineage_ai_repair_script(
 }
 
 #[tauri::command]
-pub async fn lineage_analyze(input: LineageAnalyzeInput) -> Result<LineageAnalyzeView, String> {
-    analyze::lineage_analyze_impl(input).await
+pub async fn lineage_analyze(
+    input: LineageAnalyzeInput,
+    app: tauri::AppHandle,
+) -> Result<LineageAnalyzeView, String> {
+    let app_handle = app.clone();
+    analyze::lineage_analyze_with_progress(input, move |event| {
+        let _ = app_handle.emit("lineage:progress", &event);
+    })
+    .await
 }
 
 #[tauri::command]
@@ -34,8 +43,27 @@ pub fn lineage_catalog_sql_count(
 #[tauri::command]
 pub async fn lineage_auto_from_catalog(
     input: LineageAutoCatalogInput,
+    app: tauri::AppHandle,
 ) -> Result<LineageAnalyzeView, String> {
-    analyze::lineage_auto_from_catalog_impl(input).await
+    let app_handle = app.clone();
+    analyze::lineage_auto_from_catalog_with_progress(input, move |event| {
+        let _ = app_handle.emit("lineage:progress", &event);
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn lineage_cleaning_rules_get(
+    input: LineageProjectInput,
+) -> Result<LineageCleaningRulesStore, String> {
+    store::lineage_cleaning_rules_get_impl(input)
+}
+
+#[tauri::command]
+pub fn lineage_cleaning_rules_save(
+    input: LineageCleaningRulesSaveInput,
+) -> Result<LineageCleaningRulesStore, String> {
+    store::lineage_cleaning_rules_save_impl(input)
 }
 
 #[tauri::command]

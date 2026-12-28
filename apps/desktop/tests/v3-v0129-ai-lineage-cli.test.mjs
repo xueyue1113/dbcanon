@@ -80,3 +80,22 @@ test("v0.1.30 AI-first lineage normalization cleans custom formats and returns s
   assert.match(lineagePage, /normalizedTasks/);
   assert.match(lineagePage, /copyNormalizedJson/);
 });
+
+test("v0.1.31 lineage batch progress events and project-saved cleaning rules are wired end-to-end", () => {
+  const libRs = readRepo("crates/dbcanon-desktop/src/lib.rs");
+  const modRs = readRepo("crates/dbcanon-desktop/src/lineage/mod.rs");
+  const storeRs = readRepo("crates/dbcanon-desktop/src/lineage/store.rs");
+  const workbench = readRepo("apps/desktop/src/v3/lineage/useLineageWorkbench.ts");
+  const sourcePanel = readRepo("apps/desktop/src/v3/lineage/LineageSourcePanel.vue");
+  const lineagePage = readRepo("apps/desktop/src/v3/LineagePage.vue");
+  assert.match(libRs, /lineage_cleaning_rules_get/);
+  assert.match(libRs, /lineage_cleaning_rules_save/);
+  assert.match(modRs, /lineage:progress/);
+  assert.match(storeRs, /lineage-cleaning-rules\.json/);
+  assert.match(workbench, /lineage:progress/);
+  assert.match(workbench, /lineageCleaningRulesGet/);
+  assert.match(workbench, /lineageCleaningRulesSave/);
+  assert.match(sourcePanel, /savedCleaningRules/);
+  assert.match(sourcePanel, /analyzeProgress/);
+  assert.match(lineagePage, /analyzeProgress/);
+});

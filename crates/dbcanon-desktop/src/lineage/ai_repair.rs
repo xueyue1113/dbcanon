@@ -25,7 +25,7 @@ const AI_FILES_TOTAL_MAX_CHARS: usize = 24_000;
 const AI_SINGLE_FILE_MAX_CHARS: usize = 6_000;
 
 #[cfg(feature = "ai")]
-const MAX_NORMALIZE_BATCHES: usize = 4;
+const MAX_NORMALIZE_BATCHES: usize = 8;
 
 #[cfg(feature = "ai")]
 const NORMALIZE_BATCH_MAX_CHARS: usize = 16_000;
@@ -1148,11 +1148,17 @@ pub(super) async fn analyze_with_ai(
 }
 
 #[cfg(feature = "ai")]
-pub(super) async fn analyze_ai_first(
+pub(super) async fn analyze_ai_first<F>(
     project_root: &str,
     inputs: &[LineageInputFile],
     custom_format_hint: &str,
-) -> Result<AiFirstOutcome, String> {
+    on_progress: &mut F,
+) -> Result<AiFirstOutcome, String>
+where
+    F: FnMut(LineageProgressEvent) + Send,
+{
+    let started = std::time::Instant::now();
+    let total_files = inputs.len();
     let stored = read_ai_config()?;
     ensure_ai_configured(&stored)?;
     let client = ai_client(&stored)?;
@@ -1161,6 +1167,18 @@ pub(super) async fn analyze_ai_first(
     if batches.is_empty() {
         return Err("输入文件内容为空，无法执行 AI 清洗".to_string());
     }
+    let total_batches = batches.len();
+    on_progress(LineageProgressEvent {
+        phase: "preparing".to_string(),
+        current_batch: 0,
+        total_batches,
+        total_files,
+        processed_files: 0,
+        cleaned_tasks: 0,
+        percent: 5,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        message: format!("已准备 {total_files} 个输入文件，共 {total_batches} 批待 AI 清洗"),
+    });
     let catalog_snapshot = if !project_root.trim().is_empty() {
         let paths = ProjectPaths::new(project_root.trim());
         paths.annotated_snapshot().ok()
@@ -1190,8 +1208,26 @@ pub(super) async fn analyze_ai_first(
     let mut summaries: Vec<String> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     let mut normalized_tasks: Vec<NormalizedLineageTaskView> = Vec::new();
+    let mut processed_files = 0usize;
 
-    for batch in batches {
+    for (idx, batch) in batches.into_iter().enumerate() {
+        let batch_num = idx + 1;
+        let batch_files = batch.len();
+        let start_percent = 10 + ((idx * 68) / total_batches) as u8;
+        on_progress(LineageProgressEvent {
+            phase: "ai_cleaning".to_string(),
+            current_batch: batch_num,
+            total_batches,
+            total_files,
+            processed_files,
+            cleaned_tasks: normalized_tasks.len(),
+            percent: start_percent,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            message: format!(
+                "AI 清洗第 {batch_num}/{total_batches} 批（已提取 {} 条标准任务）",
+                normalized_tasks.len()
+            ),
+        });
         let model = client.configured().model();
         let digest_req = catalog_digest.clone();
         let hint_req = custom_format_hint.to_string();
@@ -1243,10 +1279,48 @@ pub(super) async fn analyze_ai_first(
                 confidence: task.confidence,
             });
         }
+        processed_files = (processed_files + batch_files).min(total_files);
+        let done_percent = 10 + ((batch_num * 68) / total_batches) as u8;
+        on_progress(LineageProgressEvent {
+            phase: "ai_cleaning".to_string(),
+            current_batch: batch_num,
+            total_batches,
+            total_files,
+            processed_files,
+            cleaned_tasks: normalized_tasks.len(),
+            percent: done_percent,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            message: format!(
+                "已完成第 {batch_num}/{total_batches} 批（累计提取 {} 条标准任务）",
+                normalized_tasks.len()
+            ),
+        });
     }
 
+    on_progress(LineageProgressEvent {
+        phase: "ast_merging".to_string(),
+        current_batch: total_batches,
+        total_batches,
+        total_files,
+        processed_files,
+        cleaned_tasks: normalized_tasks.len(),
+        percent: 84,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        message: "正在基于 AI 清洗结果构建字段级血缘图".to_string(),
+    });
     let mut graph = build_graph_from_normalized_tasks(inputs, &normalized_tasks, &model_name);
     if let Some(ref snap) = catalog_snapshot {
+        on_progress(LineageProgressEvent {
+            phase: "catalog_align".to_string(),
+            current_batch: total_batches,
+            total_batches,
+            total_files,
+            processed_files,
+            cleaned_tasks: normalized_tasks.len(),
+            percent: 93,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            message: "正在与库表目录对齐真实表名".to_string(),
+        });
         let _ = dbcanon_core::lineage::scale::verify_graph_against_catalog(&mut graph, snap);
     }
     let cleaning_summary = if summaries.is_empty() && warnings.is_empty() {
@@ -1259,6 +1333,18 @@ pub(super) async fn analyze_ai_first(
         Some(parts.join("\n"))
     };
 
+    on_progress(LineageProgressEvent {
+        phase: "done".to_string(),
+        current_batch: total_batches,
+        total_batches,
+        total_files,
+        processed_files: total_files,
+        cleaned_tasks: normalized_tasks.len(),
+        percent: 100,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        message: "血缘清洗与建图完成".to_string(),
+    });
+
     Ok(AiFirstOutcome {
         graph,
         prompt_version,
@@ -1269,12 +1355,16 @@ pub(super) async fn analyze_ai_first(
 }
 
 #[cfg(not(feature = "ai"))]
-pub(super) async fn analyze_ai_first(
+pub(super) async fn analyze_ai_first<F>(
     project_root: &str,
     inputs: &[LineageInputFile],
     custom_format_hint: &str,
-) -> Result<AiFirstOutcome, String> {
-    let _ = (project_root, inputs, custom_format_hint);
+    on_progress: &mut F,
+) -> Result<AiFirstOutcome, String>
+where
+    F: FnMut(LineageProgressEvent) + Send,
+{
+    let _ = (project_root, inputs, custom_format_hint, on_progress);
     Err(AI_DISABLED_TEXT.to_string())
 }
 

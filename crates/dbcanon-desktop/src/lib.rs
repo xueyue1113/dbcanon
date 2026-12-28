@@ -69,9 +69,10 @@ use crate::export_cmd::{
 };
 use crate::lineage::{
     lineage_ai_repair_script, lineage_analyze, lineage_auto_from_catalog,
-    lineage_catalog_sql_count, lineage_column_impact, lineage_export_file, lineage_feedback_apply,
-    lineage_feedback_preview, lineage_get, lineage_list, lineage_search, lineage_staleness,
-    table_quality_probe_plan, table_quality_probe_run,
+    lineage_catalog_sql_count, lineage_cleaning_rules_get, lineage_cleaning_rules_save,
+    lineage_column_impact, lineage_export_file, lineage_feedback_apply, lineage_feedback_preview,
+    lineage_get, lineage_list, lineage_search, lineage_staleness, table_quality_probe_plan,
+    table_quality_probe_run,
 };
 use crate::notify::{
     notify_config_get, notify_config_save, notify_preview_digest, notify_send_test,
@@ -247,6 +248,8 @@ pub fn run() {
             lineage_analyze,
             lineage_catalog_sql_count,
             lineage_auto_from_catalog,
+            lineage_cleaning_rules_get,
+            lineage_cleaning_rules_save,
             lineage_ai_repair_script,
             lineage_save,
             lineage_list,

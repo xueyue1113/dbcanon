@@ -869,7 +869,8 @@ const focusBreadcrumbs = computed(() => {
 });
 
 const {
-  files, csvMappings, busy, error, useAi, customFormatHint, detectedFormat, aiCleaningSummary, normalizedTasks,
+  files, csvMappings, busy, error, useAi, customFormatHint, analyzeProgress, analyzeElapsedSec,
+  savedCleaningRules, activeCleaningRuleId, detectedFormat, aiCleaningSummary, normalizedTasks,
   normalizedJsonCopied, normalizedSqlCopied, currentId, saveName, saved, staleInfo, savedQuery,
   actor, catalogOverview, catalogBusy, catalogSqlSummary, catalogExtractBusy, egoFocusQuery, egoHistory, egoDirection, egoDepth,
   egoMaxNodes, activeDomainFilter, activeEgo, aiQuestion, mermaidCopied, aiPromptCopied,
@@ -878,11 +879,42 @@ const {
   aiModelLabel, aiError,
   canReview, currentStale, visibleSaved, runHint, aiNotice, egoTableOptions, filteredHubTables,
   aiPromptText, copyMermaid, copyAiPrompt, copyEgoBrief, copyNormalizedJson, copyNormalizedSql, resetAiCleaningState, downloadSvg, downloadTableCsv,
-  updateCsvMapping, onPick, addDroppedFiles, addPasted, analyze, refreshSaved, autoLoadLatestSaved,
+  updateCsvMapping, selectCleaningRule, saveCleaningRule, deleteCleaningRule, onPick, addDroppedFiles, addPasted, analyze, refreshSaved, autoLoadLatestSaved,
   refreshStale, refreshCatalogOverview, refreshCatalogSqlSummary, runAutoCatalogLineage, runSearch, requestSave, confirmSave, openSaved,
   confirmDelete, requestReview, quickReviewEdge, confirmReview, batchConfirmCleanEdges, openEgoGraph,
   preEgoSnapshot, graphDirty, isUnsavedAnalysis, exitEgoGraph, persistSession, restoreSession,
 } = wb;
+
+const canvasProgressPercent = computed(() => {
+  const raw = analyzeProgress.value?.percent ?? 0;
+  return Math.max(4, Math.min(100, Math.round(raw)));
+});
+
+const canvasProgressPhaseLabel = computed(() => {
+  const p = analyzeProgress.value;
+  if (!p) return "";
+  if (p.phase === "ai_cleaning") {
+    if (p.total_batches > 0) {
+      return state.lang === "zh"
+        ? `AI 分批清洗 ${p.current_batch}/${p.total_batches}`
+        : `AI Cleaning ${p.current_batch}/${p.total_batches}`;
+    }
+    return state.lang === "zh" ? "AI 清洗中" : "AI Cleaning";
+  }
+  if (p.phase === "ast_merging") {
+    return state.lang === "zh" ? "AST 构建中" : "AST Merging";
+  }
+  if (p.phase === "catalog_align") {
+    return state.lang === "zh" ? "Catalog 对齐" : "Catalog Align";
+  }
+  if (p.phase === "fallback") {
+    return state.lang === "zh" ? "规则回退解析" : "Rule Fallback";
+  }
+  if (p.phase === "done") {
+    return state.lang === "zh" ? "完成" : "Done";
+  }
+  return state.lang === "zh" ? "准备中" : "Preparing";
+});
 
 const canvasFocusLabel = computed(() => {
   if (focusedStats.value) return focusedStats.value.name;
@@ -1494,6 +1526,9 @@ onBeforeUnmount(() => {
           v-model:ego-direction="egoDirection" v-model:ego-depth="egoDepth" v-model:ego-max-nodes="egoMaxNodes"
           v-model:active-domain-filter="activeDomainFilter"
           :busy="busy" :error="error" :files="files" :csv-mappings="csvMappings" :provider-ready="providerReady"
+          :analyze-progress="analyzeProgress" :analyze-elapsed-sec="analyzeElapsedSec"
+          :saved-cleaning-rules="savedCleaningRules" :active-cleaning-rule-id="activeCleaningRuleId"
+          :has-project-root="Boolean(root)"
           :ai-model-label="aiModelLabel" :ai-error="aiError"
           :run-hint="runHint" :saved="saved" :visible-saved="visibleSaved" :current-id="currentId" :stale-info="staleInfo"
           :catalog-overview="catalogOverview" :catalog-busy="catalogBusy"
@@ -1506,9 +1541,31 @@ onBeforeUnmount(() => {
           @delete-saved="(entry) => { deleteTarget = entry; deleteOpen = true; }" @refresh-catalog="refreshCatalogOverview"
           @auto-extract-catalog="runAutoCatalogLineage"
           @open-ego="openEgoGraph" @update-csv-mapping="updateCsvMapping"
+          @select-cleaning-rule="selectCleaningRule"
+          @save-cleaning-rule="(name) => void saveCleaningRule(name)"
+          @delete-cleaning-rule="(id) => void deleteCleaningRule(id)"
         />
 
         <section class="lineage-main">
+          <div v-if="busy && analyzeProgress" class="lineage-canvas-progress" role="status" aria-live="polite">
+            <div class="lineage-canvas-progress-top">
+              <div class="lineage-canvas-progress-title">
+                <span class="badge lineage-chip mono">{{ canvasProgressPhaseLabel }}</span>
+                <span class="lineage-canvas-progress-msg">{{ analyzeProgress.message }}</span>
+              </div>
+              <div class="lineage-canvas-progress-metrics tabular">
+                <span v-if="analyzeProgress.cleaned_tasks > 0">
+                  {{ state.lang === "zh" ? `已清洗 ${analyzeProgress.cleaned_tasks} 条任务` : `${analyzeProgress.cleaned_tasks} tasks cleaned` }}
+                </span>
+                <strong>{{ canvasProgressPercent }}%</strong>
+                <span>{{ analyzeElapsedSec }}s</span>
+              </div>
+            </div>
+            <div class="lineage-canvas-progress-track">
+              <div class="lineage-canvas-progress-fill" :style="{ width: `${canvasProgressPercent}%` }"></div>
+            </div>
+          </div>
+
           <div
             v-if="!graph"
             class="lineage-empty lineage-empty-dropzone"
@@ -2195,3 +2252,67 @@ onBeforeUnmount(() => {
     />
   </div>
 </template>
+
+<style scoped>
+.lineage-canvas-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--dc-line);
+  border-radius: var(--dc-r-sm);
+  background: var(--dc-surface);
+}
+
+.lineage-canvas-progress-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.lineage-canvas-progress-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lineage-canvas-progress-msg {
+  font-size: 12px;
+  color: var(--dc-text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lineage-canvas-progress-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--dc-text-3);
+}
+
+.lineage-canvas-progress-metrics strong {
+  color: var(--dc-text);
+  font-weight: 600;
+}
+
+.lineage-canvas-progress-track {
+  height: 5px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--dc-line);
+  overflow: hidden;
+}
+
+.lineage-canvas-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--dc-text);
+  transition: width 0.35s ease;
+}
+</style>

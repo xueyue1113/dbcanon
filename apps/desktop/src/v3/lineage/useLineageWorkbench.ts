@@ -1,4 +1,4 @@
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { tryCopyText } from "../clipboard";
 import {
   lineageAnalyze,
@@ -6,6 +6,8 @@ import {
   lineageBatchReview,
   lineageCatalogOverview,
   lineageCatalogSqlCount,
+  lineageCleaningRulesGet,
+  lineageCleaningRulesSave,
   lineageDelete,
   lineageEgoGraph,
   lineageExportFile,
@@ -18,9 +20,11 @@ import {
   type CatalogLineageOverview,
   type EgoLineageResult,
   type LineageCatalogSqlSummary,
+  type LineageCleaningRuleItem,
   type LineageEdge,
   type LineageGraph,
   type LineageIndexEntry,
+  type LineageProgressEvent,
   type LineageReviewAction,
   type LineageStaleInfo,
   type NormalizedLineageTaskView,
@@ -113,6 +117,11 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
   const aiError = ref("");
   const useAi = ref(true);
   const customFormatHint = ref("");
+  const analyzeProgress = ref<LineageProgressEvent | null>(null);
+  const analyzeElapsedSec = ref(0);
+  const savedCleaningRules = ref<LineageCleaningRuleItem[]>([]);
+  const activeCleaningRuleId = ref<string | null>(null);
+  const cleaningRulesLoading = ref(false);
   const detectedFormat = ref<string | null>(null);
   const aiCleaningSummary = ref<string | null>(null);
   const normalizedTasks = ref<NormalizedLineageTaskView[]>([]);
@@ -155,6 +164,226 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
 
   let nextId = 1;
   let searchToken = 0;
+  let rulesLoadToken = 0;
+  let progressUnlisten: (() => void) | null = null;
+  let progressTimer: number | null = null;
+  let progressStartedAt = 0;
+  let lastProgressEventAt = 0;
+  let progressRunToken = 0;
+
+  function isTauriRuntime(): boolean {
+    return typeof window !== "undefined" && Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
+  }
+
+  function stopProgressTracking(): void {
+    progressRunToken += 1;
+    if (progressTimer !== null) {
+      window.clearInterval(progressTimer);
+      progressTimer = null;
+    }
+    if (progressUnlisten) {
+      try {
+        progressUnlisten();
+      } catch {
+        undefined;
+      }
+      progressUnlisten = null;
+    }
+  }
+
+  async function startProgressTracking(initial: LineageProgressEvent): Promise<void> {
+    stopProgressTracking();
+    const token = progressRunToken;
+    analyzeProgress.value = initial;
+    analyzeElapsedSec.value = 0;
+    progressStartedAt = Date.now();
+    lastProgressEventAt = progressStartedAt;
+    progressTimer = window.setInterval(() => {
+      const elapsedSec = Math.max(0, Math.floor((Date.now() - progressStartedAt) / 1000));
+      analyzeElapsedSec.value = elapsedSec;
+      const cur = analyzeProgress.value;
+      if (!cur) return;
+      if (Date.now() - lastProgressEventAt > 2000 && (cur.phase === "preparing" || cur.phase === "ai_cleaning")) {
+        const ceiling = cur.total_batches > 0
+          ? Math.min(88, Math.round((Math.max(1, cur.current_batch) / cur.total_batches) * 80) + 12)
+          : 34;
+        if (cur.percent < ceiling) {
+          analyzeProgress.value = {
+            ...cur,
+            percent: Math.min(ceiling, cur.percent + 1),
+            elapsed_ms: Date.now() - progressStartedAt,
+          };
+        }
+      }
+    }, 500);
+    if (!isTauriRuntime()) return;
+    type TauriEventInternals = {
+      invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+      transformCallback?: (
+        callback: (event: { payload?: LineageProgressEvent }) => void,
+        once?: boolean,
+      ) => number;
+      unregisterCallback?: (id: number) => void;
+    };
+    const internals = (window as unknown as { __TAURI_INTERNALS__?: TauriEventInternals }).__TAURI_INTERNALS__;
+    if (!internals?.invoke || !internals.transformCallback) return;
+    let handlerId: number | null = null;
+    try {
+      handlerId = internals.transformCallback((event) => {
+        if (token !== progressRunToken || !event?.payload) return;
+        lastProgressEventAt = Date.now();
+        analyzeProgress.value = event.payload;
+        if (typeof event.payload.elapsed_ms === "number" && event.payload.elapsed_ms >= 0) {
+          analyzeElapsedSec.value = Math.max(
+            analyzeElapsedSec.value,
+            Math.floor(event.payload.elapsed_ms / 1000),
+          );
+        }
+      });
+      const eventId = await internals.invoke<number>("plugin:event|listen", {
+        event: "lineage:progress",
+        target: { kind: "Any" },
+        handler: handlerId,
+      });
+      const registeredHandlerId = handlerId;
+      const unlisten = () => {
+        try {
+          void internals
+            .invoke?.("plugin:event|unlisten", {
+              event: "lineage:progress",
+              eventId,
+            })
+            .catch(() => undefined);
+        } catch {
+          undefined;
+        }
+        try {
+          internals.unregisterCallback?.(registeredHandlerId);
+        } catch {
+          undefined;
+        }
+      };
+      if (token !== progressRunToken) {
+        unlisten();
+      } else {
+        progressUnlisten = unlisten;
+      }
+    } catch {
+      if (handlerId !== null) {
+        try {
+          internals.unregisterCallback?.(handlerId);
+        } catch {
+          undefined;
+        }
+      }
+    }
+  }
+
+  async function loadCleaningRules(): Promise<void> {
+    const targetRoot = root.value;
+    if (!targetRoot) {
+      savedCleaningRules.value = [];
+      activeCleaningRuleId.value = null;
+      return;
+    }
+    const token = ++rulesLoadToken;
+    cleaningRulesLoading.value = true;
+    try {
+      const store = await lineageCleaningRulesGet(targetRoot).catch(() => null);
+      if (token !== rulesLoadToken || !store) return;
+      savedCleaningRules.value = Array.isArray(store.rules) ? store.rules : [];
+      activeCleaningRuleId.value = store.active_rule_id ?? null;
+      if (!customFormatHint.value.trim() && typeof store.last_hint === "string" && store.last_hint.trim()) {
+        customFormatHint.value = store.last_hint;
+      }
+    } finally {
+      if (token === rulesLoadToken) cleaningRulesLoading.value = false;
+    }
+  }
+
+  async function persistCleaningRulesBestEffort(
+    nextActiveId: string | null,
+    nextLastHint: string,
+    nextRules: LineageCleaningRuleItem[],
+  ): Promise<void> {
+    if (!root.value) return;
+    try {
+      const savedStore = await lineageCleaningRulesSave({
+        project_root: root.value,
+        active_rule_id: nextActiveId,
+        last_hint: nextLastHint,
+        rules: nextRules,
+      });
+      if (savedStore && Array.isArray(savedStore.rules)) {
+        savedCleaningRules.value = savedStore.rules;
+        activeCleaningRuleId.value = savedStore.active_rule_id ?? null;
+      }
+    } catch {
+      undefined;
+    }
+  }
+
+  async function selectCleaningRule(rule: LineageCleaningRuleItem): Promise<void> {
+    activeCleaningRuleId.value = rule.id;
+    customFormatHint.value = rule.hint;
+    await persistCleaningRulesBestEffort(rule.id, rule.hint, savedCleaningRules.value);
+  }
+
+  async function saveCleaningRule(name: string): Promise<boolean> {
+    const cleanName = name.trim();
+    const cleanHint = customFormatHint.value.trim();
+    if (!cleanName || !cleanHint || !root.value) return false;
+    const nowIso = new Date().toISOString();
+    const existingIndex = savedCleaningRules.value.findIndex(
+      (item) => item.name.toLowerCase() === cleanName.toLowerCase(),
+    );
+    let targetId = "";
+    let nextRules: LineageCleaningRuleItem[];
+    if (existingIndex >= 0) {
+      targetId = savedCleaningRules.value[existingIndex].id;
+      nextRules = savedCleaningRules.value.map((item, idx) =>
+        idx === existingIndex ? { ...item, name: cleanName, hint: cleanHint, updated_at: nowIso } : item,
+      );
+    } else {
+      targetId = `rule_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      nextRules = [
+        ...savedCleaningRules.value,
+        { id: targetId, name: cleanName, hint: cleanHint, updated_at: nowIso },
+      ];
+    }
+    savedCleaningRules.value = nextRules;
+    activeCleaningRuleId.value = targetId;
+    try {
+      const savedStore = await lineageCleaningRulesSave({
+        project_root: root.value,
+        active_rule_id: targetId,
+        last_hint: cleanHint,
+        rules: nextRules,
+      });
+      if (savedStore && Array.isArray(savedStore.rules)) {
+        savedCleaningRules.value = savedStore.rules;
+        activeCleaningRuleId.value = savedStore.active_rule_id ?? targetId;
+      }
+      showToast(
+        state.lang === "zh"
+          ? "已保存到项目 .dbcanon/lineage-cleaning-rules.json"
+          : "Saved to project .dbcanon/lineage-cleaning-rules.json",
+        { tone: "success" },
+      );
+      return true;
+    } catch (reason) {
+      showToast(describe(reason), { tone: "error" });
+      return false;
+    }
+  }
+
+  async function deleteCleaningRule(id: string): Promise<void> {
+    const nextRules = savedCleaningRules.value.filter((item) => item.id !== id);
+    const nextActiveId = activeCleaningRuleId.value === id ? null : activeCleaningRuleId.value;
+    savedCleaningRules.value = nextRules;
+    activeCleaningRuleId.value = nextActiveId;
+    await persistCleaningRulesBestEffort(nextActiveId, customFormatHint.value.trim(), nextRules);
+  }
 
   const root = computed(() => projectRoot.value);
   const providerReady = computed(() =>
@@ -355,9 +584,23 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     error.value = "";
     busy.value = true;
     state.busy = "lineage";
+    const aiFirst = useAi.value && providerReady.value;
+    const hint = customFormatHint.value.trim();
+    if (root.value && aiFirst) {
+      void persistCleaningRulesBestEffort(activeCleaningRuleId.value, hint, savedCleaningRules.value);
+    }
+    await startProgressTracking({
+      phase: "preparing",
+      current_batch: 0,
+      total_batches: 0,
+      total_files: files.value.length,
+      processed_files: 0,
+      cleaned_tasks: 0,
+      percent: 6,
+      elapsed_ms: 0,
+      message: state.lang === "zh" ? "正在准备文件与解析任务..." : "Preparing files and analysis pipeline...",
+    });
     try {
-      const aiFirst = useAi.value && providerReady.value;
-      const hint = customFormatHint.value.trim();
       const view = await lineageAnalyze({
         project_root: root.value,
         files: files.value.map((f) => prepareFilePayload(f, csvMappings.value[f.id])),
@@ -381,6 +624,9 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     } catch (reason) {
       error.value = describe(reason);
     } finally {
+      stopProgressTracking();
+      analyzeProgress.value = null;
+      analyzeElapsedSec.value = 0;
       busy.value = false;
       if (state.busy === "lineage") state.busy = "";
     }
@@ -443,6 +689,17 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     busy.value = true;
     catalogExtractBusy.value = true;
     state.busy = "lineage";
+    await startProgressTracking({
+      phase: "preparing",
+      current_batch: 0,
+      total_batches: 0,
+      total_files: catalogSqlSummary.value?.total ?? 0,
+      processed_files: 0,
+      cleaned_tasks: 0,
+      percent: 6,
+      elapsed_ms: 0,
+      message: state.lang === "zh" ? "正在读取项目目录中的 SQL 资产..." : "Reading SQL assets from project catalog...",
+    });
     try {
       const dialect = activeConnection.value?.type_key || null;
       const view = await lineageAutoFromCatalog(root.value, dialect, useAi.value && providerReady.value);
@@ -468,6 +725,9 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     } catch (reason) {
       error.value = describe(reason);
     } finally {
+      stopProgressTracking();
+      analyzeProgress.value = null;
+      analyzeElapsedSec.value = 0;
       busy.value = false;
       catalogExtractBusy.value = false;
       if (state.busy === "lineage") state.busy = "";
@@ -798,6 +1058,18 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     };
   }
 
+  watch(
+    root,
+    () => {
+      void loadCleaningRules();
+    },
+    { immediate: true },
+  );
+
+  onBeforeUnmount(() => {
+    stopProgressTracking();
+  });
+
   return {
     files,
     csvMappings,
@@ -805,6 +1077,11 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     error,
     useAi,
     customFormatHint,
+    analyzeProgress,
+    analyzeElapsedSec,
+    savedCleaningRules,
+    activeCleaningRuleId,
+    cleaningRulesLoading,
     detectedFormat,
     aiCleaningSummary,
     normalizedTasks,
@@ -863,6 +1140,10 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     downloadSvg,
     downloadTableCsv,
     updateCsvMapping,
+    loadCleaningRules,
+    selectCleaningRule,
+    saveCleaningRule,
+    deleteCleaningRule,
     onPick,
     addDroppedFiles,
     addPasted,
