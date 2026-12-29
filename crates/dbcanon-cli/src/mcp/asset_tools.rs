@@ -1087,7 +1087,7 @@ impl<'a> McpServer<'a> {
                         }),
                     ));
                 }
-                col_rows.sort_by(|a, b| b.0.cmp(&a.0));
+                col_rows.sort_by_key(|a| std::cmp::Reverse(a.0));
                 let top_columns: Vec<Value> =
                     col_rows.into_iter().take(20).map(|(_, v)| v).collect();
                 json!({
