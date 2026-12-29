@@ -126,3 +126,30 @@ test("v0.1.32 bundles CLI sidecar and supports lockstep MCP auto-upgrade + 1-cli
   assert.match(settingsConn, /isBundledCli/);
   assert.match(settingsConn, /随版本自动升级/);
 });
+
+test("v0.1.33 supercharges MCP/CLI desktop asset access and wires cross-page reactivity & decluttered UI", () => {
+  const mcpContext = readRepo("crates/dbcanon-cli/src/mcp/context.rs");
+  const mcpProtocol = readRepo("crates/dbcanon-cli/src/mcp/protocol.rs");
+  const mcpAssets = readRepo("crates/dbcanon-cli/src/mcp/asset_tools.rs");
+  const mcpResources = readRepo("crates/dbcanon-cli/src/mcp/resources.rs");
+  const semanticPage = readRepo("apps/desktop/src/v3/SemanticPage.vue");
+  const overviewPage = readRepo("apps/desktop/src/v3/OverviewPage.vue");
+  const issuesPage = readRepo("apps/desktop/src/v3/IssuesPage.vue");
+  const stateTs = readRepo("apps/desktop/src/v3/state.ts");
+  assert.match(mcpContext, /refresh_if_changed/);
+  assert.match(mcpContext, /table_notes/);
+  assert.match(mcpProtocol, /resources\/list/);
+  assert.match(mcpProtocol, /prompts\/list/);
+  assert.match(mcpAssets, /get_project_assets/);
+  assert.match(mcpAssets, /assemble_task_context/);
+  assert.match(mcpAssets, /list_saved_sql/);
+  assert.match(mcpAssets, /get_patrol_history/);
+  assert.match(mcpAssets, /get_semantic_audit/);
+  assert.match(mcpAssets, /list_governance_waivers/);
+  assert.match(mcpAssets, /get_masking_view_sql/);
+  assert.match(mcpResources, /dbcanon:\/\/project\/assets/);
+  assert.match(semanticPage, /askAiAboutSemantic/);
+  assert.match(overviewPage, /routeGateCheck/);
+  assert.match(issuesPage, /syncExcludedTables\.value\.size/);
+  assert.match(stateTs, /export function bumpAiRequests/);
+});

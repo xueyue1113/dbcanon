@@ -28,11 +28,13 @@ import {
 } from "../api";
 import { annotationSave, parseAiError, tableDetail, type CatalogTable } from "./api";
 import { useQueryPreset } from "./queryBus";
+import { askAiWithContext } from "./aiBus";
 import {
   activeConnection,
   go,
   loadOverview,
   loadProjectStatus,
+  openLineageForTable,
   openTable,
   overview,
   overviewLoading,
@@ -413,6 +415,8 @@ async function appendFindingToNote(row: SemanticCheckRow): Promise<void> {
       column: row.column,
       note: merged,
     });
+    void loadOverview();
+    void loadProjectStatus();
     toast(t("semanticAppendNoteDone", row.column));
   } catch (reason) {
     toast(String(reason));
@@ -1092,6 +1096,8 @@ async function resolveRow(row: SemanticCheckRow, action: "confirmed" | "ignored"
     });
     applyView(view);
     unselectRow(row);
+    void loadOverview();
+    void loadProjectStatus();
     toast(t(action === "confirmed" ? "semanticRowConfirmedToast" : "semanticRowIgnoredToast"));
   } catch (reason) {
     toast(String(reason));
@@ -1109,6 +1115,8 @@ async function reopenRow(row: SemanticCheckRow): Promise<void> {
     });
     applyView(view);
     unselectRow(row);
+    void loadOverview();
+    void loadProjectStatus();
     toast(t("semanticRowReopenedToast"));
   } catch (reason) {
     toast(String(reason));
@@ -1393,6 +1401,8 @@ async function resolveSelected(action: "confirmed" | "ignored"): Promise<void> {
     });
     applyView(view);
     clearSelection();
+    void loadOverview();
+    void loadProjectStatus();
     toast(
       t(
         action === "confirmed"
@@ -1420,6 +1430,8 @@ async function reopenSelected(): Promise<void> {
     });
     applyView(view);
     clearSelection();
+    void loadOverview();
+    void loadProjectStatus();
     toast(t("semanticBatchDoneReopen", list.length));
   } catch (reason) {
     toast(String(reason));
@@ -1568,6 +1580,28 @@ async function copyPrompt(): Promise<void> {
   if (!text) return;
   if (!(await tryCopyText(text.ai_prompt))) { showToast(t("copyFailed"), { tone: "error" }); return; }
   toast(t("toastCopied"));
+}
+
+function askAiAboutSemantic(): void {
+  if (!result.value) return;
+  const rep = result.value.report;
+  const mismatches = rows.value
+    .filter((row) => row.status === "mismatch" && !row.resolved)
+    .slice(0, 12);
+  const summaryLines = [
+    `checked=${rep.checked_fields}, mismatch=${rep.mismatch_fields}, resolved=${rep.resolved_fields}, ok=${rep.ok_fields}`,
+    ...mismatches.map(
+      (row) =>
+        `- ${row.table}.${row.column} (${row.data_type}): comment="${row.comment}" unexpected=[${row.unexpected.join(", ")}]`,
+    ),
+  ];
+  askAiWithContext({
+    prompt:
+      state.lang === "en"
+        ? "Analyze these semantic check mismatches, group likely root causes, and propose concrete fix actions."
+        : "请分析以下语义一致性体检中的不一致项，归类根因并给出具体修复建议。",
+    snippet: summaryLines.join("\n"),
+  });
 }
 
 async function copyRow(row: SemanticCheckRow): Promise<void> {
@@ -1850,7 +1884,6 @@ onMounted(() => {
           <span class="semantic-quick-badge tabular">{{ quickPresetSummary }}</span>
           <span v-if="estimateLabel" class="section-note tabular">{{ estimateLabel }}</span>
         </div>
-        <p class="section-note semantic-quick-hint">{{ t("semanticGlossaryLinkHint") }}</p>
       </div>
       <div class="semantic-quick-actions">
         <button
@@ -1926,7 +1959,7 @@ onMounted(() => {
     </nav>
 
     <div
-      v-if="activeConnection"
+      v-if="activeConnection && (!snapshotStamp || snapshotStale)"
       class="well semantic-scan-notice"
       :class="{ stale: snapshotStale }"
     >
@@ -1953,7 +1986,10 @@ onMounted(() => {
     >
     <div v-show="!configCollapsed" class="semantic-pane-left">
     <section class="well semantic-config-card">
-      <div class="semantic-config-row">
+      <div
+        class="semantic-config-row"
+        :title="sampleRows === FULL_TABLE_SAMPLE ? t('semanticFullTableNote') : t('semanticRowsNote')"
+      >
         <span class="semantic-config-label">{{ t("semanticRowsLabel") }}</span>
         <SegmentedTabs
           v-model="sampleValue"
@@ -1964,9 +2000,6 @@ onMounted(() => {
           :aria-label="t('semanticRowsLabel')"
         />
       </div>
-      <p class="section-note semantic-config-note">
-        {{ sampleRows === FULL_TABLE_SAMPLE ? t("semanticFullTableNote") : t("semanticRowsNote") }}
-      </p>
       <p v-if="fullTableRisk" class="section-note semantic-risk-note">
         {{ t("semanticFullTableRisk", tables.length) }}
       </p>
@@ -1981,16 +2014,17 @@ onMounted(() => {
           :items="scopeTabs"
           :aria-label="t('semanticScopeLabel')"
         />
-        <span v-if="scopeMode === 'pick'" class="section-note">
-          {{ t("semanticScopePickNote", selectedCount, MAX_SELECTED_TABLES) }}
+        <span v-if="tables.length" class="section-note">
+          {{
+            scopeMode === "pick"
+              ? t("semanticScopePickNote", selectedCount, MAX_SELECTED_TABLES)
+              : t("semanticScopeAllNote", tables.length)
+          }}
         </span>
       </div>
 
       <p v-if="!tables.length" class="section-note semantic-config-note">
         {{ overviewLoading ? t("semanticTablesLoading") : t("semanticNoTables") }}
-      </p>
-      <p v-else-if="scopeMode === 'all'" class="section-note semantic-config-note">
-        {{ t("semanticScopeAllNote", tables.length) }}
       </p>
 
       <template v-if="scopeMode === 'pick' && tables.length">
@@ -2175,7 +2209,6 @@ onMounted(() => {
               {{ allFieldTablesOpen ? t("semanticCollapseAll") : t("semanticExpandAll") }}
             </button>
           </div>
-          <p class="section-note semantic-config-note">{{ t("semanticFieldsNote") }}</p>
           <div class="semantic-prefix-groups semantic-field-groups">
             <div v-for="group in fieldGroups" :key="group.name" class="semantic-prefix-group">
               <div
@@ -2434,19 +2467,19 @@ onMounted(() => {
         </button>
       </div>
 
-      <div class="semantic-result-facts">
-        <p class="semantic-fact-line">
+      <div class="semantic-fact-strip tabular">
+        <span class="semantic-fact-item">
           {{ t("semanticChecked", result.report.checked_fields) }} ·
           {{
             result.report.full_table
               ? t("semanticMetaFullTable", result.report.sampled_tables, result.report.queries)
               : t("semanticMeta", result.report.sample_rows, result.report.sampled_tables, result.report.queries)
           }}
-          <template v-if="result.report.generated_at">
-            · {{ t("semanticGeneratedAt", formatStamp(result.report.generated_at, state.lang)) }}
-          </template>
-        </p>
-        <p class="semantic-fact-line">
+        </span>
+        <span v-if="result.report.generated_at" class="semantic-fact-item">
+          {{ t("semanticGeneratedAt", formatStamp(result.report.generated_at, state.lang)) }}
+        </span>
+        <span class="semantic-fact-item">
           {{
             t(
               "semanticTuningSummary",
@@ -2456,22 +2489,22 @@ onMounted(() => {
               result.report.pause_ms ?? 0,
             )
           }}
-        </p>
-        <p
+        </span>
+        <span
           v-if="result.changes && (result.changes.new_keys.length || result.changes.gone_keys.length)"
-          class="semantic-fact-line"
+          class="semantic-fact-item"
         >
           {{ t("semanticChanges", result.changes.new_keys.length, result.changes.gone_keys.length) }}
-        </p>
-        <p v-if="result.report.skipped_fields" class="semantic-fact-line semantic-warning">
+        </span>
+        <span v-if="result.report.skipped_fields" class="semantic-fact-item semantic-warning">
           {{ t("semanticSkipped", result.report.max_tables, result.report.skipped_fields) }}
-        </p>
-        <p v-if="result.report.auto_skipped_fields" class="semantic-fact-line">
+        </span>
+        <span v-if="result.report.auto_skipped_fields" class="semantic-fact-item">
           {{ t("semanticAutoSkipped", result.report.auto_skipped_fields) }}
-        </p>
-        <p v-if="result.directory" class="semantic-fact-line mono semantic-path">
+        </span>
+        <span v-if="result.directory" class="semantic-fact-item mono semantic-path">
           {{ t("semanticSaved", result.directory) }}
-        </p>
+        </span>
       </div>
       <SemanticExportBar
         v-if="result.directory"
@@ -2480,6 +2513,7 @@ onMounted(() => {
         @copy-report="copySemanticMarkdownReport()"
         @copy-csv="copyCsv()"
         @copy-prompt="copyPrompt()"
+        @ask-ai="askAiAboutSemantic()"
         @open-folder="openFolder()"
       />
 
@@ -2506,7 +2540,19 @@ onMounted(() => {
                     :class="[`status-${row.status}`, { 'is-resolved': Boolean(row.resolved) }]"
                   >
                     <td class="semantic-cell-field">
+                      <label v-if="row.status === 'mismatch'" class="semantic-row-check">
+                        <input
+                          type="checkbox"
+                          class="triage-item-check"
+                          :checked="isRowSelected(row)"
+                          :aria-label="t('semanticBatchRow', row.table, row.column)"
+                          @change="toggleRow(row)"
+                        />
+                      </label>
                       <span class="mono semantic-field-name">{{ row.column }}</span>
+                      <span v-if="row.resolved" class="badge semantic-resolved-badge">
+                        {{ row.resolved === "confirmed" ? t("semanticResolvedConfirmed") : t("semanticResolvedIgnored") }}
+                      </span>
                     </td>
                     <td class="mono semantic-cell-type">{{ row.data_type }}</td>
                     <td class="semantic-cell-comment">{{ row.comment }}</td>
@@ -2521,17 +2567,28 @@ onMounted(() => {
                     </td>
                     <td class="semantic-cell-actions">
                       <div class="semantic-row-primary-bar">
-                        <template v-if="!row.resolved">
-                          <button type="button" class="btn btn-sm" :disabled="busy" @click="resolveRow(row, 'confirmed')">
-                            {{ t("semanticMarkConfirmed") }}
+                        <template v-if="row.status === 'mismatch'">
+                          <template v-if="!row.resolved">
+                            <button type="button" class="btn btn-sm" :disabled="busy" @click="resolveRow(row, 'confirmed')">
+                              {{ t("semanticMarkConfirmed") }}
+                            </button>
+                            <button type="button" class="btn btn-sm" :disabled="busy" @click="resolveRow(row, 'ignored')">
+                              {{ t("semanticMarkIgnored") }}
+                            </button>
+                          </template>
+                          <button v-else type="button" class="btn btn-sm" :disabled="busy" @click="reopenRow(row)">
+                            {{ t("semanticReopen") }}
                           </button>
-                          <button type="button" class="btn btn-sm" :disabled="busy" @click="resolveRow(row, 'ignored')">
-                            {{ t("semanticMarkIgnored") }}
+                          <button
+                            type="button"
+                            class="btn btn-sm btn-quiet"
+                            :title="t('lineageTitle')"
+                            @click="openLineageForTable(row.table)"
+                          >
+                            <Icon name="lineage" :size="12" />
+                            <span>{{ state.lang === "en" ? "Lineage" : "血缘" }}</span>
                           </button>
                         </template>
-                        <button v-else type="button" class="btn btn-sm" :disabled="busy" @click="reopenRow(row)">
-                          {{ t("semanticReopen") }}
-                        </button>
                         <div class="semantic-row-menu-wrap" :class="{ 'is-open': openRowMenuKey === rowKey(row) }">
                           <button
                             type="button"
@@ -2772,5 +2829,23 @@ onMounted(() => {
   border-color: var(--dc-warn-line);
   background: var(--dc-warn-soft);
   color: var(--dc-warn, var(--dc-text-2));
+}
+.semantic-fact-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.semantic-fact-item {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--dc-r-sm);
+  border: 1px solid var(--dc-line);
+  background: var(--dc-surface-2, var(--dc-surface));
+  color: var(--dc-text-2);
+  font-size: 12px;
+  line-height: 1.4;
 }
 </style>

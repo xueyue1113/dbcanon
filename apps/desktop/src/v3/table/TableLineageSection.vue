@@ -73,9 +73,15 @@ const emit = defineEmits<{
     </div>
     <div class="downstream-row downstream-row-start">
       <span class="downstream-label">{{ t("downstreamViews") }}:</span>
-      <span v-if="downstreamViews.length" class="mono downstream-value">{{
-        downstreamViews.join(" · ")
-      }}</span>
+      <div v-if="downstreamViews.length" class="gov-meta-chips">
+        <button
+          v-for="name in downstreamViews"
+          :key="`view:${name}`"
+          type="button"
+          class="dc-btn dc-btn--sm mono"
+          @click="emit('open-table', name)"
+        >{{ name }}</button>
+      </div>
       <span v-else class="section-note">{{ t("downstreamViewsEmpty") }}</span>
     </div>
     <div v-if="downstreamSql.length" class="downstream-sql-list">
@@ -84,10 +90,14 @@ const emit = defineEmits<{
         :key="`${item.path}:${item.line}:${index}`"
         class="downstream-row downstream-row-start"
       >
-        <span class="downstream-sql-ref">
+        <button
+          type="button"
+          class="dc-btn dc-btn--sm downstream-sql-ref"
+          @click="emit('open-lineage', fullTableName)"
+        >
           <Icon name="file" :size="13" />
           <span class="mono downstream-value">{{ item.path }}:{{ item.line }}</span>
-        </span>
+        </button>
         <span class="downstream-sql-snippet">{{ item.snippet }}</span>
       </div>
     </div>

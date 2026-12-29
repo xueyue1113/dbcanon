@@ -34,7 +34,7 @@ use crate::connection_args::{
     load_connection_profile, registered_driver_factories, unknown_driver_message,
     ScanConnectionArgs,
 };
-use crate::CliResult;
+use crate::{CliResult, OutputFormat};
 
 #[derive(Debug, Subcommand)]
 #[allow(clippy::large_enum_variant)]
@@ -270,6 +270,20 @@ pub enum AssetsCommand {
         )]
         out: String,
     },
+    #[command(
+        about = "Scan a project directory and print a unified inventory of all Desktop and CLI assets."
+    )]
+    Inventory {
+        #[arg(long, value_name = "DIR", help = "Project directory to inspect.")]
+        project_dir: String,
+        #[arg(
+            long,
+            value_enum,
+            default_value_t = OutputFormat::Json,
+            help = "Output format."
+        )]
+        format: OutputFormat,
+    },
 }
 
 pub fn run_assets(runtime: &tokio::runtime::Runtime, command: AssetsCommand) -> CliResult {
@@ -336,7 +350,73 @@ pub fn run_assets(runtime: &tokio::runtime::Runtime, command: AssetsCommand) -> 
             assets_publish_command(&project, lang.as_deref())
         }
         AssetsCommand::Drafts { snapshot, out } => assets_drafts_command(&snapshot, &out),
+        AssetsCommand::Inventory {
+            project_dir,
+            format,
+        } => assets_inventory_command(&project_dir, format),
     }
+}
+
+fn assets_inventory_command(project_dir: &str, format: OutputFormat) -> CliResult {
+    let dir = Path::new(project_dir);
+    if !dir.is_dir() {
+        return Err(format!("project directory not found: {}", dir.display()).into());
+    }
+    let inventory = crate::mcp::asset_tools::collect_project_assets(dir);
+    match format {
+        OutputFormat::Json => {
+            println!("{}", serde_json::to_string_pretty(&inventory)?);
+        }
+        OutputFormat::Text => {
+            println!(
+                "Project: {}",
+                inventory["project_root"].as_str().unwrap_or(project_dir)
+            );
+            println!(
+                "Catalog: {} tables, {} views, {} columns ({} annotated, {} table notes)",
+                inventory["catalog"]["table_count"],
+                inventory["catalog"]["view_count"],
+                inventory["catalog"]["column_count"],
+                inventory["catalog"]["annotated_column_count"],
+                inventory["catalog"]["table_notes_count"],
+            );
+            println!(
+                "Lineage: {} graphs, {} cleaning rules",
+                inventory["lineage"]["saved_graph_count"],
+                inventory["lineage"]["cleaning_rules_count"],
+            );
+            println!(
+                "Saved SQL: {} queries | Patrol archives: {} (enabled={})",
+                inventory["saved_sql"]["count"],
+                inventory["patrol"]["archive_count"],
+                inventory["patrol"]["enabled"],
+            );
+            println!(
+                "Semantic Audit: exists={}, mismatches={}, resolved={}, ignored={}",
+                inventory["semantic_audit"]["exists"],
+                inventory["semantic_audit"]["mismatch_count"],
+                inventory["semantic_audit"]["resolved_count"],
+                inventory["semantic_audit"]["ignored_count"],
+            );
+            println!(
+                "Governance: L1={} L2={} L3={} L4={} unconfirmed_pii={} waivers={} split_mode={}",
+                inventory["governance"]["l1_count"],
+                inventory["governance"]["l2_count"],
+                inventory["governance"]["l3_count"],
+                inventory["governance"]["l4_count"],
+                inventory["governance"]["unconfirmed_pii_count"],
+                inventory["governance"]["waivers_count"],
+                inventory["governance"]["split_mode"],
+            );
+            println!(
+                "AI Requests: open={} resolved={} dismissed={}",
+                inventory["ai_requests"]["open_count"],
+                inventory["ai_requests"]["resolved_count"],
+                inventory["ai_requests"]["dismissed_count"],
+            );
+        }
+    }
+    Ok(())
 }
 
 pub fn maybe_export_project_context(

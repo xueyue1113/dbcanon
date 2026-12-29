@@ -372,7 +372,6 @@ async function copySqlSnippet(file: LineageInputFile): Promise<void> {
         <div class="lineage-card-head">
           <div>
             <h2 class="section-title">{{ t("lineageSourceFilesTitle") }}</h2>
-            <p class="section-note">{{ t("lineageSourceFilesHint") }}</p>
           </div>
           <div class="lineage-file-actions">
             <input
@@ -574,14 +573,8 @@ async function copySqlSnippet(file: LineageInputFile): Promise<void> {
             {{ lang === "zh" ? "去配置 AI" : "Configure AI" }}
           </button>
         </div>
-        <p class="section-note">
-          {{
-            providerReady
-              ? (lang === "zh"
-                ? "开启后由 AI 自动识别任意自定义格式并清洗为标准血缘任务与 SQL，支持 CSV、Python、JSON、Markdown、XML 等。"
-                : "AI automatically detects custom formats and normalizes them into standard lineage tasks and SQL for CSV, Python, JSON, Markdown, XML, and more.")
-              : t("lineageAiNoProviderHint")
-          }}
+        <p v-if="!providerReady" class="section-note">
+          {{ t("lineageAiNoProviderHint") }}
         </p>
         <div
           v-if="useAi && providerReady"
@@ -748,7 +741,6 @@ async function copySqlSnippet(file: LineageInputFile): Promise<void> {
         <div class="lineage-card-head">
           <div>
             <h2 class="section-title">{{ t("lineageSavedTitle") }}</h2>
-            <p class="section-note">{{ t("lineageSavedHint") }}</p>
           </div>
         </div>
         <input

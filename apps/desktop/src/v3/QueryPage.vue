@@ -154,7 +154,7 @@ tabStore.activeId = activeId.value;
 </script>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, watch } from "vue";
+import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, watch } from "vue";
 import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
 import QueryVisualBuilder from "./query/QueryVisualBuilder.vue";
@@ -2774,6 +2774,10 @@ onMounted(() => {
   void loadCompletionColumns();
   void loadHistory();
   void loadSaved();
+});
+
+onActivated(() => {
+  void loadCompletionColumns();
 });
 </script>
 

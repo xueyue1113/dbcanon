@@ -8,6 +8,7 @@ import GovSwitch from "./GovSwitch.vue";
 import AiRequestsPanel from "./AiRequestsPanel.vue";
 import FieldStandardsPanel from "./FieldStandardsPanel.vue";
 import { aiRequestsList, type AiRequestCounts } from "./api/ai";
+import { annotationSave } from "./api/catalog";
 import {
   activeWaiverAdd,
   activeWaiverRemove,
@@ -35,6 +36,7 @@ import {
   ensureRegistry,
   go,
   loadOverview,
+  loadProjectStatus,
   openTable,
   overview,
   prefs,
@@ -332,6 +334,8 @@ async function removeWaiver(waiverId: string): Promise<void> {
   try {
     await activeWaiverRemove(root, waiverId);
     waiverSummary.value = await activeWaiversList(root);
+    void loadOverview();
+    void loadProjectStatus();
     showToast(t("waiverRemoved"));
   } catch (err) {
     waiverError.value = err instanceof Error ? err.message : t("stdSaveFailed");
@@ -380,6 +384,8 @@ async function submitNewWaiver(): Promise<void> {
     waiverApprovedBy.value = "";
     waiverExpiresAt.value = "";
     waiverSummary.value = await activeWaiversList(root);
+    void loadOverview();
+    void loadProjectStatus();
     showToast(t("waiverAdded"));
   } catch (err) {
     waiverError.value = err instanceof Error ? err.message : t("stdSaveFailed");
@@ -802,6 +808,9 @@ async function loadPage(reset: boolean, preferIndex = -1): Promise<void> {
 }
 
 async function select(row: RegistryRow): Promise<void> {
+  if (selected.value?.key === row.key && (membersBusy.value || members.value.length > 0)) {
+    return;
+  }
   const seq = ++groupSeq;
   selected.value = row;
   explainView.value = null;
@@ -1207,7 +1216,26 @@ function toggleTables(key: string): void {
   expandedTables.value = { ...expandedTables.value, [key]: !expandedTables.value[key] };
 }
 
+function openTableFocus(table: string, column?: string): void {
+  if (!table) return;
+  if (column) {
+    try {
+      localStorage.setItem("dbcanon.v3.tableFocus", JSON.stringify({ table, column }));
+    } catch {
+      void 0;
+    }
+  }
+  openTable(table);
+}
+
 function openIssueInAiStudio(): void {
+  if (tab.value === "ai_requests") {
+    askAiWithContext({
+      prompt: state.lang === "zh" ? "请结合当前 AI 治理请求队列，帮我梳理高优先级待处理问题与推荐口径。" : "Review the current AI governance request queue and summarize high-priority items with recommended definitions.",
+      autoSend: false,
+    });
+    return;
+  }
   const row = selected.value;
   if (!row) {
     askAiWithContext({
@@ -1305,19 +1333,52 @@ async function applyDecision(): Promise<void> {
     })),
   };
   rememberActor();
+  const excludedCount = syncExcludedTables.value.size;
+  const includedMembers = excludedCount > 0
+    ? members.value.filter((member) => !syncExcludedTables.value.has(member.table))
+    : members.value;
+  if (excludedCount > 0 && !includedMembers.length) {
+    toast(t("confirmNeedChoice"));
+    return;
+  }
   confirmBusy.value = true;
   try {
-    summary.value = await confirmGroup(root, name, text, actor.value.trim());
-    undoStack.value = [...undoStack.value.slice(-(UNDO_STACK_MAX - 1)), snapshot];
-    activeUndoBanner.value = snapshot;
-    undoTarget.value = true;
-    scheduleUndoBannerDismiss();
-    selected.value = null;
-    await loadSummary();
-    await loadPage(true, index);
-    if (selectedEntry.value) scrollEntryIntoView(selectedEntry.value.key);
-    void loadOverview();
-    undoToast(name, fields);
+    if (excludedCount > 0) {
+      const actorName = actor.value.trim() || null;
+      for (const member of includedMembers) {
+        await annotationSave({
+          project_root: root,
+          table: member.table,
+          column: member.column,
+          note: text,
+          actor: actorName,
+        });
+      }
+      undoStack.value = [...undoStack.value.slice(-(UNDO_STACK_MAX - 1)), snapshot];
+      activeUndoBanner.value = snapshot;
+      undoTarget.value = true;
+      scheduleUndoBannerDismiss();
+      selected.value = null;
+      await loadSummary();
+      await loadPage(true, index);
+      if (selectedEntry.value) scrollEntryIntoView(selectedEntry.value.key);
+      void loadOverview();
+      void loadProjectStatus();
+      undoToast(name, includedMembers.length);
+    } else {
+      summary.value = await confirmGroup(root, name, text, actor.value.trim());
+      undoStack.value = [...undoStack.value.slice(-(UNDO_STACK_MAX - 1)), snapshot];
+      activeUndoBanner.value = snapshot;
+      undoTarget.value = true;
+      scheduleUndoBannerDismiss();
+      selected.value = null;
+      await loadSummary();
+      await loadPage(true, index);
+      if (selectedEntry.value) scrollEntryIntoView(selectedEntry.value.key);
+      void loadOverview();
+      void loadProjectStatus();
+      undoToast(name, fields);
+    }
   } catch (reason) {
     error.value = String(reason);
   } finally {
@@ -1887,6 +1948,11 @@ onMounted(() => {
 
 onActivated(() => {
   bindKeydown();
+  void loadSummary();
+  if (semanticView.value || tab.value === "semantic") {
+    void loadSemantic();
+  }
+  void loadAiRequestCount();
 });
 
 onDeactivated(() => {
@@ -1926,7 +1992,7 @@ onBeforeUnmount(() => {
       </div>
       <div class="title-actions">
         <button
-          v-if="tab === 'ai_requests'"
+          v-if="tab === 'open' || tab === 'ai_requests'"
           type="button"
           class="btn btn-sm btn-primary"
           @click="openIssueInAiStudio()"
@@ -2422,7 +2488,6 @@ onBeforeUnmount(() => {
                   <strong class="issue-evidence-title">
                     {{ t("memberEvidenceTitle", shownMembers.length, members.length) }}
                   </strong>
-                  <div class="section-note">{{ t("memberEvidenceHint") }}</div>
                 </div>
                 <div class="issue-evidence-actions">
                   <input
@@ -2466,7 +2531,11 @@ onBeforeUnmount(() => {
                   <tbody>
                     <tr v-for="member in shownMembers" :key="memberKey(member)" class="issue-member-row">
                       <td>
-                        <span class="mono issue-member-field">{{ member.table }}.{{ member.column }}</span>
+                        <button
+                          type="button"
+                          class="mono issue-member-field issue-member-field-btn"
+                          @click="openTableFocus(member.table, member.column)"
+                        >{{ member.table }}.{{ member.column }}</button>
                       </td>
                       <td class="mono issue-member-type">{{ sampleOf(member)?.data_type ?? "—" }}</td>
                       <td>
@@ -2518,7 +2587,6 @@ onBeforeUnmount(() => {
               <span v-if="manualStampText" class="section-note">{{ t("manualConfirmedAt", manualStampText) }}</span>
             </div>
             <template v-if="!isIgnoredGroup">
-              <p class="section-note meaning-hint">{{ t("meaningChoiceHint") }}</p>
               <div v-if="membersBusy" class="section-note">{{ t("loading") }}</div>
               <div class="meaning-choice-list" role="radiogroup" :aria-label="t('meaningChoices')">
                 <label
@@ -2549,11 +2617,13 @@ onBeforeUnmount(() => {
                     <span v-if="option.forms.length > 1" class="section-note">{{ option.forms.join(" · ") }}</span>
                     <span v-if="optionTables(option).length" class="meaning-tables">
                       <span class="meaning-tables-label">{{ t("meaningFromTables") }}</span>
-                      <span
+                      <button
                         v-for="table in visibleTables(optionTables(option), `option:${index}`)"
                         :key="table"
-                        class="table-chip mono"
-                      >{{ table }}</span>
+                        type="button"
+                        class="table-chip table-chip-btn mono"
+                        @click.stop.prevent="openTableFocus(table)"
+                      >{{ table }}</button>
                       <button
                         v-if="optionTables(option).length > TABLE_CHIP_LIMIT"
                         type="button"
@@ -2603,11 +2673,13 @@ onBeforeUnmount(() => {
                     />
                     <span v-if="groupTables.length" class="meaning-tables">
                       <span class="meaning-tables-label">{{ t("meaningAppliesTables") }}</span>
-                      <span
+                      <button
                         v-for="table in visibleTables(groupTables, 'custom')"
                         :key="table"
-                        class="table-chip mono"
-                      >{{ table }}</span>
+                        type="button"
+                        class="table-chip table-chip-btn mono"
+                        @click.stop.prevent="openTableFocus(table)"
+                      >{{ table }}</button>
                       <button
                         v-if="groupTables.length > TABLE_CHIP_LIMIT"
                         type="button"
@@ -2631,7 +2703,7 @@ onBeforeUnmount(() => {
 
           <div class="well ai-explain-panel">
             <div class="ai-explain-head">
-              <span class="section-note">{{ t("aiExplainEmpty") }}</span>
+              <span v-if="!selected" class="section-note">{{ t("aiExplainEmpty") }}</span>
               <button class="btn btn-sm" :disabled="explainBusy || !selected" @click="explainIssue()">
                 <span>{{ explainBusy ? t("aiExplainBusy") : t("issueExplain") }}</span>
               </button>
@@ -2651,7 +2723,6 @@ onBeforeUnmount(() => {
               <strong>{{ t("issueSyncTablesTitle", groupTables.length) }}</strong>
               <span class="mono section-note">{{ t("issueSyncSelectedCount", selectedSyncCount, groupTables.length) }}</span>
             </div>
-            <p class="section-note sync-preview-hint">{{ t("issueSyncTablesHint") }}</p>
             <div class="sync-preview-list">
               <label v-for="table in groupTables" :key="table" class="sync-preview-item mono">
                 <input
@@ -2659,7 +2730,11 @@ onBeforeUnmount(() => {
                   :checked="isTableSyncChecked(table)"
                   @change="toggleTableSync(table)"
                 />
-                <span>{{ table }}</span>
+                <button
+                  type="button"
+                  class="sync-preview-link mono"
+                  @click.stop.prevent="openTableFocus(table)"
+                >{{ table }}</button>
               </label>
             </div>
           </div>
@@ -2675,7 +2750,6 @@ onBeforeUnmount(() => {
                 type="text"
                 :placeholder="t('actorLabel')"
               />
-              <span class="section-note triage-kbd-hint">{{ t("issueKeyboardHint") }}</span>
             </div>
             <div class="triage-sticky-actions group-detail-actions">
               <button
@@ -3022,5 +3096,21 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.issue-member-field-btn,
+.sync-preview-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dc-accent);
+  text-align: left;
+  cursor: pointer;
+}
+.issue-member-field-btn:hover,
+.sync-preview-link:hover {
+  text-decoration: underline;
+}
+.table-chip-btn {
+  cursor: pointer;
 }
 </style>

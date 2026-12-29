@@ -4,6 +4,7 @@ import GovSwitch from "./GovSwitch.vue";
 import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
 import VimViewer from "./VimViewer.vue";
+import { askAiWithContext } from "./aiBus";
 import { downloadBlob, tryCopyText } from "./clipboard";
 import { openPath } from "../api";
 import { useModal } from "./useModal";
@@ -876,6 +877,16 @@ async function copyStudioPrompt(): Promise<void> {
   toast(t("studioCopied"));
 }
 
+function sendStudioToAiWorkspace(): void {
+  if (!studioOutput.value) return;
+  askAiWithContext({
+    prompt: state.lang === "zh" ? "请基于以下导出的表结构与治理上下文进行分析。" : "Analyze the following exported schema and governance context.",
+    snippet: studioOutput.value,
+    autoSend: false,
+  });
+  sheetModal.close();
+}
+
 function downloadStudioMd(): void {
   if (!studioOutput.value) return;
   const filename = studioFilename();
@@ -1561,6 +1572,15 @@ onMounted(() => {
               </button>
               <span v-if="studioTokenStats" class="export-footprint-pill mono tabular">{{ studioTokenStats.label }}</span>
               <div class="studio-action-right">
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  :disabled="!studioOutput"
+                  @click="sendStudioToAiWorkspace()"
+                >
+                  <Icon name="sparkles" :size="12" />
+                  <span>{{ state.lang === "zh" ? "发送到 AI 工作台" : "Send to AI Studio" }}</span>
+                </button>
                 <button
                   type="button"
                   class="btn btn-sm"

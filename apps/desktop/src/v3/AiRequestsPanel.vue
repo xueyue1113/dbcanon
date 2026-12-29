@@ -13,7 +13,7 @@ import {
   type AiRequestStatus,
 } from "./api/ai";
 import { tryCopyText } from "./clipboard";
-import { projectRoot, state, t, toast, showToast } from "./state";
+import { bumpAiRequests, loadOverview, loadProjectStatus, projectRoot, state, t, toast, showToast } from "./state";
 import { formatStamp } from "./time";
 
 type StatusFilter = AiRequestStatus | "all";
@@ -204,6 +204,11 @@ async function resolveCurrent(): Promise<void> {
       resolved_by: window.localStorage.getItem("dbcanon.v3.actor")?.trim() || null,
       apply_note: Boolean(current.column && applyNote.value),
     });
+    bumpAiRequests();
+    if (current.column && applyNote.value) {
+      void loadOverview();
+      void loadProjectStatus();
+    }
     toast(t("aiReqResolvedToast"));
     await loadList();
   } catch (reason) {
@@ -226,6 +231,7 @@ async function dismissCurrent(): Promise<void> {
       reason: resolutionDraft.value.trim() || null,
       resolved_by: window.localStorage.getItem("dbcanon.v3.actor")?.trim() || null,
     });
+    bumpAiRequests();
     toast(t("aiReqDismissedToast"));
     await loadList();
   } catch (reason) {

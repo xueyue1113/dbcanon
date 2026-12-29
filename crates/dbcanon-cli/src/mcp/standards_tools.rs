@@ -170,11 +170,7 @@ impl<'a> McpServer<'a> {
         tool_result_ok(req_id, &payload)
     }
 
-    pub(super) fn call_get_governance_scorecard(
-        &self,
-        req_id: Value,
-        _args: &Map<String, Value>,
-    ) -> Value {
+    pub(super) fn governance_scorecard_json(&self) -> Value {
         let (catalog, annotations) = self.build_audit_inputs();
         let bundle = load_standards_bundle(&self.context.root_dir).unwrap_or_default();
         let lineage_edges = collect_lineage_edges(&self.context.root_dir);
@@ -202,7 +198,7 @@ impl<'a> McpServer<'a> {
             &lineage_edges,
             ann_opt,
         );
-        let payload = json!({
+        json!({
             "total": scorecard.total,
             "dimensions": scorecard.dimensions,
             "summary": format!(
@@ -210,7 +206,15 @@ impl<'a> McpServer<'a> {
                 scorecard.total,
                 scorecard.dimensions.len()
             ),
-        });
+        })
+    }
+
+    pub(super) fn call_get_governance_scorecard(
+        &self,
+        req_id: Value,
+        _args: &Map<String, Value>,
+    ) -> Value {
+        let payload = self.governance_scorecard_json();
         tool_result_ok(req_id, &payload)
     }
 

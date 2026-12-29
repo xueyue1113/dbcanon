@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { t } from "../state";
+import { state, t } from "../state";
 
 export interface SemanticDriftDistribution {
   total: number;
@@ -24,6 +24,7 @@ const emit = defineEmits<{
   copyReport: [];
   copyCsv: [];
   copyPrompt: [];
+  askAi: [];
   openFolder: [];
 }>();
 </script>
@@ -67,14 +68,13 @@ const emit = defineEmits<{
   <div v-else-if="section === 'export'" class="semantic-export-bar">
     <div class="semantic-export-copy">
       <strong>{{ t("semanticExportTitle") }} · {{ t("semanticAiTitle") }}</strong>
-      <span class="section-note">{{ t("semanticExportHint") }}</span>
-      <span class="section-note semantic-export-ai">{{ t("semanticAiHint") }}</span>
     </div>
     <div class="semantic-export-actions">
       <button class="btn btn-sm btn-primary" @click="emit('copyList')">{{ t("copyMarkdown") }}</button>
       <button class="btn btn-sm" @click="emit('copyReport')">{{ t("semanticCopyReport") }}</button>
       <button class="btn btn-sm" @click="emit('copyCsv')">{{ t("semanticCopyCsv") }}</button>
       <button class="btn btn-sm" @click="emit('copyPrompt')">{{ t("semanticCopyAi") }}</button>
+      <button class="btn btn-sm" @click="emit('askAi')">{{ state.lang === "en" ? "Ask AI Studio" : "问 AI 工作台" }}</button>
       <button class="btn btn-sm" @click="emit('openFolder')">{{ t("semanticOpenFolder") }}</button>
     </div>
   </div>

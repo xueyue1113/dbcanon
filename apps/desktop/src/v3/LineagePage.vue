@@ -1576,7 +1576,6 @@ onBeforeUnmount(() => {
           >
             <Icon name="link" :size="24" />
             <strong>{{ emptyDragOver ? t("lineageDropActive") : t("lineageEmptyTitle") }}</strong>
-            <p class="section-note">{{ t("lineageDropTitle") }}</p>
             <div class="lineage-empty-actions">
               <button
                 v-if="catalogSqlSummary && catalogSqlSummary.total > 0"
@@ -1947,7 +1946,6 @@ onBeforeUnmount(() => {
                     <Icon name="shield" :size="13" />
                     <span>{{ t("lineageDiagTitle") }}</span>
                   </strong>
-                  <span class="section-note">{{ t("lineageDiagSubtitle") }}</span>
                 </div>
                 <div class="lineage-head-actions">
                   <button type="button" class="btn btn-sm" @click="copyTopologyAudit()">

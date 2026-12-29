@@ -656,7 +656,7 @@ impl<'a> McpServer<'a> {
                 snapshot,
                 Some(&self.context.governance),
                 self.context.downstream.as_ref(),
-                &[],
+                &self.context.lineage_graphs,
             );
             return tool_result_ok(
                 req_id,
@@ -735,7 +735,7 @@ impl<'a> McpServer<'a> {
             snapshot,
             Some(&self.context.governance),
             self.context.downstream.as_ref(),
-            &[],
+            &self.context.lineage_graphs,
             &EgoLineageOptions {
                 focus_table: resolved,
                 direction,

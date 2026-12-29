@@ -35,7 +35,7 @@ import {
   exportLineageSvgString,
   type LineageNodeMeta,
 } from "../lineageViewer";
-import { activeConnection, aiConfig, describe, projectRoot, showToast, state, t } from "../state";
+import { activeConnection, aiConfig, describe, loadOverview, loadProjectStatus, projectRoot, showToast, state, t } from "../state";
 import type { LineageInputFile } from "./LineageSourcePanel.vue";
 import {
   MAX_FILES,
@@ -772,6 +772,8 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
       await refreshSaved();
       await refreshStale();
       void refreshCatalogOverview();
+      void loadOverview();
+      void loadProjectStatus();
     } catch (reason) {
       const msg = describe(reason);
       error.value = msg;
@@ -820,6 +822,8 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
       deleteTarget.value = null;
       await refreshSaved();
       await refreshStale();
+      void loadOverview();
+      void loadProjectStatus();
       showToast(t("lineageDeleted", target.name), { tone: "success" });
     } catch (reason) {
       const msg = describe(reason);

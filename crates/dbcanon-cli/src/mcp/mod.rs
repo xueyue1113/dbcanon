@@ -1,9 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::Args;
+use dbcanon_core::lineage::model::LineageGraph;
 use dbcanon_driver::Driver;
 use dbcanon_export::ai_kb::AiKbChunk;
 use dbcanon_sql::dialect::SqlDialect;
@@ -15,6 +16,7 @@ use crate::CliResult;
 
 mod active_tools;
 mod ai_tools;
+pub(crate) mod asset_tools;
 mod catalog;
 mod context;
 mod enterprise_tools;
@@ -24,6 +26,7 @@ mod kb_tools;
 mod lineage_tools;
 mod protocol;
 mod query_tool;
+mod resources;
 mod schema;
 mod standards_tools;
 #[cfg(test)]
@@ -57,6 +60,11 @@ pub struct McpArgs {
     pub port: Option<u16>,
     #[arg(long, help = "Remote user name for --allow-readonly-query.")]
     pub username: Option<String>,
+    #[arg(
+        long,
+        help = "Print available MCP tools, resources, prompts and project assets as JSON and exit."
+    )]
+    pub list_tools: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -67,13 +75,17 @@ struct McpContext {
     metrics: Vec<Metric>,
     traps: Vec<SchemaTrap>,
     table_markdowns: BTreeMap<String, String>,
+    table_notes: HashMap<String, String>,
     traps_md: Option<String>,
     llms_txt: Option<String>,
     governance: GovernanceDocument,
+    governance_split_mode: bool,
     foreign_keys: Vec<ForeignKey>,
     snapshot: Option<ScanSnapshot>,
     ai_kb_chunks: Vec<AiKbChunk>,
     downstream: Option<dbcanon_export::impact::DownstreamReport>,
+    lineage_graphs: Vec<LineageGraph>,
+    fingerprint: u64,
 }
 
 struct ReadonlyQueryEngine {
@@ -88,7 +100,22 @@ pub struct McpServer<'a> {
 }
 
 pub fn run_mcp(runtime: &tokio::runtime::Runtime, args: McpArgs) -> CliResult {
-    let server = McpServer::from_args(runtime, &args)?;
+    let mut server = McpServer::from_args(runtime, &args)?;
+    if args.list_tools {
+        let tools = server.tool_definitions();
+        let resource_list = server.list_resources_json();
+        let prompt_list = server.list_prompts_json();
+        let assets = server.build_project_assets_json();
+        let summary = serde_json::json!({
+            "tool_count": tools.len(),
+            "tools": tools,
+            "resource_count": resource_list.as_array().map(|a| a.len()).unwrap_or(0),
+            "prompts": prompt_list,
+            "assets": assets,
+        });
+        println!("{}", serde_json::to_string_pretty(&summary)?);
+        return Ok(());
+    }
     let stdin = io::stdin();
     let stdout = io::stdout();
     let reader = stdin.lock();

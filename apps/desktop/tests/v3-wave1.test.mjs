@@ -354,7 +354,7 @@ test("issue detail writes business notes through the chosen meaning only", { tim
     ui.host.querySelector(".triage-item").click();
     await waitFor(() => ui.host.querySelectorAll(".meaning-option").length >= 2);
     assert.equal(ui.host.querySelector(".business-note-input"), null);
-    assert.ok(ui.text().includes("写入组内所有字段的业务说明"));
+    assert.ok(ui.host.querySelector(".meaning-confirm-bar") !== null);
   } finally {
     await ui.cleanup();
   }

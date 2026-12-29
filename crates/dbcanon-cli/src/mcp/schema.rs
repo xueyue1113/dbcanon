@@ -496,6 +496,93 @@ impl<'a> McpServer<'a> {
                     "additionalProperties": false
                 }
             }),
+            json!({
+                "name": "get_project_assets",
+                "description": "Scan the workspace and return a unified JSON inventory of all assets produced by Desktop and CLI (catalog, lineage, saved SQL, patrol, semantic audit, governance, waivers, AI requests, standards, exports) with recommended next tools.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "assemble_task_context",
+                "description": "One-shot bilingual (ASCII + CJK bigram) context assembler that returns matched tables with human notes and governance, lineage neighbors, glossary/metrics/codesets, saved SQL snippets, active waivers, traps, and open AI review requests.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Business question, metric request, or table/column keywords." },
+                        "tables": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit table names to include." },
+                        "max_tables": { "type": "integer", "minimum": 1, "maximum": 15, "description": "Maximum matched tables to return (default 6)." },
+                        "include_saved_sql": { "type": "boolean", "description": "Whether to include matching saved SQL snippets (default true)." }
+                    },
+                    "required": ["query"],
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "list_saved_sql",
+                "description": "List and search saved SQL snippets from queries/*.sql with optional sidecar metadata from queries/.saved/*.json.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Optional keyword filter across name, title, description, tags, and SQL body." },
+                        "name": { "type": "string", "description": "Optional exact query name filter." },
+                        "include_sql": { "type": "boolean", "description": "Include SQL body text (default true when name is set or <= 10 results)." }
+                    },
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "get_patrol_history",
+                "description": "Read patrol configuration, archive history, selected/latest diff.md and issues.md, and snapshot.previous.json vs snapshot.json drift summary.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Maximum archive entries to return (default 10)." },
+                        "archive_id": { "type": "string", "description": "Optional archive entry id to load markdown reports for." },
+                        "include_diff": { "type": "boolean", "description": "Include diff.md and issues.md content (default true)." }
+                    },
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "get_semantic_audit",
+                "description": "Read semantic-check/semantic-audit.json findings and summary counts.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "status": { "type": "string", "enum": ["all", "mismatch", "resolved", "ignored"], "description": "Filter by audit status bucket (default all)." },
+                        "table": { "type": "string", "description": "Optional substring filter on table or issue key." },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum findings to return (default 50)." }
+                    },
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "list_governance_waivers",
+                "description": "Read active governance waivers from .dbcanon/waivers.yaml and optional AI lineage cleaning rules from .dbcanon/lineage-cleaning-rules.json.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "include_cleaning_rules": { "type": "boolean", "description": "Include AI lineage cleaning rules (default true)." }
+                    },
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "get_masking_view_sql",
+                "description": "Generate ready-to-run CREATE OR REPLACE VIEW masking SQL for sensitive/PII columns combining .dbcanon/masking.yaml and governance.yaml policies.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "table": { "type": "string", "description": "Target table name (full or bare)." },
+                        "dialect": { "type": "string", "description": "Target SQL dialect (default mysql)." }
+                    },
+                    "required": ["table"],
+                    "additionalProperties": false
+                }
+            }),
         ];
         if self.readonly.is_some() {
             tools.push(json!({

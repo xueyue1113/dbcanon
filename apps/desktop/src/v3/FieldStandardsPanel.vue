@@ -37,7 +37,7 @@ import {
   type PolicyRulesCheckView,
 } from "./api/ai";
 import { tryCopyText } from "./clipboard";
-import { openTable, projectRoot, t, toast, showToast } from "./state";
+import { loadOverview, loadProjectStatus, openTable, projectRoot, t, toast, showToast } from "./state";
 
 const report = ref<FieldStandardReport | null>(null);
 const selectedRule = ref<string>("all");
@@ -149,6 +149,8 @@ async function handleInitStandardsPack(pack: StandardsPack): Promise<void> {
     toast(t("stdPackInitDone", packLabel(pack), files.length));
     await loadStandardsBundle();
     void runAudit();
+    void loadOverview();
+    void loadProjectStatus();
   } catch (reason) {
     const msg = String(reason);
     stdError.value = msg;
@@ -173,6 +175,8 @@ async function handleUnifiedStarterPack(pack: StandardsPack): Promise<void> {
     const policyCount = (policyRes?.created_files?.length ?? 0) + (policyRes?.overwritten_files?.length ?? 0);
     toast(t("fsStarterDone", packLabel(pack), stdFiles.length + policyCount));
     await Promise.all([loadStandardsBundle(), loadPolicy(), runAudit()]);
+    void loadOverview();
+    void loadProjectStatus();
   } catch (reason) {
     const msg = String(reason);
     stdError.value = msg;
@@ -269,6 +273,8 @@ async function handleSaveGlossary(): Promise<void> {
     editingRootIdx.value = null;
     editingTermIdx.value = null;
     toast(t("stdSavedGlossary", savedPath));
+    void loadOverview();
+    void loadProjectStatus();
   } catch (reason) {
     const msg = String(reason);
     stdError.value = msg;
@@ -334,6 +340,8 @@ async function handleSaveCodesets(): Promise<void> {
     stdCodesetsDirty.value = false;
     editingCodesetIdx.value = null;
     toast(t("stdSavedCodesets", savedPath));
+    void loadOverview();
+    void loadProjectStatus();
   } catch (reason) {
     const msg = String(reason);
     stdError.value = msg;

@@ -49,6 +49,7 @@ fn default_args(dir: &Path) -> McpArgs {
         host: None,
         port: None,
         username: None,
+        list_tools: false,
     }
 }
 
@@ -242,7 +243,7 @@ fn mcp_stdio_lifecycle_and_five_readonly_tools_work_without_credentials() {
     paths.save_registry(&sample_registry()).unwrap();
 
     let runtime = test_runtime();
-    let server = McpServer::from_args(&runtime, &default_args(&root)).unwrap();
+    let mut server = McpServer::from_args(&runtime, &default_args(&root)).unwrap();
 
     let input = [
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
@@ -330,7 +331,14 @@ fn mcp_stdio_lifecycle_and_five_readonly_tools_work_without_credentials() {
             "verify_sql_metric_alignment",
             "propose_table_model",
             "search_knowledge_base",
-            "read_knowledge_doc"
+            "read_knowledge_doc",
+            "get_project_assets",
+            "assemble_task_context",
+            "list_saved_sql",
+            "get_patrol_history",
+            "get_semantic_audit",
+            "list_governance_waivers",
+            "get_masking_view_sql"
         ]
     );
 
@@ -397,7 +405,7 @@ fn mcp_loads_from_assets_generate_and_knowledge_fallback_dirs() {
     generate_assets(&request, &assets_dir).unwrap();
 
     let runtime = test_runtime();
-    let assets_server = McpServer::from_args(&runtime, &default_args(&assets_dir)).unwrap();
+    let mut assets_server = McpServer::from_args(&runtime, &default_args(&assets_dir)).unwrap();
     let desc = assets_server
             .handle_line(
                 r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"table":"orders"}}}"#,
@@ -408,7 +416,7 @@ fn mcp_loads_from_assets_generate_and_knowledge_fallback_dirs() {
     assert!(body["markdown"].as_str().unwrap().contains("orders"));
 
     let kb_dir = assets_dir.join("knowledge");
-    let kb_server = McpServer::from_args(&runtime, &default_args(&kb_dir)).unwrap();
+    let mut kb_server = McpServer::from_args(&runtime, &default_args(&kb_dir)).unwrap();
     let list = kb_server
             .handle_line(
                 r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_tables","arguments":{}}}"#,
@@ -483,7 +491,7 @@ fn mcp_allow_readonly_query_enforces_ast_whitelist_and_executes_sqlite() {
         allow_readonly_query: true,
         ..default_args(&root)
     };
-    let server = McpServer::from_args(&runtime, &args).unwrap();
+    let mut server = McpServer::from_args(&runtime, &args).unwrap();
 
     let tools_resp = server
         .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
@@ -554,7 +562,7 @@ fn mcp_falls_back_to_standalone_tables_markdown_directory() {
         .unwrap();
 
     let runtime = test_runtime();
-    let server = McpServer::from_args(&runtime, &default_args(&root)).unwrap();
+    let mut server = McpServer::from_args(&runtime, &default_args(&root)).unwrap();
     let desc = server
             .handle_line(
                 r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"table":"payments"}}}"#,
@@ -643,7 +651,7 @@ fn mcp_lint_sql_governance_and_find_join_path_work() {
         .unwrap();
 
     let runtime = test_runtime();
-    let server = McpServer::from_args(&runtime, &default_args(&root)).unwrap();
+    let mut server = McpServer::from_args(&runtime, &default_args(&root)).unwrap();
 
     let lint_pii = server
         .handle_line(
@@ -700,7 +708,7 @@ fn mcp_lineage_impact_and_search_ai_kb_work() {
     .unwrap();
 
     let runtime = test_runtime();
-    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+    let mut server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
 
     let overview_resp = server
         .handle_line(
@@ -752,7 +760,7 @@ fn mcp_get_table_lineage_reads_stored_graph() {
     dbcanon_core::lineage::save_graph(paths.root(), "orders", &mut graph).unwrap();
 
     let runtime = test_runtime();
-    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+    let mut server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
     let resp = server
         .handle_line(
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_table_lineage","arguments":{"table":"dwd_orders","direction":"both","depth":2}}}"#,
@@ -787,7 +795,7 @@ fn mcp_list_lineage_issues_filters_and_detects_reverse_layer() {
     dbcanon_core::lineage::save_graph(paths.root(), "reverse", &mut graph).unwrap();
 
     let runtime = test_runtime();
-    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+    let mut server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
     let resp = server
         .handle_line(
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_lineage_issues","arguments":{"severity":"error","limit":10}}}"#,
@@ -814,7 +822,7 @@ fn mcp_request_human_review_and_list_ai_requests_deduplicate_and_filter() {
     .unwrap();
 
     let runtime = test_runtime();
-    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+    let mut server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
     let first = server
         .handle_line(
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"request_human_review","arguments":{"kind":"missing_meaning","priority":"medium","table":"orders","column":"status","question":"status=9 代表什么？","candidates":["refunded","cancelled"],"requested_by":"cursor"}}}"#,
@@ -919,7 +927,7 @@ fn mcp_audit_field_standards_reports_findings_and_filters() {
     .unwrap();
 
     let runtime = test_runtime();
-    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+    let mut server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
     let resp = server
         .handle_line(
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"audit_field_standards","arguments":{}}}"#,
@@ -982,7 +990,7 @@ fn mcp_get_column_impact_traces_downstream_and_sensitivity() {
     dbcanon_core::lineage::save_graph(paths.root(), "g2", &mut graph_two).unwrap();
 
     let runtime = test_runtime();
-    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+    let mut server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
     let resp = server
         .handle_line(
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_column_impact","arguments":{"table":"ods_orders","column":"phone","max_depth":4}}}"#,
@@ -1071,7 +1079,7 @@ fn mcp_get_lineage_feedback_suggests_comments_and_sensitivity() {
     dbcanon_core::lineage::save_graph(paths.root(), "feedback", &mut graph).unwrap();
 
     let runtime = test_runtime();
-    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+    let mut server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
     let resp = server
         .handle_line(
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_lineage_feedback","arguments":{}}}"#,
@@ -1177,7 +1185,7 @@ fn mcp_check_custom_rules_evaluates_dw_standard_example() {
     .unwrap();
 
     let runtime = test_runtime();
-    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+    let mut server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
 
     let missing_resp = server
         .handle_line(
@@ -1311,7 +1319,7 @@ fn mcp_diff_environments_detects_table_and_column_drift() {
         .unwrap();
 
     let runtime = test_runtime();
-    let server = McpServer::from_args(&runtime, &default_args(&base_dir)).unwrap();
+    let mut server = McpServer::from_args(&runtime, &default_args(&base_dir)).unwrap();
     let tools_resp = server
         .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
         .unwrap();
@@ -1321,7 +1329,7 @@ fn mcp_diff_environments_detects_table_and_column_drift() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(tool_names.len(), 39);
+    assert_eq!(tool_names.len(), 46);
     assert!(tool_names.contains(&"diff_environments"));
     assert!(tool_names.contains(&"lookup_glossary_and_metrics"));
     assert!(tool_names.contains(&"get_warehouse_architecture"));
@@ -1494,7 +1502,7 @@ fn mcp_standards_tools_and_describe_table_modeling_fields() {
     .unwrap();
 
     let runtime = test_runtime();
-    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+    let mut server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
 
     let lookup = server
         .handle_value(json!({
@@ -1582,7 +1590,7 @@ fn v0119_active_mcp_tools_execute_and_return_structured_json() {
     .unwrap();
 
     let runtime = test_runtime();
-    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+    let mut server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
 
     let trace = server
         .handle_value(json!({
@@ -1710,7 +1718,7 @@ fn mcp_enterprise_tools_work_end_to_end() {
     )
     .unwrap();
     let runtime = test_runtime();
-    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+    let mut server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
 
     let list_resp = server
         .handle_value(json!({
@@ -1720,7 +1728,7 @@ fn mcp_enterprise_tools_work_end_to_end() {
             "params": {}
         }))
         .unwrap();
-    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 39);
+    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 46);
 
     let validate = server
         .handle_value(json!({
@@ -1854,7 +1862,7 @@ fn kb_mcp_tools_search_and_read_with_redaction_and_traversal_guard() {
     fs::write(dir.join("secret.txt"), "outside-kb").unwrap();
 
     let runtime = test_runtime();
-    let server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+    let mut server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
 
     let empty_search = server
         .handle_value(json!({
@@ -1901,6 +1909,588 @@ fn kb_mcp_tools_search_and_read_with_redaction_and_traversal_guard() {
         }))
         .unwrap();
     assert_eq!(read_blocked["result"]["isError"], true);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn annotations_table_notes_split_governance_and_hot_reload_work() {
+    let dir = temp_dir("annotations-hot-reload");
+    let paths = ProjectPaths::new(&dir);
+    let mut snap = sample_snapshot();
+    snap.catalog.tables[0].columns[1].comment = None;
+    snap.catalog.tables[0].columns[1].comment_source = None;
+    paths
+        .save_scan_inputs(
+            &ProjectMeta::new(DriverKind::Sqlite),
+            &snap,
+            &StoredSqlDocuments::default(),
+        )
+        .unwrap();
+    fs::write(
+        dir.join("annotations.yaml"),
+        r#"tables:
+  orders:
+    columns:
+      __table__:
+        comment: "核心订单事实表，按 order_id 唯一"
+        source: human
+        confirmed: true
+      amount:
+        comment: "成交含税金额（分）"
+        source: human
+        confirmed: true
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("governance.yaml"),
+        r#"version: "1.0"
+tables:
+  orders:
+    security_level: L2
+    owner: base_owner
+"#,
+    )
+    .unwrap();
+    let split_tables_dir = dir.join("governance.d").join("tables");
+    fs::create_dir_all(&split_tables_dir).unwrap();
+    fs::write(
+        dir.join("governance.d").join("index.yaml"),
+        "version: \"1.0\"\ntables: {}\n",
+    )
+    .unwrap();
+    fs::write(
+        split_tables_dir.join("orders.yaml"),
+        r#"version: "1.0"
+tables:
+  orders:
+    security_level: L3
+    owner: split_owner
+    domain: trade
+"#,
+    )
+    .unwrap();
+
+    let runtime = test_runtime();
+    let mut server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+
+    let list_resp = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "list_tables", "arguments": { "pattern": "核心订单" } }
+        }))
+        .unwrap();
+    let list_body = parse_tool_json(&list_resp);
+    assert_eq!(list_body["total"], 1);
+    assert_eq!(
+        list_body["tables"][0]["table_note"],
+        "核心订单事实表，按 order_id 唯一"
+    );
+
+    let desc_resp = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "describe_table", "arguments": { "table": "orders" } }
+        }))
+        .unwrap();
+    let desc_body = parse_tool_json(&desc_resp);
+    assert_eq!(desc_body["table_note"], "核心订单事实表，按 order_id 唯一");
+    assert_eq!(
+        desc_body["table"]["columns"][1]["comment"],
+        "成交含税金额（分）"
+    );
+    assert_eq!(desc_body["governance"]["owner"], "split_owner");
+    assert_eq!(desc_body["governance"]["security_level"], "L3");
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(
+        dir.join("annotations.yaml"),
+        r#"tables:
+  orders:
+    columns:
+      __table__:
+        comment: "已更新订单表说明 v2"
+        source: human
+        confirmed: true
+      amount:
+        comment: "净成交金额（元）"
+        source: human
+        confirmed: true
+"#,
+    )
+    .unwrap();
+
+    let desc_resp2 = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "describe_table", "arguments": { "table": "orders" } }
+        }))
+        .unwrap();
+    let desc_body2 = parse_tool_json(&desc_resp2);
+    assert_eq!(desc_body2["table_note"], "已更新订单表说明 v2");
+    assert_eq!(
+        desc_body2["table"]["columns"][1]["comment"],
+        "净成交金额（元）"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lineage_dual_dir_merge_feeds_impact_and_enterprise_edges() {
+    use dbcanon_core::lineage::model::{
+        EvidenceType, LineageEdge, LineageField, LineageGraph, LineageNode, NodeKind, RelationType,
+    };
+
+    let dir = temp_dir("lineage-dual-dir");
+    let paths = ProjectPaths::new(&dir);
+    paths
+        .save_scan_inputs(
+            &ProjectMeta::new(DriverKind::Sqlite),
+            &sample_snapshot(),
+            &StoredSqlDocuments::default(),
+        )
+        .unwrap();
+
+    let desktop_dir = dir.join("lineage");
+    let cli_dir = dir.join(".dbcanon").join("lineage");
+    fs::create_dir_all(&desktop_dir).unwrap();
+    fs::create_dir_all(&cli_dir).unwrap();
+
+    let make_graph = |id: &str, updated_at: &str, target: &str| LineageGraph {
+        schema_version: "1.0".to_string(),
+        id: id.to_string(),
+        name: format!("graph-{id}"),
+        created_at: "2026-01-01T00:00:00Z".to_string(),
+        updated_at: updated_at.to_string(),
+        analysis_run_id: "r1".to_string(),
+        files: Vec::new(),
+        nodes: vec![
+            LineageNode {
+                id: "n1".to_string(),
+                name: "orders".to_string(),
+                kind: NodeKind::Table,
+                fields: vec![LineageField {
+                    id: "f1".to_string(),
+                    name: "amount".to_string(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            LineageNode {
+                id: "n2".to_string(),
+                name: target.to_string(),
+                kind: NodeKind::Table,
+                fields: vec![LineageField {
+                    id: "f2".to_string(),
+                    name: "gmv".to_string(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        ],
+        edges: vec![LineageEdge {
+            id: "e1".to_string(),
+            source_node_id: "n1".to_string(),
+            target_node_id: "n2".to_string(),
+            source_field_id: Some("f1".to_string()),
+            target_field_id: Some("f2".to_string()),
+            relation_type: RelationType::Transform,
+            evidence_type: EvidenceType::ParserAst,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    let cli_shared_old = make_graph("shared", "2026-01-02T00:00:00Z", "cli_old_mart");
+    let desktop_shared_new = make_graph("shared", "2026-02-02T00:00:00Z", "dws_order_gmv");
+    let cli_only = make_graph("cli_only", "2026-01-10T00:00:00Z", "ads_finance_daily");
+    let tie_cli = make_graph("tie", "2026-03-01T00:00:00Z", "cli_tie_target");
+    let tie_desktop = make_graph("tie", "2026-03-01T00:00:00Z", "desktop_tie_target");
+
+    fs::write(
+        cli_dir.join("shared.json"),
+        serde_json::to_string(&cli_shared_old).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        desktop_dir.join("shared.json"),
+        serde_json::to_string(&desktop_shared_new).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        cli_dir.join("cli_only.json"),
+        serde_json::to_string(&cli_only).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        cli_dir.join("tie.json"),
+        serde_json::to_string(&tie_cli).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        desktop_dir.join("tie.json"),
+        serde_json::to_string(&tie_desktop).unwrap(),
+    )
+    .unwrap();
+
+    let graphs = crate::lineage_cmd::load_project_lineage_graphs(&dir).unwrap();
+    assert_eq!(graphs.len(), 3);
+    let shared = graphs.iter().find(|g| g.id == "shared").unwrap();
+    assert_eq!(shared.nodes[1].name, "dws_order_gmv");
+    let tie = graphs.iter().find(|g| g.id == "tie").unwrap();
+    assert_eq!(tie.nodes[1].name, "desktop_tie_target");
+
+    let edges = crate::enterprise_cmd::load_project_lineage_edges(&dir);
+    assert!(edges.contains(&("orders".to_string(), "dws_order_gmv".to_string())));
+    assert!(edges.contains(&("orders".to_string(), "ads_finance_daily".to_string())));
+
+    let runtime = test_runtime();
+    let mut server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+    let impact_resp = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "analyze_column_impact",
+                "arguments": { "table": "orders", "column": "amount" }
+            }
+        }))
+        .unwrap();
+    let impact_body = parse_tool_json(&impact_resp);
+    let downstream_str = impact_body.to_string();
+    assert!(downstream_str.contains("dws_order_gmv"), "{downstream_str}");
+    assert!(
+        downstream_str.contains("ads_finance_daily"),
+        "{downstream_str}"
+    );
+
+    let lineage_resp = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "lineage_impact", "arguments": { "table": "orders" } }
+        }))
+        .unwrap();
+    let lineage_body = parse_tool_json(&lineage_resp);
+    assert!(lineage_body.to_string().contains("dws_order_gmv"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn seven_new_asset_tools_and_resources_and_prompts_work() {
+    let dir = temp_dir("new-assets-resources-prompts");
+    let paths = ProjectPaths::new(&dir);
+    let mut snap = sample_snapshot();
+    snap.catalog.tables[0].columns.push(ColumnMeta {
+        name: "phone".to_string(),
+        data_type: "VARCHAR(32)".to_string(),
+        nullable: true,
+        comment: Some("用户手机号".to_string()),
+        primary_key: false,
+        unique: false,
+        comment_source: Some("source_db".to_string()),
+    });
+    paths
+        .save_scan_inputs(
+            &ProjectMeta::new(DriverKind::Sqlite),
+            &snap,
+            &StoredSqlDocuments::default(),
+        )
+        .unwrap();
+    let mut prev_snap = sample_snapshot();
+    prev_snap.catalog.tables.push(TableMeta {
+        name: "old_archive".to_string(),
+        kind: "table".to_string(),
+        comment: None,
+        columns: Vec::new(),
+    });
+    fs::write(
+        dir.join("snapshot.previous.json"),
+        serde_json::to_string_pretty(&prev_snap).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("annotations.yaml"),
+        "tables:\n  orders:\n    columns:\n      __table__:\n        comment: \"交易订单明细表\"\n        source: human\n        confirmed: true\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("governance.yaml"),
+        r#"version: "1.0"
+tables:
+  orders:
+    security_level: L3
+    owner: data_team
+    columns:
+      phone:
+        security_level: L4
+        pii_state: confirmed
+        mask_policy: partial
+"#,
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join("queries").join(".saved")).unwrap();
+    fs::write(
+        dir.join("queries").join("daily_gmv.sql"),
+        "SELECT SUM(amount) AS gmv FROM orders;",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("queries").join(".saved").join("daily_gmv.json"),
+        r#"{"title":"每日GMV","description":"交易核心指标","tags":["gmv","orders"],"updated_at":"2026-04-01T00:00:00Z"}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join("archives").join("run-1")).unwrap();
+    fs::write(dir.join("patrol.json"), r#"{"enabled":true}"#).unwrap();
+    fs::write(
+        dir.join("archives").join("index.json"),
+        r#"{"entries":[{"id":"run-1","created_at":"2026-04-01T08:00:00Z"}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("archives").join("run-1").join("diff.md"),
+        "# Patrol Diff\n\nAdded column `orders.phone`.\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join("semantic-check")).unwrap();
+    fs::write(
+        dir.join("semantic-check").join("semantic-audit.json"),
+        r#"{"updated_at":"2026-04-01T09:00:00Z","resolutions":{"orders.amount":{"table":"orders","status":"mismatch","reason":"unit differs"},"orders.id":{"table":"orders","resolution":"confirmed"}}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join(".dbcanon")).unwrap();
+    fs::write(
+        dir.join(".dbcanon").join("waivers.yaml"),
+        r#"schema_version: 1
+waivers:
+  - id: w1
+    rule_id: missing_comment
+    target: orders
+    reason: legacy
+    approved_by: alice
+    expires_at: "2027-01-01"
+    created_at: "2026-01-01"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join(".dbcanon").join("lineage-cleaning-rules.json"),
+        r#"{"rules":[{"id":"r1","name":"strip_tmp","hint":"ignore _tmp tables","updated_at":"2026-04-01"}],"last_hint":"focus on dws"}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join(".dbcanon").join("ai-requests")).unwrap();
+    fs::write(
+        dir.join(".dbcanon").join("ai-requests").join("index.json"),
+        r#"{"requests":[{"id":"req-1","status":"open","question":"orders amount unit?"}]}"#,
+    )
+    .unwrap();
+
+    let runtime = test_runtime();
+    let mut server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+
+    let init_resp = server
+        .handle_value(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }))
+        .unwrap();
+    assert!(init_resp["result"]["capabilities"]["resources"].is_object());
+    assert!(init_resp["result"]["capabilities"]["prompts"].is_object());
+
+    let assets_resp = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "get_project_assets", "arguments": {} }
+        }))
+        .unwrap();
+    let assets = parse_tool_json(&assets_resp);
+    assert_eq!(assets["catalog"]["table_notes_count"], 1);
+    assert_eq!(assets["saved_sql"]["count"], 1);
+    assert_eq!(assets["patrol"]["enabled"], true);
+    assert_eq!(assets["patrol"]["archive_count"], 1);
+    assert_eq!(assets["semantic_audit"]["mismatch_count"], 1);
+    assert_eq!(assets["semantic_audit"]["resolved_count"], 1);
+    assert_eq!(assets["governance"]["waivers_count"], 1);
+    assert_eq!(assets["lineage"]["cleaning_rules_count"], 1);
+    assert_eq!(assets["ai_requests"]["open_count"], 1);
+
+    let ctx_resp = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "assemble_task_context", "arguments": { "query": "交易订单 GMV amount" } }
+        }))
+        .unwrap();
+    let ctx = parse_tool_json(&ctx_resp);
+    assert_eq!(ctx["matched_tables"][0]["table"], "orders");
+    assert_eq!(ctx["matched_tables"][0]["table_note"], "交易订单明细表");
+    assert_eq!(ctx["saved_sql"].as_array().unwrap().len(), 1);
+    assert_eq!(ctx["active_waivers"].as_array().unwrap().len(), 1);
+    assert_eq!(ctx["open_ai_requests"].as_array().unwrap().len(), 1);
+
+    let sql_resp = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "list_saved_sql", "arguments": { "query": "每日GMV" } }
+        }))
+        .unwrap();
+    let sql_body = parse_tool_json(&sql_resp);
+    assert_eq!(sql_body["total"], 1);
+    assert!(sql_body["items"][0]["sql"]
+        .as_str()
+        .unwrap()
+        .contains("SUM(amount)"));
+
+    let patrol_resp = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": { "name": "get_patrol_history", "arguments": { "limit": 5 } }
+        }))
+        .unwrap();
+    let patrol = parse_tool_json(&patrol_resp);
+    assert!(patrol["diff_md"].as_str().unwrap().contains("orders.phone"));
+    assert_eq!(patrol["snapshot_drift"]["differs"], true);
+    assert_eq!(patrol["snapshot_drift"]["removed_tables"][0], "old_archive");
+
+    let audit_resp = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": { "name": "get_semantic_audit", "arguments": { "status": "mismatch" } }
+        }))
+        .unwrap();
+    let audit = parse_tool_json(&audit_resp);
+    assert_eq!(audit["returned_count"], 1);
+
+    let waivers_resp = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": { "name": "list_governance_waivers", "arguments": {} }
+        }))
+        .unwrap();
+    let waivers = parse_tool_json(&waivers_resp);
+    assert_eq!(waivers["waiver_count"], 1);
+    assert_eq!(waivers["lineage_cleaning_rules"]["rule_count"], 1);
+    assert_eq!(
+        waivers["lineage_cleaning_rules"]["last_hint"],
+        "focus on dws"
+    );
+
+    let mask_resp = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": { "name": "get_masking_view_sql", "arguments": { "table": "orders", "dialect": "mysql" } }
+        }))
+        .unwrap();
+    let mask = parse_tool_json(&mask_resp);
+    assert_eq!(mask["view_name"], "v_masked_orders");
+    assert!(mask["sql"]
+        .as_str()
+        .unwrap()
+        .contains("CREATE OR REPLACE VIEW"));
+    assert!(mask["binding_count"].as_u64().unwrap() >= 1);
+
+    let res_list = server
+        .handle_value(
+            json!({ "jsonrpc": "2.0", "id": 9, "method": "resources/list", "params": {} }),
+        )
+        .unwrap();
+    let uris: Vec<&str> = res_list["result"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["uri"].as_str().unwrap())
+        .collect();
+    assert!(uris.contains(&"dbcanon://project/assets"));
+    assert!(uris.contains(&"dbcanon://patrol/latest"));
+    assert!(uris.contains(&"dbcanon://table/orders"));
+
+    let res_read_patrol = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "resources/read",
+            "params": { "uri": "dbcanon://patrol/latest" }
+        }))
+        .unwrap();
+    assert_eq!(
+        res_read_patrol["result"]["contents"][0]["mimeType"],
+        "text/markdown"
+    );
+    let res_read_table = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "resources/read",
+            "params": { "uri": "dbcanon://table/orders" }
+        }))
+        .unwrap();
+    assert!(res_read_table["result"]["contents"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("交易订单明细表"));
+    let res_unknown = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "resources/read",
+            "params": { "uri": "dbcanon://unknown/thing" }
+        }))
+        .unwrap();
+    assert_eq!(res_unknown["error"]["code"], ERR_INVALID_PARAMS);
+
+    let prompts_list = server
+        .handle_value(json!({ "jsonrpc": "2.0", "id": 13, "method": "prompts/list", "params": {} }))
+        .unwrap();
+    assert_eq!(
+        prompts_list["result"]["prompts"].as_array().unwrap().len(),
+        4
+    );
+
+    for (prompt_name, args_obj) in [
+        ("analyze-table", json!({ "table": "orders" })),
+        ("write-safe-sql", json!({ "question": "每日GMV" })),
+        ("impact-analysis", json!({ "table": "orders" })),
+        ("triage-governance", json!({ "focus": "pii" })),
+    ] {
+        let p_resp = server
+            .handle_value(json!({
+                "jsonrpc": "2.0",
+                "id": 14,
+                "method": "prompts/get",
+                "params": { "name": prompt_name, "arguments": args_obj }
+            }))
+            .unwrap();
+        assert_eq!(p_resp["result"]["messages"][0]["role"], "user");
+        assert!(!p_resp["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .is_empty());
+    }
+
+    let inv = super::asset_tools::collect_project_assets(&dir);
+    assert_eq!(inv["saved_sql"]["count"], 1);
+    assert_eq!(inv["catalog"]["table_notes_count"], 1);
 
     let _ = fs::remove_dir_all(&dir);
 }

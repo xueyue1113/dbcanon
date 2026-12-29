@@ -11,7 +11,19 @@ import {
 } from "../api";
 import { tryCopyText } from "../clipboard";
 import { formatStamp } from "../time";
-import { showToast, state, t, toast } from "../state";
+import { openTable, showToast, state, t, toast } from "../state";
+
+function openItemTarget(table: string, column?: string | null): void {
+  if (!table) return;
+  if (column) {
+    try {
+      localStorage.setItem("dbcanon.v3.tableFocus", JSON.stringify({ table, column }));
+    } catch {
+      void 0;
+    }
+  }
+  openTable(table);
+}
 
 const props = defineProps<{
   view: "remediation" | "resolved";
@@ -137,7 +149,12 @@ watch(
       <div v-for="item in remediation.items" :key="item.id" class="triage-item">
         <div class="queue-item-main">
           <span class="status-mark pending">{{ kindLabel(item.kind) }}</span>
-          <span class="mono queue-item-name">{{ item.table }}<span v-if="item.column">.{{ item.column }}</span></span>
+          <button
+            type="button"
+            class="mono queue-item-name"
+            style="padding:0;border:0;background:transparent;color:var(--dc-accent);cursor:pointer;text-align:left;"
+            @click="openItemTarget(item.table, item.column)"
+          >{{ item.table }}<span v-if="item.column">.{{ item.column }}</span></button>
         </div>
         <div class="queue-item-meta">
           <span>{{ actionLabel(item.suggestion) }}</span>
@@ -178,7 +195,12 @@ watch(
       <div v-for="item in resolved.items" :key="item.id" class="triage-item">
         <div class="queue-item-main">
           <span class="status-mark confirmed"><Icon name="check" :size="11" /><span>{{ t("statusConfirmed") }}</span></span>
-          <span class="mono queue-item-name">{{ item.table }}<span v-if="item.column">.{{ item.column }}</span></span>
+          <button
+            type="button"
+            class="mono queue-item-name"
+            style="padding:0;border:0;background:transparent;color:var(--dc-accent);cursor:pointer;text-align:left;"
+            @click="openItemTarget(item.table, item.column)"
+          >{{ item.table }}<span v-if="item.column">.{{ item.column }}</span></button>
         </div>
         <div class="queue-item-meta">
           <span>{{ reasonLabel(item.reason) }}</span>

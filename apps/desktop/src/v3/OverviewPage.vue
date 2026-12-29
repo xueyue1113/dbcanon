@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onActivated, onBeforeUnmount, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
 import VimViewer from "./VimViewer.vue";
@@ -94,6 +94,19 @@ const failedChecks = computed(() => gateChecks.value.filter((check) => !check.pa
 
 function gateCheckName(check: { id: string }): string {
   return t(GATE_LABELS[check.id] ?? check.id);
+}
+
+function routeGateCheck(checkId: string): void {
+  if (checkId === "semantic_mismatch") go("semantic");
+  else if (checkId === "unconfirmed_pii") state.piiTriageOpen = true;
+  else if (checkId === "snapshot_freshness") go("patrol");
+  else go("issues");
+}
+
+function routeScorecardDim(dimKey: string): void {
+  if (dimKey === "security") state.piiTriageOpen = true;
+  else if (dimKey === "lineage") go("lineage");
+  else go("issues");
 }
 
 function gateCheckLabel(check: { id: string; actual: string; required: string }): string {
@@ -1030,6 +1043,14 @@ watch(
   { immediate: true },
 );
 
+onActivated(() => {
+  if (!projectRoot.value || !overview.value?.ready) return;
+  void loadPostureAudit();
+  void loadGovernancePanels();
+  if (tab.value === "dictionary") void loadDict(dictPage.value);
+  else if (tab.value === "exports") void loadArtifacts();
+});
+
 function tableCoverage(table: { column_count: number; missing_count: number }): number {
   if (!table.column_count) return 0;
   return Math.round(((table.column_count - table.missing_count) / table.column_count) * 1000) / 10;
@@ -1745,12 +1766,11 @@ apply();
     </div>
 
     <template v-if="overview && overview.ready">
-      <section v-if="gateReport" class="gate-strip" :class="gateReport.passed ? 'passed' : 'failed'">
+      <section v-if="gateReport" class="gate-strip" :class="gateReport.passed ? 'passed' : 'failed'" :title="t('gateHint')">
         <div class="gate-lead">
           <span class="gate-dot"></span>
           <strong class="gate-title">{{ gateReport.passed ? t("gatePassed") : t("gateFailed") }}</strong>
           <span v-if="!gateReport.passed" class="gate-ratio tabular">{{ failedChecks.length }} / {{ gateChecks.length }}</span>
-          <span class="gate-hint">{{ t("gateHint") }}</span>
         </div>
         <ul class="gate-checks">
           <li
@@ -1760,8 +1780,8 @@ apply();
             :class="check.passed ? 'is-pass' : 'is-fail'"
             :role="!check.passed ? 'button' : undefined"
             :tabindex="!check.passed ? 0 : undefined"
-            @click="!check.passed && go('issues')"
-            @keydown.enter.prevent="!check.passed && go('issues')"
+            @click="!check.passed && routeGateCheck(check.id)"
+            @keydown.enter.prevent="!check.passed && routeGateCheck(check.id)"
           >
             <span class="gate-check-label">{{ gateCheckName(check) }}</span> <span class="gate-check-value tabular">{{ gateCheckValue(check) }}</span>
           </li>
@@ -1783,7 +1803,6 @@ apply();
                   <span v-if="coverageDeltaPct > 0" class="ov-maturity-delta">{{ t("ovMaturityDelta", coverageDeltaPct) }}</span>
                 </div>
               </div>
-              <span v-if="statusDist.total > 0" class="ov-maturity-hint">{{ t("ovMaturityClickHint") }}</span>
             </div>
 
             <div v-if="statusDist.total > 0" class="ov-maturity-bar" role="img" :aria-label="t('ovMaturityTitle')">
@@ -1943,7 +1962,7 @@ apply();
               type="button"
               class="ov-scorecard-dim"
               :title="dim.detail"
-              @click="go('issues')"
+              @click="routeScorecardDim(dim.key)"
             >
               <div class="ov-scorecard-dim-top">
                 <span class="ov-scorecard-dim-label">{{ t(scorecardDimI18nKey(dim.key)) }}</span>
@@ -2020,7 +2039,12 @@ apply();
           </div>
 
           <div v-if="warehouseOpen" class="ov-wh-body">
-            <div v-if="!hasWarehouseData" class="section-note">{{ t("whNotConfigured") }}</div>
+            <div v-if="!hasWarehouseData" class="section-note" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span>{{ t("whNotConfigured") }}</span>
+              <button type="button" class="dc-btn dc-btn--xs" @click="go('issues')">
+                {{ state.lang === "en" ? "Configure standards" : "前往配置数仓标准" }}
+              </button>
+            </div>
             <template v-else>
               <SegmentedTabs v-model="warehouseTab" :items="warehouseTabItems" size="sm" :aria-label="t('whTitle')" />
               <div v-if="warehouseTab === 'layers'" class="table-wrap ov-wh-table-wrap">
@@ -2081,7 +2105,6 @@ apply();
         <div class="ov-posture-head">
           <div>
             <span class="ov-label">{{ t("ovGovTitle") }}</span>
-            <p class="section-note">{{ t("ovGovSubtitle") }}</p>
           </div>
           <div class="ov-posture-pii-stats tabular">
             <span class="ov-pii-stat is-confirmed">{{ t("ovGovPiiConfirmed") }} <strong>{{ postureAudit.confirmed_pii_columns }}</strong></span>
@@ -2113,7 +2136,7 @@ apply();
               :key="item.table + '.' + item.column"
               type="button"
               class="ov-posture-chip is-pii"
-              @click="openTable(item.table)"
+              @click="openFieldFromOverview(item.table, item.column)"
             >
               <span class="mono">{{ item.table }}.{{ item.column }}</span>
             </button>
@@ -2738,7 +2761,6 @@ apply();
         <div class="modal-head">
           <div class="modal-head-main">
             <h2 id="ov-col-finder-title" class="modal-title">{{ t("ovColFinderTitle") }}</h2>
-            <p class="section-note">{{ t("ovColFinderDesc") }}</p>
           </div>
           <button
             type="button"

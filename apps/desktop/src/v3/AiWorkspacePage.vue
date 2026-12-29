@@ -32,11 +32,14 @@ import {
   type StudioSession,
   type YamlDiffCard,
 } from "./api/studio";
+import { annotationSave, tableNoteSave } from "./api/catalog";
 import { useQueryPreset } from "./queryBus";
 import {
   aiConfig,
   go,
   loadAiConfig,
+  loadOverview,
+  loadProjectStatus,
   openLineageForTable,
   openTable,
   overview,
@@ -532,9 +535,64 @@ function openCitation(citation: StudioCitation): void {
   go(citation.target);
 }
 
-function setDiffDecision(card: YamlDiffCard, decision: "accepted" | "rejected"): void {
+function parseSimpleYamlField(text: string, keys: string[]): string {
+  const lines = text.split(/\r?\n/);
+  for (const raw of lines) {
+    const line = raw.trim();
+    const colonIdx = line.indexOf(":");
+    if (colonIdx <= 0) continue;
+    const key = line.slice(0, colonIdx).trim().toLowerCase();
+    if (!keys.includes(key)) continue;
+    const val = line.slice(colonIdx + 1).trim().replace(/^[\x22\x27]|[\x22\x27]$/g, "").trim();
+    if (val) return val;
+  }
+  return "";
+}
+
+async function applyYamlDiffToProject(card: YamlDiffCard): Promise<boolean> {
+  const root = projectRoot.value;
+  if (!root) return false;
+  const fromPathMatch = /^catalog\/tables\/(.+)\.ya?ml$/i.exec(card.filePath.trim());
+  const table = parseSimpleYamlField(card.after, ["table"]) || (fromPathMatch ? fromPathMatch[1] : "");
+  if (!table) return false;
+  const column = parseSimpleYamlField(card.after, ["column", "field"]);
+  const note = parseSimpleYamlField(card.after, ["note", "comment", "meaning", "description", "table_note"]);
+  if (!note) return false;
+  if (column) {
+    await annotationSave({
+      project_root: root,
+      table,
+      column,
+      note,
+      actor: "ai-studio",
+    });
+  } else {
+    await tableNoteSave({
+      project_root: root,
+      table,
+      note,
+      actor: "ai-studio",
+    });
+  }
+  void loadOverview();
+  void loadProjectStatus();
+  return true;
+}
+
+async function setDiffDecision(card: YamlDiffCard, decision: "accepted" | "rejected"): Promise<void> {
   card.decision = decision;
   persist();
+  if (decision !== "accepted") return;
+  try {
+    const applied = await applyYamlDiffToProject(card);
+    if (applied) {
+      showToast(state.lang === "zh" ? "已应用到项目字典" : "Applied to project dictionary", { tone: "success" });
+    } else {
+      showToast(state.lang === "zh" ? "已标记采纳（建议核对后手动同步）" : "Marked accepted (review and sync manually)", { tone: "info" });
+    }
+  } catch (reason) {
+    showToast(String(reason), { tone: "error" });
+  }
 }
 
 function startDiffEdit(card: YamlDiffCard): void {
@@ -542,11 +600,21 @@ function startDiffEdit(card: YamlDiffCard): void {
   editingDiffText.value = card.after;
 }
 
-function saveDiffEdit(card: YamlDiffCard): void {
+async function saveDiffEdit(card: YamlDiffCard): Promise<void> {
   card.after = editingDiffText.value;
   card.decision = "edited";
   editingDiffId.value = "";
   persist();
+  try {
+    const applied = await applyYamlDiffToProject(card);
+    if (applied) {
+      showToast(state.lang === "zh" ? "已应用到项目字典" : "Applied to project dictionary", { tone: "success" });
+    } else {
+      showToast(state.lang === "zh" ? "已标记采纳（建议核对后手动同步）" : "Marked accepted (review and sync manually)", { tone: "info" });
+    }
+  } catch (reason) {
+    showToast(String(reason), { tone: "error" });
+  }
 }
 
 function diffStatusLabel(card: YamlDiffCard): string {

@@ -64,7 +64,7 @@ pub(super) fn tool_result_error(id: Value, message: String) -> Value {
 
 impl<'a> McpServer<'a> {
     pub(super) fn serve_stdio<R: BufRead, W: Write>(
-        &self,
+        &mut self,
         mut reader: R,
         mut writer: W,
     ) -> CliResult {
@@ -119,7 +119,7 @@ impl<'a> McpServer<'a> {
         Ok(())
     }
 
-    pub(super) fn handle_line(&self, line: &str) -> Option<Value> {
+    pub(super) fn handle_line(&mut self, line: &str) -> Option<Value> {
         let request: Value = match serde_json::from_str(line) {
             Ok(value) => value,
             Err(error) => {
@@ -133,7 +133,7 @@ impl<'a> McpServer<'a> {
         self.handle_value(request)
     }
 
-    pub(super) fn handle_value(&self, request: Value) -> Option<Value> {
+    pub(super) fn handle_value(&mut self, request: Value) -> Option<Value> {
         let Some(object) = request.as_object() else {
             return Some(jsonrpc_error(
                 Value::Null,
@@ -176,7 +176,9 @@ impl<'a> McpServer<'a> {
                 json!({
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {
-                        "tools": {}
+                        "tools": {},
+                        "resources": {},
+                        "prompts": {}
                     },
                     "serverInfo": {
                         "name": SERVER_NAME,
@@ -191,7 +193,23 @@ impl<'a> McpServer<'a> {
                     "tools": self.tool_definitions()
                 }),
             )),
-            "tools/call" => Some(self.handle_tools_call(req_id, params)),
+            "tools/call" => {
+                self.context.refresh_if_changed();
+                Some(self.handle_tools_call(req_id, params))
+            }
+            "resources/list" => {
+                self.context.refresh_if_changed();
+                Some(self.handle_resources_list(req_id))
+            }
+            "resources/read" => {
+                self.context.refresh_if_changed();
+                Some(self.handle_resources_read(req_id, params))
+            }
+            "prompts/list" => Some(self.handle_prompts_list(req_id)),
+            "prompts/get" => {
+                self.context.refresh_if_changed();
+                Some(self.handle_prompts_get(req_id, params))
+            }
             other => Some(jsonrpc_error(
                 req_id,
                 ERR_METHOD_NOT_FOUND,

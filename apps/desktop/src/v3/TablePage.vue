@@ -15,6 +15,7 @@ import {
   go,
   lineageEnabled,
   loadOverview,
+  loadProjectStatus,
   loadTable,
   openLineageForTable,
   openTable,
@@ -307,6 +308,8 @@ async function saveActiveQuality(): Promise<void> {
   activeBusy.value = true;
   try {
     await activeQualitySaveRules(root, currentName, activeQualityRules.value);
+    void loadOverview();
+    void loadProjectStatus();
     showToast(t("activeQualitySaved", activeQualityRules.value.length));
   } catch (err) {
     activeError.value = err instanceof Error ? err.message : t("activeLoadFailed");
@@ -741,6 +744,8 @@ async function commitInlineEdit(row: CatalogColumn, moveDelta: -1 | 0 | 1): Prom
           }
         }
         draftByCol.delete(row.name);
+        void loadOverview();
+        void loadProjectStatus();
         inlineSavedCol.value = row.name;
         if (inlineSavedTimer !== null) window.clearTimeout(inlineSavedTimer);
         inlineSavedTimer = window.setTimeout(() => {
@@ -884,6 +889,8 @@ async function saveBusinessNote(): Promise<void> {
       businessDraft.value = businessOf(refreshed);
     }
     const stamp = res.updated_at ? formatRelativeTime(res.updated_at) : t("tableUpdatedJustNow");
+    void loadOverview();
+    void loadProjectStatus();
     showToast(t("businessSaved", stamp), { tone: "success" });
   } catch (err) {
     showToast(String(err), { tone: "error" });
@@ -1410,6 +1417,8 @@ async function saveTableNote(): Promise<void> {
     }
     tableNoteDraft.value = (res.note ?? "").trim();
     tableNoteEditing.value = false;
+    void loadOverview();
+    void loadProjectStatus();
     showToast(t("tableNoteSaved"), { tone: "success" });
   } catch (reason) {
     showToast(String(reason), { tone: "error" });

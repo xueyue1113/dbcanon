@@ -17,6 +17,8 @@ pub(super) struct McpTableSummary {
     pub(super) name: String,
     pub(super) kind: String,
     pub(super) comment: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) table_note: Option<String>,
     pub(super) temporary: bool,
     pub(super) column_count: usize,
     pub(super) primary_key: Vec<String>,
@@ -92,6 +94,13 @@ impl<'a> McpServer<'a> {
             "propose_table_model" => self.call_propose_table_model(req_id, args),
             "search_knowledge_base" => self.call_search_knowledge_base(req_id, args),
             "read_knowledge_doc" => self.call_read_knowledge_doc(req_id, args),
+            "get_project_assets" => self.call_get_project_assets(req_id, args),
+            "assemble_task_context" => self.call_assemble_task_context(req_id, args),
+            "list_saved_sql" => self.call_list_saved_sql(req_id, args),
+            "get_patrol_history" => self.call_get_patrol_history(req_id, args),
+            "get_semantic_audit" => self.call_get_semantic_audit(req_id, args),
+            "list_governance_waivers" => self.call_list_governance_waivers(req_id, args),
+            "get_masking_view_sql" => self.call_get_masking_view_sql(req_id, args),
             "query_readonly" => self.call_query_readonly(req_id, args),
             other => jsonrpc_error(
                 req_id,
@@ -127,6 +136,10 @@ impl<'a> McpServer<'a> {
                     continue;
                 }
             }
+            let table_note = self
+                .context
+                .lookup_table_note(&table.name)
+                .map(str::to_string);
             if let Some(ref pat) = pattern {
                 let name_matches = table.name.to_ascii_lowercase().contains(pat);
                 let comment_matches = table
@@ -134,7 +147,11 @@ impl<'a> McpServer<'a> {
                     .as_deref()
                     .map(|c| c.to_ascii_lowercase().contains(pat))
                     .unwrap_or(false);
-                if !name_matches && !comment_matches {
+                let note_matches = table_note
+                    .as_deref()
+                    .map(|n| n.to_ascii_lowercase().contains(pat))
+                    .unwrap_or(false);
+                if !name_matches && !comment_matches && !note_matches {
                     continue;
                 }
             }
@@ -142,6 +159,7 @@ impl<'a> McpServer<'a> {
                 name: table.name.clone(),
                 kind: table.kind.clone(),
                 comment: table.comment.clone(),
+                table_note,
                 temporary: table.temporary,
                 column_count: table.columns.len(),
                 primary_key: table.primary_key.clone(),
@@ -230,8 +248,13 @@ impl<'a> McpServer<'a> {
         });
         let (model_role, grain_columns, confirmed_relations) =
             self.table_modeling_fields(&table.name);
+        let table_note = self
+            .context
+            .lookup_table_note(&table.name)
+            .map(str::to_string);
         let payload = json!({
             "table": table,
+            "table_note": table_note,
             "governance": governance,
             "analytical_guardrails": analytical_guardrails,
             "model_role": model_role,
@@ -307,6 +330,10 @@ impl<'a> McpServer<'a> {
                 name: table.name.clone(),
                 kind: table.kind.clone(),
                 comment: table.comment.clone(),
+                table_note: self
+                    .context
+                    .lookup_table_note(&table.name)
+                    .map(str::to_string),
                 temporary: table.temporary,
                 column_count: table.columns.len(),
                 primary_key: table.primary_key.clone(),

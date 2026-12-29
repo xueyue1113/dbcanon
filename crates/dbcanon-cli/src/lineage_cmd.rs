@@ -192,12 +192,23 @@ pub fn lineage_store_paths(project: &Path) -> LineagePaths {
 }
 
 pub fn load_project_lineage_graphs(project: &Path) -> Result<Vec<LineageGraph>, String> {
-    let primary = lineage_store_paths(project);
-    let mut graphs = load_graphs_from_paths(&primary)?;
-    if graphs.is_empty() {
-        let fallback = LineagePaths::new(project);
-        graphs = load_graphs_from_paths(&fallback)?;
+    let desktop_paths = LineagePaths::new(project);
+    let cli_paths = lineage_store_paths(project);
+    let desktop_graphs = load_graphs_from_paths(&desktop_paths).unwrap_or_default();
+    let cli_graphs = load_graphs_from_paths(&cli_paths).unwrap_or_default();
+    let mut merged: BTreeMap<String, LineageGraph> = BTreeMap::new();
+    for graph in cli_graphs {
+        merged.insert(graph.id.clone(), graph);
     }
+    for graph in desktop_graphs {
+        match merged.get(&graph.id) {
+            Some(existing) if existing.updated_at > graph.updated_at => {}
+            _ => {
+                merged.insert(graph.id.clone(), graph);
+            }
+        }
+    }
+    let mut graphs: Vec<LineageGraph> = merged.into_values().collect();
     graphs.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(graphs)
 }

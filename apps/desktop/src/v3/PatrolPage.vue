@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onActivated, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import ErrorBanner from "./ErrorBanner.vue";
 import VimViewer from "./VimViewer.vue";
@@ -26,7 +26,7 @@ import {
 } from "./api";
 import { federationDiffEnvs, type FederationEnvDiffView } from "./api/ai";
 import { activeBloatDiagnostics, type BloatDiagnosticsPayloadView } from "./api/active";
-import { activeConnection, connections, go, loadLedger, openTable, projectRoot, showToast, state, t, toast } from "./state";
+import { activeConnection, connections, go, loadLedger, loadOverview, loadProjectStatus, openLineageForTable, openTable, projectRoot, showToast, state, t, toast } from "./state";
 import { useQueryPreset } from "./queryBus";
 import { patrolDecisionLabel, patrolGitLabel } from "./i18n";
 import { formatStamp } from "./time";
@@ -569,8 +569,18 @@ function shortId(value: string): string {
   return value.length > 8 ? value.slice(0, 8) : value;
 }
 
+function quoteSqlIdent(name: string): string {
+  const dialect = activeConnection.value?.type_key ?? "";
+  const isDoubleQuote = ["postgres", "postgresql", "pg", "oracle", "mssql", "duckdb", "snowflake"].includes(dialect);
+  const q = isDoubleQuote ? '"' : "`";
+  return name
+    .split(".")
+    .map((part) => `${q}${part.replaceAll(q, `${q}${q}`)}${q}`)
+    .join(".");
+}
+
 function verifyImpactTable(tableName: string): void {
-  useQueryPreset(`SELECT * FROM ${tableName} LIMIT 20;`, tableName);
+  useQueryPreset(`SELECT * FROM ${quoteSqlIdent(tableName)} LIMIT 20;`, tableName);
   go("query");
 }
 
@@ -673,6 +683,8 @@ async function runNow(): Promise<void> {
     toast(t("patrolRunDone", result.new_issues, result.structural_changes));
     await load();
     void loadLedger();
+    void loadOverview();
+    void loadProjectStatus();
   } catch (reason) {
     error.value = String(reason);
   } finally {
@@ -736,12 +748,12 @@ async function compare(): Promise<void> {
 async function exportScript(os: string): Promise<void> {
   const root = projectRoot.value;
   if (!root) return;
-  error.value = "";
+  planError.value = "";
   scriptCopied.value = false;
   try {
     const discovered = await agentEnv({ project_root: root, allow_readonly_query: false });
     if (!discovered.cli_path) {
-      error.value = t("patrolScriptNoCli");
+      planError.value = t("patrolScriptNoCli");
       return;
     }
     const script = await patrolScheduleScript({
@@ -758,9 +770,17 @@ async function exportScript(os: string): Promise<void> {
       toast(String(reason));
     }
   } catch (reason) {
-    error.value = String(reason);
+    planError.value = String(reason);
   }
 }
+
+onActivated(() => {
+  if (projectRoot.value) {
+    void load();
+    void loadLedger();
+    void loadBloatDiagnostics();
+  }
+});
 
 async function runFedDiff(): Promise<void> {
   const fromRoot = projectRoot.value;
@@ -846,7 +866,6 @@ onMounted(() => {
     <div class="page-title-row">
       <div class="page-title-main">
         <h1 class="page-h1">{{ t("patrolTitle") }}</h1>
-        <p class="page-subtitle">{{ t("patrolDesc") }}</p>
       </div>
       <div class="title-actions">
         <button class="btn btn-sm" :disabled="!entries.length" @click="copyLatestDigest()">
@@ -884,7 +903,6 @@ onMounted(() => {
           {{ history?.next_run_at ? t("patrolNextRun", formatStamp(history.next_run_at, state.lang)) : t("patrolNoPlan") }}
         </span>
       </div>
-      <p v-if="plan?.enabled" class="section-note patrol-note">{{ t("patrolInAppHint") }}</p>
       <p v-if="lastRun" class="mono section-note patrol-note" role="status">{{ lastRun }}</p>
       <ErrorBanner v-if="error" :summary="error" />
 
@@ -912,7 +930,6 @@ onMounted(() => {
         </div>
 
         <div v-if="fedOpen" style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
-          <p class="section-note" style="margin:0;">{{ t("fedHint") }}</p>
           <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
             <select
               v-if="fedConnectionOptions.length"
@@ -979,10 +996,28 @@ onMounted(() => {
             </div>
 
             <div v-if="fedResult.added_tables.length" style="display:flex;flex-wrap:wrap;gap:4px;">
-              <span v-for="tbl in fedResult.added_tables" :key="`add-${tbl}`" class="pill mono">+ {{ tbl }}</span>
+              <button
+                v-for="tbl in fedResult.added_tables"
+                :key="`add-${tbl}`"
+                type="button"
+                class="pill mono"
+                style="cursor:pointer;"
+                @click="openTable(tbl)"
+              >
+                + {{ tbl }}
+              </button>
             </div>
             <div v-if="fedResult.removed_tables.length" style="display:flex;flex-wrap:wrap;gap:4px;">
-              <span v-for="tbl in fedResult.removed_tables" :key="`rem-${tbl}`" class="pill mono">- {{ tbl }}</span>
+              <button
+                v-for="tbl in fedResult.removed_tables"
+                :key="`rem-${tbl}`"
+                type="button"
+                class="pill mono"
+                style="cursor:pointer;"
+                @click="openTable(tbl)"
+              >
+                - {{ tbl }}
+              </button>
             </div>
             <div v-if="fedResult.modified_tables.length" style="display:flex;flex-direction:column;gap:6px;">
               <div
@@ -990,7 +1025,13 @@ onMounted(() => {
                 :key="`mod-${mod.table}`"
                 class="section-note mono"
               >
-                <strong>{{ mod.table }}</strong>
+                <button
+                  type="button"
+                  class="patrol-impact-source-btn mono"
+                  @click="openTable(mod.table)"
+                >
+                  {{ mod.table }}
+                </button>
                 <span v-if="mod.added_columns.length"> · +{{ mod.added_columns.join(", ") }}</span>
                 <span v-if="mod.removed_columns.length"> · -{{ mod.removed_columns.join(", ") }}</span>
                 <span
@@ -1099,6 +1140,9 @@ onMounted(() => {
               {{ item.table }}
             </button>
             <span class="section-note">{{ item.reason }} ({{ item.column_count }})</span>
+            <button type="button" class="btn btn-sm btn-quiet" @click="openLineageForTable(item.table)">
+              {{ state.lang === "en" ? "Lineage" : "血缘" }}
+            </button>
           </div>
         </div>
         <div v-if="bloatDiag?.shadow_copies.length" class="patrol-impact-groups">
@@ -1111,6 +1155,9 @@ onMounted(() => {
           >
             <button type="button" class="patrol-impact-source-btn mono" @click="openTable(group.primary_table)">
               {{ group.primary_table }}
+            </button>
+            <button type="button" class="btn btn-sm btn-quiet" @click="openLineageForTable(group.primary_table)">
+              {{ state.lang === "en" ? "Lineage" : "血缘" }}
             </button>
             <span class="patrol-delta-pill tabular">{{ t("patrolBloatSimilarity", Math.round(group.max_similarity * 100)) }}</span>
             <span class="section-note">{{ group.reason }}</span>
@@ -1162,6 +1209,7 @@ onMounted(() => {
                 <span class="section-note mono patrol-impact-path">{{ item.path.join(" → ") }}</span>
                 <span class="patrol-impact-actions">
                   <button type="button" class="btn btn-sm" @click="openTable(item.affected_table)">{{ t("patrolOpenTable") }}</button>
+                  <button type="button" class="btn btn-sm" @click="openLineageForTable(item.affected_table)">{{ state.lang === "en" ? "Lineage" : "血缘" }}</button>
                   <button type="button" class="btn btn-sm" @click="verifyImpactTable(item.affected_table)">{{ t("patrolVerifyQuery") }}</button>
                 </span>
               </li>
@@ -1221,7 +1269,6 @@ onMounted(() => {
       <div v-if="entries.length > 1" ref="comparePanelEl" class="well patrol-well-tight patrol-delta-panel">
         <div class="section-head">
           <h2 class="section-title">{{ t("patrolDiffTitle") }}</h2>
-          <span class="section-note">{{ t("patrolCompareHint") }}</span>
         </div>
         <div class="patrol-diff-row">
           <select v-model="diffFrom" class="select patrol-diff-select" :aria-label="t('patrolCompareRunA')">
@@ -1388,6 +1435,14 @@ onMounted(() => {
             <div class="section-note">{{ formatStamp(detail.entry.created_at, state.lang) }}</div>
           </div>
           <div class="patrol-entry-actions">
+            <button
+              v-if="detail.issues_markdown"
+              type="button"
+              class="btn btn-sm"
+              @click="detailModal.close(); go('issues')"
+            >
+              {{ state.lang === "en" ? "Open Issues" : "前往问题清单" }}
+            </button>
             <button type="button" class="btn btn-sm" @click="copyDetailIssues()">
               <Icon name="copy" :size="12" />
               <span>{{ t("patrolCopyIssues") }}</span>

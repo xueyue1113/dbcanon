@@ -16,7 +16,6 @@ use dbcanon_core::federation_ext::{
     load_consumers_registry, load_federation_spec, plan_backfill_dag,
 };
 use dbcanon_core::governance::load_governance;
-use dbcanon_core::lineage::store::{list_graphs, load_graph, LineagePaths};
 use dbcanon_core::project::ProjectPaths;
 use dbcanon_core::standards::load_standards_bundle;
 use dbcanon_export::enterprise_export::{
@@ -153,15 +152,9 @@ pub(crate) fn load_project_catalog(dir: &Path) -> Result<Catalog, Box<dyn std::e
 }
 
 pub(crate) fn load_project_lineage_edges(dir: &Path) -> Vec<(String, String)> {
-    let paths = LineagePaths::new(dir);
-    let Ok(metas) = list_graphs(paths.root()) else {
-        return Vec::new();
-    };
+    let graphs = crate::lineage_cmd::load_project_lineage_graphs(dir).unwrap_or_default();
     let mut edges = Vec::new();
-    for meta in metas {
-        let Ok(graph) = load_graph(paths.root(), &meta.id) else {
-            continue;
-        };
+    for graph in graphs {
         let node_names: BTreeMap<String, String> =
             graph.nodes.into_iter().map(|n| (n.id, n.name)).collect();
         for edge in graph.edges {

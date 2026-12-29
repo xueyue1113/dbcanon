@@ -60,6 +60,7 @@ export interface ShellState {
   toast: string;
   toastState: ToastState | null;
   error: string;
+  aiRequestsVersion: number;
 }
 
 const STORAGE = "dbcanon.v3.preferences";
@@ -279,6 +280,7 @@ export const state = reactive<ShellState>({
   toast: "",
   toastState: null,
   error: "",
+  aiRequestsVersion: 0,
 });
 
 export function persistPreferences(): void {
@@ -997,4 +999,8 @@ export function toggleRailCollapsed(): void {
   if (typeof localStorage !== "undefined") {
     try { localStorage.setItem("dbcanon.v3.railCollapsed", state.railCollapsed ? "1" : "0"); } catch { undefined; }
   }
+}
+
+export function bumpAiRequests(): void {
+  state.aiRequestsVersion += 1;
 }

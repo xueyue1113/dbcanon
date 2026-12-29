@@ -249,7 +249,7 @@ async function loadPendingAiCount(): Promise<void> {
 }
 
 watch(
-  [projectRoot, () => overview.value?.counts.issues ?? -1],
+  [projectRoot, () => overview.value?.counts.issues ?? -1, () => state.aiRequestsVersion],
   () => {
     void loadPendingAiCount();
   },

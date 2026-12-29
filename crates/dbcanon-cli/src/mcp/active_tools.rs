@@ -1,10 +1,11 @@
 use dbcanon_core::active_security::propagate_taint;
+use dbcanon_core::lineage::model::LineageGraph;
 use dbcanon_core::quality_loop::{
     analyze_column_impact, detect_bloat_tables, detect_shadow_copies, load_quality_spec,
     load_retention_spec, recommend_quality_rules,
 };
 use dbcanon_core::standards::load_standards_bundle;
-use dbcanon_sql::column_lineage::{extract_column_lineage, lint_sql_security};
+use dbcanon_sql::column_lineage::{extract_column_lineage, lint_sql_security, ColumnEdge};
 use dbcanon_sql::dialect::SqlDialect;
 use serde_json::{json, Map, Value};
 
@@ -31,6 +32,68 @@ fn parse_trace_direction(raw: Option<String>) -> TraceDirection {
         Some("down") | Some("downstream") => TraceDirection::Down,
         _ => TraceDirection::Both,
     }
+}
+
+fn lineage_graphs_to_column_edges(graphs: &[LineageGraph]) -> Vec<ColumnEdge> {
+    let mut edges = Vec::new();
+    for graph in graphs {
+        let node_names: std::collections::BTreeMap<&str, &str> = graph
+            .nodes
+            .iter()
+            .map(|n| (n.id.as_str(), n.name.as_str()))
+            .collect();
+        let field_names: std::collections::BTreeMap<(&str, &str), &str> = graph
+            .nodes
+            .iter()
+            .flat_map(|n| {
+                n.fields
+                    .iter()
+                    .map(move |f| ((n.id.as_str(), f.id.as_str()), f.name.as_str()))
+            })
+            .collect();
+        for edge in &graph.edges {
+            let (Some(src_fid), Some(dst_fid)) = (
+                edge.source_field_id.as_deref(),
+                edge.target_field_id.as_deref(),
+            ) else {
+                continue;
+            };
+            let source_table = node_names
+                .get(edge.source_node_id.as_str())
+                .copied()
+                .unwrap_or(edge.source_node_id.as_str())
+                .to_string();
+            let target_table = node_names
+                .get(edge.target_node_id.as_str())
+                .copied()
+                .unwrap_or(edge.target_node_id.as_str())
+                .to_string();
+            let source_column = field_names
+                .get(&(edge.source_node_id.as_str(), src_fid))
+                .copied()
+                .unwrap_or(src_fid)
+                .to_string();
+            let target_column = field_names
+                .get(&(edge.target_node_id.as_str(), dst_fid))
+                .copied()
+                .unwrap_or(dst_fid)
+                .to_string();
+            edges.push(ColumnEdge {
+                source_table,
+                source_column,
+                target_table,
+                target_column,
+                expression: edge
+                    .expression
+                    .clone()
+                    .or_else(|| edge.source_expression.clone())
+                    .unwrap_or_default(),
+                is_sanitized: false,
+                sanitizer: None,
+            });
+        }
+    }
+    edges
 }
 
 impl<'a> McpServer<'a> {
@@ -128,7 +191,8 @@ impl<'a> McpServer<'a> {
             .iter()
             .map(|m| (m.name.clone(), m.expression.clone()))
             .collect();
-        let report = analyze_column_impact(&catalog, &[], &table, &column, &metric_refs);
+        let column_edges = lineage_graphs_to_column_edges(&self.context.lineage_graphs);
+        let report = analyze_column_impact(&catalog, &column_edges, &table, &column, &metric_refs);
         tool_result_ok(req_id, &report)
     }
 

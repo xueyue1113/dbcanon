@@ -503,6 +503,14 @@ const agentPrompts = computed(() => [
       "Use dbcanon MCP to analyze upstream/downstream lineage for dwd_order_detail and check for L3/L4 sensitive columns.",
     ),
   },
+  {
+    id: "assets",
+    label: aText("调用全部应用资产", "Use all workspace assets"),
+    text: aText(
+      "请先调用 dbcanon MCP 的 get_project_assets 和 assemble_task_context，结合我在 dbcanon 里维护的表注释、血缘图、已保存 SQL 和巡检变更，帮我写一条安全只读分析 SQL",
+      "Use dbcanon MCP get_project_assets and assemble_task_context to combine my table notes, lineage graphs, saved SQL, and patrol diffs into a safe read-only analysis SQL.",
+    ),
+  },
 ]);
 
 function selectAgentTarget(id: string): void {
@@ -528,12 +536,13 @@ const cliExamples = computed(() => {
   const binRaw = resolvedCliBin.value;
   const bin = needsShellQuote(binRaw) ? quoteShellArg(binRaw) : binRaw;
   const rootArg = projectRoot.value ? ` --project ${quoteShellArg(projectRoot.value)}` : "";
+  const rootPos = projectRoot.value ? ` ${quoteShellArg(projectRoot.value)}` : " .";
   const roFlag = agentReadonly.value ? " --allow-readonly-query" : "";
   return [
     { key: "settingAgentCliScan", cmd: `${bin} scan${rootArg}` },
     { key: "settingAgentCliPatrol", cmd: `${bin} patrol${rootArg}` },
-    { key: "settingAgentCliReport", cmd: `${bin} report${rootArg}` },
-    { key: "settingAgentCliMcp", cmd: `${bin} mcp${rootArg}${roFlag}` },
+    { key: "settingAgentCliReport", cmd: `${bin} assets inventory --project-dir${rootPos}` },
+    { key: "settingAgentCliMcp", cmd: `${bin} mcp${rootPos} --list-tools${roFlag}` },
   ];
 });
 
@@ -1129,8 +1138,8 @@ defineExpose({
       <p v-if="isBundledCli" class="section-note agent-bundled-note">
         {{
           aText(
-            "已随桌面端内置，无需单独下载。每次桌面端自动升级时，CLI 与 MCP 会同步升级到同版本，已接入的外部 Agent 无需重新配置。",
-            "Built into the desktop app with no separate download needed. Every app update upgrades CLI and MCP in lockstep—connected agents require no reconfiguration.",
+            "已随桌面端内置，无需单独下载。每次升级桌面版时 CLI 与 MCP 自动同步升级，并支持实时热加载表注释、血缘图、已保存 SQL、巡检历史等 47 项工具与原生 MCP Resources / Prompts。",
+            "Built into the desktop app with lockstep auto-upgrades. MCP live-reloads table notes, lineage graphs, saved SQL, patrol diffs, and exposes 47 tools plus native MCP Resources & Prompts.",
           )
         }}
       </p>

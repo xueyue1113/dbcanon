@@ -169,10 +169,9 @@ const presetNameModel = computed({
   <details v-else class="semantic-tuning">
     <summary class="semantic-tuning-head">
       <span class="semantic-config-label">{{ t("semanticTuningAdvanced") }}</span>
-      <span class="section-note">{{ t("semanticTuningNote") }}</span>
     </summary>
     <div class="semantic-tuning-grid">
-      <div class="semantic-tuning-row">
+      <div class="semantic-tuning-row" :title="t('semanticTuningImpactConcurrency')">
         <span class="semantic-tuning-label">{{ t("semanticConcurrencyLabel") }}</span>
         <SegmentedTabs
           v-model="concurrencyValue"
@@ -182,11 +181,8 @@ const presetNameModel = computed({
           :items="concurrencyTabs"
           :aria-label="t('semanticConcurrencyLabel')"
         />
-        <span class="section-note semantic-tuning-impact">
-          {{ t("semanticTuningImpactConcurrency") }}
-        </span>
       </div>
-      <div class="semantic-tuning-row">
+      <div class="semantic-tuning-row" :title="t('semanticTuningImpactTimeout')">
         <span class="semantic-tuning-label">{{ t("semanticTimeoutLabel") }}</span>
         <SegmentedTabs
           v-model="timeoutValue"
@@ -196,11 +192,8 @@ const presetNameModel = computed({
           :items="timeoutTabs"
           :aria-label="t('semanticTimeoutLabel')"
         />
-        <span class="section-note semantic-tuning-impact">
-          {{ t("semanticTuningImpactTimeout") }}
-        </span>
       </div>
-      <div class="semantic-tuning-row">
+      <div class="semantic-tuning-row" :title="t('semanticTuningImpactBatch')">
         <span class="semantic-tuning-label">{{ t("semanticBatchLabel") }}</span>
         <SegmentedTabs
           v-model="batchValue"
@@ -210,11 +203,8 @@ const presetNameModel = computed({
           :items="batchTabs"
           :aria-label="t('semanticBatchLabel')"
         />
-        <span class="section-note semantic-tuning-impact">
-          {{ t("semanticTuningImpactBatch") }}
-        </span>
       </div>
-      <div class="semantic-tuning-row">
+      <div class="semantic-tuning-row" :title="t('semanticTuningImpactPause')">
         <span class="semantic-tuning-label">{{ t("semanticPauseLabel") }}</span>
         <SegmentedTabs
           v-model="pauseValue"
@@ -224,9 +214,6 @@ const presetNameModel = computed({
           :items="pauseTabs"
           :aria-label="t('semanticPauseLabel')"
         />
-        <span class="section-note semantic-tuning-impact">
-          {{ t("semanticTuningImpactPause") }}
-        </span>
       </div>
     </div>
   </details>
