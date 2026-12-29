@@ -363,8 +363,24 @@ export function exportInventory(projectRoot: string): Promise<ExportInventory> {
 export interface AgentEnvView {
   cli_path: string | null;
   cli_version: string | null;
+  cli_source?: "bundled" | "env" | "path" | "missing";
+  app_version?: string;
+  cli_in_path?: boolean;
+  bundled_available?: boolean;
   project_root: string;
   hint: string;
+}
+
+export interface AgentInstallPathResult {
+  ok: boolean;
+  cli_path: string;
+  added_dir: string;
+  already_present: boolean;
+  message: string;
+}
+
+export function agentInstallCliPath(): Promise<AgentInstallPathResult> {
+  return invoke<AgentInstallPathResult>("agent_install_cli_path");
 }
 
 export function agentEnv(input: { project_root: string; target?: string; allow_readonly_query: boolean }): Promise<AgentEnvView> {

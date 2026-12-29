@@ -37,6 +37,7 @@ fixtures/messy-demo/demo.db
 /assets/
 /dbcanon-bin/
 /dbcanon-lib/
+/crates/dbcanon-desktop/binaries/
 
 # Deliverables & exports
 /deliverables/

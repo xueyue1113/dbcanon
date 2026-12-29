@@ -36,7 +36,7 @@ use crate::active_cmd::{
     active_quality_recommend, active_quality_save_rules, active_security_audit, active_waiver_add,
     active_waiver_remove, active_waivers_list,
 };
-use crate::agent::{agent_config, agent_env};
+use crate::agent::{agent_config, agent_env, agent_install_cli_path};
 use crate::ai::{
     ai_config_get, ai_config_save, ai_draft_accept, ai_draft_accept_batch, ai_draft_comments,
     ai_draft_reject, ai_explain_issue, ai_lineage_analyze, ai_models, ai_models_draft, ai_probe,
@@ -143,6 +143,7 @@ pub fn run() {
         .manage(scheduler::SchedulerRuntime::default())
         .setup(|app| {
             let _ = connections::migrate_legacy_connections(&app_data_dir());
+            let _ = agent::sync_bundled_cli_if_needed();
             if let Some(window) = app.get_webview_window("main") {
                 shell::configure(&window);
             }
@@ -236,6 +237,7 @@ pub fn run() {
             export_ai_kb,
             agent_env,
             agent_config,
+            agent_install_cli_path,
             connection_meta_list,
             connection_meta_save,
             ai_config_get,

@@ -8,6 +8,10 @@ use crate::command_result;
 
 pub const CLI_ENV: &str = "DBCANON_CLI_PATH";
 pub const CLI_NAME: &str = "dbcanon";
+pub const CLI_SOURCE_BUNDLED: &str = "bundled";
+pub const CLI_SOURCE_ENV: &str = "env";
+pub const CLI_SOURCE_PATH: &str = "path";
+pub const CLI_SOURCE_MISSING: &str = "missing";
 pub const MCP_ARGS_PREFIX: &str = "mcp";
 pub const READONLY_FLAG: &str = "--allow-readonly-query";
 
@@ -90,6 +94,26 @@ pub struct AgentEnv {
     pub cli_version: Option<String>,
     pub project_root: String,
     pub hint: String,
+    pub cli_source: String,
+    pub app_version: String,
+    pub cli_in_path: bool,
+    pub bundled_available: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentInstallPathResult {
+    pub ok: bool,
+    pub cli_path: String,
+    pub added_dir: String,
+    pub already_present: bool,
+    pub message: String,
+}
+
+struct CliResolution {
+    path: Option<PathBuf>,
+    source: &'static str,
+    bundled_available: bool,
+    cli_in_path: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -126,14 +150,158 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-pub(crate) fn resolve_cli() -> Option<PathBuf> {
+fn bundled_cli_name() -> &'static str {
+    if cfg!(windows) {
+        "dbcanon.exe"
+    } else {
+        CLI_NAME
+    }
+}
+
+fn bundled_cli_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let candidate = dir.join(bundled_cli_name());
+    if is_executable(&candidate) {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+#[cfg(unix)]
+fn unix_local_bin_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    if home.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(home).join(".local").join("bin"))
+}
+
+#[cfg(unix)]
+fn files_match(src: &Path, dst: &Path) -> bool {
+    let (Ok(src_meta), Ok(dst_meta)) = (std::fs::metadata(src), std::fs::metadata(dst)) else {
+        return false;
+    };
+    if !dst_meta.is_file() || src_meta.len() != dst_meta.len() {
+        return false;
+    }
+    match (std::fs::read(src), std::fs::read(dst)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+#[cfg(unix)]
+fn set_executable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mut perms = meta.permissions();
+        perms.set_mode(0o755);
+        let _ = std::fs::set_permissions(path, perms);
+    }
+}
+
+#[cfg(unix)]
+fn ensure_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+    if let Ok(meta) = std::fs::symlink_metadata(link) {
+        if meta.file_type().is_symlink() {
+            if let Ok(existing) = std::fs::read_link(link) {
+                if existing == target {
+                    return Ok(());
+                }
+            }
+            std::fs::remove_file(link)?;
+        } else if meta.is_file() {
+            std::fs::remove_file(link)?;
+        }
+    }
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(unix)]
+fn sync_unix_cli(bundled: &Path) -> Option<PathBuf> {
+    let Some(bin_dir) = unix_local_bin_dir() else {
+        return Some(bundled.to_path_buf());
+    };
+    let stable = bin_dir.join(CLI_NAME);
+    if cfg!(target_os = "linux") && std::env::var_os("APPIMAGE").is_some() {
+        if std::fs::create_dir_all(&bin_dir).is_ok() {
+            if files_match(bundled, &stable) {
+                return Some(stable);
+            }
+            if std::fs::copy(bundled, &stable).is_ok() {
+                set_executable(&stable);
+                return Some(stable);
+            }
+        }
+        return Some(bundled.to_path_buf());
+    }
+    if std::fs::symlink_metadata(&stable).is_ok() {
+        let _ = ensure_symlink(bundled, &stable);
+    }
+    Some(bundled.to_path_buf())
+}
+
+pub(crate) fn sync_bundled_cli_if_needed() -> Option<PathBuf> {
+    let bundled = bundled_cli_path()?;
+    #[cfg(unix)]
+    {
+        sync_unix_cli(&bundled)
+    }
+    #[cfg(not(unix))]
+    {
+        Some(bundled)
+    }
+}
+
+fn resolve_cli_info() -> CliResolution {
+    let bundled = bundled_cli_path();
+    let bundled_available = bundled.is_some();
+    let path_hit = find_in_path(CLI_NAME);
+    let cli_in_path = path_hit.is_some();
+
     if let Some(value) = std::env::var_os(CLI_ENV).filter(|value| !value.is_empty()) {
         let path = PathBuf::from(value);
         if is_executable(&path) {
-            return Some(path);
+            return CliResolution {
+                path: Some(path),
+                source: CLI_SOURCE_ENV,
+                bundled_available,
+                cli_in_path,
+            };
         }
     }
-    find_in_path(CLI_NAME)
+
+    if bundled_available {
+        let path = sync_bundled_cli_if_needed().or(bundled);
+        return CliResolution {
+            path,
+            source: CLI_SOURCE_BUNDLED,
+            bundled_available,
+            cli_in_path,
+        };
+    }
+
+    if let Some(path) = path_hit {
+        return CliResolution {
+            path: Some(path),
+            source: CLI_SOURCE_PATH,
+            bundled_available,
+            cli_in_path,
+        };
+    }
+
+    CliResolution {
+        path: None,
+        source: CLI_SOURCE_MISSING,
+        bundled_available,
+        cli_in_path,
+    }
+}
+
+pub(crate) fn resolve_cli() -> Option<PathBuf> {
+    resolve_cli_info().path
 }
 
 fn cli_version(path: &Path) -> Option<String> {
@@ -163,27 +331,168 @@ fn require_project(input: &str) -> Result<PathBuf, DbCanonError> {
 pub fn agent_env(input: AgentRootInput) -> Result<AgentEnv, String> {
     command_result(|| {
         let root = require_project(&input.project_root)?;
-        let path = resolve_cli();
-        let version = path.as_deref().and_then(cli_version);
-        let detected = path.is_some();
+        let info = resolve_cli_info();
+        let version = info.path.as_deref().and_then(cli_version);
+        let hint = match (info.source, input.allow_readonly_query) {
+            (CLI_SOURCE_MISSING, _) => {
+                "未检测到 dbcanon CLI。桌面发布版已内置 CLI，可升级或重新安装桌面版，也可手动下载对应系统的 CLI 并加入 PATH 后点击「重新检测」。"
+                    .to_string()
+            }
+            (CLI_SOURCE_BUNDLED, true) => {
+                "已检测到内置 dbcanon CLI，将随桌面版自动同步升级；已允许只读查询（AST 白名单校验，仍禁止任何写操作）"
+                    .to_string()
+            }
+            (CLI_SOURCE_BUNDLED, false) => {
+                "已检测到内置 dbcanon CLI，将随桌面版自动同步升级；默认仅暴露元数据与字典检索工具，不开放任何 SQL 执行能力"
+                    .to_string()
+            }
+            (_, true) => {
+                "已允许只读查询：外部 Agent 可执行经 AST 白名单校验的只读 SQL，仍禁止任何写操作"
+                    .to_string()
+            }
+            (_, false) => {
+                "默认仅暴露元数据与字典检索工具，不开放任何 SQL 执行能力".to_string()
+            }
+        };
         Ok(AgentEnv {
-            cli_path: path.map(|item| item.to_string_lossy().into_owned()),
+            cli_path: info.path.map(|item| item.to_string_lossy().into_owned()),
             cli_version: version,
             project_root: root.to_string_lossy().into_owned(),
-            hint: match (detected, &input.allow_readonly_query) {
-                (false, _) => {
-                    "未检测到 dbcanon CLI。请点击下方「打开下载页」下载对应系统的 CLI 压缩包，解压出 dbcanon.exe（macOS/Linux 为 dbcanon）放到本应用安装目录旁或任意目录并加入 PATH，然后点「重新检测」。".to_string()
-                }
-                (true, true) => {
-                    "已允许只读查询：外部 Agent 可执行经 AST 白名单校验的只读 SQL，仍禁止任何写操作"
-                        .to_string()
-                }
-                (true, false) => {
-                    "默认仅暴露元数据与字典检索工具，不开放任何 SQL 执行能力".to_string()
-                }
-            },
+            hint,
+            cli_source: info.source.to_string(),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            cli_in_path: info.cli_in_path,
+            bundled_available: info.bundled_available,
         })
     })
+}
+
+#[cfg(windows)]
+fn install_cli_path_impl(cli_path: &Path) -> Result<AgentInstallPathResult, DbCanonError> {
+    let dir = cli_path
+        .parent()
+        .ok_or_else(|| DbCanonError::InvalidInput("无法解析 dbcanon CLI 所在目录".to_string()))?;
+    let dir_str = dir.to_string_lossy().into_owned();
+    let script = "$ErrorActionPreference = 'Stop'\n\
+$target = $env:DBCANON_ADD_PATH_DIR.TrimEnd('\\', '/')\n\
+$current = [Environment]::GetEnvironmentVariable('Path', 'User')\n\
+$parts = @()\n\
+if ($current) {\n\
+    $parts = $current -split ';' | Where-Object { $_ -and $_.Trim() -ne '' }\n\
+}\n\
+$exists = $false\n\
+foreach ($part in $parts) {\n\
+    if ($part.Trim().TrimEnd('\\', '/').Equals($target, [System.StringComparison]::OrdinalIgnoreCase)) {\n\
+        $exists = $true\n\
+        break\n\
+    }\n\
+}\n\
+if ($exists) {\n\
+    Write-Output 'ALREADY_PRESENT'\n\
+} else {\n\
+    $next = if ($parts.Count -gt 0) { ($parts + $env:DBCANON_ADD_PATH_DIR) -join ';' } else { $env:DBCANON_ADD_PATH_DIR }\n\
+    [Environment]::SetEnvironmentVariable('Path', $next, 'User')\n\
+    Write-Output 'ADDED'\n\
+}";
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("DBCANON_ADD_PATH_DIR", dir)
+        .output()
+        .map_err(|error| DbCanonError::Io(format!("执行 PowerShell 失败: {error}")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(DbCanonError::Io(format!("写入用户 PATH 失败: {stderr}")));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let already_present = stdout == "ALREADY_PRESENT";
+    let mut current_paths: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|raw| std::env::split_paths(&raw).collect())
+        .unwrap_or_default();
+    let norm_dir = dir_str.trim_end_matches(['\\', '/']).to_ascii_lowercase();
+    let in_proc = current_paths.iter().any(|p| {
+        p.to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_ascii_lowercase()
+            == norm_dir
+    });
+    if !in_proc {
+        current_paths.push(dir.to_path_buf());
+        if let Ok(joined) = std::env::join_paths(current_paths) {
+            std::env::set_var("PATH", joined);
+        }
+    }
+    let message = if already_present {
+        format!("目录已在用户 PATH 中：{dir_str}")
+    } else {
+        format!("已将目录加入用户 PATH（无需管理员权限），新开终端即可直接运行 dbcanon：{dir_str}")
+    };
+    Ok(AgentInstallPathResult {
+        ok: true,
+        cli_path: cli_path.to_string_lossy().into_owned(),
+        added_dir: dir_str,
+        already_present,
+        message,
+    })
+}
+
+#[cfg(not(windows))]
+fn install_cli_path_impl(cli_path: &Path) -> Result<AgentInstallPathResult, DbCanonError> {
+    let bin_dir = unix_local_bin_dir().ok_or_else(|| {
+        DbCanonError::InvalidInput("未检测到 HOME 环境变量，无法创建 ~/.local/bin".to_string())
+    })?;
+    std::fs::create_dir_all(&bin_dir)
+        .map_err(|error| DbCanonError::Io(format!("创建 ~/.local/bin 失败: {error}")))?;
+    let stable = bin_dir.join(CLI_NAME);
+    if ensure_symlink(cli_path, &stable).is_err() {
+        std::fs::copy(cli_path, &stable).map_err(|error| {
+            DbCanonError::Io(format!("复制 dbcanon 到 ~/.local/bin 失败: {error}"))
+        })?;
+        set_executable(&stable);
+    }
+    let dir_str = bin_dir.to_string_lossy().into_owned();
+    let already_present = std::env::var_os("PATH")
+        .map(|raw| std::env::split_paths(&raw).any(|p| p == bin_dir))
+        .unwrap_or(false);
+    let message = if already_present {
+        format!("已同步 CLI 到 {}，且该目录已在 PATH 中", stable.display())
+    } else {
+        format!(
+            "已同步 CLI 到 {}；若终端找不到命令，请将 {dir_str} 加入 Shell PATH（如 export PATH=\"{dir_str}:$PATH\"）",
+            stable.display()
+        )
+    };
+    Ok(AgentInstallPathResult {
+        ok: true,
+        cli_path: stable.to_string_lossy().into_owned(),
+        added_dir: dir_str,
+        already_present,
+        message,
+    })
+}
+
+#[tauri::command]
+pub fn agent_install_cli_path() -> Result<AgentInstallPathResult, String> {
+    command_result(|| {
+        let info = resolve_cli_info();
+        let cli_path = bundled_cli_path().or(info.path).ok_or_else(|| {
+            DbCanonError::InvalidInput(
+                "未找到可注册的内置 dbcanon CLI，请先安装桌面发布版".to_string(),
+            )
+        })?;
+        install_cli_path_impl(&cli_path)
+    })
+}
+
+fn escape_quoted(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn quote_cli_arg(value: &str) -> String {
+    if value.chars().any(char::is_whitespace) {
+        format!("\"{}\"", value.replace('"', "\\\""))
+    } else {
+        value.to_string()
+    }
 }
 
 fn args_for(project: &str, allow_readonly_query: bool) -> Vec<String> {
@@ -194,33 +503,37 @@ fn args_for(project: &str, allow_readonly_query: bool) -> Vec<String> {
     args
 }
 
-fn json_config(project: &str, allow_readonly_query: bool) -> String {
+fn json_config(command: &str, project: &str, allow_readonly_query: bool) -> String {
     let args = args_for(project, allow_readonly_query);
     let escaped: Vec<String> = args
         .iter()
-        .map(|item| format!("\"{}\"", item.replace('\\', "\\\\").replace('"', "\\\"")))
+        .map(|item| format!("\"{}\"", escape_quoted(item)))
         .collect();
+    let escaped_command = escape_quoted(command);
     format!(
-        "{{\n  \"mcpServers\": {{\n    \"dbcanon\": {{\n      \"command\": \"{CLI_NAME}\",\n      \"args\": [{}]\n    }}\n  }}\n}}\n",
+        "{{\n  \"mcpServers\": {{\n    \"dbcanon\": {{\n      \"command\": \"{escaped_command}\",\n      \"args\": [{}]\n    }}\n  }}\n}}\n",
         escaped.join(", ")
     )
 }
 
-fn toml_config(project: &str, allow_readonly_query: bool) -> String {
+fn toml_config(command: &str, project: &str, allow_readonly_query: bool) -> String {
     let args = args_for(project, allow_readonly_query);
     let escaped: Vec<String> = args
         .iter()
-        .map(|item| format!("\"{}\"", item.replace('\\', "\\\\").replace('"', "\\\"")))
+        .map(|item| format!("\"{}\"", escape_quoted(item)))
         .collect();
+    let escaped_command = escape_quoted(command);
     format!(
-        "[mcp_servers.dbcanon]\ncommand = \"{CLI_NAME}\"\nargs = [{}]\n",
+        "[mcp_servers.dbcanon]\ncommand = \"{escaped_command}\"\nargs = [{}]\n",
         escaped.join(", ")
     )
 }
 
-fn command_line(project: &str, allow_readonly_query: bool) -> String {
-    let mut parts = vec![CLI_NAME.to_string()];
-    parts.extend(args_for(project, allow_readonly_query));
+fn command_line(command: &str, project: &str, allow_readonly_query: bool) -> String {
+    let mut parts = vec![quote_cli_arg(command)];
+    for arg in args_for(project, allow_readonly_query) {
+        parts.push(quote_cli_arg(&arg));
+    }
     parts.join(" ")
 }
 
@@ -251,9 +564,16 @@ pub fn agent_config(input: AgentRootInput) -> Result<AgentConfig, String> {
             ))
         })?;
         let project = root.to_string_lossy().into_owned();
+        let info = resolve_cli_info();
+        let resolved_command = match (info.source, info.path.as_deref()) {
+            (CLI_SOURCE_BUNDLED | CLI_SOURCE_ENV, Some(path)) => {
+                path.to_string_lossy().into_owned()
+            }
+            _ => CLI_NAME.to_string(),
+        };
         let content = match target.format() {
-            "toml" => toml_config(&project, input.allow_readonly_query),
-            _ => json_config(&project, input.allow_readonly_query),
+            "toml" => toml_config(&resolved_command, &project, input.allow_readonly_query),
+            _ => json_config(&resolved_command, &project, input.allow_readonly_query),
         };
         let written = write_target(&root, target, &content)?;
         Ok(AgentConfig {
@@ -261,7 +581,7 @@ pub fn agent_config(input: AgentRootInput) -> Result<AgentConfig, String> {
             format: target.format().to_string(),
             suggested_path: target.suggested_path().to_string(),
             content,
-            command: command_line(&project, input.allow_readonly_query),
+            command: command_line(&resolved_command, &project, input.allow_readonly_query),
             note: target.note().to_string(),
             writable: written.is_some(),
             written_path: written,
@@ -275,7 +595,7 @@ mod tests {
 
     #[test]
     fn json_config_carries_project_and_flag() {
-        let content = json_config("E:/work/demo", true);
+        let content = json_config(CLI_NAME, "E:/work/demo", true);
         assert!(content.contains("\"mcpServers\""));
         assert!(content.contains("\"mcp\""));
         assert!(content.contains("E:/work/demo"));
@@ -284,15 +604,58 @@ mod tests {
 
     #[test]
     fn json_config_omits_the_flag_by_default() {
-        let content = json_config("E:/work/demo", false);
+        let content = json_config(CLI_NAME, "E:/work/demo", false);
         assert!(!content.contains(READONLY_FLAG));
     }
 
     #[test]
     fn toml_config_uses_mcp_servers_table() {
-        let content = toml_config("E:/work/demo", false);
+        let content = toml_config(CLI_NAME, "E:/work/demo", false);
         assert!(content.starts_with("[mcp_servers.dbcanon]"));
         assert!(content.contains("command = \"dbcanon\""));
+    }
+
+    #[test]
+    fn configs_escape_windows_paths_with_backslashes_and_spaces() {
+        let win_cmd = "D:\\Program Files\\dbcanon\\dbcanon.exe";
+        let escaped = "D:\\\\Program Files\\\\dbcanon\\\\dbcanon.exe";
+        let json = json_config(win_cmd, "E:/work/demo", false);
+        assert!(json.contains(&format!("\"command\": \"{escaped}\"")));
+        let toml = toml_config(win_cmd, "E:/work/demo", true);
+        assert!(toml.contains(&format!("command = \"{escaped}\"")));
+    }
+
+    #[test]
+    fn command_line_quotes_paths_with_spaces_only() {
+        assert_eq!(
+            command_line(CLI_NAME, "E:/work/demo", false),
+            "dbcanon mcp E:/work/demo"
+        );
+        assert_eq!(
+            command_line(
+                "D:\\Program Files\\dbcanon\\dbcanon.exe",
+                "E:/my work/demo",
+                true
+            ),
+            "\"D:\\Program Files\\dbcanon\\dbcanon.exe\" mcp \"E:/my work/demo\" --allow-readonly-query"
+        );
+    }
+
+    #[test]
+    fn agent_env_reports_source_and_app_version() {
+        let env = agent_env(AgentRootInput {
+            project_root: "E:/work/demo".to_string(),
+            target: None,
+            allow_readonly_query: false,
+        })
+        .unwrap();
+        assert_eq!(env.app_version, env!("CARGO_PKG_VERSION"));
+        assert!(matches!(
+            env.cli_source.as_str(),
+            CLI_SOURCE_BUNDLED | CLI_SOURCE_ENV | CLI_SOURCE_PATH | CLI_SOURCE_MISSING
+        ));
+        let _ = env.cli_in_path;
+        let _ = env.bundled_available;
     }
 
     #[test]

@@ -92,12 +92,14 @@ fi
 UPDATE_ENDPOINT="${DBCANON_UPDATE_ENDPOINT:-${GOV_UPDATE_ENDPOINT:-$RELEASE_BASE/latest.json}}"
 RUNTIME_CONFIG="$TARGET_DIR/package-runtime-config.json"
 mkdir -p "$TARGET_DIR"
+export CARGO_TARGET_DIR="$TARGET_DIR"
+node "$ROOT/scripts/stage-cli-sidecar.mjs" --profile "$PROFILE" --features "sqlite mysql postgres doris clickhouse ai" --target-dir "$(to_node_path "$TARGET_DIR")"
 EXTRA_CONFIG_NODE=""
 if [ -n "$EXTRA_CONFIG" ]; then
   EXTRA_CONFIG_NODE="$(to_node_path "$EXTRA_CONFIG")"
 fi
 RUNTIME_CONFIG_NODE="$(to_node_path "$RUNTIME_CONFIG")"
-ENDPOINT_JSON="{\"plugins\":{\"updater\":{\"endpoints\":[\"$UPDATE_ENDPOINT\"]}}}" \
+ENDPOINT_JSON="{\"bundle\":{\"externalBin\":[\"binaries/dbcanon\"]},\"plugins\":{\"updater\":{\"endpoints\":[\"$UPDATE_ENDPOINT\"]}}}" \
 EXTRA_CONFIG="$EXTRA_CONFIG_NODE" RUNTIME_CONFIG="$RUNTIME_CONFIG_NODE" \
   node -e '
 const fs = require("fs");
@@ -173,6 +175,13 @@ if [ "$PROFILE" = "release" ] && [ "$SUBSYSTEM" != "2" ]; then
   echo "Release build is not a GUI executable (subsystem=$SUBSYSTEM); it would open a console window. Add windows_subsystem = windows and rebuild." >&2
   exit 1
 fi
+
+SIDECAR_EXE="$TARGET_DIR/$PROFILE/dbcanon.exe"
+if [ ! -f "$SIDECAR_EXE" ]; then
+  echo "Bundled CLI sidecar not found: $SIDECAR_EXE" >&2
+  exit 1
+fi
+echo "Bundled CLI sidecar verified: $SIDECAR_EXE"
 
 INSTALLER="$(ls "$BUNDLE"/*_${VERSION}_*-setup.exe 2>/dev/null | head -n 1 || true)"
 if [ -z "$INSTALLER" ]; then

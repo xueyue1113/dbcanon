@@ -123,13 +123,16 @@ jobs:
             fi
           fi
 
+      - name: Stage bundled CLI sidecar
+        run: node scripts/stage-cli-sidecar.mjs --profile release --features "sqlite mysql postgres doris clickhouse ai"
+
       - name: Build Tauri bundle (macOS)
         working-directory: crates/dbcanon-desktop
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          npm --prefix ../../apps/desktop exec -- tauri build --config tauri.conf.json --bundles app,dmg -- --features "sqlite mysql postgres doris clickhouse ai"
+          npm --prefix ../../apps/desktop exec -- tauri build --config tauri.sidecar.conf.json --bundles app,dmg -- --features "sqlite mysql postgres doris clickhouse ai"
 
       - name: Collect desktop macOS artifacts
         shell: bash

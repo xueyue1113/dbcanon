@@ -99,3 +99,30 @@ test("v0.1.31 lineage batch progress events and project-saved cleaning rules are
   assert.match(sourcePanel, /analyzeProgress/);
   assert.match(lineagePage, /analyzeProgress/);
 });
+
+test("v0.1.32 bundles CLI sidecar and supports lockstep MCP auto-upgrade + 1-click PATH registration", () => {
+  const agentRs = readRepo("crates/dbcanon-desktop/src/agent.rs");
+  const libRs = readRepo("crates/dbcanon-desktop/src/lib.rs");
+  const sidecarConf = readRepo("crates/dbcanon-desktop/tauri.sidecar.conf.json");
+  const stageScript = readRepo("scripts/stage-cli-sidecar.mjs");
+  const packageSh = readRepo("scripts/package-app.sh");
+  const releaseYml = readRepo(".github/workflows/release.yml");
+  const releaseMacYml = readRepo(".github/workflows/release-macos.yml");
+  const settingsConn = readRepo("apps/desktop/src/v3/settings/SettingsConnections.vue");
+  assert.match(agentRs, /bundled_cli_path/);
+  assert.match(agentRs, /sync_bundled_cli_if_needed/);
+  assert.match(agentRs, /agent_install_cli_path/);
+  assert.match(agentRs, /cli_source/);
+  assert.match(agentRs, /cli_in_path/);
+  assert.match(libRs, /agent_install_cli_path/);
+  assert.match(libRs, /sync_bundled_cli_if_needed/);
+  assert.match(sidecarConf, /externalBin/);
+  assert.match(sidecarConf, /binaries\/dbcanon/);
+  assert.match(stageScript, /dbcanon-cli/);
+  assert.match(packageSh, /stage-cli-sidecar\.mjs/);
+  assert.match(releaseYml, /stage-cli-sidecar\.mjs/);
+  assert.match(releaseMacYml, /stage-cli-sidecar\.mjs/);
+  assert.match(settingsConn, /agentInstallCliPath/);
+  assert.match(settingsConn, /isBundledCli/);
+  assert.match(settingsConn, /随版本自动升级/);
+});

@@ -20,6 +20,7 @@ import { connectionSave, openPath, pathCheck, runLogTail, type PathCheckView, ty
 import {
   agentConfig,
   agentEnv,
+  agentInstallCliPath,
   openUrl,
   patrolConfigGet,
   patrolConfigSave,
@@ -80,8 +81,20 @@ const agentReadonly = ref(false);
 const agentEnvView = ref<AgentEnvView | null>(null);
 const agentConfigView = ref<AgentConfigView | null>(null);
 const agentBusy = ref(false);
+const installingCliPath = ref(false);
 const agentError = ref("");
 const cliGuideExpanded = ref(true);
+
+const isBundledCli = computed(() => agentEnvView.value?.cli_source === "bundled");
+const cliInPath = computed(() => Boolean(agentEnvView.value?.cli_in_path));
+const cliVersionMismatch = computed(() => {
+  const env = agentEnvView.value;
+  if (!env?.cli_path || env.cli_source === "bundled") return false;
+  const appVer = env.app_version?.trim();
+  const cliVer = env.cli_version?.trim();
+  if (!appVer || !cliVer) return false;
+  return !cliVer.includes(appVer);
+});
 
 function aText(zh: string, en: string): string {
   return state.lang === "zh" ? zh : en;
@@ -499,10 +512,13 @@ function selectAgentTarget(id: string): void {
 }
 
 const agentCliStatusLabel = computed(() => {
-  if (!agentEnvView.value?.cli_path) {
-    return aText("未安装 CLI（3 步搞定）", "CLI not installed (3 steps)");
+  const ver = agentEnvView.value?.cli_version?.trim();
+  if (isBundledCli.value) {
+    return aText(`已内置 · ${ver || "自动同步"}`, `Built-in · ${ver || "Auto-sync"}`);
   }
-  const ver = agentEnvView.value.cli_version?.trim();
+  if (!agentEnvView.value?.cli_path) {
+    return aText("未检测到内置 CLI", "CLI not found");
+  }
   return ver
     ? aText(`已就绪 (${ver})`, `Ready (${ver})`)
     : aText("已就绪", "Ready");
@@ -534,6 +550,23 @@ async function copySnippet(text: string): Promise<void> {
 async function toggleAgentReadonly(): Promise<void> {
   agentReadonly.value = !agentReadonly.value;
   await loadAgent();
+}
+
+async function installCliToPath(): Promise<void> {
+  if (installingCliPath.value || agentBusy.value) return;
+  installingCliPath.value = true;
+  agentError.value = "";
+  try {
+    const res = await agentInstallCliPath();
+    toast(res.message);
+    await loadAgent();
+  } catch (reason) {
+    const msg = String(reason);
+    agentError.value = msg;
+    showToast(msg, { tone: "error" });
+  } finally {
+    installingCliPath.value = false;
+  }
 }
 
 async function copyAgentConfig(): Promise<void> {
@@ -1064,7 +1097,11 @@ defineExpose({
       <div class="agent-card-head">
         <div class="agent-card-title-row">
           <h3 class="settings-group-title agent-card-title">
-            {{ aText("第一步：下载并安装 CLI（给其他 Agent 调用的桥）", "Step 1: Download & Install CLI") }}
+            {{
+              isBundledCli
+                ? aText("内置 CLI / MCP 引擎（随版本自动升级）", "Built-in CLI / MCP Engine (Auto-upgrades with app)")
+                : aText("第一步：CLI / MCP 引擎状态", "Step 1: CLI / MCP Engine")
+            }}
           </h3>
           <span
             class="agent-status-badge"
@@ -1084,15 +1121,38 @@ defineExpose({
             class="btn btn-sm"
             @click="cliGuideExpanded = !cliGuideExpanded"
           >
-            {{ cliGuideExpanded ? aText("收起安装指引", "Hide guide") : aText("展开安装指引", "Show guide") }}
+            {{ cliGuideExpanded ? aText("收起独立下载指引", "Hide standalone guide") : aText("独立下载其他平台 CLI", "Standalone CLI download") }}
           </button>
         </div>
       </div>
+
+      <p v-if="isBundledCli" class="section-note agent-bundled-note">
+        {{
+          aText(
+            "已随桌面端内置，无需单独下载。每次桌面端自动升级时，CLI 与 MCP 会同步升级到同版本，已接入的外部 Agent 无需重新配置。",
+            "Built into the desktop app with no separate download needed. Every app update upgrades CLI and MCP in lockstep—connected agents require no reconfiguration.",
+          )
+        }}
+      </p>
 
       <div v-if="agentEnvView?.cli_path" class="setting-row">
         <span class="setting-label">{{ t("settingAgentCli") }}</span>
         <div class="agent-val-row">
           <span class="mono section-note agent-val-text">{{ agentEnvView.cli_path }}</span>
+          <span v-if="cliInPath" class="agent-path-pill">
+            <Icon name="check" :size="11" />
+            <span>{{ aText("终端可用", "In PATH") }}</span>
+          </span>
+          <button
+            v-else
+            type="button"
+            class="btn btn-sm"
+            :disabled="installingCliPath || agentBusy"
+            :title="aText('MCP 接入已可直接使用，无需配置 PATH；加入 PATH 后可在任意终端直接运行 dbcanon 命令', 'MCP already works without PATH. Adding it lets you run dbcanon from any terminal.')"
+            @click="installCliToPath()"
+          >
+            {{ installingCliPath ? aText("正在加入…", "Adding…") : aText("加入终端 PATH", "Add to PATH") }}
+          </button>
           <button
             type="button"
             class="btn btn-sm"
@@ -1103,6 +1163,18 @@ defineExpose({
           </button>
         </div>
       </div>
+
+      <p v-if="cliVersionMismatch" class="setting-inline-warn" role="status">
+        <Icon name="alert" :size="12" />
+        <span>
+          {{
+            aText(
+              `检测到外部 CLI（${agentEnvView?.cli_version}）与桌面端版本（v${agentEnvView?.app_version}）不一致，建议升级或移除旧的 PATH 版本，以使用桌面端内置 CLI。`,
+              `External CLI (${agentEnvView?.cli_version}) differs from desktop app (v${agentEnvView?.app_version}). Upgrade or remove the old PATH binary to use the built-in CLI.`,
+            )
+          }}
+        </span>
+      </p>
 
       <div v-if="cliGuideExpanded || !agentEnvView?.cli_path" class="agent-guide-steps">
         <div class="agent-step-card">
@@ -1185,7 +1257,12 @@ defineExpose({
             {{ aText("第二步：接入常见 Agent（MCP 案例）", "Step 2: Connect Popular Agents (MCP)") }}
           </h3>
           <p class="section-note">
-            {{ aText("选择你正在使用的 AI 工具，复制配置粘贴即可直接查询你的数据字典、口径冲突和血缘影响。", "Choose your AI agent, copy the config, and start querying your dictionary, conflicts, and lineage.") }}
+            {{
+              aText(
+                "选择你正在使用的 AI 工具，复制配置粘贴即可直接查询数据字典、口径冲突和血缘影响。配置会自动嵌入内置 CLI 路径（无需手动配 PATH），随桌面端更新自动保持最新。",
+                "Choose your AI agent, copy the config, and start querying your dictionary, conflicts, and lineage. Configs automatically embed the built-in CLI path (no manual PATH setup) and stay upgraded with the desktop app.",
+              )
+            }}
           </p>
         </div>
       </div>
@@ -1671,6 +1748,33 @@ defineExpose({
   color: var(--dc-warn);
   border-color: color-mix(in srgb, var(--dc-warn) 35%, transparent);
   background: color-mix(in srgb, var(--dc-warn) 10%, transparent);
+}
+.agent-bundled-note {
+  margin: 4px 0 8px;
+}
+.agent-path-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--dc-fs-xs);
+  font-weight: 500;
+  color: var(--dc-ok);
+  border: 1px solid color-mix(in srgb, var(--dc-ok) 30%, transparent);
+  background: color-mix(in srgb, var(--dc-ok) 8%, transparent);
+}
+.setting-inline-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 6px 0 4px;
+  padding: 6px 10px;
+  border-radius: var(--dc-r-sm);
+  font-size: var(--dc-fs-xs);
+  color: var(--dc-warn);
+  border: 1px solid color-mix(in srgb, var(--dc-warn) 30%, transparent);
+  background: color-mix(in srgb, var(--dc-warn) 8%, transparent);
 }
 .agent-guide-steps {
   display: flex;
