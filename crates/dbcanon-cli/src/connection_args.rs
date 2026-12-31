@@ -136,7 +136,7 @@ impl ScanConnectionArgs {
                     Ok(DriverKind::Sqlite)
                 } else {
                     Err(
-                        "scan requires an explicit database type: pass --driver sqlite, mysql, postgres or doris; only a legacy positional SQLite path implies sqlite"
+                        "scan requires an explicit database type: pass --driver sqlite, mysql, postgres, doris, clickhouse, starrocks or mssql; only a legacy positional SQLite path implies sqlite"
                             .to_string(),
                     )
                 }
@@ -212,13 +212,13 @@ pub fn parse_connection_url(
     let masked = mask_url_credentials(trimmed);
     let Some((scheme_raw, after_scheme)) = trimmed.split_once("://") else {
         return Err(format!(
-            "invalid connection URL '{masked}': missing scheme (expected sqlite://, postgres://, postgresql://, mysql:// or doris://)"
+            "invalid connection URL '{masked}': missing scheme (expected sqlite://, postgres://, postgresql://, mysql://, doris://, clickhouse://, starrocks:// or mssql://)"
         ));
     };
     let scheme = scheme_raw.trim().to_ascii_lowercase();
     let db_type = DriverKind::parse(&scheme).map_err(|_| {
         format!(
-            "unsupported URL scheme '{scheme}' in '{masked}'; expected sqlite, postgres, postgresql, mysql, doris, or a wire-compatible alias"
+            "unsupported URL scheme '{scheme}' in '{masked}'; expected sqlite, postgres, postgresql, mysql, doris, clickhouse, starrocks, mssql, or a wire-compatible alias"
         )
     })?;
     if let Some(driver_value) = driver_override {
@@ -472,7 +472,7 @@ fn validate_ssl_mode(db_type: DriverKind, raw: &str) -> Result<&'static str, Str
             "invalid input: sslmode query parameter is not supported for sqlite:// URLs"
                 .to_string(),
         ),
-        DriverKind::Postgres => match trimmed.to_ascii_lowercase().as_str() {
+        DriverKind::Postgres | DriverKind::Mssql => match trimmed.to_ascii_lowercase().as_str() {
             "disable" | "disabled" | "off" => Ok("disable"),
             "allow" => Ok("allow"),
             "prefer" | "preferred" => Ok("prefer"),
@@ -482,10 +482,11 @@ fn validate_ssl_mode(db_type: DriverKind, raw: &str) -> Result<&'static str, Str
                 Ok("verify-full")
             }
             other => Err(format!(
-                "invalid input: unsupported postgres sslmode '{other}'"
+                "invalid input: unsupported {} sslmode '{other}'",
+                db_type.as_str()
             )),
         },
-        DriverKind::Mysql | DriverKind::Doris | DriverKind::ClickHouse => {
+        DriverKind::Mysql | DriverKind::Doris | DriverKind::ClickHouse | DriverKind::StarRocks => {
             match trimmed.to_ascii_lowercase().as_str() {
                 "disabled" | "disable" | "off" => Ok("disabled"),
                 "preferred" | "prefer" => Ok("preferred"),
@@ -510,6 +511,8 @@ fn apply_ssl_mode_env(db_type: DriverKind, ssl_mode: Option<&str>) {
         DriverKind::Postgres => std::env::set_var("DBCANON_POSTGRES_SSL_MODE", mode),
         DriverKind::Doris => std::env::set_var("DBCANON_DORIS_SSL_MODE", mode),
         DriverKind::ClickHouse => std::env::set_var("DBCANON_CLICKHOUSE_SSL_MODE", mode),
+        DriverKind::StarRocks => std::env::set_var("DBCANON_STARROCKS_SSL_MODE", mode),
+        DriverKind::Mssql => std::env::set_var("DBCANON_MSSQL_SSL_MODE", mode),
         DriverKind::Sqlite => {}
     }
 }
@@ -636,7 +639,7 @@ pub fn registered_driver_factories() -> Vec<Arc<dyn dbcanon_driver::DriverFactor
 
 pub fn unknown_driver_message(target: &ConnectionTarget) -> String {
     format!(
-        "db_type={} has no registered driver in this binary; rebuild with --features doris for a Doris target, --features mysql for MySQL, --features postgres for PostgreSQL, or --features sqlite for a local file",
+        "db_type={} has no registered driver in this binary; rebuild with --features starrocks for StarRocks, --features mssql for SQL Server, --features clickhouse for ClickHouse, --features doris for Doris, --features mysql for MySQL, --features postgres for PostgreSQL, or --features sqlite for a local file",
         target.config.db_type.as_str()
     )
 }
@@ -674,8 +677,12 @@ mod tests {
             DriverKind::Postgres,
             #[cfg(feature = "doris")]
             DriverKind::Doris,
+            #[cfg(feature = "starrocks")]
+            DriverKind::StarRocks,
             #[cfg(feature = "clickhouse")]
             DriverKind::ClickHouse,
+            #[cfg(feature = "mssql")]
+            DriverKind::Mssql,
         ];
         assert_eq!(kinds, expected);
         for info in registered_driver_factories()
@@ -745,6 +752,84 @@ mod tests {
     #[test]
     fn postgres_driver_is_absent_without_the_postgres_feature() {
         assert!(!dbcanon_drivers::has_driver(DriverKind::Postgres));
+    }
+
+    #[cfg(feature = "starrocks")]
+    #[test]
+    fn starrocks_driver_is_registered_with_the_starrocks_feature() {
+        assert!(dbcanon_drivers::has_driver(DriverKind::StarRocks));
+    }
+
+    #[cfg(not(feature = "starrocks"))]
+    #[test]
+    fn starrocks_driver_is_absent_without_the_starrocks_feature() {
+        assert!(!dbcanon_drivers::has_driver(DriverKind::StarRocks));
+    }
+
+    #[cfg(feature = "mssql")]
+    #[test]
+    fn mssql_driver_is_registered_with_the_mssql_feature() {
+        assert!(dbcanon_drivers::has_driver(DriverKind::Mssql));
+    }
+
+    #[cfg(not(feature = "mssql"))]
+    #[test]
+    fn mssql_driver_is_absent_without_the_mssql_feature() {
+        assert!(!dbcanon_drivers::has_driver(DriverKind::Mssql));
+    }
+
+    #[test]
+    fn scan_forwards_starrocks_fields_to_the_connection_config() {
+        let config = ScanConnectionArgs {
+            driver: Some("starrocks".to_string()),
+            database: Some("analytics".to_string()),
+            host: Some("sr.internal".to_string()),
+            port: Some(9030),
+            username: Some("reader".to_string()),
+            name: Some("sr-warehouse".to_string()),
+            project: None,
+            url: None,
+        }
+        .into_config()
+        .unwrap();
+        assert_eq!(config.db_type, DriverKind::StarRocks);
+        assert_eq!(config.name, "sr-warehouse");
+        assert_eq!(config.database.as_deref(), Some("analytics"));
+        assert_eq!(config.host.as_deref(), Some("sr.internal"));
+        assert_eq!(config.port, Some(9030));
+        assert_eq!(config.username.as_deref(), Some("reader"));
+    }
+
+    #[test]
+    fn scan_forwards_mssql_fields_and_sqlserver_alias() {
+        let config = ScanConnectionArgs {
+            driver: Some("mssql".to_string()),
+            database: Some("corp".to_string()),
+            host: Some("sql.internal".to_string()),
+            port: Some(1433),
+            username: Some("reader".to_string()),
+            name: Some("sqlserver-prod".to_string()),
+            project: None,
+            url: None,
+        }
+        .into_config()
+        .unwrap();
+        assert_eq!(config.db_type, DriverKind::Mssql);
+        assert_eq!(config.port, Some(1433));
+
+        let parsed = parse_connection_url(
+            "sqlserver://reader@sql.internal:1433/corp?sslmode=require",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(parsed.target.config.db_type, DriverKind::Mssql);
+        assert_eq!(parsed.target.config.port, Some(1433));
+        assert_eq!(parsed.ssl_mode.as_deref(), Some("require"));
     }
 
     #[test]

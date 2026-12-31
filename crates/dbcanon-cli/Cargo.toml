@@ -18,6 +18,8 @@ mysql = ["dbcanon-drivers/mysql"]
 postgres = ["dbcanon-drivers/postgres"]
 doris = ["dbcanon-drivers/doris"]
 clickhouse = ["dbcanon-drivers/clickhouse"]
+starrocks = ["dbcanon-drivers/starrocks"]
+mssql = ["dbcanon-drivers/mssql"]
 
 [dependencies]
 async-trait.workspace = true

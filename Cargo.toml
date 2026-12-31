@@ -8,7 +8,9 @@ members = [
     "crates/dbcanon-driver-mysql",
     "crates/dbcanon-driver-postgres",
     "crates/dbcanon-driver-doris",
+    "crates/dbcanon-driver-starrocks",
     "crates/dbcanon-driver-clickhouse",
+    "crates/dbcanon-driver-mssql",
     "crates/dbcanon-drivers",
     "crates/dbcanon-query",
     "crates/dbcanon-core",
@@ -26,7 +28,7 @@ members = [
 default-members = ["crates/dbcanon-cli"]
 
 [workspace.package]
-version = "0.1.35"
+version = "0.1.36"
 edition = "2021"
 license = "Apache-2.0"
 authors = ["薛岳 <xueyue88888888@gmail.com>"]
@@ -38,7 +40,9 @@ dbcanon-driver-sqlite = { path = "crates/dbcanon-driver-sqlite" }
 dbcanon-driver-mysql = { path = "crates/dbcanon-driver-mysql" }
 dbcanon-driver-postgres = { path = "crates/dbcanon-driver-postgres" }
 dbcanon-driver-doris = { path = "crates/dbcanon-driver-doris" }
+dbcanon-driver-starrocks = { path = "crates/dbcanon-driver-starrocks" }
 dbcanon-driver-clickhouse = { path = "crates/dbcanon-driver-clickhouse" }
+dbcanon-driver-mssql = { path = "crates/dbcanon-driver-mssql" }
 dbcanon-drivers = { path = "crates/dbcanon-drivers", default-features = false }
 dbcanon-query = { path = "crates/dbcanon-query" }
 dbcanon-core = { path = "crates/dbcanon-core" }

@@ -1265,16 +1265,19 @@ pub(crate) fn target_from(input: &ConnectionInput) -> Result<ConnectionTarget, D
             port: None,
             username: None,
         },
-        DriverKind::Doris | DriverKind::Mysql | DriverKind::Postgres | DriverKind::ClickHouse => {
-            ConnectionConfig {
-                name,
-                db_type,
-                database: Some(require_text(input.database.as_deref(), "database")?),
-                host: Some(require_text(input.host.as_deref(), "host")?),
-                port: input.port,
-                username: Some(require_text(input.username.as_deref(), "username")?),
-            }
-        }
+        DriverKind::Doris
+        | DriverKind::StarRocks
+        | DriverKind::Mysql
+        | DriverKind::Postgres
+        | DriverKind::ClickHouse
+        | DriverKind::Mssql => ConnectionConfig {
+            name,
+            db_type,
+            database: Some(require_text(input.database.as_deref(), "database")?),
+            host: Some(require_text(input.host.as_deref(), "host")?),
+            port: input.port,
+            username: Some(require_text(input.username.as_deref(), "username")?),
+        },
     };
     Ok(ConnectionTarget { config })
 }
@@ -1403,7 +1406,9 @@ pub(crate) fn password_from_env(kind: DriverKind) -> Option<String> {
         DriverKind::Mysql => &["DBCANON_MYSQL_PASSWORD"],
         DriverKind::Postgres => &["DBCANON_POSTGRES_PASSWORD"],
         DriverKind::Doris => &["DBCANON_DORIS_PASSWORD", "GOV_DORIS_PASSWORD"],
+        DriverKind::StarRocks => &["DBCANON_STARROCKS_PASSWORD"],
         DriverKind::ClickHouse => &["DBCANON_CLICKHOUSE_PASSWORD"],
+        DriverKind::Mssql => &["DBCANON_MSSQL_PASSWORD"],
     };
     vars.iter().find_map(|name| {
         std::env::var(name)

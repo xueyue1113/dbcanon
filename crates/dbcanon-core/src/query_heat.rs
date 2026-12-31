@@ -991,6 +991,14 @@ pub fn system_query_log_templates() -> Vec<(&'static str, &'static str)> {
             "doris",
             "SELECT stmt AS sql, count(*) AS calls, CAST(max(time) AS CHAR) AS last_seen FROM __internal_schema.audit_log WHERE state = 'EOF' GROUP BY stmt ORDER BY calls DESC LIMIT 500;",
         ),
+        (
+            "starrocks",
+            "SELECT stmt AS sql, count(*) AS calls, CAST(max(timestamp) AS CHAR) AS last_seen FROM starrocks_audit_db__.starrocks_audit_tbl__ WHERE state = 'EOF' GROUP BY stmt ORDER BY calls DESC LIMIT 500;",
+        ),
+        (
+            "mssql",
+            "SELECT TOP 500 st.text AS sql, qs.execution_count AS calls, CONVERT(VARCHAR(30), qs.last_execution_time, 126) AS last_seen FROM sys.dm_exec_query_stats qs CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) st WHERE st.text IS NOT NULL ORDER BY qs.execution_count DESC;",
+        ),
     ]
 }
 
@@ -1044,9 +1052,19 @@ mod tests {
     }
 
     #[test]
-    fn provides_four_system_log_templates() {
+    fn provides_six_system_log_templates() {
         let templates = system_query_log_templates();
         let names: Vec<&str> = templates.iter().map(|(k, _)| *k).collect();
-        assert_eq!(names, vec!["postgres", "mysql", "clickhouse", "doris"]);
+        assert_eq!(
+            names,
+            vec![
+                "postgres",
+                "mysql",
+                "clickhouse",
+                "doris",
+                "starrocks",
+                "mssql"
+            ]
+        );
     }
 }

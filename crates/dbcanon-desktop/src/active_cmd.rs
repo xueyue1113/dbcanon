@@ -68,8 +68,10 @@ fn dialect_name_for_root(root: &Path, explicit: Option<&str>) -> String {
     match load_project_driver(root) {
         Some(DriverKind::Mysql) => "mysql".to_string(),
         Some(DriverKind::Doris) => "doris".to_string(),
+        Some(DriverKind::StarRocks) => "starrocks".to_string(),
         Some(DriverKind::Postgres) => "postgres".to_string(),
         Some(DriverKind::ClickHouse) => "clickhouse".to_string(),
+        Some(DriverKind::Mssql) => "mssql".to_string(),
         Some(DriverKind::Sqlite) | None => "sqlite".to_string(),
     }
 }
@@ -78,8 +80,10 @@ fn sql_dialect_for_root(root: &Path) -> SqlDialect {
     match load_project_driver(root) {
         Some(DriverKind::Mysql) => SqlDialect::Mysql,
         Some(DriverKind::Doris) => SqlDialect::Doris,
+        Some(DriverKind::StarRocks) => SqlDialect::StarRocks,
         Some(DriverKind::Postgres) => SqlDialect::PostgreSql,
         Some(DriverKind::ClickHouse) => SqlDialect::ClickHouse,
+        Some(DriverKind::Mssql) => SqlDialect::Mssql,
         Some(DriverKind::Sqlite) | None => SqlDialect::Sqlite,
     }
 }

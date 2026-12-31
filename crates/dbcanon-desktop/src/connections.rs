@@ -460,6 +460,14 @@ pub fn connection_catalog() -> Vec<ConnectionTypeDescriptor> {
             cfg!(feature = "doris"),
         ),
         descriptor(
+            "starrocks",
+            "StarRocks",
+            Some(9030),
+            FormKind::Standard,
+            network_fields(Some(9030)),
+            cfg!(feature = "starrocks"),
+        ),
+        descriptor(
             "clickhouse",
             "ClickHouse",
             Some(8123),
@@ -467,7 +475,36 @@ pub fn connection_catalog() -> Vec<ConnectionTypeDescriptor> {
             network_fields(Some(8123)),
             cfg!(feature = "clickhouse"),
         ),
+        descriptor(
+            "mssql",
+            "SQL Server",
+            Some(1433),
+            FormKind::Standard,
+            mssql_fields(),
+            cfg!(feature = "mssql"),
+        ),
     ]
+}
+
+fn mssql_fields() -> Vec<FormField> {
+    let mut fields = network_fields(Some(1433));
+    fields.push(field(
+        "schema",
+        "默认 Schema（可选）",
+        FieldKind::Text,
+        false,
+        Some("dbo"),
+        false,
+    ));
+    fields.push(field(
+        "ssl_mode",
+        "SSL 模式（可选）",
+        FieldKind::Text,
+        false,
+        Some("prefer"),
+        false,
+    ));
+    fields
 }
 
 pub struct ConnectionStore {
@@ -809,9 +846,11 @@ pub fn profile_to_config(profile: &ConnectionProfile) -> Result<ConnectionConfig
         database: match db_type {
             DriverKind::Sqlite => profile.sqlite_path.clone(),
             DriverKind::Doris
+            | DriverKind::StarRocks
             | DriverKind::Mysql
             | DriverKind::Postgres
-            | DriverKind::ClickHouse => profile.database.clone(),
+            | DriverKind::ClickHouse
+            | DriverKind::Mssql => profile.database.clone(),
         },
         host: profile.host.clone(),
         port: profile.port,
@@ -883,6 +922,25 @@ pub fn build_driver(
             )?;
             Ok(Arc::new(dbcanon_driver_doris::DorisDriver::new(settings)))
         }
+        #[cfg(feature = "starrocks")]
+        DriverKind::StarRocks => {
+            let resolved_password = password
+                .map(str::to_string)
+                .or_else(|| env_password(dbcanon_driver_starrocks::PASSWORD_ENV))
+                .unwrap_or_default();
+            let settings = dbcanon_driver_starrocks::StarRocksConnectSettings::new(
+                config.host.as_deref().unwrap_or_default(),
+                config
+                    .port
+                    .unwrap_or(dbcanon_driver_starrocks::STARROCKS_FE_PORT),
+                config.database.as_deref().unwrap_or_default(),
+                config.username.as_deref().unwrap_or_default(),
+                &resolved_password,
+            )?;
+            Ok(Arc::new(dbcanon_driver_starrocks::StarRocksDriver::new(
+                settings,
+            )))
+        }
         #[cfg(feature = "clickhouse")]
         DriverKind::ClickHouse => {
             let resolved_password = password
@@ -902,6 +960,23 @@ pub fn build_driver(
                 settings,
             )))
         }
+        #[cfg(feature = "mssql")]
+        DriverKind::Mssql => {
+            let resolved_password = password
+                .map(str::to_string)
+                .or_else(|| env_password(dbcanon_driver_mssql::PASSWORD_ENV))
+                .unwrap_or_default();
+            let settings = dbcanon_driver_mssql::MssqlConnectSettings::new(
+                config.host.as_deref().unwrap_or_default(),
+                config
+                    .port
+                    .unwrap_or(dbcanon_driver_mssql::MSSQL_DEFAULT_PORT),
+                config.database.as_deref().unwrap_or_default(),
+                config.username.as_deref().unwrap_or_default(),
+                &resolved_password,
+            )?;
+            Ok(Arc::new(dbcanon_driver_mssql::MssqlDriver::new(settings)))
+        }
         #[allow(unreachable_patterns)]
         other => Err(DbCanonError::Unsupported(format!(
             "驱动尚未启用: {}",
@@ -914,7 +989,9 @@ pub fn build_driver(
     feature = "mysql",
     feature = "postgres",
     feature = "doris",
-    feature = "clickhouse"
+    feature = "starrocks",
+    feature = "clickhouse",
+    feature = "mssql"
 ))]
 fn env_password(name: &str) -> Option<String> {
     std::env::var(name)
@@ -928,7 +1005,9 @@ fn is_driver_enabled(kind: DriverKind) -> bool {
         DriverKind::Mysql => cfg!(feature = "mysql"),
         DriverKind::Postgres => cfg!(feature = "postgres"),
         DriverKind::Doris => cfg!(feature = "doris"),
+        DriverKind::StarRocks => cfg!(feature = "starrocks"),
         DriverKind::ClickHouse => cfg!(feature = "clickhouse"),
+        DriverKind::Mssql => cfg!(feature = "mssql"),
     }
 }
 
@@ -1237,7 +1316,15 @@ mod tests {
         let keys: Vec<&str> = catalog.iter().map(|item| item.key.as_str()).collect();
         assert_eq!(
             keys,
-            vec!["sqlite", "mysql", "postgres", "doris", "clickhouse"]
+            vec![
+                "sqlite",
+                "mysql",
+                "postgres",
+                "doris",
+                "starrocks",
+                "clickhouse",
+                "mssql"
+            ]
         );
         let sqlite = catalog.iter().find(|item| item.key == "sqlite").unwrap();
         assert_eq!(sqlite.enabled, cfg!(feature = "sqlite"));
@@ -1249,6 +1336,12 @@ mod tests {
         assert_eq!(postgres.default_port, Some(5432));
         let doris = catalog.iter().find(|item| item.key == "doris").unwrap();
         assert_eq!(doris.default_port, Some(9030));
+        let starrocks = catalog.iter().find(|item| item.key == "starrocks").unwrap();
+        assert_eq!(starrocks.enabled, cfg!(feature = "starrocks"));
+        assert_eq!(starrocks.default_port, Some(9030));
+        let mssql = catalog.iter().find(|item| item.key == "mssql").unwrap();
+        assert_eq!(mssql.enabled, cfg!(feature = "mssql"));
+        assert_eq!(mssql.default_port, Some(1433));
         assert!(doris
             .fields
             .iter()

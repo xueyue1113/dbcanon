@@ -1192,7 +1192,7 @@ async function copyForAi(): Promise<void> {
 }
 
 function quoteIdent(name: string, driver: string): string {
-  if (driver === "mysql" || driver === "doris") return `\`${name.replace(/\`/g, "\`\`")}\``;
+  if (driver === "mysql" || driver === "doris" || driver === "starrocks") return `\`${name.replace(/\`/g, "\`\`")}\``;
   if (driver === "sqlserver" || driver === "mssql") return `[${name.replace(/]/g, "]]")}]`;
   return `"${name.replace(/"/g, '""')}"`;
 }

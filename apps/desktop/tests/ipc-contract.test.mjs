@@ -335,8 +335,8 @@ test("assets_generate keeps doris connection fields and drops the sqlite path", 
   assert.equal(args.input.sqlite_path, null);
 });
 
-test("connectionTarget forwards network fields for postgres, mysql, and doris", () => {
-  for (const [driver, port] of [["postgres", 5432], ["mysql", 3306], ["doris", 9030]]) {
+test("connectionTarget forwards network fields for postgres, mysql, doris, starrocks, clickhouse, and mssql", () => {
+  for (const [driver, port] of [["postgres", 5432], ["mysql", 3306], ["doris", 9030], ["starrocks", 9030], ["clickhouse", 8123], ["mssql", 1433]]) {
     const target = connectionTarget({
       project_root: "E:/work/dbcanon",
       driver,
@@ -360,7 +360,7 @@ test("connectionTarget forwards network fields for postgres, mysql, and doris", 
   }
 });
 
-test("fallbackConnectionCatalog enables sqlite, postgres, mysql, and doris", () => {
+test("fallbackConnectionCatalog enables sqlite, postgres, mysql, doris, starrocks, clickhouse, and mssql", () => {
   const catalog = fallbackConnectionCatalog();
   const byKey = new Map(catalog.map((item) => [item.key, item]));
   assert.equal(byKey.get("sqlite")?.enabled, true);
@@ -370,4 +370,10 @@ test("fallbackConnectionCatalog enables sqlite, postgres, mysql, and doris", () 
   assert.equal(byKey.get("mysql")?.default_port, 3306);
   assert.equal(byKey.get("doris")?.enabled, true);
   assert.equal(byKey.get("doris")?.default_port, 9030);
+  assert.equal(byKey.get("starrocks")?.enabled, true);
+  assert.equal(byKey.get("starrocks")?.default_port, 9030);
+  assert.equal(byKey.get("clickhouse")?.enabled, true);
+  assert.equal(byKey.get("clickhouse")?.default_port, 8123);
+  assert.equal(byKey.get("mssql")?.enabled, true);
+  assert.equal(byKey.get("mssql")?.default_port, 1433);
 });

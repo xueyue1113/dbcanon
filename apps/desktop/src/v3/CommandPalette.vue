@@ -6,7 +6,7 @@ import { useModal } from "./useModal";
 import { useQueryPreset } from "./queryBus";
 import { tauriQueryBackend } from "../api/query-backend";
 import type { SavedSqlEntry } from "../types";
-import { catalogFields, type CatalogColumn } from "./api";
+import { catalogFields, catalogFtsSearch, type CatalogColumn, type CatalogIndexHitView } from "./api";
 import {
   activeConnection,
   activeConnectionId,
@@ -103,6 +103,9 @@ const recentCommandIds = ref<string[]>(readRecentCommands());
 const pinnedVersion = ref(0);
 const savedQueries = ref<SavedSqlEntry[]>([]);
 const remoteColumns = ref<CatalogColumn[]>([]);
+const ftsHits = ref<CatalogIndexHitView[]>([]);
+const ftsElapsedMs = ref<number | null>(null);
+const ftsIndexed = ref(false);
 let fieldSearchTimer: number | null = null;
 let fieldSearchSeq = 0;
 
@@ -190,6 +193,7 @@ interface PaletteItem {
 interface PaletteGroup {
   id: string;
   label: string;
+  meta?: string;
   items: PaletteItem[];
   overflow?: number;
 }
@@ -353,7 +357,7 @@ const matchedTables = computed(() => {
   return scored.map((entry) => entry.table);
 });
 
-const tableItems = computed<PaletteItem[]>(() =>
+const localTableItems = computed<PaletteItem[]>(() =>
   matchedTables.value.slice(0, MAX_TABLES).map((table) => ({
     id: `tbl-${table.name}`,
     key: table.name,
@@ -365,7 +369,29 @@ const tableItems = computed<PaletteItem[]>(() =>
   })),
 );
 
-const tableHidden = computed(() => Math.max(0, matchedTables.value.length - tableItems.value.length));
+const ftsTableExtras = computed<PaletteItem[]>(() => {
+  if (needle.value.length < 2 || !ftsIndexed.value) return [];
+  const seen = new Set(localTableItems.value.map((item) => item.key));
+  const out: PaletteItem[] = [];
+  for (const hit of ftsHits.value) {
+    if (hit.entity_type !== "table" || !hit.table_name || seen.has(hit.table_name)) continue;
+    seen.add(hit.table_name);
+    out.push({
+      id: `tbl-fts-${hit.table_name}`,
+      key: hit.table_name,
+      label: hit.table_name,
+      detail: hit.note || hit.comment || undefined,
+      badge: "FTS5",
+      mono: true,
+      run: () => void openTable(hit.table_name),
+    });
+  }
+  return out;
+});
+
+const tableItems = computed<PaletteItem[]>(() => [...localTableItems.value, ...ftsTableExtras.value]);
+
+const tableHidden = computed(() => Math.max(0, matchedTables.value.length - localTableItems.value.length));
 
 watch(
   [needle, modeFilter, projectRoot],
@@ -377,6 +403,9 @@ watch(
     if (!root || (mode !== "all" && mode !== "tables") || q.length < 2) {
       fieldSearchSeq += 1;
       remoteColumns.value = [];
+      ftsHits.value = [];
+      ftsElapsedMs.value = null;
+      ftsIndexed.value = false;
       return;
     }
     const seq = ++fieldSearchSeq;
@@ -389,12 +418,25 @@ watch(
         .catch(() => {
           if (seq === fieldSearchSeq) remoteColumns.value = [];
         });
+      void catalogFtsSearch({ project_root: root, query: q, limit: 18 })
+        .then((res) => {
+          if (seq !== fieldSearchSeq) return;
+          ftsHits.value = Array.isArray(res?.hits) ? res.hits : [];
+          ftsElapsedMs.value = typeof res?.elapsed_ms === "number" ? res.elapsed_ms : null;
+          ftsIndexed.value = Boolean(res?.indexed);
+        })
+        .catch(() => {
+          if (seq !== fieldSearchSeq) return;
+          ftsHits.value = [];
+          ftsElapsedMs.value = null;
+          ftsIndexed.value = false;
+        });
     }, 120);
   },
   { immediate: true },
 );
 
-const columnItems = computed<PaletteItem[]>(() => {
+const localColumnItems = computed<PaletteItem[]>(() => {
   const q = needle.value;
   if (q.length < 2 || (modeFilter.value !== "all" && modeFilter.value !== "tables")) return [];
   const merged = new Map<string, CatalogColumn>();
@@ -432,6 +474,32 @@ const columnItems = computed<PaletteItem[]>(() => {
     run: () => void openTable(col.table),
   }));
 });
+
+const ftsColumnExtras = computed<PaletteItem[]>(() => {
+  if (needle.value.length < 2 || !ftsIndexed.value || (modeFilter.value !== "all" && modeFilter.value !== "tables")) {
+    return [];
+  }
+  const seen = new Set(localColumnItems.value.map((item) => item.key));
+  const out: PaletteItem[] = [];
+  for (const hit of ftsHits.value) {
+    if (hit.entity_type !== "column" || !hit.table_name || !hit.column_name) continue;
+    const key = `${hit.table_name}.${hit.column_name}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: `col-fts-${hit.table_name}-${hit.column_name}`,
+      key,
+      label: key,
+      detail: hit.note || hit.comment || undefined,
+      badge: hit.data_type ? hit.data_type.toUpperCase() : "FTS5",
+      mono: true,
+      run: () => void openTable(hit.table_name),
+    });
+  }
+  return out;
+});
+
+const columnItems = computed<PaletteItem[]>(() => [...localColumnItems.value, ...ftsColumnExtras.value]);
 
 const savedSqlItems = computed<PaletteItem[]>(() => {
   if (modeFilter.value !== "all" && modeFilter.value !== "actions") return [];
@@ -604,13 +672,23 @@ const groups = computed<PaletteGroup[]>(() => {
   if (recentTableItems.value.length) {
     result.push({ id: "recent", label: t("treeRecent"), items: recentTableItems.value });
   }
+  const ftsChip = ftsElapsedMs.value !== null ? `FTS5 · ${ftsElapsedMs.value}ms` : undefined;
+  const tableHasFts = ftsTableExtras.value.length > 0;
+  const columnHasFts = ftsColumnExtras.value.length > 0;
   if (tableItems.value.length) {
-    result.push({ id: "tables", label: t("cmdkTables"), items: tableItems.value, overflow: tableHidden.value });
+    result.push({
+      id: "tables",
+      label: t("cmdkTables"),
+      meta: tableHasFts ? ftsChip : undefined,
+      items: tableItems.value,
+      overflow: tableHidden.value,
+    });
   }
   if (columnItems.value.length) {
     result.push({
       id: "columns",
       label: state.lang === "zh" ? "字段" : "Columns",
+      meta: !tableHasFts && columnHasFts ? ftsChip : undefined,
       items: columnItems.value,
     });
   }
@@ -780,7 +858,7 @@ function onKeydown(event: KeyboardEvent): void {
       </div>
       <div id="cmdk-listbox" class="cmdk-results" role="listbox" :aria-label="t('cmdkTitle')">
         <template v-for="group in groups" :key="group.id">
-          <div class="cmdk-group-label">{{ group.label }}</div>
+          <div class="cmdk-group-label">{{ group.label }}<span v-if="group.meta" class="muted"> · {{ group.meta }}</span></div>
           <button
             v-for="item in group.items"
             :id="`cmdk-row-${item.id}`"

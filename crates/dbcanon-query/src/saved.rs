@@ -255,18 +255,21 @@ fn project_connection_target(root: &Path) -> Option<ConnectionTarget> {
             port: None,
             username: None,
         },
-        DriverKind::Mysql | DriverKind::Postgres | DriverKind::Doris | DriverKind::ClickHouse => {
-            ConnectionTarget {
-                db_type: kind.as_str().to_string(),
-                connection_name: name,
-                connection_id: None,
-                database: config.database,
-                sqlite_path: None,
-                host: config.host,
-                port: config.port,
-                username: config.username,
-            }
-        }
+        DriverKind::Mysql
+        | DriverKind::Postgres
+        | DriverKind::Doris
+        | DriverKind::StarRocks
+        | DriverKind::ClickHouse
+        | DriverKind::Mssql => ConnectionTarget {
+            db_type: kind.as_str().to_string(),
+            connection_name: name,
+            connection_id: None,
+            database: config.database,
+            sqlite_path: None,
+            host: config.host,
+            port: config.port,
+            username: config.username,
+        },
     })
 }
 

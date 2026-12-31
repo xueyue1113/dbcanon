@@ -81,9 +81,11 @@ function checkDagRules(graph, modeLabel, violations) {
     "dbcanon-driver-postgres",
     "dbcanon-driver-doris",
     "dbcanon-driver-clickhouse",
+    "dbcanon-driver-starrocks",
+    "dbcanon-driver-mssql",
   ];
   const upperLayers = ["dbcanon-core", "dbcanon-cli", "dbcanon-desktop"];
-  const sdkPackages = ["rusqlite", "sqlx", "sqlx-core", "sqlx-mysql", "sqlx-postgres", "reqwest"];
+  const sdkPackages = ["rusqlite", "sqlx", "sqlx-core", "sqlx-mysql", "sqlx-postgres", "reqwest", "tiberius"];
 
   assertNonePresent(
     violations,
@@ -182,6 +184,8 @@ function checkPatrolAndNotify(graph, modeLabel, violations) {
     "dbcanon-driver-postgres",
     "dbcanon-driver-doris",
     "dbcanon-driver-clickhouse",
+    "dbcanon-driver-starrocks",
+    "dbcanon-driver-mssql",
   ];
   const forbiddenForPatrol = [
     ...drivers,
@@ -246,6 +250,8 @@ const forbiddenDefaultDriverAndAiDeps = [
   "dbcanon-driver-postgres",
   "dbcanon-driver-doris",
   "dbcanon-driver-clickhouse",
+  "dbcanon-driver-starrocks",
+  "dbcanon-driver-mssql",
   "dbcanon-ai",
 ];
 

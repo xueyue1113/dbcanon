@@ -22,7 +22,9 @@ pub enum DriverKind {
     Mysql,
     Postgres,
     Doris,
+    StarRocks,
     ClickHouse,
+    Mssql,
 }
 
 impl DriverKind {
@@ -31,7 +33,9 @@ impl DriverKind {
         Self::Mysql,
         Self::Postgres,
         Self::Doris,
+        Self::StarRocks,
         Self::ClickHouse,
+        Self::Mssql,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -40,7 +44,9 @@ impl DriverKind {
             Self::Mysql => "mysql",
             Self::Postgres => "postgres",
             Self::Doris => "doris",
+            Self::StarRocks => "starrocks",
             Self::ClickHouse => "clickhouse",
+            Self::Mssql => "mssql",
         }
     }
 
@@ -52,10 +58,12 @@ impl DriverKind {
             }
             "postgres" | "postgresql" | "pg" | "opengauss" | "gaussdb" | "greenplum"
             | "cockroachdb" | "redshift" => Ok(Self::Postgres),
-            "doris" | "apache-doris" | "apache_doris" | "apachedoris" | "starrocks" => {
-                Ok(Self::Doris)
-            }
+            "doris" | "apache-doris" | "apache_doris" | "apachedoris" => Ok(Self::Doris),
+            "starrocks" | "star-rocks" | "star_rocks" => Ok(Self::StarRocks),
             "clickhouse" | "ch" => Ok(Self::ClickHouse),
+            "mssql" | "sqlserver" | "sql-server" | "sql_server" | "tsql" | "azuresql" => {
+                Ok(Self::Mssql)
+            }
             other => Err(DbCanonError::Unsupported(format!(
                 "unsupported database type: {other}; expected one of {}",
                 Self::ALL
@@ -73,7 +81,9 @@ impl DriverKind {
             Self::Mysql => Some(3306),
             Self::Postgres => Some(5432),
             Self::Doris => Some(9030),
+            Self::StarRocks => Some(9030),
             Self::ClickHouse => Some(8123),
+            Self::Mssql => Some(1433),
         }
     }
 
@@ -83,7 +93,9 @@ impl DriverKind {
             Self::Mysql => "mysql-wire",
             Self::Postgres => "postgres-wire",
             Self::Doris => "doris-mysql-wire",
+            Self::StarRocks => "starrocks-mysql-wire",
             Self::ClickHouse => "clickhouse-http",
+            Self::Mssql => "mssql-tds",
         }
     }
 
@@ -99,8 +111,10 @@ impl DriverKind {
                 "cockroachdb",
                 "redshift",
             ],
-            Self::Doris => &["doris", "starrocks"],
+            Self::Doris => &["doris"],
+            Self::StarRocks => &["starrocks"],
             Self::ClickHouse => &["clickhouse"],
+            Self::Mssql => &["mssql", "sqlserver", "azuresql"],
         }
     }
 }
@@ -627,6 +641,33 @@ mod tests {
             DriverKind::Postgres
         );
         assert_eq!("Doris".parse::<DriverKind>().unwrap(), DriverKind::Doris);
+        assert_eq!(
+            "starrocks".parse::<DriverKind>().unwrap(),
+            DriverKind::StarRocks
+        );
+        assert_eq!(
+            "star-rocks".parse::<DriverKind>().unwrap(),
+            DriverKind::StarRocks
+        );
+        assert_eq!(
+            "star_rocks".parse::<DriverKind>().unwrap(),
+            DriverKind::StarRocks
+        );
+        assert_eq!("mssql".parse::<DriverKind>().unwrap(), DriverKind::Mssql);
+        assert_eq!(
+            "sqlserver".parse::<DriverKind>().unwrap(),
+            DriverKind::Mssql
+        );
+        assert_eq!(
+            "sql-server".parse::<DriverKind>().unwrap(),
+            DriverKind::Mssql
+        );
+        assert_eq!(
+            "sql_server".parse::<DriverKind>().unwrap(),
+            DriverKind::Mssql
+        );
+        assert_eq!("tsql".parse::<DriverKind>().unwrap(), DriverKind::Mssql);
+        assert_eq!("azuresql".parse::<DriverKind>().unwrap(), DriverKind::Mssql);
         assert!("oracle".parse::<DriverKind>().is_err());
     }
 
@@ -635,6 +676,14 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&DriverKind::Doris).unwrap(),
             "\"doris\""
+        );
+        assert_eq!(
+            serde_json::to_string(&DriverKind::StarRocks).unwrap(),
+            "\"starrocks\""
+        );
+        assert_eq!(
+            serde_json::to_string(&DriverKind::Mssql).unwrap(),
+            "\"mssql\""
         );
         assert_eq!(
             serde_json::to_string(&DriverKind::Postgres).unwrap(),
@@ -654,6 +703,16 @@ mod tests {
         assert_eq!(DriverKind::Mysql.default_port(), Some(3306));
         assert_eq!(DriverKind::Postgres.default_port(), Some(5432));
         assert_eq!(DriverKind::Doris.default_port(), Some(9030));
+        assert_eq!(DriverKind::StarRocks.default_port(), Some(9030));
+        assert_eq!(DriverKind::Mssql.default_port(), Some(1433));
+        assert_eq!(DriverKind::StarRocks.wire_family(), "starrocks-mysql-wire");
+        assert_eq!(DriverKind::Mssql.wire_family(), "mssql-tds");
+        assert_eq!(DriverKind::Doris.compatible_engines(), &["doris"]);
+        assert_eq!(DriverKind::StarRocks.compatible_engines(), &["starrocks"]);
+        assert_eq!(
+            DriverKind::Mssql.compatible_engines(),
+            &["mssql", "sqlserver", "azuresql"]
+        );
     }
 
     #[test]

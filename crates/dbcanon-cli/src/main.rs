@@ -77,7 +77,7 @@ enum Command {
         #[arg(
             long,
             value_name = "DRIVER",
-            help = "Explicit database type: sqlite, mysql, postgres, doris or clickhouse. Required unless --url or a legacy positional SQLite path is given."
+            help = "Explicit database type: sqlite, mysql, postgres, doris, clickhouse, starrocks or mssql. Required unless --url or a legacy positional SQLite path is given."
         )]
         driver: Option<String>,
         #[arg(

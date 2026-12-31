@@ -12,7 +12,9 @@ sqlite = ["dep:dbcanon-driver-sqlite"]
 mysql = ["dep:dbcanon-driver-mysql"]
 postgres = ["dep:dbcanon-driver-postgres"]
 doris = ["dep:dbcanon-driver-doris"]
+starrocks = ["dep:dbcanon-driver-starrocks"]
 clickhouse = ["dep:dbcanon-driver-clickhouse"]
+mssql = ["dep:dbcanon-driver-mssql"]
 
 [dependencies]
 dbcanon-driver.workspace = true
@@ -20,6 +22,8 @@ dbcanon-sql.workspace = true
 dbcanon-types.workspace = true
 dbcanon-driver-clickhouse = { workspace = true, optional = true }
 dbcanon-driver-doris = { workspace = true, optional = true }
+dbcanon-driver-mssql = { workspace = true, optional = true }
 dbcanon-driver-mysql = { workspace = true, optional = true }
 dbcanon-driver-postgres = { workspace = true, optional = true }
 dbcanon-driver-sqlite = { workspace = true, optional = true }
+dbcanon-driver-starrocks = { workspace = true, optional = true }

@@ -10,6 +10,7 @@ use crate::command_result;
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0100_0000_01b3;
+const MAX_DIR_ENTRIES: usize = 500;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct WorkspaceFingerprintInput {
@@ -37,11 +38,22 @@ fn fnv_hex(hash: u64) -> String {
     format!("{hash:016x}")
 }
 
-fn collect_stat_entries(base: &Path, path: &Path, out: &mut Vec<(String, u64, u128)>) {
+fn collect_stat_entries(
+    base: &Path,
+    path: &Path,
+    out: &mut Vec<(String, u64, u128)>,
+    total_seen: &mut usize,
+    overflow: &mut bool,
+) {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return;
     };
     if meta.is_file() {
+        *total_seen += 1;
+        if out.len() >= MAX_DIR_ENTRIES {
+            *overflow = true;
+            return;
+        }
         let rel = path
             .strip_prefix(base)
             .unwrap_or(path)
@@ -55,20 +67,25 @@ fn collect_stat_entries(base: &Path, path: &Path, out: &mut Vec<(String, u64, u1
             .unwrap_or(0);
         out.push((rel, meta.len(), nanos));
     } else if meta.is_dir() {
+        if path.file_name().and_then(|n| n.to_str()) == Some(".cache") {
+            return;
+        }
         let Ok(read_dir) = fs::read_dir(path) else {
             return;
         };
         for entry in read_dir.flatten() {
-            collect_stat_entries(base, &entry.path(), out);
+            collect_stat_entries(base, &entry.path(), out, total_seen, overflow);
         }
     }
 }
 
 fn hash_area(root: &Path, rel_paths: &[&str]) -> String {
     let mut entries = Vec::new();
+    let mut total_seen = 0usize;
+    let mut overflow = false;
     for rel in rel_paths {
         let target = root.join(rel);
-        collect_stat_entries(root, &target, &mut entries);
+        collect_stat_entries(root, &target, &mut entries, &mut total_seen, &mut overflow);
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let mut hash = FNV_OFFSET;
@@ -78,6 +95,10 @@ fn hash_area(root: &Path, rel_paths: &[&str]) -> String {
         hash = fnv_update(hash, &len.to_le_bytes());
         hash = fnv_update(hash, &nanos.to_le_bytes());
         hash = fnv_update(hash, &[0xff]);
+    }
+    if overflow {
+        hash = fnv_update(hash, b"|overflow|");
+        hash = fnv_update(hash, &total_seen.to_le_bytes());
     }
     fnv_hex(hash)
 }

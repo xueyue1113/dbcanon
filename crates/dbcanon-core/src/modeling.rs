@@ -509,7 +509,7 @@ fn run_engine_checks(
     findings: &mut Vec<ModelFinding>,
 ) {
     match driver {
-        DriverKind::Doris => {
+        DriverKind::Doris | DriverKind::StarRocks => {
             for col in pk_cols {
                 let fam = type_family(&col.data_type);
                 if matches!(fam.as_str(), "text" | "float" | "double") {
@@ -581,7 +581,7 @@ fn run_engine_checks(
                 }
             }
         }
-        DriverKind::Postgres | DriverKind::Mysql | DriverKind::Sqlite => {
+        DriverKind::Postgres | DriverKind::Mysql | DriverKind::Sqlite | DriverKind::Mssql => {
             for col in pk_cols {
                 let fam = type_family(&col.data_type);
                 if matches!(fam.as_str(), "text" | "blob" | "json") {

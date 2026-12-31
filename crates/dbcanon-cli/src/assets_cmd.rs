@@ -61,7 +61,7 @@ pub enum AssetsCommand {
         #[arg(
             long,
             value_name = "DRIVER",
-            help = "Database type for a live scan, or the SQL dialect of the routine statements inside --snapshot: sqlite, mysql, postgres or doris."
+            help = "Database type for a live scan, or the SQL dialect of the routine statements inside --snapshot: sqlite, mysql, postgres, doris, clickhouse, starrocks or mssql."
         )]
         driver: Option<String>,
         #[arg(
@@ -233,7 +233,7 @@ pub enum AssetsCommand {
         #[arg(
             long,
             value_name = "DIALECT",
-            help = "Target SQL dialect: mysql, postgres or doris."
+            help = "Target SQL dialect: mysql, postgres, doris, clickhouse, starrocks or mssql."
         )]
         dialect: Option<String>,
     },

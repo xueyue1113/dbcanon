@@ -218,5 +218,22 @@ test("parseConnectionUrl extracts postgres, mysql, doris, and sqlite targets", (
   assert.equal(sq?.driver, "sqlite");
   assert.equal(sq?.sqlite_path, "E:/work/demo.db");
 
+  const sr = parseConnectionUrl("starrocks://reader@fe.internal/lake");
+  assert.equal(sr?.driver, "starrocks");
+  assert.equal(sr?.host, "fe.internal");
+  assert.equal(sr?.port, 9030);
+  assert.equal(sr?.database, "lake");
+
+  const ms = parseConnectionUrl("mssql://sa:pass@sql.internal/sales");
+  assert.equal(ms?.driver, "mssql");
+  assert.equal(ms?.host, "sql.internal");
+  assert.equal(ms?.port, 1433);
+  assert.equal(ms?.database, "sales");
+
+  const ss = parseConnectionUrl("sqlserver://sa@sql.internal:1434/erp");
+  assert.equal(ss?.driver, "mssql");
+  assert.equal(ss?.port, 1434);
+  assert.equal(ss?.database, "erp");
+
   assert.equal(parseConnectionUrl("not-a-url"), null);
 });

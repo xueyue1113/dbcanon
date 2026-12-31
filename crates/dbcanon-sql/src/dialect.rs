@@ -3,7 +3,8 @@ use std::fmt;
 use dbcanon_types::DriverKind;
 use sqlparser::ast::Statement;
 use sqlparser::dialect::{
-    ClickHouseDialect, Dialect, GenericDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect,
+    ClickHouseDialect, Dialect, GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect,
+    SQLiteDialect,
 };
 use sqlparser::parser::Parser;
 
@@ -13,9 +14,11 @@ pub enum SqlDialect {
     Sqlite,
     Mysql,
     Doris,
+    StarRocks,
     Generic,
     PostgreSql,
     ClickHouse,
+    Mssql,
 }
 
 impl SqlDialect {
@@ -24,9 +27,13 @@ impl SqlDialect {
             "sqlite" | "sqlite3" => Ok(Self::Sqlite),
             "mysql" | "mariadb" => Ok(Self::Mysql),
             "doris" => Ok(Self::Doris),
+            "starrocks" | "star-rocks" | "star_rocks" => Ok(Self::StarRocks),
             "generic" | "ansi" => Ok(Self::Generic),
             "postgres" | "postgresql" | "pg" => Ok(Self::PostgreSql),
             "clickhouse" | "ch" => Ok(Self::ClickHouse),
+            "mssql" | "sqlserver" | "sql-server" | "sql_server" | "tsql" | "azuresql" => {
+                Ok(Self::Mssql)
+            }
             other => Err(format!("unsupported SQL dialect: {other}")),
         }
     }
@@ -36,9 +43,11 @@ impl SqlDialect {
             Self::Sqlite => "sqlite",
             Self::Mysql => "mysql",
             Self::Doris => "doris",
+            Self::StarRocks => "starrocks",
             Self::Generic => "generic",
             Self::PostgreSql => "postgresql",
             Self::ClickHouse => "clickhouse",
+            Self::Mssql => "mssql",
         }
     }
     pub fn for_driver(kind: DriverKind) -> Self {
@@ -47,7 +56,9 @@ impl SqlDialect {
             DriverKind::Mysql => Self::Mysql,
             DriverKind::Postgres => Self::PostgreSql,
             DriverKind::Doris => Self::Doris,
+            DriverKind::StarRocks => Self::StarRocks,
             DriverKind::ClickHouse => Self::ClickHouse,
+            DriverKind::Mssql => Self::Mssql,
         }
     }
 
@@ -59,10 +70,11 @@ impl SqlDialect {
         match self {
             Self::Sqlite => Box::new(SQLiteDialect {}),
             Self::Mysql => Box::new(MySqlDialect {}),
-            Self::Doris => Box::new(MySqlDialect {}),
+            Self::Doris | Self::StarRocks => Box::new(MySqlDialect {}),
             Self::Generic => Box::new(GenericDialect {}),
             Self::PostgreSql => Box::new(PostgreSqlDialect {}),
             Self::ClickHouse => Box::new(ClickHouseDialect {}),
+            Self::Mssql => Box::new(MsSqlDialect {}),
         }
     }
 }
@@ -90,7 +102,7 @@ pub fn is_parseable(sql: &str, dialect: SqlDialect) -> bool {
 pub fn normalize_for_parser(text: &str, dialect: SqlDialect) -> String {
     match dialect {
         SqlDialect::Mysql => space_line_comment_marker(text),
-        SqlDialect::Doris => {
+        SqlDialect::Doris | SqlDialect::StarRocks => {
             let comments = space_line_comment_marker(text);
             drop_ordering_before_set_operator(&comments)
         }
@@ -329,6 +341,14 @@ mod tests {
         assert_eq!(SqlDialect::from_name("mysql").unwrap(), SqlDialect::Mysql);
         assert_eq!(SqlDialect::from_name("doris").unwrap(), SqlDialect::Doris);
         assert_eq!(
+            SqlDialect::from_name("starrocks").unwrap(),
+            SqlDialect::StarRocks
+        );
+        assert_eq!(
+            SqlDialect::from_name("sqlserver").unwrap(),
+            SqlDialect::Mssql
+        );
+        assert_eq!(
             SqlDialect::from_name("postgresql").unwrap(),
             SqlDialect::PostgreSql
         );
@@ -351,6 +371,16 @@ mod tests {
         );
         assert_eq!(SqlDialect::for_driver(DriverKind::Doris), SqlDialect::Doris);
         assert_eq!(SqlDialect::for_driver_name(DriverKind::Doris), "doris");
+        assert_eq!(
+            SqlDialect::for_driver(DriverKind::StarRocks),
+            SqlDialect::StarRocks
+        );
+        assert_eq!(
+            SqlDialect::for_driver_name(DriverKind::StarRocks),
+            "starrocks"
+        );
+        assert_eq!(SqlDialect::for_driver(DriverKind::Mssql), SqlDialect::Mssql);
+        assert_eq!(SqlDialect::for_driver_name(DriverKind::Mssql), "mssql");
         for kind in DriverKind::ALL {
             assert_eq!(
                 SqlDialect::from_name(SqlDialect::for_driver_name(*kind)).unwrap(),

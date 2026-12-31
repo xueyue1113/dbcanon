@@ -67,7 +67,27 @@ fn reject_unsafe_fragment(label: &str, fragment: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn is_mssql_dialect(dialect: &str) -> bool {
+    matches!(
+        dialect,
+        "mssql" | "sqlserver" | "sql-server" | "sql_server" | "tsql" | "azuresql"
+    )
+}
+
 fn quote_ident(name: &str, dialect: &str) -> String {
+    if is_mssql_dialect(dialect) {
+        return name
+            .split('.')
+            .map(|part| {
+                let clean = part
+                    .trim()
+                    .trim_matches(|c: char| matches!(c, '`' | '"' | '[' | ']'))
+                    .replace(']', "]]");
+                format!("[{clean}]")
+            })
+            .collect::<Vec<_>>()
+            .join(".");
+    }
     let quote_char = match dialect {
         "mysql" | "mariadb" | "tidb" | "doris" | "starrocks" | "clickhouse" => '`',
         _ => '"',
@@ -157,7 +177,7 @@ fn validate_dimension_expr(dim: &str) -> Result<String, String> {
     reject_unsafe_fragment("dimensions", trimmed)?;
     let valid = trimmed
         .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '`' | '"'));
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '`' | '"' | '[' | ']'));
     if !valid {
         return Err(format!(
             "Unsafe dimension identifier '{trimmed}': only alphanumeric, '_', and '.' are allowed"
@@ -286,7 +306,15 @@ pub fn compile_metric_from_project(
     select_items.push(format!("{formula} AS {quoted_metric_alias}"));
 
     let from_table = quote_ident(&metric.base_tables[0], &dialect);
-    let mut sql = format!("SELECT {}\nFROM {from_table}", select_items.join(", "));
+    let mssql = is_mssql_dialect(&dialect);
+    let select_head = match req.limit.filter(|l| *l > 0) {
+        Some(limit) if mssql && group_items.is_empty() => format!("SELECT TOP {limit} "),
+        _ => "SELECT ".to_string(),
+    };
+    let mut sql = format!(
+        "{select_head}{}\nFROM {from_table}",
+        select_items.join(", ")
+    );
     if !filters.is_empty() {
         sql.push_str(&format!("\nWHERE {}", filters.join("\n  AND ")));
     }
@@ -295,7 +323,13 @@ pub fn compile_metric_from_project(
         sql.push_str(&format!("\nORDER BY {quoted_metric_alias} DESC"));
     }
     if let Some(limit) = req.limit.filter(|l| *l > 0) {
-        sql.push_str(&format!("\nLIMIT {limit}"));
+        if mssql {
+            if !group_items.is_empty() {
+                sql.push_str(&format!("\nOFFSET 0 ROWS FETCH NEXT {limit} ROWS ONLY"));
+            }
+        } else {
+            sql.push_str(&format!("\nLIMIT {limit}"));
+        }
     }
     sql.push(';');
 
@@ -379,6 +413,68 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("rejected"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compiles_metric_for_starrocks_and_mssql() {
+        let dir = temp_dir("sr_mssql");
+        init_demo_workspace(&dir).unwrap();
+
+        let sr = compile_metric_from_project(
+            &dir,
+            &MetricCompileRequest {
+                metric: "gmv".to_string(),
+                dimensions: vec!["shop_id".to_string()],
+                date_from: None,
+                date_to: None,
+                time_column: None,
+                where_clauses: vec![],
+                limit: Some(5),
+                dialect: Some("starrocks".to_string()),
+            },
+        )
+        .unwrap();
+        assert!(sr.sql.contains("`dwd_trd_order_detail`"));
+        assert!(sr.sql.contains("LIMIT 5;"));
+
+        let mssql_grouped = compile_metric_from_project(
+            &dir,
+            &MetricCompileRequest {
+                metric: "gmv".to_string(),
+                dimensions: vec!["shop_id".to_string()],
+                date_from: None,
+                date_to: None,
+                time_column: None,
+                where_clauses: vec![],
+                limit: Some(5),
+                dialect: Some("mssql".to_string()),
+            },
+        )
+        .unwrap();
+        assert!(mssql_grouped.sql.contains("[dwd_trd_order_detail]"));
+        assert!(mssql_grouped.sql.contains("GROUP BY [shop_id]"));
+        assert!(mssql_grouped
+            .sql
+            .contains("OFFSET 0 ROWS FETCH NEXT 5 ROWS ONLY;"));
+
+        let mssql_flat = compile_metric_from_project(
+            &dir,
+            &MetricCompileRequest {
+                metric: "gmv".to_string(),
+                dimensions: vec![],
+                date_from: None,
+                date_to: None,
+                time_column: None,
+                where_clauses: vec![],
+                limit: Some(1),
+                dialect: Some("sqlserver".to_string()),
+            },
+        )
+        .unwrap();
+        assert!(mssql_flat.sql.starts_with("SELECT TOP 1 "));
+        assert!(mssql_flat.sql.contains("[dwd_trd_order_detail]"));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

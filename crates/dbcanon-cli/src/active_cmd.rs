@@ -148,6 +148,8 @@ fn dialect_for_project(dir: &Path) -> SqlDialect {
             dbcanon_types::DriverKind::Postgres => SqlDialect::PostgreSql,
             dbcanon_types::DriverKind::Doris => SqlDialect::Doris,
             dbcanon_types::DriverKind::ClickHouse => SqlDialect::ClickHouse,
+            dbcanon_types::DriverKind::StarRocks => SqlDialect::StarRocks,
+            dbcanon_types::DriverKind::Mssql => SqlDialect::Mssql,
             dbcanon_types::DriverKind::Sqlite => SqlDialect::Sqlite,
         },
         None => SqlDialect::Generic,

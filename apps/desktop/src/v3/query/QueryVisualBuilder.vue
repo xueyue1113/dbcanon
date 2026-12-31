@@ -45,7 +45,7 @@ function shortTableName(name: string): string {
 
 function builderQuoteIdent(name: string): string {
   const key = props.dialectKey.toLowerCase();
-  if (key.includes("mysql") || key.includes("doris")) return `\`${name.replace(/`/g, "``")}\``;
+  if (key.includes("mysql") || key.includes("doris") || key.includes("starrocks")) return `\`${name.replace(/`/g, "``")}\``;
   if (key.includes("sqlserver") || key.includes("mssql")) return `[${name.replace(/]/g, "]]")}]`;
   return `"${name.replace(/"/g, '""')}"`;
 }

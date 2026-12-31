@@ -482,7 +482,14 @@ fn check_function_name(name: &sqlparser::ast::ObjectName) -> Result<(), UnsafeQu
         | "set_config"
         | "nextval"
         | "setval"
-        | "lastval" => Err(reject(format!("dangerous function {last}"))),
+        | "lastval"
+        | "xp_cmdshell"
+        | "sp_executesql"
+        | "sp_configure"
+        | "sp_oacreate"
+        | "openrowset"
+        | "opendatasource"
+        | "openquery" => Err(reject(format!("dangerous function {last}"))),
         _ => Ok(()),
     }
 }
@@ -1236,5 +1243,57 @@ mod tests {
         .expect("parse query");
         assert!(query_refs.contains(&(Some("o".to_string()), "pay_amt".to_string())));
         assert!(query_refs.contains(&(Some("o".to_string()), "status".to_string())));
+    }
+
+    #[test]
+    fn validates_mssql_and_starrocks_readonly_and_rejects_mutations() {
+        let mssql_ok = [
+            "SELECT TOP 100 [id], [status] FROM [dbo].[orders]",
+            "WITH cte AS (SELECT [id] FROM [dbo].[orders]) SELECT * FROM cte",
+            "SELECT 1 AS ok",
+        ];
+        for sql in mssql_ok {
+            assert!(
+                is_readonly_sql(sql, SqlDialect::Mssql),
+                "expected mssql accept: {sql}"
+            );
+        }
+
+        let mssql_bad = [
+            "EXEC sp_who2",
+            "EXECUTE dbo.proc_run",
+            "INSERT INTO [dbo].[orders] VALUES (1)",
+            "UPDATE [dbo].[orders] SET [status] = 'x'",
+            "DELETE FROM [dbo].[orders]",
+            "DROP TABLE [dbo].[orders]",
+            "ALTER TABLE [dbo].[orders] ADD [x] INT",
+            "TRUNCATE TABLE [dbo].[orders]",
+            "SELECT * INTO #tmp FROM [dbo].[orders]",
+            "SELECT master.dbo.xp_cmdshell('whoami')",
+            "SELECT 1; DROP TABLE [dbo].[orders]",
+        ];
+        for sql in mssql_bad {
+            assert!(
+                !is_readonly_sql(sql, SqlDialect::Mssql),
+                "expected mssql reject: {sql}"
+            );
+        }
+
+        assert!(is_readonly_sql(
+            "SELECT `id`, `status` FROM `sales`.`orders` LIMIT 100",
+            SqlDialect::StarRocks
+        ));
+        assert!(!is_readonly_sql(
+            "DROP TABLE `sales`.`orders`",
+            SqlDialect::StarRocks
+        ));
+        assert!(!is_readonly_sql(
+            "INSERT INTO `sales`.`orders` VALUES (1)",
+            SqlDialect::StarRocks
+        ));
+        assert!(!is_readonly_sql(
+            "SELECT * INTO OUTFILE '/tmp/x' FROM `sales`.`orders`",
+            SqlDialect::StarRocks
+        ));
     }
 }

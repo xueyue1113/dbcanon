@@ -78,7 +78,7 @@ impl<'a> McpServer<'a> {
                     "type": "object",
                     "properties": {
                         "sql": { "type": "string", "description": "SQL query text to audit." },
-                        "dialect": { "type": "string", "description": "Optional SQL dialect (sqlite, mysql, postgres, doris, clickhouse, generic)." }
+                        "dialect": { "type": "string", "description": "Optional SQL dialect (sqlite, mysql, postgres, doris, clickhouse, starrocks, mssql, generic)." }
                     },
                     "required": ["sql"],
                     "additionalProperties": false
@@ -679,7 +679,7 @@ impl<'a> McpServer<'a> {
                             "maximum": 100000,
                             "description": "Optional LIMIT row count."
                         },
-                        "dialect": { "type": "string", "description": "Optional SQL dialect override (sqlite, mysql, postgres, doris, clickhouse)." }
+                        "dialect": { "type": "string", "description": "Optional SQL dialect override (sqlite, mysql, postgres, doris, clickhouse, starrocks, mssql)." }
                     },
                     "required": ["metric"],
                     "additionalProperties": false

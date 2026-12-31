@@ -4,6 +4,7 @@ mod ai;
 mod ai_requests_cmd;
 mod cache;
 mod catalog;
+mod catalog_index;
 mod collab_cmd;
 mod confirm;
 mod connections;
@@ -51,6 +52,7 @@ use crate::ai_requests_cmd::{
 use crate::catalog::{
     catalog_fields, export_inventory, gate_status, project_status, relation_mark, table_note_save,
 };
+use crate::catalog_index::{catalog_fts_search, catalog_index_status};
 use crate::collab_cmd::{
     federation_diff_envs, governance_merge_apply, governance_split_apply, governance_split_status,
     policy_init_rules,
@@ -358,7 +360,9 @@ pub fn run() {
             query_heat_import,
             query_heat_get,
             metric_compile_sql,
-            eval_golden_run
+            eval_golden_run,
+            catalog_index_status,
+            catalog_fts_search
         ])
         .run(tauri::generate_context!())
         .expect("error while running dbcanon desktop");

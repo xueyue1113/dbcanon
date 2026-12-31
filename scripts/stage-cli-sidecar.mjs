@@ -8,7 +8,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 function parseArgs(argv) {
   const opts = {
     profile: "release",
-    features: "sqlite mysql postgres doris clickhouse ai",
+    features: "sqlite mysql postgres doris clickhouse starrocks mssql ai",
     target: "",
     targetDir: process.env.CARGO_TARGET_DIR || path.join(repoRoot, "target"),
     bin: "",

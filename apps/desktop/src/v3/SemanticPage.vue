@@ -1638,7 +1638,7 @@ function isAbnormalRow(row: SemanticCheckRow): boolean {
 
 function quoteSemanticIdent(name: string): string {
   const driver = (activeConnection.value?.type_key ?? "").toLowerCase();
-  if (driver === "mysql" || driver === "doris") return `\`${name.replace(/\`/g, "\`\`")}\``;
+  if (driver === "mysql" || driver === "doris" || driver === "starrocks") return `\`${name.replace(/\`/g, "\`\`")}\``;
   if (driver === "sqlserver" || driver === "mssql") return `[${name.replace(/]/g, "]]")}]`;
   return `"${name.replace(/"/g, '""')}"`;
 }

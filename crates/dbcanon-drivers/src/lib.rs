@@ -16,8 +16,12 @@ pub fn factories() -> Vec<Arc<dyn DriverFactory>> {
     factories.push(Arc::new(dbcanon_driver_postgres::PostgresDriverFactory));
     #[cfg(feature = "doris")]
     factories.push(Arc::new(dbcanon_driver_doris::DorisDriverFactory));
+    #[cfg(feature = "starrocks")]
+    factories.push(Arc::new(dbcanon_driver_starrocks::StarRocksDriverFactory));
     #[cfg(feature = "clickhouse")]
     factories.push(Arc::new(dbcanon_driver_clickhouse::ClickHouseDriverFactory));
+    #[cfg(feature = "mssql")]
+    factories.push(Arc::new(dbcanon_driver_mssql::MssqlDriverFactory));
     factories
 }
 
@@ -199,8 +203,12 @@ mod tests {
             DriverKind::Postgres,
             DriverKind::Doris,
         ];
+        #[cfg(feature = "starrocks")]
+        expected.push(DriverKind::StarRocks);
         #[cfg(feature = "clickhouse")]
         expected.push(DriverKind::ClickHouse);
+        #[cfg(feature = "mssql")]
+        expected.push(DriverKind::Mssql);
         assert_eq!(
             all.iter().map(|factory| factory.kind()).collect::<Vec<_>>(),
             expected
@@ -233,8 +241,12 @@ mod tests {
             DriverKind::Postgres,
             DriverKind::Doris,
         ];
+        #[cfg(feature = "starrocks")]
+        expected.push(DriverKind::StarRocks);
         #[cfg(feature = "clickhouse")]
         expected.push(DriverKind::ClickHouse);
+        #[cfg(feature = "mssql")]
+        expected.push(DriverKind::Mssql);
         assert_eq!(kinds, expected);
         for kind in kinds {
             assert_eq!(dialect(kind), SqlDialect::for_driver(kind));

@@ -51,6 +51,7 @@ const color = ref(CONNECTION_COLORS[0]);
 const group = ref("");
 const schemas = ref("");
 const excluded = ref("");
+const sslMode = ref("");
 const editing = ref(false);
 const catalog = ref<ConnectionTypeDescriptor[]>([]);
 const connectionListValue = ref<Awaited<ReturnType<typeof connectionList>>>([]);
@@ -287,7 +288,7 @@ function normalizePasteUrl(raw: string): string {
   const lower = trimmed.toLowerCase();
   if (lower.startsWith("jdbc:")) {
     const rest = trimmed.slice(5);
-    if (/^(mysql|postgresql|postgres|clickhouse|sqlite):/i.test(rest) && rest.includes(":")) {
+    if (/^(mysql|postgresql|postgres|doris|starrocks|clickhouse|sqlserver|mssql|sqlite):/i.test(rest) && rest.includes(":")) {
       return rest;
     }
   }
@@ -774,6 +775,15 @@ onMounted(async () => {
                 />
               </div>
             </div>
+            <div v-if="form.driver === 'mssql'" class="cw-row">
+              <label class="cw-row-label" for="cw-ssl-mode">{{ t("connSslMode") }}</label>
+              <select id="cw-ssl-mode" v-model="sslMode" class="input">
+                <option value="">{{ t("connSslDefault") }}</option>
+                <option value="disable">{{ t("connSslDisable") }}</option>
+                <option value="prefer">{{ t("connSslPrefer") }}</option>
+                <option value="require">{{ t("connSslRequire") }}</option>
+              </select>
+            </div>
           </template>
         </section>
 
@@ -786,7 +796,7 @@ onMounted(async () => {
           <div class="cw-row cw-row-top">
             <span class="cw-row-label">{{ t("connScope") }}</span>
             <div class="cw-scope-field">
-              <input v-model="schemas" class="input mono" type="text" :placeholder="t('connScopeSchemas')" autocomplete="off" />
+              <input v-model="schemas" class="input mono" type="text" :placeholder="form.driver === 'mssql' ? 'dbo' : t('connScopeSchemas')" autocomplete="off" />
               <input v-model="excluded" class="input mono" type="text" :placeholder="t('connScopeExclude')" autocomplete="off" />
             </div>
           </div>

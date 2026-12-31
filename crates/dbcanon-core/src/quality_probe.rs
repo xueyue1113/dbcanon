@@ -29,7 +29,9 @@ pub enum ProbeDialect {
     Postgres,
     Mysql,
     Doris,
+    StarRocks,
     Clickhouse,
+    Mssql,
 }
 
 impl ProbeDialect {
@@ -38,8 +40,12 @@ impl ProbeDialect {
             "sqlite" | "sqlite3" => Some(Self::Sqlite),
             "postgres" | "postgresql" | "pg" => Some(Self::Postgres),
             "mysql" | "mariadb" => Some(Self::Mysql),
-            "doris" | "starrocks" => Some(Self::Doris),
+            "doris" => Some(Self::Doris),
+            "starrocks" | "star-rocks" | "star_rocks" => Some(Self::StarRocks),
             "clickhouse" | "ch" => Some(Self::Clickhouse),
+            "mssql" | "sqlserver" | "sql-server" | "sql_server" | "tsql" | "azuresql" => {
+                Some(Self::Mssql)
+            }
             _ => None,
         }
     }
@@ -50,7 +56,9 @@ impl ProbeDialect {
             Self::Postgres => "postgres",
             Self::Mysql => "mysql",
             Self::Doris => "doris",
+            Self::StarRocks => "starrocks",
             Self::Clickhouse => "clickhouse",
+            Self::Mssql => "mssql",
         }
     }
 
@@ -60,7 +68,9 @@ impl ProbeDialect {
             Self::Postgres => SqlDialect::PostgreSql,
             Self::Mysql => SqlDialect::Mysql,
             Self::Doris => SqlDialect::Doris,
+            Self::StarRocks => SqlDialect::StarRocks,
             Self::Clickhouse => SqlDialect::ClickHouse,
+            Self::Mssql => SqlDialect::Mssql,
         }
     }
 
@@ -69,8 +79,11 @@ impl ProbeDialect {
             Self::Sqlite | Self::Postgres => {
                 format!("\"{}\"", ident.replace('"', "\"\""))
             }
-            Self::Mysql | Self::Doris | Self::Clickhouse => {
+            Self::Mysql | Self::Doris | Self::StarRocks | Self::Clickhouse => {
                 format!("`{}`", ident.replace('`', "``"))
+            }
+            Self::Mssql => {
+                format!("[{}]", ident.replace(']', "]]"))
             }
         }
     }
@@ -228,12 +241,24 @@ fn build_pk_duplicate_expr(dialect: ProbeDialect, pk_columns: &[String]) -> Opti
                         .collect();
                     format!("({})", parts.join(" || '|' || "))
                 }
-                ProbeDialect::Mysql | ProbeDialect::Doris => {
+                ProbeDialect::Mysql | ProbeDialect::Doris | ProbeDialect::StarRocks => {
                     let parts: Vec<String> = many
                         .iter()
                         .map(|col| {
                             format!(
                                 "COALESCE(CAST({} AS CHAR), '__DBCANON_NULL__')",
+                                dialect.quote_ident(col)
+                            )
+                        })
+                        .collect();
+                    format!("CONCAT({})", parts.join(", '|', "))
+                }
+                ProbeDialect::Mssql => {
+                    let parts: Vec<String> = many
+                        .iter()
+                        .map(|col| {
+                            format!(
+                                "COALESCE(CAST({} AS NVARCHAR(MAX)), '__DBCANON_NULL__')",
                                 dialect.quote_ident(col)
                             )
                         })
@@ -539,7 +564,15 @@ mod tests {
         assert_eq!(ProbeDialect::parse("pg"), Some(ProbeDialect::Postgres));
         assert_eq!(ProbeDialect::parse("SQLite3"), Some(ProbeDialect::Sqlite));
         assert_eq!(ProbeDialect::parse("mariadb"), Some(ProbeDialect::Mysql));
-        assert_eq!(ProbeDialect::parse("starrocks"), Some(ProbeDialect::Doris));
+        assert_eq!(
+            ProbeDialect::parse("starrocks"),
+            Some(ProbeDialect::StarRocks)
+        );
+        assert_eq!(ProbeDialect::parse("mssql"), Some(ProbeDialect::Mssql));
+        assert_eq!(
+            ProbeDialect::Mssql.quote_table("dbo.orders"),
+            "[dbo].[orders]"
+        );
         assert_eq!(ProbeDialect::parse("ch"), Some(ProbeDialect::Clickhouse));
         assert_eq!(ProbeDialect::parse("oracle"), None);
 

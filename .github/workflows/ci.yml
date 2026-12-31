@@ -63,6 +63,12 @@ jobs:
       - name: Run ClickHouse driver contract tests (all features)
         run: cargo test -p dbcanon-driver-clickhouse --all-features
 
+      - name: Run StarRocks driver contract tests (all features)
+        run: cargo test -p dbcanon-driver-starrocks --all-features
+
+      - name: Run MSSQL driver contract tests (all features)
+        run: cargo test -p dbcanon-driver-mssql --all-features
+
       - name: Run Clippy (workspace excluding desktop)
         run: cargo clippy --workspace --exclude dbcanon-desktop --all-targets -- -D warnings
 
@@ -154,7 +160,7 @@ jobs:
         run: cargo test -p dbcanon-desktop
 
       - name: Run dbcanon-desktop Rust tests (all drivers)
-        run: cargo test -p dbcanon-desktop --features "sqlite mysql postgres doris clickhouse ai"
+        run: cargo test -p dbcanon-desktop --features "sqlite mysql postgres doris clickhouse starrocks mssql ai"
 
   smoke:
     name: End-to-end smoke (scan, patrol, report)

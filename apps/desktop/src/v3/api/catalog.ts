@@ -680,3 +680,55 @@ export function evalGoldenRun(input: {
     },
   });
 }
+
+export interface CatalogIndexStatusView {
+  ready: boolean;
+  index_path: string;
+  table_count: number;
+  column_count: number;
+  build_ms: number;
+  cached: boolean;
+  bytes: number;
+}
+
+export function catalogIndexStatus(input: {
+  project_root: string;
+  rebuild?: boolean;
+}): Promise<CatalogIndexStatusView> {
+  return invoke<CatalogIndexStatusView>("catalog_index_status", {
+    input: {
+      project_root: input.project_root,
+      rebuild: Boolean(input.rebuild),
+    },
+  });
+}
+
+export interface CatalogIndexHitView {
+  entity_type: string;
+  table_name: string;
+  column_name: string | null;
+  data_type: string | null;
+  comment: string | null;
+  note: string | null;
+  rank: number;
+}
+
+export interface CatalogFtsSearchResultView {
+  hits: CatalogIndexHitView[];
+  elapsed_ms: number;
+  indexed: boolean;
+}
+
+export function catalogFtsSearch(input: {
+  project_root: string;
+  query: string;
+  limit?: number;
+}): Promise<CatalogFtsSearchResultView> {
+  return invoke<CatalogFtsSearchResultView>("catalog_fts_search", {
+    input: {
+      project_root: input.project_root,
+      query: input.query,
+      limit: input.limit ?? 24,
+    },
+  });
+}

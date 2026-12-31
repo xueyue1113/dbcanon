@@ -64,7 +64,7 @@ function businessOf(row: CatalogColumn): string {
 }
 
 function quoteIdent(name: string, driver: string): string {
-  if (driver === "mysql" || driver === "doris") return `\`${name.replace(/`/g, "``")}\``;
+  if (driver === "mysql" || driver === "doris" || driver === "starrocks") return `\`${name.replace(/`/g, "``")}\``;
   if (driver === "sqlserver" || driver === "mssql") return `[${name.replace(/]/g, "]]")}]`;
   return `"${name.replace(/"/g, '""')}"`;
 }
@@ -78,7 +78,7 @@ function inferDialect(): DdlDialect {
   if (key.includes("postgres") || key === "pg") return "postgres";
   if (key.includes("sqlite")) return "sqlite";
   if (key.includes("sqlserver") || key.includes("mssql")) return "sqlserver";
-  if (key.includes("doris")) return "doris";
+  if (key.includes("doris") || key.includes("starrocks")) return "doris";
   return "mysql";
 }
 

@@ -1562,9 +1562,10 @@ fn collect_candidates(
 
 fn quote_identifier(kind: DriverKind, identifier: &str) -> String {
     match kind {
-        DriverKind::Mysql | DriverKind::Doris | DriverKind::ClickHouse => {
+        DriverKind::Mysql | DriverKind::Doris | DriverKind::StarRocks | DriverKind::ClickHouse => {
             format!("`{}`", identifier.replace('`', "``"))
         }
+        DriverKind::Mssql => format!("[{}]", identifier.replace(']', "]]")),
         _ => format!("\"{}\"", identifier.replace('"', "\"\"")),
     }
 }
@@ -2156,6 +2157,14 @@ fn sample_sql(
 ) -> String {
     let columns = columns.join(", ");
     let table = quote_identifier(kind, table);
+    if kind == DriverKind::Mssql {
+        return match offset {
+            Some(offset) if offset > 0 => format!(
+                "SELECT {columns} FROM {table} ORDER BY (SELECT NULL) OFFSET {offset} ROWS FETCH NEXT {limit} ROWS ONLY"
+            ),
+            _ => format!("SELECT TOP {limit} {columns} FROM {table}"),
+        };
+    }
     match offset {
         Some(offset) if offset > 0 => {
             format!("SELECT {columns} FROM {table} LIMIT {limit} OFFSET {offset}")

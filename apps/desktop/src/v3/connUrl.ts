@@ -36,9 +36,11 @@ const SCHEMES: Record<string, { driver: string; engineId: string; defaultPort: n
   cockroachdb: { driver: "postgres", engineId: "cockroachdb", defaultPort: 26257 },
   redshift: { driver: "postgres", engineId: "redshift", defaultPort: 5439 },
   doris: { driver: "doris", engineId: "doris", defaultPort: 9030 },
-  starrocks: { driver: "doris", engineId: "starrocks", defaultPort: 9030 },
+  starrocks: { driver: "starrocks", engineId: "starrocks", defaultPort: 9030 },
   clickhouse: { driver: "clickhouse", engineId: "clickhouse", defaultPort: 8123 },
   ch: { driver: "clickhouse", engineId: "clickhouse", defaultPort: 8123 },
+  mssql: { driver: "mssql", engineId: "mssql", defaultPort: 1433 },
+  sqlserver: { driver: "mssql", engineId: "mssql", defaultPort: 1433 },
   sqlite: { driver: "sqlite", engineId: "sqlite", defaultPort: null },
   sqlite3: { driver: "sqlite", engineId: "sqlite", defaultPort: null },
 };

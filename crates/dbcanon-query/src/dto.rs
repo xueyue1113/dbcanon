@@ -71,7 +71,9 @@ impl ConnectionTarget {
             DriverKind::Mysql
             | DriverKind::Postgres
             | DriverKind::Doris
-            | DriverKind::ClickHouse => ConnectionConfig {
+            | DriverKind::StarRocks
+            | DriverKind::ClickHouse
+            | DriverKind::Mssql => ConnectionConfig {
                 name,
                 db_type: kind,
                 database: Some(required_text(self.database.as_deref(), "database")?),

@@ -189,6 +189,12 @@ fn connection_catalog_lists_enabled_and_pending_drivers() {
     assert_eq!(postgres.default_port, Some(5432));
     let doris = catalog.iter().find(|item| item.key == "doris").unwrap();
     assert_eq!(doris.default_port, Some(9030));
+    let starrocks = catalog.iter().find(|item| item.key == "starrocks").unwrap();
+    assert_eq!(starrocks.enabled, cfg!(feature = "starrocks"));
+    assert_eq!(starrocks.default_port, Some(9030));
+    let mssql = catalog.iter().find(|item| item.key == "mssql").unwrap();
+    assert_eq!(mssql.enabled, cfg!(feature = "mssql"));
+    assert_eq!(mssql.default_port, Some(1433));
     assert!(doris
         .fields
         .iter()
@@ -263,8 +269,12 @@ fn registered_factories_follow_enabled_features() {
         DriverKind::Postgres,
         #[cfg(feature = "doris")]
         DriverKind::Doris,
+        #[cfg(feature = "starrocks")]
+        DriverKind::StarRocks,
         #[cfg(feature = "clickhouse")]
         DriverKind::ClickHouse,
+        #[cfg(feature = "mssql")]
+        DriverKind::Mssql,
     ];
     assert_eq!(kinds, expected);
     assert_eq!(kinds, dbcanon_drivers::available_kinds());

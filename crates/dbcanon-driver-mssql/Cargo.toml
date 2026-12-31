@@ -1,0 +1,22 @@
+[package]
+name = "dbcanon-driver-mssql"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "SQL Server pure-Rust TDS driver for dbcanon"
+
+[dependencies]
+dbcanon-driver.workspace = true
+dbcanon-types.workspace = true
+dbcanon-sql.workspace = true
+
+async-trait.workspace = true
+chrono = { version = "0.4", default-features = false }
+futures-util = "0.3"
+tiberius = { version = "0.12", default-features = false, features = ["rustls", "tds73", "chrono"] }
+tokio = { version = "1.38", features = ["macros", "time", "sync", "rt", "net"] }
+tokio-util = { version = "0.7", features = ["compat"] }
+
+[dev-dependencies]
+tokio = { version = "1.38", features = ["rt-multi-thread", "time", "net", "macros"] }

@@ -34,6 +34,9 @@ const DRIVER_LABELS: Record<string, string> = {
   sqlite: "SQLite",
   mysql: "MySQL",
   doris: "Apache Doris",
+  starrocks: "StarRocks",
+  clickhouse: "ClickHouse",
+  mssql: "SQL Server",
   postgres: "PostgreSQL",
 };
 
@@ -141,7 +144,7 @@ function netFields(port: number): ConnectionFieldSpec[] {
 }
 
 export interface ParsedConnectionUrl {
-  driver: "postgres" | "mysql" | "doris" | "sqlite";
+  driver: "postgres" | "mysql" | "doris" | "starrocks" | "clickhouse" | "mssql" | "sqlite";
   host: string;
   port: number | null;
   database: string;
@@ -172,7 +175,7 @@ export function parseConnectionUrl(raw: string): ParsedConnectionUrl | null {
       sqlite_path: decodeURIComponent(normalized),
     };
   }
-  let driver: "postgres" | "mysql" | "doris" | null = null;
+  let driver: "postgres" | "mysql" | "doris" | "starrocks" | "clickhouse" | "mssql" | null = null;
   let defaultPort = 5432;
   if (scheme === "postgres" || scheme === "postgresql" || scheme === "pg") {
     driver = "postgres";
@@ -183,6 +186,15 @@ export function parseConnectionUrl(raw: string): ParsedConnectionUrl | null {
   } else if (scheme === "doris") {
     driver = "doris";
     defaultPort = 9030;
+  } else if (scheme === "starrocks") {
+    driver = "starrocks";
+    defaultPort = 9030;
+  } else if (scheme === "clickhouse" || scheme === "ch") {
+    driver = "clickhouse";
+    defaultPort = 8123;
+  } else if (scheme === "mssql" || scheme === "sqlserver") {
+    driver = "mssql";
+    defaultPort = 1433;
   }
   if (!driver) return null;
   try {
@@ -243,5 +255,8 @@ export function fallbackConnectionCatalog(): ConnectionTypeDescriptor[] {
     network("postgres", "PostgreSQL", 5432, true),
     network("mysql", "MySQL", 3306, true),
     network("doris", "Apache Doris", 9030, true),
+    network("starrocks", "StarRocks", 9030, true),
+    network("clickhouse", "ClickHouse", 8123, true),
+    network("mssql", "SQL Server", 1433, true),
   ];
 }

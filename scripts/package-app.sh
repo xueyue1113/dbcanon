@@ -42,7 +42,7 @@ if [ -z "$KEY" ]; then
 fi
 TARGET_DIR="${DBCANON_TARGET_DIR:-${GOV_TARGET_DIR:-$CARGO_TARGET_DIR/package}}"
 RELEASE_BASE="${DBCANON_RELEASE_BASE:-${GOV_RELEASE_BASE:-https://xueyue.zckj.store/dl/dbcanon}}"
-FEATURES="sqlite mysql postgres doris clickhouse ai tauri/custom-protocol"
+FEATURES="sqlite mysql postgres doris clickhouse starrocks mssql ai tauri/custom-protocol"
 
 read_version() {
   node -e "const c=require('./crates/dbcanon-desktop/tauri.conf.json');process.stdout.write(c.version)"
@@ -93,7 +93,7 @@ UPDATE_ENDPOINT="${DBCANON_UPDATE_ENDPOINT:-${GOV_UPDATE_ENDPOINT:-$RELEASE_BASE
 RUNTIME_CONFIG="$TARGET_DIR/package-runtime-config.json"
 mkdir -p "$TARGET_DIR"
 export CARGO_TARGET_DIR="$TARGET_DIR"
-node "$ROOT/scripts/stage-cli-sidecar.mjs" --profile "$PROFILE" --features "sqlite mysql postgres doris clickhouse ai" --target-dir "$(to_node_path "$TARGET_DIR")"
+node "$ROOT/scripts/stage-cli-sidecar.mjs" --profile "$PROFILE" --features "sqlite mysql postgres doris clickhouse starrocks mssql ai" --target-dir "$(to_node_path "$TARGET_DIR")"
 EXTRA_CONFIG_NODE=""
 if [ -n "$EXTRA_CONFIG" ]; then
   EXTRA_CONFIG_NODE="$(to_node_path "$EXTRA_CONFIG")"

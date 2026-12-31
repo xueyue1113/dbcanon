@@ -57,6 +57,7 @@ registry.json
 connection.json
 connections.json
 .dbcanon/
+.dbcanon/.cache/
 /dist-release/
 *.nsis.zip
 *.nsis.zip.sig
