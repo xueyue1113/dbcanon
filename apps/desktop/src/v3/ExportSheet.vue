@@ -15,6 +15,7 @@ import {
   exportBundle,
   exportPrefixGroups,
   exportStandardContract,
+  exportStaticPortal,
   exportStatus,
   tableDetail,
   workspaceFingerprint,
@@ -28,6 +29,7 @@ import {
   type ExportPrefixGroup,
   type ExportPreset,
   type ExportStandardContractResult,
+  type StaticPortalResultView,
   type WikiLinkStyle,
   type WorkspaceFingerprintView,
 } from "./api";
@@ -639,6 +641,38 @@ async function copyCurrent(): Promise<void> {
 const weeklyBusy = ref<"" | "html" | "markdown">("");
 const lastWeekly = ref<WeeklyReportExportResult | null>(null);
 
+const portalBusy = ref(false);
+const lastPortal = ref<StaticPortalResultView | null>(null);
+
+async function runExportStaticPortal(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || portalBusy.value) return;
+  portalBusy.value = true;
+  error.value = "";
+  try {
+    const res = await exportStaticPortal({ project_root: root });
+    lastPortal.value = res;
+    showExportSuccess(
+      state.lang === "en"
+        ? `Web portal exported: ${res.path}`
+        : `交互式 Web 门户已导出：${res.path}`,
+      parentDirOf(res.path),
+    );
+  } catch (reason) {
+    error.value = String(reason);
+  } finally {
+    portalBusy.value = false;
+  }
+}
+
+async function copyPortalPath(): Promise<void> {
+  if (!lastPortal.value?.path) return;
+  const ok = await tryCopyText(lastPortal.value.path);
+  if (ok) {
+    showToast(state.lang === "en" ? "Portal path copied" : "门户路径已复制", { tone: "success" });
+  }
+}
+
 async function runWeeklyExport(format: "html" | "markdown"): Promise<void> {
   const root = projectRoot.value;
   if (!root || weeklyBusy.value) return;
@@ -1109,6 +1143,40 @@ onMounted(() => {
               </div>
               <div v-if="lastWeekly" class="export-quick-result mono tabular">
                 <span>{{ t("exportWeeklySummary", lastWeekly.total_tables, Number(lastWeekly.coverage_pct).toFixed(1), lastWeekly.open_issues) }}</span>
+              </div>
+            </article>
+
+            <article class="export-quick-card">
+              <div class="export-quick-head">
+                <span class="export-quick-icon is-accent" aria-hidden="true"><Icon name="layers" :size="15" /></span>
+                <div class="export-quick-copy">
+                  <div class="export-quick-title">{{ state.lang === "en" ? "Interactive Web Portal" : "交互式 Web 数据门户" }}</div>
+                  <p class="section-note export-quick-hint">{{ state.lang === "en" ? "Single-file HTML catalog with lineage, metrics, and saved SQL." : "单文件离线 HTML 门户，含表字典、血缘、指标与常用 SQL。" }}</p>
+                </div>
+              </div>
+              <div class="export-quick-actions">
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  :disabled="portalBusy || !projectRoot"
+                  @click="runExportStaticPortal()"
+                >
+                  <Icon name="export" :size="12" />
+                  <span>{{ portalBusy ? (state.lang === "en" ? "Exporting..." : "导出中...") : (state.lang === "en" ? "Export Interactive Web Portal" : "导出交互式 Web 门户") }}</span>
+                </button>
+                <button
+                  v-if="lastPortal"
+                  type="button"
+                  class="btn btn-sm btn-quiet"
+                  @click="copyPortalPath()"
+                >
+                  <Icon name="copy" :size="12" />
+                  <span>{{ state.lang === "en" ? "Copy Path" : "复制路径" }}</span>
+                </button>
+              </div>
+              <div v-if="lastPortal" class="export-quick-result mono tabular">
+                <span>{{ state.lang === "en" ? `${lastPortal.table_count} tables · ${lastPortal.lineage_edges} edges · ${lastPortal.metric_count} metrics · ${lastPortal.saved_sql_count} SQL` : `${lastPortal.table_count} 表 · ${lastPortal.lineage_edges} 血缘 · ${lastPortal.metric_count} 指标 · ${lastPortal.saved_sql_count} 常用 SQL` }}</span>
+                <span class="muted">{{ lastPortal.path }}</span>
               </div>
             </article>
           </div>

@@ -11,7 +11,7 @@ pub(super) const SERVER_NAME: &str = "dbcanon";
 pub(super) const JSONRPC_VERSION: &str = "2.0";
 pub(super) const MAX_TOOL_PAYLOAD_BYTES: usize = 96 * 1024;
 const MAX_TRUNCATION_PREVIEW_BYTES: usize = 1024;
-const SERVER_INSTRUCTIONS: &str = "Recommended workflow: start with assemble_task_context or get_project_assets to map tables, lineage, notes, saved SQL, waivers, and open requests; inspect details with describe_table and get_table_lineage; verify SQL before returning or running it with lint_sql_governance or validate_ai_generated_sql; save reusable SQL via save_sql_query; propose unconfirmed notes via propose_annotation_note (never overwrites confirmed human notes); save lineage cleaning rules via save_lineage_cleaning_rule; escalate ambiguities to humans via request_human_review.";
+const SERVER_INSTRUCTIONS: &str = "Recommended workflow: start with assemble_task_context or get_project_assets to map tables, lineage, notes, saved SQL, waivers, and open requests; check hot tables and frequent JOINs with get_table_heat_and_joins; inspect details with describe_table and get_table_lineage; compile governed metrics via compile_metric_sql; evaluate recall with run_golden_sql_eval; verify SQL before returning or running it with lint_sql_governance or validate_ai_generated_sql; save reusable SQL via save_sql_query; propose unconfirmed notes via propose_annotation_note (never overwrites confirmed human notes); save lineage cleaning rules via save_lineage_cleaning_rule; escalate ambiguities to humans via request_human_review.";
 const MAX_MCP_LINE_BYTES: u64 = 4 * 1024 * 1024;
 
 pub(super) const ERR_PARSE_ERROR: i64 = -32700;

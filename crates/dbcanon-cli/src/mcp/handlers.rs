@@ -106,6 +106,9 @@ impl<'a> McpServer<'a> {
             "save_sql_query" => self.call_save_sql_query(req_id, args),
             "propose_annotation_note" => self.call_propose_annotation_note(req_id, args),
             "save_lineage_cleaning_rule" => self.call_save_lineage_cleaning_rule(req_id, args),
+            "get_table_heat_and_joins" => self.call_get_table_heat_and_joins(req_id, args),
+            "compile_metric_sql" => self.call_compile_metric_sql(req_id, args),
+            "run_golden_sql_eval" => self.call_run_golden_sql_eval(req_id, args),
             "query_readonly" => self.call_query_readonly(req_id, args),
             other => jsonrpc_error(
                 req_id,
@@ -333,120 +336,182 @@ impl<'a> McpServer<'a> {
             Ok(value) => value.map(|v| v as usize).unwrap_or(DEFAULT_SEARCH_LIMIT),
             Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
         };
+        let project_root = self.context.project_root();
+        let glossary_aliases = super::asset_tools::collect_glossary_aliases(&project_root);
+        let raw_tokens = dbcanon_core::semantic_recall::tokenize_raw(&query);
+        let expanded_tokens =
+            dbcanon_core::semantic_recall::expand_query_terms(&query, &glossary_aliases);
         let q = query.to_ascii_lowercase();
 
-        let concepts: Vec<&Concept> = self
+        let mut scored_concepts: Vec<(u32, &Concept)> = self
             .context
             .concepts
             .iter()
-            .filter(|concept| {
-                concept.id.to_ascii_lowercase().contains(&q)
-                    || concept.name.to_ascii_lowercase().contains(&q)
-                    || concept
-                        .definition
-                        .as_deref()
-                        .map(|d| d.to_ascii_lowercase().contains(&q))
-                        .unwrap_or(false)
-                    || concept
-                        .aliases
-                        .iter()
-                        .any(|a| a.to_ascii_lowercase().contains(&q))
+            .filter_map(|concept| {
+                let hay = format!(
+                    "{} {} {} {}",
+                    concept.id,
+                    concept.name,
+                    concept.definition.as_deref().unwrap_or(""),
+                    concept.aliases.join(" ")
+                );
+                let (mut score, _) = dbcanon_core::semantic_recall::score_text_with_synonyms(
+                    &hay,
+                    &raw_tokens,
+                    &expanded_tokens,
+                );
+                if hay.to_ascii_lowercase().contains(&q) {
+                    score = score.saturating_add(10);
+                }
+                (score > 0).then_some((score, concept))
             })
+            .collect();
+        scored_concepts.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+        let concepts: Vec<&Concept> = scored_concepts
+            .into_iter()
             .take(limit)
+            .map(|(_, c)| c)
             .collect();
 
-        let metrics: Vec<&Metric> = self
+        let mut scored_metrics: Vec<(u32, &Metric)> = self
             .context
             .metrics
             .iter()
-            .filter(|metric| {
-                metric.id.to_ascii_lowercase().contains(&q)
-                    || metric.name.to_ascii_lowercase().contains(&q)
-                    || metric.expression.to_ascii_lowercase().contains(&q)
-                    || metric
-                        .definition
-                        .as_deref()
-                        .map(|d| d.to_ascii_lowercase().contains(&q))
-                        .unwrap_or(false)
+            .filter_map(|metric| {
+                let hay = format!(
+                    "{} {} {} {}",
+                    metric.id,
+                    metric.name,
+                    metric.expression,
+                    metric.definition.as_deref().unwrap_or("")
+                );
+                let (mut score, _) = dbcanon_core::semantic_recall::score_text_with_synonyms(
+                    &hay,
+                    &raw_tokens,
+                    &expanded_tokens,
+                );
+                if hay.to_ascii_lowercase().contains(&q) {
+                    score = score.saturating_add(10);
+                }
+                (score > 0).then_some((score, metric))
             })
+            .collect();
+        scored_metrics.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+        let metrics: Vec<&Metric> = scored_metrics
+            .into_iter()
             .take(limit)
+            .map(|(_, m)| m)
             .collect();
 
-        let tables: Vec<McpTableSummary> = self
+        let mut scored_tables: Vec<(u32, McpTableSummary)> = self
             .context
             .tables
             .iter()
-            .filter(|table| {
-                table.name.to_ascii_lowercase().contains(&q)
+            .filter_map(|table| {
+                let table_note = self.context.lookup_table_note(&table.name);
+                let mut hay = format!(
+                    "{} {} {}",
+                    table.name,
+                    table.comment.as_deref().unwrap_or(""),
+                    table_note.unwrap_or("")
+                );
+                for col in &table.columns {
+                    hay.push(' ');
+                    hay.push_str(&col.name);
+                    if let Some(c) = col.comment.as_deref() {
+                        hay.push(' ');
+                        hay.push_str(c);
+                    }
+                }
+                let (mut score, _) = dbcanon_core::semantic_recall::score_text_with_synonyms(
+                    &hay,
+                    &raw_tokens,
+                    &expanded_tokens,
+                );
+                if table.name.to_ascii_lowercase().contains(&q)
                     || table
                         .comment
                         .as_deref()
-                        .map(|c| c.to_ascii_lowercase().contains(&q))
-                        .unwrap_or(false)
-            })
-            .take(limit)
-            .map(|table| McpTableSummary {
-                name: table.name.clone(),
-                kind: table.kind.clone(),
-                comment: table.comment.clone(),
-                table_note: self
-                    .context
-                    .lookup_table_note(&table.name)
-                    .map(str::to_string),
-                temporary: table.temporary,
-                column_count: table.columns.len(),
-                primary_key: table.primary_key.clone(),
-                unique_columns: table.unique_columns.clone(),
+                        .is_some_and(|c| c.to_ascii_lowercase().contains(&q))
+                {
+                    score = score.saturating_add(12);
+                }
+                (score > 0).then(|| {
+                    (
+                        score,
+                        McpTableSummary {
+                            name: table.name.clone(),
+                            kind: table.kind.clone(),
+                            comment: table.comment.clone(),
+                            table_note: table_note.map(str::to_string),
+                            temporary: table.temporary,
+                            column_count: table.columns.len(),
+                            primary_key: table.primary_key.clone(),
+                            unique_columns: table.unique_columns.clone(),
+                        },
+                    )
+                })
             })
             .collect();
+        scored_tables.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+        let tables: Vec<McpTableSummary> = scored_tables
+            .into_iter()
+            .take(limit)
+            .map(|(_, t)| t)
+            .collect();
 
-        let mut fields = Vec::new();
+        let mut scored_fields: Vec<(u32, String, String, Value)> = Vec::new();
         for table in &self.context.tables {
             for col in &table.columns {
-                let matched = col.name.to_ascii_lowercase().contains(&q)
-                    || col
-                        .comment
-                        .as_deref()
-                        .map(|c| c.to_ascii_lowercase().contains(&q))
-                        .unwrap_or(false)
-                    || col
-                        .concept_name
-                        .as_deref()
-                        .map(|c| c.to_ascii_lowercase().contains(&q))
-                        .unwrap_or(false)
-                    || col
-                        .concept_id
-                        .as_deref()
-                        .map(|c| c.to_ascii_lowercase().contains(&q))
-                        .unwrap_or(false)
-                    || col
-                        .note
-                        .as_deref()
-                        .map(|n| n.to_ascii_lowercase().contains(&q))
-                        .unwrap_or(false);
-                if matched {
-                    fields.push(json!({
-                        "table": table.name,
-                        "column": col.name,
-                        "data_type": col.data_type,
-                        "comment": col.comment,
-                        "concept_id": col.concept_id,
-                        "concept_name": col.concept_name,
-                        "semantic_status": col.semantic_status,
-                        "note": col.note,
-                    }));
-                    if fields.len() >= limit {
-                        break;
-                    }
+                let hay = format!(
+                    "{} {} {} {} {}",
+                    col.name,
+                    col.comment.as_deref().unwrap_or(""),
+                    col.concept_name.as_deref().unwrap_or(""),
+                    col.concept_id.as_deref().unwrap_or(""),
+                    col.note.as_deref().unwrap_or("")
+                );
+                let (mut score, _) = dbcanon_core::semantic_recall::score_text_with_synonyms(
+                    &hay,
+                    &raw_tokens,
+                    &expanded_tokens,
+                );
+                if hay.to_ascii_lowercase().contains(&q) {
+                    score = score.saturating_add(10);
+                }
+                if score > 0 {
+                    scored_fields.push((
+                        score,
+                        table.name.clone(),
+                        col.name.clone(),
+                        json!({
+                            "table": table.name,
+                            "column": col.name,
+                            "data_type": col.data_type,
+                            "comment": col.comment,
+                            "concept_id": col.concept_id,
+                            "concept_name": col.concept_name,
+                            "semantic_status": col.semantic_status,
+                            "note": col.note,
+                        }),
+                    ));
                 }
             }
-            if fields.len() >= limit {
-                break;
-            }
         }
+        scored_fields.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        let fields: Vec<Value> = scored_fields
+            .into_iter()
+            .take(limit)
+            .map(|(_, _, _, v)| v)
+            .collect();
 
         let payload = json!({
             "query": query,
+            "expanded_terms": expanded_tokens,
             "concepts": concepts,
             "metrics": metrics,
             "tables": tables,

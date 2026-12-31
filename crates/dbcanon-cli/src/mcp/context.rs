@@ -509,6 +509,7 @@ pub(super) fn compute_workspace_fingerprint(dir: &Path) -> u64 {
         ".dbcanon/lineage-cleaning-rules.json",
         ".dbcanon/glossary.yaml",
         ".dbcanon/metrics.yaml",
+        dbcanon_core::query_heat::QUERY_HEAT_FILE,
     ];
     let watched_dirs = [
         "governance.d/tables",

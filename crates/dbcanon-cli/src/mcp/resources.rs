@@ -74,6 +74,18 @@ impl<'a> McpServer<'a> {
                 "description": "Saved project lineage cleaning rules from .dbcanon/lineage-cleaning-rules.json.",
                 "mimeType": "application/json",
             }),
+            json!({
+                "uri": "dbcanon://project/heat",
+                "name": "Table Query Heat & Frequent Joins",
+                "description": "Table heat tiers, frequent JOIN pairs, and zombie tables from .dbcanon/query-heat.json (or system log SQL templates when missing).",
+                "mimeType": "application/json",
+            }),
+            json!({
+                "uri": "dbcanon://eval/golden",
+                "name": "Golden SQL Evaluation Report",
+                "description": "Baseline vs dbcanon table recall and governance readiness benchmark report.",
+                "mimeType": "application/json",
+            }),
         ];
 
         for table in self.context.tables.iter().take(MAX_LISTED_TABLE_RESOURCES) {
@@ -223,6 +235,24 @@ impl<'a> McpServer<'a> {
             "dbcanon://lineage/rules" => {
                 let project_root = self.context.project_root();
                 let payload = super::asset_tools::read_lineage_cleaning_rules(&project_root);
+                (
+                    "application/json",
+                    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
+                )
+            }
+            "dbcanon://project/heat" => {
+                let payload = self.build_query_heat_json("all", 200);
+                (
+                    "application/json",
+                    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
+                )
+            }
+            "dbcanon://eval/golden" => {
+                let project_root = self.context.project_root();
+                let payload = match dbcanon_core::golden_eval::run_golden_eval(&project_root) {
+                    Ok(report) => serde_json::to_value(report).unwrap_or_else(|_| json!({})),
+                    Err(err) => json!({ "error": err }),
+                };
                 (
                     "application/json",
                     serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),

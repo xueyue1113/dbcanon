@@ -632,6 +632,68 @@ impl<'a> McpServer<'a> {
                     "additionalProperties": false
                 }
             }),
+            json!({
+                "name": "get_table_heat_and_joins",
+                "description": "Load table query heat tiers (hot/warm/cold/zombie), frequent JOIN pairs, and query-log-inferred lineage from .dbcanon/query-heat.json. When missing, returns read-only system log SQL templates.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "tier": {
+                            "type": "string",
+                            "enum": ["hot", "warm", "cold", "zombie", "all"],
+                            "description": "Optional heat tier filter (default 'all')."
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 500,
+                            "description": "Maximum number of table heat entries to return (default 50)."
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "compile_metric_sql",
+                "description": "Compile a governed metric from .dbcanon/metrics.yaml into dialect-aware read-only SELECT SQL with optional dimensions, date bounds, filters, and limit.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "metric": { "type": "string", "description": "Metric id, name, or alias from .dbcanon/metrics.yaml." },
+                        "dimensions": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Optional GROUP BY dimension columns."
+                        },
+                        "date_from": { "type": "string", "description": "Optional inclusive lower date bound (e.g. '2026-01-01')." },
+                        "date_to": { "type": "string", "description": "Optional inclusive upper date bound (e.g. '2026-01-31')." },
+                        "time_column": { "type": "string", "description": "Optional time column override for date bounds." },
+                        "where_clauses": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Optional safe WHERE filter predicates."
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100000,
+                            "description": "Optional LIMIT row count."
+                        },
+                        "dialect": { "type": "string", "description": "Optional SQL dialect override (sqlite, mysql, postgres, doris, clickhouse)." }
+                    },
+                    "required": ["metric"],
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "run_golden_sql_eval",
+                "description": "Run the golden SQL recall and governance readiness benchmark on the project root and return baseline vs dbcanon recall metrics.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }
+            }),
         ];
         if self.readonly.is_some() {
             tools.push(json!({

@@ -19,6 +19,7 @@ mod scan_cmd;
 mod serve_cmd;
 mod standards_cmd;
 mod storage_cmd;
+mod v0135_cmd;
 mod workspace_cmd;
 
 use clap::{Parser, Subcommand};
@@ -43,6 +44,7 @@ use policy_cmd::PolicyCommand;
 use serve_cmd::ServeArgs;
 use standards_cmd::{CiCommand, ModelCommand, OwnersCommand, StandardCommand, WarehouseCommand};
 use storage_cmd::{DoctorBloatArgs, KbSourceCommand, StorageCommand};
+use v0135_cmd::{DemoCommand, EvalSubcommand};
 use workspace_cmd::{AiRequestsCommand, QueriesCommand};
 
 pub type CliResult = Result<(), Box<dyn std::error::Error>>;
@@ -257,19 +259,22 @@ enum Command {
         username: Option<String>,
     },
     #[command(
-        about = "Run an evaluation case file and report valid cases, passes, failures and accuracy."
+        args_conflicts_with_subcommands = true,
+        about = "Run golden SQL recall evaluation or legacy evaluation case files."
     )]
     Eval {
+        #[command(subcommand)]
+        command: Option<EvalSubcommand>,
         #[arg(
             value_name = "PROJECT_DIR",
             help = "Project directory holding registry.yaml or registry.json."
         )]
-        project: String,
+        project: Option<String>,
         #[arg(
             value_name = "CASES_FILE",
             help = "JSON or YAML file with an evaluation case list."
         )]
-        cases: String,
+        cases: Option<String>,
     },
     #[command(
         about = "Confirm a field-to-concept mapping by hand and save it in the project registry."
@@ -449,6 +454,11 @@ enum Command {
         #[command(subcommand)]
         command: QueriesCommand,
     },
+    #[command(about = "Initialize and inspect demo governance workspaces.")]
+    Demo {
+        #[command(subcommand)]
+        command: DemoCommand,
+    },
 }
 
 fn main() -> std::process::ExitCode {
@@ -552,9 +562,20 @@ fn run() -> CliResult {
                 },
             )?;
         }
-        Some(Command::Eval { project, cases }) => {
+        Some(Command::Eval {
+            command: Some(EvalSubcommand::Golden { project_dir, json }),
+            ..
+        }) => v0135_cmd::run_eval_golden(&project_dir, json)?,
+        Some(Command::Eval {
+            command: None,
+            project: Some(project),
+            cases: Some(cases),
+        }) => {
             let runtime = build_runtime()?;
             scan_cmd::eval_entry(&runtime, &project, &cases)?;
+        }
+        Some(Command::Eval { .. }) => {
+            return Err("usage: dbcanon eval golden --project-dir <DIR> [--json] OR dbcanon eval <PROJECT_DIR> <CASES_FILE>".into());
         }
         Some(Command::Confirm {
             project,
@@ -609,6 +630,7 @@ fn run() -> CliResult {
         Some(Command::RedTeamCheck) => eval_plugin_cmd::run_red_team_check()?,
         Some(Command::AiRequests { command }) => workspace_cmd::run_ai_requests(command)?,
         Some(Command::Queries { command }) => workspace_cmd::run_queries(command)?,
+        Some(Command::Demo { command }) => v0135_cmd::run_demo(command)?,
     }
     Ok(())
 }
@@ -1014,6 +1036,104 @@ mod tests {
             .command,
             Some(Command::Queries {
                 command: QueriesCommand::Save { .. }
+            })
+        ));
+    }
+
+    #[test]
+    fn cli_parses_v0135_commands_and_legacy_eval() {
+        assert!(matches!(
+            Cli::try_parse_from(["dbcanon", "demo", "init", "demo_ws"])
+                .unwrap()
+                .command,
+            Some(Command::Demo {
+                command: DemoCommand::Init { .. }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "dbcanon",
+                "portal",
+                "export",
+                "--project-dir",
+                "proj",
+                "--out",
+                "portal.html"
+            ])
+            .unwrap()
+            .command,
+            Some(Command::Portal {
+                command: PortalCommand::Export { .. }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "dbcanon",
+                "lineage",
+                "import-query-log",
+                "--project-dir",
+                "proj",
+                "--input",
+                "queries.jsonl",
+                "--format",
+                "jsonl"
+            ])
+            .unwrap()
+            .command,
+            Some(Command::Lineage {
+                command: LineageCommand::ImportQueryLog { .. }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "dbcanon",
+                "standard",
+                "compile-metric",
+                "--project-dir",
+                "proj",
+                "--metric",
+                "gmv",
+                "--dimensions",
+                "region,shop_name",
+                "--date-from",
+                "2026-01-01",
+                "--date-to",
+                "2026-01-31",
+                "--limit",
+                "50",
+                "--dialect",
+                "sqlite"
+            ])
+            .unwrap()
+            .command,
+            Some(Command::Standard {
+                command: StandardCommand::CompileMetric { .. }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "dbcanon",
+                "eval",
+                "golden",
+                "--project-dir",
+                "proj",
+                "--json"
+            ])
+            .unwrap()
+            .command,
+            Some(Command::Eval {
+                command: Some(EvalSubcommand::Golden { json: true, .. }),
+                ..
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["dbcanon", "eval", "proj", "cases.yaml"])
+                .unwrap()
+                .command,
+            Some(Command::Eval {
+                command: None,
+                project: Some(_),
+                cases: Some(_),
             })
         ));
     }

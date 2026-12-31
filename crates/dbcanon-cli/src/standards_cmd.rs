@@ -162,6 +162,27 @@ pub enum StandardCommand {
         #[arg(long, value_enum, default_value_t = crate::enterprise_cmd::YamlJsonFormat::Yaml)]
         format: crate::enterprise_cmd::YamlJsonFormat,
     },
+    #[command(about = "Compile a governed metric definition from .dbcanon/metrics.yaml into SQL.")]
+    CompileMetric {
+        #[arg(long, default_value = ".", value_name = "DIR")]
+        project_dir: PathBuf,
+        #[arg(long, value_name = "NAME")]
+        metric: String,
+        #[arg(long, value_name = "A,B")]
+        dimensions: Option<String>,
+        #[arg(long, value_name = "DATE")]
+        date_from: Option<String>,
+        #[arg(long, value_name = "DATE")]
+        date_to: Option<String>,
+        #[arg(long, value_name = "COL")]
+        time_column: Option<String>,
+        #[arg(long = "where", value_name = "EXPR")]
+        where_clauses: Vec<String>,
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+        #[arg(long, value_name = "DIALECT")]
+        dialect: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -910,6 +931,27 @@ pub fn run_standard(runtime: &tokio::runtime::Runtime, command: StandardCommand)
             project_dir,
             format,
         } => crate::enterprise_cmd::run_standard_mine(&project_dir, format),
+        StandardCommand::CompileMetric {
+            project_dir,
+            metric,
+            dimensions,
+            date_from,
+            date_to,
+            time_column,
+            where_clauses,
+            limit,
+            dialect,
+        } => crate::v0135_cmd::run_standard_compile_metric(
+            &project_dir,
+            metric,
+            dimensions,
+            date_from,
+            date_to,
+            time_column,
+            where_clauses,
+            limit,
+            dialect,
+        ),
         StandardCommand::Handbook { dir, format, out } => {
             let catalog = load_catalog_optional(&dir)?;
             let annotations = load_annotations_map(&dir);

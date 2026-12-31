@@ -130,6 +130,17 @@ pub enum LineageCommand {
         #[arg(long, value_enum, default_value_t = crate::enterprise_cmd::JsonMdFormat::Json)]
         format: crate::enterprise_cmd::JsonMdFormat,
     },
+    #[command(
+        about = "Import SQL query logs to compute table heat, frequent JOINs, and inferred lineage in .dbcanon/query-heat.json."
+    )]
+    ImportQueryLog {
+        #[arg(long, default_value = ".", value_name = "DIR")]
+        project_dir: PathBuf,
+        #[arg(long, value_name = "FILE")]
+        input: PathBuf,
+        #[arg(long, value_name = "FMT")]
+        format: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -943,6 +954,13 @@ pub fn run_lineage(command: LineageCommand) -> CliResult {
             table,
             format,
         } => crate::enterprise_cmd::run_lineage_backfill_plan(&project_dir, &table, format),
+        LineageCommand::ImportQueryLog {
+            project_dir,
+            input,
+            format,
+        } => {
+            crate::v0135_cmd::run_lineage_import_query_log(&project_dir, &input, format.as_deref())
+        }
         LineageCommand::Trace {
             project_dir,
             sql,

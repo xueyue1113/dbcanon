@@ -4,6 +4,7 @@ import {
   aiConfigGet,
   catalogFields,
   catalogOverview,
+  demoWorkspaceInit,
   exportInventory,
   tableDetail,
   type AiConfigView,
@@ -865,6 +866,34 @@ export async function runScan(trigger: "manual" | "auto" = "manual"): Promise<bo
     polling = false;
     window.clearInterval(timer);
     scanProgress.value = null;
+    state.busy = "";
+  }
+}
+
+export async function runDemoWorkspace(): Promise<void> {
+  if (state.busy) return;
+  state.busy = "demo";
+  try {
+    const res = await demoWorkspaceInit();
+    await refreshConnections();
+    const targetId =
+      connections.value.find((item) => item.id === res.connection_id)?.id ??
+      connections.value.find((item) => item.project_root === res.project_root)?.id ??
+      res.connection_id;
+    selectConnection(targetId);
+    await Promise.all([loadOverview(), loadProjectStatus()]);
+    go("overview");
+    showToast(
+      state.lang === "en"
+        ? `Built-in warehouse demo ready (${res.table_count} tables, ${res.metric_count} metrics)`
+        : `内置数仓 Demo 已就绪（${res.table_count} 张表，${res.metric_count} 个指标）`,
+      { tone: "success" },
+    );
+  } catch (reason) {
+    const message = describe(reason);
+    state.error = message;
+    showToast(message, { tone: "error" });
+  } finally {
     state.busy = "";
   }
 }

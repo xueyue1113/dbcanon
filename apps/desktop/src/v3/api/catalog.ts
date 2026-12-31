@@ -502,3 +502,181 @@ export function connectionMetaSave(input: {
 export function cancelRunningTask(taskId: string): Promise<boolean> {
   return invoke<boolean>("cancel_running_task", { taskId });
 }
+
+export interface DemoWorkspaceView {
+  project_root: string;
+  connection_id: string;
+  connection_name: string;
+  db_path: string;
+  table_count: number;
+  saved_sql_count: number;
+  lineage_graph_count: number;
+  metric_count: number;
+  open_ai_requests: number;
+}
+
+export function demoWorkspaceInit(input?: {
+  target_dir?: string | null;
+}): Promise<DemoWorkspaceView> {
+  return invoke<DemoWorkspaceView>("demo_workspace_init", {
+    input: { target_dir: input?.target_dir ?? null },
+  });
+}
+
+export interface StaticPortalResultView {
+  path: string;
+  bytes: number;
+  table_count: number;
+  column_count: number;
+  lineage_edges: number;
+  metric_count: number;
+  glossary_count: number;
+  saved_sql_count: number;
+  has_query_heat: boolean;
+}
+
+export function exportStaticPortal(input: {
+  project_root: string;
+  out_path?: string | null;
+}): Promise<StaticPortalResultView> {
+  return invoke<StaticPortalResultView>("export_static_portal", {
+    input: {
+      project_root: input.project_root,
+      out_path: input.out_path ?? null,
+    },
+  });
+}
+
+export interface QueryHeatTableView {
+  table: string;
+  query_count: number;
+  select_count: number;
+  write_count: number;
+  join_count: number;
+  heat_score: number;
+  tier: string;
+  last_seen?: string | null;
+}
+
+export interface QueryHeatJoinView {
+  left_table: string;
+  right_table: string;
+  join_columns: string[];
+  frequency: number;
+}
+
+export interface QueryHeatLineageEdgeView {
+  source_table: string;
+  target_table: string;
+  frequency: number;
+}
+
+export interface QueryHeatReportView {
+  generated_at: string;
+  source_format: string;
+  total_queries_parsed: number;
+  hot_count: number;
+  warm_count: number;
+  cold_count: number;
+  zombie_count: number;
+  tables: QueryHeatTableView[];
+  frequent_joins: QueryHeatJoinView[];
+  inferred_lineage: QueryHeatLineageEdgeView[];
+  zombie_tables: string[];
+  warnings: string[];
+}
+
+export function queryHeatImport(input: {
+  project_root: string;
+  content: string;
+  format?: string | null;
+  filename?: string | null;
+}): Promise<QueryHeatReportView> {
+  return invoke<QueryHeatReportView>("query_heat_import", {
+    input: {
+      project_root: input.project_root,
+      content: input.content,
+      format: input.format ?? null,
+      filename: input.filename ?? null,
+    },
+  });
+}
+
+export function queryHeatGet(input: {
+  project_root: string;
+}): Promise<QueryHeatReportView | null> {
+  return invoke<QueryHeatReportView | null>("query_heat_get", {
+    input: {
+      project_root: input.project_root,
+    },
+  });
+}
+
+export interface CompiledMetricSqlView {
+  metric_name: string;
+  display_name: string;
+  sql: string;
+  source_tables: string[];
+  dimensions: string[];
+  formula: string;
+  grain?: string | null;
+  warnings: string[];
+}
+
+export function metricCompileSql(input: {
+  project_root: string;
+  metric: string;
+  dimensions?: string[];
+  date_from?: string | null;
+  date_to?: string | null;
+  limit?: number | null;
+  dialect?: string | null;
+}): Promise<CompiledMetricSqlView> {
+  return invoke<CompiledMetricSqlView>("metric_compile_sql", {
+    input: {
+      project_root: input.project_root,
+      metric: input.metric,
+      dimensions: input.dimensions ?? [],
+      date_from: input.date_from ?? null,
+      date_to: input.date_to ?? null,
+      limit: input.limit ?? null,
+      dialect: input.dialect ?? null,
+    },
+  });
+}
+
+export interface GoldenEvalCaseView {
+  id: string;
+  question: string;
+  source: string;
+  expected_tables: string[];
+  baseline_hits: string[];
+  dbcanon_hits: string[];
+  baseline_recall: number;
+  dbcanon_recall: number;
+  synonym_boosted: boolean;
+  passed: boolean;
+}
+
+export interface GoldenEvalReportView {
+  generated_at: string;
+  total_cases: number;
+  passed_cases: number;
+  baseline_avg_recall: number;
+  dbcanon_avg_recall: number;
+  recall_gain_pct: number;
+  governance_readiness_score: number;
+  overall_score: number;
+  cases: GoldenEvalCaseView[];
+  summary: string;
+}
+
+export function evalGoldenRun(input: {
+  project_root: string;
+}): Promise<GoldenEvalReportView> {
+  return invoke<GoldenEvalReportView>("eval_golden_run", {
+    input: {
+      project_root: input.project_root,
+    },
+  });
+}

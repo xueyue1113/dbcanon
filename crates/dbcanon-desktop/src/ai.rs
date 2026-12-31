@@ -1984,6 +1984,110 @@ fn score_table_for_query(
 }
 
 #[cfg(feature = "ai")]
+fn load_glossary_aliases(project_root: &str) -> Vec<(String, Vec<String>)> {
+    let trimmed = project_root.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let root = Path::new(trimmed);
+    let glossary_path = root.join(".dbcanon").join("glossary.yaml");
+    if !glossary_path.is_file() {
+        return Vec::new();
+    }
+    let Ok(bundle) = dbcanon_core::standards::load_standards_bundle(root) else {
+        return Vec::new();
+    };
+    bundle
+        .glossary
+        .terms
+        .into_iter()
+        .filter_map(|term| {
+            let mut aliases = Vec::new();
+            if !term.en_name.trim().is_empty() {
+                aliases.push(term.en_name);
+            }
+            if !term.abbr.trim().is_empty() {
+                aliases.push(term.abbr);
+            }
+            for syn in term.synonyms {
+                if !syn.trim().is_empty() {
+                    aliases.push(syn);
+                }
+            }
+            if term.cn_name.trim().is_empty() || aliases.is_empty() {
+                None
+            } else {
+                Some((term.cn_name, aliases))
+            }
+        })
+        .collect()
+}
+
+#[cfg(feature = "ai")]
+fn build_query_heat_summary(root: &Path) -> Option<String> {
+    let report = dbcanon_core::query_heat::load_query_heat(root)?;
+    let mut hot_tables = report.tables.clone();
+    hot_tables.sort_by(|a, b| {
+        b.heat_score
+            .cmp(&a.heat_score)
+            .then_with(|| b.query_count.cmp(&a.query_count))
+            .then_with(|| a.table.cmp(&b.table))
+    });
+    let top_hot = hot_tables
+        .iter()
+        .take(3)
+        .map(|entry| format!("{}({})", entry.table, entry.heat_score))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let line1 = if top_hot.is_empty() {
+        format!(
+            "Query heat: hot={}, warm={}, cold={}, zombie={}",
+            report.hot_count, report.warm_count, report.cold_count, report.zombie_count
+        )
+    } else {
+        format!(
+            "Query heat: hot={}, warm={}, cold={}, zombie={} | top hot: {top_hot}",
+            report.hot_count, report.warm_count, report.cold_count, report.zombie_count
+        )
+    };
+    let mut joins = report.frequent_joins;
+    joins.sort_by(|a, b| b.frequency.cmp(&a.frequency));
+    let top_joins = joins
+        .iter()
+        .take(3)
+        .map(|pair| {
+            format!(
+                "{}={} ({}x)",
+                pair.left_table, pair.right_table, pair.frequency
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    if top_joins.is_empty() {
+        Some(line1)
+    } else {
+        Some(format!("{line1}\nFrequent JOINs: {top_joins}"))
+    }
+}
+
+#[cfg(feature = "ai")]
+fn table_semantic_haystack(table: &dbcanon_types::TableMeta) -> String {
+    let mut parts = Vec::with_capacity(2 + table.columns.len() * 2);
+    parts.push(table.name.as_str());
+    if let Some(comment) = table.comment.as_deref() {
+        parts.push(comment);
+    }
+    for col in &table.columns {
+        parts.push(col.name.as_str());
+        if let Some(comment) = col.comment.as_deref() {
+            parts.push(comment);
+        }
+    }
+    parts.join(" ")
+}
+
+#[cfg(feature = "ai")]
+#[allow(dead_code)]
 fn build_schema_context(
     catalog: &dbcanon_types::Catalog,
     prioritized: &[String],
@@ -1991,18 +2095,49 @@ fn build_schema_context(
     max_tables: usize,
     max_cols_per_table: usize,
 ) -> (String, Vec<AiStudioCitation>) {
+    build_schema_context_with_glossary(
+        catalog,
+        prioritized,
+        query_text,
+        max_tables,
+        max_cols_per_table,
+        &[],
+    )
+}
+
+#[cfg(feature = "ai")]
+fn build_schema_context_with_glossary(
+    catalog: &dbcanon_types::Catalog,
+    prioritized: &[String],
+    query_text: &str,
+    max_tables: usize,
+    max_cols_per_table: usize,
+    glossary_aliases: &[(String, Vec<String>)],
+) -> (String, Vec<AiStudioCitation>) {
     let lower_query = query_text.to_ascii_lowercase();
     let (ascii_tokens, cjk_tokens) = extract_search_tokens(query_text);
+    let raw_terms = dbcanon_core::semantic_recall::tokenize_raw(query_text);
+    let expanded_terms =
+        dbcanon_core::semantic_recall::expand_query_terms(query_text, glossary_aliases);
+    let expanded_lower: Vec<String> = expanded_terms
+        .iter()
+        .map(|term| term.to_ascii_lowercase())
+        .collect();
 
     let mut scored: Vec<(i32, usize)> = catalog
         .tables
         .iter()
         .enumerate()
         .map(|(idx, table)| {
-            (
-                score_table_for_query(table, prioritized, &lower_query, &ascii_tokens, &cjk_tokens),
-                idx,
-            )
+            let base =
+                score_table_for_query(table, prioritized, &lower_query, &ascii_tokens, &cjk_tokens);
+            let hay = table_semantic_haystack(table);
+            let (sem_score, _) = dbcanon_core::semantic_recall::score_text_with_synonyms(
+                &hay,
+                &raw_terms,
+                &expanded_terms,
+            );
+            (base + (sem_score as i32) * 8, idx)
         })
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
@@ -2027,7 +2162,10 @@ fn build_schema_context(
                 let matched = ascii_tokens
                     .iter()
                     .any(|tok| col_lower.contains(tok) || comment_lower.contains(tok))
-                    || cjk_tokens.iter().any(|gram| comment.contains(gram));
+                    || cjk_tokens.iter().any(|gram| comment.contains(gram))
+                    || expanded_lower.iter().any(|tok| {
+                        !tok.is_empty() && (col_lower.contains(tok) || comment_lower.contains(tok))
+                    });
                 (if matched || col.primary_key { 0 } else { 1 }, c_idx)
             })
             .collect();
@@ -2406,6 +2544,10 @@ fn build_project_assets_studio_context(
     }
     let keywords = extract_asset_keywords(question);
     let q_lower = question.to_ascii_lowercase();
+    let glossary_aliases = load_glossary_aliases(project_root);
+    let raw_terms = dbcanon_core::semantic_recall::tokenize_raw(question);
+    let expanded_terms =
+        dbcanon_core::semantic_recall::expand_query_terms(question, &glossary_aliases);
 
     let mut saved_sql_files: Vec<(String, String)> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(root.join("queries")) {
@@ -2478,22 +2620,28 @@ fn build_project_assets_studio_context(
         "Inventory: saved_sql={saved_sql_count}, lineage_graphs={lineage_graph_count}, cleaning_rules={cleaning_rule_count}, patrol_runs={patrol_run_count}, semantic_open_mismatches={semantic_open_mismatches}, waivers={waiver_count}, open_ai_requests={open_ai_request_count}"
     ));
 
+    if let Some(heat_summary) = build_query_heat_summary(root) {
+        sections.push(heat_summary);
+    }
+
     if !saved_sql_files.is_empty() {
         let wants_sql_fallback =
             q_lower.contains("sql") || question.contains("查询") || question.contains("报表");
-        let mut scored: Vec<(usize, &str, &str)> = saved_sql_files
+        let mut scored: Vec<(u32, &str, &str)> = saved_sql_files
             .iter()
             .map(|(name, content)| {
-                let hay = format!(
-                    "{}\n{}",
-                    name.to_ascii_lowercase(),
-                    content.to_ascii_lowercase()
-                );
-                let score = keywords
+                let hay = format!("{name}\n{content}");
+                let hay_lower = hay.to_ascii_lowercase();
+                let kw_score = keywords
                     .iter()
-                    .filter(|kw| hay.contains(kw.as_str()))
-                    .count();
-                (score, name.as_str(), content.as_str())
+                    .filter(|kw| hay_lower.contains(kw.as_str()))
+                    .count() as u32;
+                let (sem_score, _) = dbcanon_core::semantic_recall::score_text_with_synonyms(
+                    &hay,
+                    &raw_terms,
+                    &expanded_terms,
+                );
+                (kw_score * 4 + sem_score, name.as_str(), content.as_str())
             })
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
@@ -2786,12 +2934,14 @@ async fn run_studio_chat(input: AiStudioChatInput) -> Result<AiStudioChatView, A
                     redactions_count += san_posture.redactions_count;
                     posture_block = san_posture.text;
                 }
-                let (raw_schema, found_citations) = build_schema_context(
+                let glossary_aliases = load_glossary_aliases(root_str);
+                let (raw_schema, found_citations) = build_schema_context_with_glossary(
                     &snapshot.catalog,
                     &prioritized,
                     &sanitized_prompt,
                     12,
                     24,
+                    &glossary_aliases,
                 );
                 let san_schema = sanitizer.sanitize(&raw_schema);
                 redactions_count += san_schema.redactions_count;
@@ -2983,9 +3133,16 @@ async fn run_sql_assist(input: AiSqlAssistInput) -> Result<AiSqlAssistView, AiEr
                 } else {
                     vec![input.focus_table.trim().to_string()]
                 };
+                let glossary_aliases = load_glossary_aliases(root_str);
                 let query_text = format!("{san_prompt} {san_current} {san_error}");
-                let (raw_schema, _) =
-                    build_schema_context(&snapshot.catalog, &prioritized, &query_text, 15, 32);
+                let (raw_schema, _) = build_schema_context_with_glossary(
+                    &snapshot.catalog,
+                    &prioritized,
+                    &query_text,
+                    15,
+                    32,
+                    &glossary_aliases,
+                );
                 schema_block = sanitizer.sanitize(&raw_schema).text;
             }
         }
@@ -3545,6 +3702,41 @@ mod tests {
             build_lineage_workspace_context(&dir.to_string_lossy(), &["dw.dwd_order".to_string()]);
         assert!(lineage_ctx.contains("ods.ods_order"));
         assert!(cites.iter().any(|c| c.target == "lineage"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "ai")]
+    #[test]
+    fn bilingual_semantic_recall_and_query_heat_context() {
+        let dir = fixture("semanticheat");
+        let _ = dbcanon_core::demo::init_demo_workspace(&dir).unwrap();
+        let snapshot = annotated_snapshot(&dir).unwrap();
+        let aliases = load_glossary_aliases(&dir.to_string_lossy());
+        let (schema_repurchase, cites_repurchase) = build_schema_context_with_glossary(
+            &snapshot.catalog,
+            &[],
+            "会员复购率怎么算",
+            3,
+            12,
+            &aliases,
+        );
+        assert!(schema_repurchase.contains("ads_member_repurchase"));
+        assert_eq!(cites_repurchase[0].ref_id, "ads_member_repurchase");
+
+        let (schema_coupon, _) = build_schema_context_with_glossary(
+            &snapshot.catalog,
+            &[],
+            "优惠券核销统计",
+            3,
+            12,
+            &aliases,
+        );
+        assert!(schema_coupon.contains("ods_coupons"));
+
+        let assets_ctx =
+            build_project_assets_studio_context(&dir.to_string_lossy(), "会员复购", 2_800);
+        assert!(assets_ctx.contains("Query heat:"));
+        assert!(assets_ctx.contains("member_repurchase_overview"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

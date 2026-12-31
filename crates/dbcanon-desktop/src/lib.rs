@@ -27,6 +27,7 @@ mod standards_cmd;
 mod studio_cmd;
 mod system_cmd;
 mod types_cmd;
+mod v0135_cmd;
 mod workspace_cmd;
 mod workspace_sync;
 
@@ -111,6 +112,10 @@ use crate::system_cmd::{
     update_check, update_install,
 };
 pub use crate::types_cmd::*;
+use crate::v0135_cmd::{
+    demo_workspace_init, eval_golden_run, export_static_portal, metric_compile_sql, query_heat_get,
+    query_heat_import,
+};
 pub(crate) use crate::workspace_cmd::password_for_connection;
 #[cfg(feature = "ai")]
 pub(crate) use crate::workspace_cmd::store_registry;
@@ -347,7 +352,13 @@ pub fn run() {
             studio_storage_save,
             studio_plugins_list,
             studio_schema_lock_check,
-            studio_benchmark
+            studio_benchmark,
+            demo_workspace_init,
+            export_static_portal,
+            query_heat_import,
+            query_heat_get,
+            metric_compile_sql,
+            eval_golden_run
         ])
         .run(tauri::generate_context!())
         .expect("error while running dbcanon desktop");

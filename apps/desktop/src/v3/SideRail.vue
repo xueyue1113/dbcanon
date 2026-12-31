@@ -26,6 +26,7 @@ import {
   recentRows,
   refreshConnections,
   resolvedTheme,
+  runDemoWorkspace,
   prefs,
   savePrefs,
   selectConnection,
@@ -734,7 +735,15 @@ function iconFor(kind: string): string {
 
     <div ref="treeScrollEl" class="tree-scroll" role="list" @scroll.passive="onTreeScroll">
       <div v-if="!plan.groups.length" class="tree-empty">
-        {{ (overview?.tables?.length ?? 0) === 0 ? t("emptyTitle") : t("treeNoMatch") }}
+        <div>{{ (overview?.tables?.length ?? 0) === 0 ? t("emptyTitle") : t("treeNoMatch") }}</div>
+        <button
+          v-if="!activeConnection"
+          type="button"
+          class="btn btn-sm"
+          style="margin-top: 8px;"
+          :disabled="state.busy !== ''"
+          @click="runDemoWorkspace()"
+        >{{ state.lang === "en" ? "Try Built-in Warehouse Demo" : "一键体验内置数仓 Demo" }}</button>
       </div>
       <div
         v-if="treeTopPad > 0"

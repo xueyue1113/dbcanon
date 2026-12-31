@@ -1,18 +1,21 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import GovSwitch from "../GovSwitch.vue";
 import Icon from "../Icon.vue";
 import { tryCopyText } from "../clipboard";
-import type {
-  CatalogLineageOverview,
-  EgoLineageResult,
-  HubTableRank,
-  LineageCleaningRuleItem,
-  LineageIndexEntry,
-  LineageCatalogSqlSummary,
-  LineageProgressEvent,
-  LineageStaleInfo,
-  NormalizedLineageTaskView,
+import {
+  queryHeatGet,
+  queryHeatImport,
+  type CatalogLineageOverview,
+  type EgoLineageResult,
+  type HubTableRank,
+  type LineageCleaningRuleItem,
+  type LineageIndexEntry,
+  type LineageCatalogSqlSummary,
+  type LineageProgressEvent,
+  type LineageStaleInfo,
+  type NormalizedLineageTaskView,
+  type QueryHeatReportView,
 } from "../api";
 import { tauriQueryBackend } from "../../api/query-backend";
 import type { SavedSqlEntry } from "../../types";
@@ -260,6 +263,59 @@ function applyFormatPreset(hint: string): void {
   emit("update:customFormatHint", hint);
 }
 
+const heatPicker = ref<HTMLInputElement | null>(null);
+const heatBusy = ref(false);
+const heatReport = ref<QueryHeatReportView | null>(null);
+
+async function loadQueryHeat(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) {
+    heatReport.value = null;
+    return;
+  }
+  try {
+    heatReport.value = await queryHeatGet({ project_root: root });
+  } catch {
+    heatReport.value = null;
+  }
+}
+
+async function onPickHeatFile(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  const root = projectRoot.value;
+  if (!file || !root || heatBusy.value) return;
+  heatBusy.value = true;
+  try {
+    const content = await file.text();
+    const res = await queryHeatImport({
+      project_root: root,
+      content,
+      filename: file.name,
+    });
+    heatReport.value = res;
+    showToast(
+      props.lang === "en"
+        ? `Parsed ${res.total_queries_parsed} queries (${res.hot_count} hot, ${res.zombie_count} zombie)`
+        : `已解析 ${res.total_queries_parsed} 条查询（热表 ${res.hot_count}，僵尸表 ${res.zombie_count}）`,
+      { tone: "success" },
+    );
+  } catch (reason) {
+    showToast(String(reason), { tone: "error" });
+  } finally {
+    heatBusy.value = false;
+  }
+}
+
+onMounted(() => {
+  void loadQueryHeat();
+});
+
+watch(projectRoot, () => {
+  void loadQueryHeat();
+});
+
 function onDropFiles(event: DragEvent): void {
   dragOver.value = false;
   if (props.busy) return;
@@ -499,12 +555,28 @@ async function copySqlSnippet(file: LineageInputFile): Promise<void> {
               class="lineage-file-input"
               type="file"
               multiple
-              accept=".sql,.csv,.tsv,.json,.jsonl,.yaml,.yml,.py,.sh,.md,.txt,.xml,.hql,.ddl,.dml,.markdown,.xlsx"
+              accept=".sql,.csv,.tsv,.json,.jsonl,.log,.yaml,.yml,.py,.sh,.md,.txt,.xml,.hql,.ddl,.dml,.markdown,.xlsx"
               @change="emit('pickFiles', $event)"
+            />
+            <input
+              ref="heatPicker"
+              class="lineage-file-input"
+              type="file"
+              accept=".jsonl,.json,.csv,.log,.sql"
+              @change="onPickHeatFile"
             />
             <button class="btn btn-sm" type="button" :disabled="busy" @click="picker?.click()">
               <Icon name="file" :size="13" />
               <span>{{ t("lineagePickFiles") }}</span>
+            </button>
+            <button
+              class="btn btn-sm btn-quiet"
+              type="button"
+              :disabled="busy || heatBusy || !projectRoot"
+              @click="heatPicker?.click()"
+            >
+              <Icon name="barChart" :size="13" />
+              <span>{{ heatBusy ? (lang === "en" ? "Importing..." : "导入中...") : (lang === "en" ? "Import Query Log" : "导入查询日志（表热度）") }}</span>
             </button>
             <button
               v-if="files.length"
@@ -527,7 +599,19 @@ async function copySqlSnippet(file: LineageInputFile): Promise<void> {
         >
           <Icon name="download" :size="18" />
           <span>{{ dragOver ? t("lineageDropActive") : t("lineageDropTitle") }}</span>
+          <span class="muted" style="font-size: 11px;">SQL / CSV / dbt manifest.json / DolphinScheduler JSON</span>
         </button>
+        <div v-if="heatReport" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px;">
+          <span class="chip tabular">{{ lang === "en" ? `Hot ${heatReport.hot_count}` : `热表 ${heatReport.hot_count}` }}</span>
+          <span class="chip tabular">{{ lang === "en" ? `Warm ${heatReport.warm_count}` : `温表 ${heatReport.warm_count}` }}</span>
+          <span class="chip tabular">{{ lang === "en" ? `Cold ${heatReport.cold_count}` : `冷表 ${heatReport.cold_count}` }}</span>
+          <span class="chip tabular">{{ lang === "en" ? `Zombie ${heatReport.zombie_count}` : `僵尸表 ${heatReport.zombie_count}` }}</span>
+          <span
+            v-for="(j, ji) in heatReport.frequent_joins.slice(0, 3)"
+            :key="`${j.left_table}-${j.right_table}-${ji}`"
+            class="badge mono tabular"
+          >{{ j.left_table }} ⋈ {{ j.right_table }} ({{ j.frequency }})</span>
+        </div>
         <div v-if="files.length" class="lineage-source-search-bar">
           <div class="lineage-table-search-wrap">
             <Icon name="search" :size="12" />

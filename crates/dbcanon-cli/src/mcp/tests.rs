@@ -343,7 +343,10 @@ fn mcp_stdio_lifecycle_and_five_readonly_tools_work_without_credentials() {
             "get_masking_view_sql",
             "save_sql_query",
             "propose_annotation_note",
-            "save_lineage_cleaning_rule"
+            "save_lineage_cleaning_rule",
+            "get_table_heat_and_joins",
+            "compile_metric_sql",
+            "run_golden_sql_eval"
         ]
     );
 
@@ -1334,7 +1337,7 @@ fn mcp_diff_environments_detects_table_and_column_drift() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(tool_names.len(), 49);
+    assert_eq!(tool_names.len(), 52);
     assert!(tool_names.contains(&"diff_environments"));
     assert!(tool_names.contains(&"save_sql_query"));
     assert!(tool_names.contains(&"propose_annotation_note"));
@@ -1736,7 +1739,7 @@ fn mcp_enterprise_tools_work_end_to_end() {
             "params": {}
         }))
         .unwrap();
-    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 49);
+    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 52);
 
     let validate = server
         .handle_value(json!({
@@ -2573,7 +2576,7 @@ fn mcp_v0134_protocol_polish_pagination_writes_resources_and_verify() {
         .handle_value(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }))
         .unwrap();
     let tools = tools_resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 49);
+    assert_eq!(tools.len(), 52);
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
         let ann = tool["annotations"].as_object().unwrap();
@@ -2853,7 +2856,7 @@ fn mcp_v0134_protocol_polish_pagination_writes_resources_and_verify() {
     ] {
         assert!(verify.get(key).is_some(), "missing verify key {key}");
     }
-    assert_eq!(verify["tool_count"], 49);
+    assert_eq!(verify["tool_count"], 52);
     assert_eq!(verify["cleaning_rule_count"], 1);
     assert_eq!(verify["saved_sql_count"], 1);
     assert_eq!(verify["open_ai_request_count"], 1);
@@ -2872,5 +2875,193 @@ fn mcp_v0134_protocol_polish_pagination_writes_resources_and_verify() {
     let ann_after = fs::read_to_string(dir.join("annotations.yaml")).unwrap();
     assert!(ann_after.contains("One row per unique customer account"));
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_v0135_semantic_recall_heat_metric_compiler_and_golden_eval() {
+    let dir = temp_dir("v0135-e2e");
+    let summary = dbcanon_core::demo::init_demo_workspace(&dir).unwrap();
+    assert!(summary.table_count > 0);
+    assert!(dir.join("demo_seed.sql").is_file());
+
+    let runtime = test_runtime();
+    let mut server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+
+    let tools_resp = server
+        .handle_value(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }))
+        .unwrap();
+    let tools = tools_resp["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 52);
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        if matches!(
+            name,
+            "get_table_heat_and_joins" | "compile_metric_sql" | "run_golden_sql_eval"
+        ) {
+            let ann = tool["annotations"].as_object().unwrap();
+            assert_eq!(ann["readOnlyHint"].as_bool(), Some(true), "{name}");
+            assert_eq!(ann["destructiveHint"].as_bool(), Some(false), "{name}");
+            assert_eq!(ann["idempotentHint"].as_bool(), Some(true), "{name}");
+            assert_eq!(ann["openWorldHint"].as_bool(), Some(false), "{name}");
+        }
+    }
+
+    let ctx_resp = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "assemble_task_context",
+                "arguments": { "query": "复购 客单价" }
+            }
+        }))
+        .unwrap();
+    let ctx_json = parse_tool_json(&ctx_resp);
+    let recalled_tables: Vec<String> = ctx_json["matched_tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["table"].as_str().map(str::to_ascii_lowercase))
+        .collect();
+    assert!(
+        recalled_tables
+            .iter()
+            .any(|t| t.contains("ads_member_repurchase") || t.contains("ods_orders")),
+        "expected ads_member_repurchase or ods_orders in {recalled_tables:?}"
+    );
+
+    let search_resp = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "search_semantics",
+                "arguments": { "query": "复购 客单价" }
+            }
+        }))
+        .unwrap();
+    let search_json = parse_tool_json(&search_resp);
+    let search_tables: Vec<String> = search_json["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["name"].as_str().map(str::to_ascii_lowercase))
+        .collect();
+    assert!(
+        search_tables
+            .iter()
+            .any(|t| t.contains("ads_member_repurchase") || t.contains("ods_orders")),
+        "expected ads_member_repurchase or ods_orders in search_semantics {search_tables:?}"
+    );
+
+    let heat_resp = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "get_table_heat_and_joins",
+                "arguments": { "tier": "all", "limit": 50 }
+            }
+        }))
+        .unwrap();
+    let heat_json = parse_tool_json(&heat_resp);
+    assert_eq!(heat_json["available"], true);
+    assert!(heat_json["hot_count"].as_u64().unwrap_or(0) > 0);
+    assert!(!heat_json["frequent_joins"].as_array().unwrap().is_empty());
+
+    let metric_resp = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "compile_metric_sql",
+                "arguments": { "metric": "gmv", "limit": 20 }
+            }
+        }))
+        .unwrap();
+    let metric_json = parse_tool_json(&metric_resp);
+    let sql = metric_json["sql"].as_str().unwrap_or("");
+    assert!(
+        sql.to_ascii_uppercase().contains("SELECT"),
+        "expected SELECT SQL, got: {sql}"
+    );
+
+    let eval_resp = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "run_golden_sql_eval",
+                "arguments": {}
+            }
+        }))
+        .unwrap();
+    let eval_json = parse_tool_json(&eval_resp);
+    let baseline = eval_json["baseline_avg_recall"].as_f64().unwrap();
+    let dbcanon = eval_json["dbcanon_avg_recall"].as_f64().unwrap();
+    assert!(
+        dbcanon >= baseline,
+        "expected dbcanon recall ({dbcanon}) >= baseline ({baseline})"
+    );
+    assert!(eval_json["overall_score"].as_u64().unwrap() > 0);
+
+    let res_list = server
+        .handle_value(
+            json!({ "jsonrpc": "2.0", "id": 7, "method": "resources/list", "params": {} }),
+        )
+        .unwrap();
+    let uris: Vec<&str> = res_list["result"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["uri"].as_str().unwrap())
+        .collect();
+    let fixed_count = uris
+        .iter()
+        .filter(|u| !u.starts_with("dbcanon://table/"))
+        .count();
+    assert_eq!(fixed_count, 13, "expected 13 fixed resources, got {uris:?}");
+    for expected in ["dbcanon://project/heat", "dbcanon://eval/golden"] {
+        assert!(uris.contains(&expected), "missing resource {expected}");
+        let read = server
+            .handle_value(json!({
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "resources/read",
+                "params": { "uri": expected }
+            }))
+            .unwrap();
+        let txt = read["result"]["contents"][0]["text"].as_str().unwrap();
+        let _: Value = serde_json::from_str(txt).unwrap();
+    }
+
+    let assets_resp = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": { "name": "get_project_assets", "arguments": {} }
+        }))
+        .unwrap();
+    let assets_json = parse_tool_json(&assets_resp);
+    assert_eq!(assets_json["query_heat"]["available"], true);
+
+    let portal_out = dir.join("portal.html");
+    crate::v0135_cmd::run_portal_export(&dir, Some(&portal_out)).unwrap();
+    assert!(portal_out.is_file());
+    let demo_out = temp_dir("v0135-demo-cmd");
+    crate::v0135_cmd::run_demo(crate::v0135_cmd::DemoCommand::Init {
+        dir: demo_out.clone(),
+    })
+    .unwrap();
+    assert!(demo_out.join("demo_seed.sql").is_file());
+
+    let _ = fs::remove_dir_all(&demo_out);
     let _ = fs::remove_dir_all(&dir);
 }

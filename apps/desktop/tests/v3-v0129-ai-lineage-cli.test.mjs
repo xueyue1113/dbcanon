@@ -121,7 +121,8 @@ test("v0.1.32 bundles CLI sidecar and supports lockstep MCP auto-upgrade + 1-cli
   assert.match(stageScript, /dbcanon-cli/);
   assert.match(packageSh, /stage-cli-sidecar\.mjs/);
   assert.match(releaseYml, /stage-cli-sidecar\.mjs/);
-  assert.match(releaseMacYml, /stage-cli-sidecar\.mjs/);
+  assert.match(releaseMacYml, /crates\/dbcanon-desktop\/binaries\/dbcanon-/);
+  assert.match(releaseMacYml, /tauri\.sidecar\.conf\.json/);
   assert.match(settingsConn, /agentInstallCliPath/);
   assert.match(settingsConn, /isBundledCli/);
   assert.match(settingsConn, /随版本自动升级/);

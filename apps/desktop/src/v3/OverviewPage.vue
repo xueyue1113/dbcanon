@@ -20,6 +20,7 @@ import {
   workload,
   projectRoot,
   runDemo,
+  runDemoWorkspace,
   runScan,
   state,
   t,
@@ -1738,6 +1739,7 @@ apply();
         <p class="section-note">{{ t("emptyHint") }}</p>
         <div class="overview-row-actions">
           <button class="dc-btn dc-btn--primary" @click="state.connEditId = ''; state.connOpen = true">{{ t("emptyConnect") }}</button>
+          <button class="dc-btn" :disabled="state.busy !== ''" @click="runDemoWorkspace()">{{ state.lang === "en" ? "Try Built-in Warehouse Demo" : "一键体验内置数仓 Demo" }}</button>
           <button class="dc-btn" @click="runDemo()">{{ t("emptyDemo") }}</button>
         </div>
         <div class="onboarding-steps">

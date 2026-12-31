@@ -17,6 +17,7 @@ pub mod impact;
 pub mod knowledge;
 pub mod markdown;
 pub mod model_export;
+pub mod portal;
 pub mod presets;
 pub mod quality_export;
 pub mod registry;

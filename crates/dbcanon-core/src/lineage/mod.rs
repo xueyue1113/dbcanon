@@ -5,6 +5,7 @@
 //! `analyze_files` parses what it can, `apply_ai_candidates` merges semantic proposals only after
 //! verification, and both end with the same twelve verification rules.
 
+pub mod auto_ingest;
 pub mod builder;
 pub mod feedback;
 pub mod impact;
@@ -19,6 +20,7 @@ pub mod verify;
 #[cfg(test)]
 mod eval;
 
+pub use auto_ingest::{parse_dbt_or_scheduler_summary, AutoIngestSummary};
 pub use model::*;
 pub use store::{
     delete_graph, list_graphs, load_graph, review_edge, review_edges_batch, save_graph,
@@ -109,6 +111,12 @@ pub fn expand_input_files(inputs: &[LineageInputFile]) -> Vec<LineageInputFile> 
             }
             FileKind::Markdown | FileKind::Text => {
                 let ext = builder::file_extension(&input.name).unwrap_or_default();
+                if ext == "json" || ext == "jsonl" {
+                    if let Some(auto_files) = auto_ingest::expand_json_input(&input.content) {
+                        expanded.extend(auto_files);
+                        continue;
+                    }
+                }
                 let tasks = if ext == "json" || ext == "jsonl" {
                     parse_files::extract_json_sql_tasks(&input.content)
                 } else {

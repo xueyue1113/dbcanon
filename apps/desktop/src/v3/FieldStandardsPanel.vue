@@ -36,8 +36,10 @@ import {
   type PolicyPreset,
   type PolicyRulesCheckView,
 } from "./api/ai";
+import { metricCompileSql } from "./api/catalog";
+import { useQueryPreset } from "./queryBus";
 import { tryCopyText } from "./clipboard";
-import { loadOverview, loadProjectStatus, openTable, projectRoot, t, toast, showToast } from "./state";
+import { go, loadOverview, loadProjectStatus, openTable, projectRoot, state, t, toast, showToast } from "./state";
 
 const report = ref<FieldStandardReport | null>(null);
 const selectedRule = ref<string>("all");
@@ -60,9 +62,65 @@ const PACK_TO_POLICY: Record<StandardsPack, PolicyPreset> = {
   ecommerce: "ecommerce",
   saas: "pii",
 };
-type PanelTab = "checks" | "glossary" | "codesets";
+type PanelTab = "checks" | "glossary" | "codesets" | "metrics";
+
+interface MetricRow {
+  name: string;
+  display_name: string;
+  formula: string;
+  grain: string;
+  description: string;
+}
 
 const panelTab = ref<PanelTab>("checks");
+const stdMetrics = ref<MetricRow[]>([]);
+const metricBusyName = ref("");
+
+function normalizeMetrics(raw: unknown): MetricRow[] {
+  const rec = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const list = Array.isArray(rec.metrics)
+    ? rec.metrics
+    : Array.isArray(rec.items)
+      ? rec.items
+      : Array.isArray(raw)
+        ? raw
+        : [];
+  return list
+    .map((item) => {
+      const m = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+      const name = String(m.name ?? m.id ?? m.code ?? "").trim();
+      if (!name) return null;
+      return {
+        name,
+        display_name: String(m.display_name ?? m.cn_name ?? m.label ?? name).trim(),
+        formula: String(m.formula ?? m.expression ?? m.expr ?? "").trim(),
+        grain: String(m.grain ?? m.time_grain ?? "").trim(),
+        description: String(m.description ?? m.desc ?? "").trim(),
+      };
+    })
+    .filter((item): item is MetricRow => item !== null);
+}
+
+async function handleCompileMetricSql(m: MetricRow): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || metricBusyName.value) return;
+  metricBusyName.value = m.name;
+  try {
+    const res = await metricCompileSql({ project_root: root, metric: m.name });
+    useQueryPreset(res.sql, res.display_name || res.metric_name);
+    go("query");
+    showToast(
+      state.lang === "en"
+        ? `Compiled SQL for ${res.display_name || res.metric_name}`
+        : `已生成指标「${res.display_name || res.metric_name}」的标准 SQL`,
+      { tone: "success" },
+    );
+  } catch (reason) {
+    showToast(String(reason), { tone: "error" });
+  } finally {
+    metricBusyName.value = "";
+  }
+}
 const stdLoading = ref(false);
 const stdError = ref("");
 const stdSaving = ref(false);
@@ -84,6 +142,7 @@ const panelTabItems = computed<SegmentedTabItem[]>(() => [
   { value: "checks", label: t("fsTabChecks") },
   { value: "glossary", label: t("fsTabGlossary"), count: stdTerms.value.length + stdRoots.value.length || undefined },
   { value: "codesets", label: t("fsTabCodesets"), count: stdCodesets.value.length || undefined },
+  { value: "metrics", label: state.lang === "en" ? "Metrics" : "指标", count: stdMetrics.value.length || undefined },
 ]);
 
 const visibleRoots = computed(() => filterRoots(stdRoots.value, glossaryQuery.value));
@@ -113,6 +172,7 @@ async function loadStandardsBundle(): Promise<void> {
     stdRoots.value = [];
     stdTerms.value = [];
     stdCodesets.value = [];
+    stdMetrics.value = [];
     stdGlossaryDirty.value = false;
     stdCodesetsDirty.value = false;
     return;
@@ -126,6 +186,7 @@ async function loadStandardsBundle(): Promise<void> {
     stdRoots.value = normalizeWordRoots(bundle?.glossary?.roots);
     stdTerms.value = normalizeGlossaryTerms(bundle?.glossary?.terms);
     stdCodesets.value = normalizeCodesets(bundle?.codesets?.codesets);
+    stdMetrics.value = normalizeMetrics(bundle?.metrics);
     stdGlossaryDirty.value = false;
     stdCodesetsDirty.value = false;
     editingRootIdx.value = null;
@@ -1280,6 +1341,60 @@ onMounted(() => {
               </table>
             </div>
           </article>
+        </div>
+      </section>
+    </template>
+
+    <template v-else-if="panelTab === 'metrics'">
+      <section class="pc-section" :aria-label="state.lang === 'en' ? 'Metrics' : '指标'">
+        <div class="pc-head">
+          <div class="pc-head-text">
+            <h3 class="pc-title">{{ state.lang === "en" ? "Semantic Metrics" : "语义指标定义" }}</h3>
+          </div>
+          <div class="pc-head-actions">
+            <button type="button" class="btn btn-sm" :disabled="stdLoading || !projectRoot" @click="loadStandardsBundle()">
+              {{ t("stdReloadBtn") }}
+            </button>
+          </div>
+        </div>
+        <div v-if="!projectRoot" class="ai-req-empty">
+          <p class="section-note">{{ t("fsNoProject") }}</p>
+        </div>
+        <div v-else-if="!stdMetrics.length" class="pc-empty">
+          <div class="pc-empty-title">{{ state.lang === "en" ? "No metrics defined yet" : "暂未定义指标" }}</div>
+          <p class="pc-empty-hint">{{ state.lang === "en" ? "Initialize a standards pack or define metrics in standards/metrics.yaml." : "可初始化行业标准包或在 standards/metrics.yaml 中维护指标。" }}</p>
+        </div>
+        <div v-else class="table-wrap pc-table-wrap">
+          <table class="precision-table pc-table">
+            <thead>
+              <tr>
+                <th>{{ state.lang === "en" ? "Metric" : "指标名" }}</th>
+                <th>{{ state.lang === "en" ? "Display Name" : "中文名" }}</th>
+                <th>{{ state.lang === "en" ? "Formula" : "口径公式" }}</th>
+                <th>{{ state.lang === "en" ? "Grain" : "粒度" }}</th>
+                <th class="std-col-actions">{{ t("stdColActions") }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="m in stdMetrics" :key="m.name">
+                <td class="dc-mono std-strong">{{ m.name }}</td>
+                <td>{{ m.display_name || "—" }}</td>
+                <td class="dc-mono">{{ m.formula || "—" }}</td>
+                <td>{{ m.grain || "—" }}</td>
+                <td class="std-col-actions">
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-primary"
+                    :disabled="metricBusyName !== '' || !projectRoot"
+                    @click="handleCompileMetricSql(m)"
+                  >
+                    <Icon name="play" :size="12" />
+                    <span>{{ metricBusyName === m.name ? (state.lang === "en" ? "Compiling..." : "生成中...") : (state.lang === "en" ? "Compile SQL" : "生成标准 SQL") }}</span>
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </section>
     </template>

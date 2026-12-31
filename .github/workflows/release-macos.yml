@@ -47,10 +47,18 @@ jobs:
           fi
 
   cli-macos:
-    name: Build CLI (apple-darwin)
+    name: Build CLI (${{ matrix.target }})
     needs: preflight
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+    env:
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -58,36 +66,39 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: ${{ matrix.target }}
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          key: cli-${{ matrix.target }}
+          shared-key: macos-release-v1
 
-      - name: Build and package CLI archives (macOS)
+      - name: Build and package CLI archive (macOS)
         shell: bash
         run: |
-          mkdir -p dist-cli
-          for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            cargo build --release -p dbcanon-cli --all-features --target "$target"
-            rm -rf dist-cli/stage
-            mkdir -p dist-cli/stage
-            cp "target/$target/release/dbcanon" dist-cli/stage/
-            cp LICENSE README.md THIRD-PARTY-NOTICES.md dist-cli/stage/
-            tar -czf "dist-cli/dbcanon-${target}.tar.gz" -C dist-cli/stage .
-          done
+          mkdir -p dist-cli/stage
+          cargo build --release -p dbcanon-cli --all-features --target "${{ matrix.target }}"
+          cp "target/${{ matrix.target }}/release/dbcanon" dist-cli/stage/
+          cp LICENSE README.md THIRD-PARTY-NOTICES.md dist-cli/stage/
+          tar -czf "dist-cli/dbcanon-${{ matrix.target }}.tar.gz" -C dist-cli/stage .
           rm -rf dist-cli/stage
 
-      - name: Upload CLI macOS release artifacts
+      - name: Upload CLI macOS release artifact
         uses: actions/upload-artifact@v6
         with:
-          name: cli-apple-darwin
+          name: cli-${{ matrix.target }}
           path: dist-cli/*
 
   desktop-macos:
     name: Build Desktop (macos-latest)
-    needs: preflight
+    needs:
+      - preflight
+      - cli-macos
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -95,8 +106,17 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Detect host Rust target triple
+        id: host
+        shell: bash
+        run: |
+          echo "target=$(rustc -vV | sed -n 's/^host: //p')" >> "$GITHUB_OUTPUT"
+
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-macos
+          shared-key: macos-release-v1
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -123,8 +143,22 @@ jobs:
             fi
           fi
 
-      - name: Stage bundled CLI sidecar
-        run: node scripts/stage-cli-sidecar.mjs --profile release --features "sqlite mysql postgres doris clickhouse ai"
+      - name: Download prebuilt CLI artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: cli-${{ steps.host.outputs.target }}
+          path: tmp-cli-artifact
+
+      - name: Stage prebuilt CLI sidecar
+        shell: bash
+        run: |
+          target="${{ steps.host.outputs.target }}"
+          mkdir -p tmp-cli-extract crates/dbcanon-desktop/binaries
+          tar -xzf "tmp-cli-artifact/dbcanon-${target}.tar.gz" -C tmp-cli-extract
+          cp tmp-cli-extract/dbcanon "crates/dbcanon-desktop/binaries/dbcanon-${target}"
+          chmod +x "crates/dbcanon-desktop/binaries/dbcanon-${target}"
+          "./crates/dbcanon-desktop/binaries/dbcanon-${target}" --version
+          rm -rf tmp-cli-artifact tmp-cli-extract
 
       - name: Build Tauri bundle (macOS)
         working-directory: crates/dbcanon-desktop

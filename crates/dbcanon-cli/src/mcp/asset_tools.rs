@@ -3,7 +3,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dbcanon_core::active_security::{generate_masking_view_sql, load_masking_spec};
+use dbcanon_core::golden_eval::run_golden_eval;
+use dbcanon_core::metric_compiler::{compile_metric_from_project, MetricCompileRequest};
 use dbcanon_core::quality_loop::load_waiver_spec;
+use dbcanon_core::query_heat::{load_query_heat, system_query_log_templates, QUERY_HEAT_FILE};
+use dbcanon_core::semantic_recall::{expand_query_terms, score_text_with_synonyms, tokenize_raw};
 use dbcanon_core::standards::load_standards_bundle;
 use dbcanon_types::active_gov::{ColumnMaskBinding, MaskAlgorithm};
 use dbcanon_types::governance::{
@@ -25,7 +29,32 @@ const DEFAULT_PATROL_LIMIT: usize = 10;
 const MAX_PATROL_LIMIT: usize = 100;
 const DEFAULT_AUDIT_LIMIT: usize = 50;
 const MAX_AUDIT_LIMIT: usize = 200;
+const DEFAULT_HEAT_LIMIT: usize = 50;
+const MAX_HEAT_LIMIT: usize = 500;
 const MAX_EXPORT_FILES_PER_DIR: usize = 40;
+
+pub(super) fn collect_glossary_aliases(project_root: &Path) -> Vec<(String, Vec<String>)> {
+    let bundle = load_standards_bundle(project_root).unwrap_or_default();
+    let mut out = Vec::new();
+    for term in bundle.glossary.terms {
+        let mut aliases = Vec::new();
+        if !term.en_name.trim().is_empty() {
+            aliases.push(term.en_name);
+        }
+        if !term.abbr.trim().is_empty() {
+            aliases.push(term.abbr);
+        }
+        for syn in term.synonyms {
+            if !syn.trim().is_empty() {
+                aliases.push(syn);
+            }
+        }
+        if !term.cn_name.trim().is_empty() && !aliases.is_empty() {
+            out.push((term.cn_name, aliases));
+        }
+    }
+    out
+}
 
 fn is_cjk_char(c: char) -> bool {
     ('\u{4E00}'..='\u{9FFF}').contains(&c) || ('\u{3400}'..='\u{4DBF}').contains(&c)
@@ -736,6 +765,23 @@ fn build_assets_core(
     let semantic_audit = read_semantic_audit_raw(project_root, Some("all"), None, 0);
     let (waivers_count, _) = read_waivers_json(project_root);
     let ai_reqs = read_ai_requests_summary(project_root);
+    let query_heat = match load_query_heat(project_root) {
+        Some(ref report) => json!({
+            "available": true,
+            "path": QUERY_HEAT_FILE,
+            "generated_at": report.generated_at,
+            "total_queries_parsed": report.total_queries_parsed,
+            "hot_count": report.hot_count,
+            "warm_count": report.warm_count,
+            "cold_count": report.cold_count,
+            "zombie_count": report.zombie_count,
+            "frequent_joins_count": report.frequent_joins.len(),
+        }),
+        None => json!({
+            "available": false,
+            "path": QUERY_HEAT_FILE,
+        }),
+    };
 
     let bundle = load_standards_bundle(project_root).unwrap_or_default();
     let dbcanon_dir = project_root.join(".dbcanon");
@@ -841,6 +887,7 @@ fn build_assets_core(
             "dismissed_count": ai_reqs["dismissed_count"],
             "total_count": ai_reqs["total_count"],
         },
+        "query_heat": query_heat,
         "standards": standards,
         "exports": exports,
         "recommended_next_tools": tips,
@@ -986,7 +1033,10 @@ impl<'a> McpServer<'a> {
         include_saved_sql: bool,
     ) -> Value {
         let project_root = self.context.project_root();
-        let tokens = tokenize_query(query);
+        let glossary_aliases = collect_glossary_aliases(&project_root);
+        let raw_tokens = tokenize_raw(query);
+        let expanded_tokens = expand_query_terms(query, &glossary_aliases);
+        let tokens = expanded_tokens.clone();
         let query_lower = query.trim().to_ascii_lowercase();
         let explicit_lower: BTreeSet<String> = explicit_tables
             .iter()
@@ -1005,20 +1055,26 @@ impl<'a> McpServer<'a> {
             if !query_lower.is_empty() && (t_lower == query_lower || t_bare == query_lower) {
                 score += 500;
             }
-            score += score_text(&t_lower, &tokens, 20);
+            let (ts, _) = score_text_with_synonyms(&t_lower, &raw_tokens, &expanded_tokens);
+            score += (ts as usize) * 4;
             if let Some(comment) = table.comment.as_deref() {
-                score += score_text(&comment.to_ascii_lowercase(), &tokens, 12);
+                let (cs, _) = score_text_with_synonyms(comment, &raw_tokens, &expanded_tokens);
+                score += (cs as usize) * 2;
             }
             if let Some(note) = self.context.lookup_table_note(&table.name) {
-                score += score_text(&note.to_ascii_lowercase(), &tokens, 15);
+                let (ns, _) = score_text_with_synonyms(note, &raw_tokens, &expanded_tokens);
+                score += (ns as usize) * 3;
             }
             for col in &table.columns {
-                score += score_text(&col.name.to_ascii_lowercase(), &tokens, 6);
+                let (cs, _) = score_text_with_synonyms(&col.name, &raw_tokens, &expanded_tokens);
+                score += cs as usize;
                 if let Some(c) = col.comment.as_deref() {
-                    score += score_text(&c.to_ascii_lowercase(), &tokens, 8);
+                    let (ccs, _) = score_text_with_synonyms(c, &raw_tokens, &expanded_tokens);
+                    score += (ccs as usize) * 2;
                 }
                 if let Some(n) = col.note.as_deref() {
-                    score += score_text(&n.to_ascii_lowercase(), &tokens, 8);
+                    let (cns, _) = score_text_with_synonyms(n, &raw_tokens, &expanded_tokens);
+                    score += (cns as usize) * 2;
                 }
             }
             if score > 0 {
@@ -1067,9 +1123,12 @@ impl<'a> McpServer<'a> {
                     ) {
                         pii_cols.push(col.name.clone());
                     }
-                    let mut cscore = score_text(&col.name.to_ascii_lowercase(), &tokens, 10);
+                    let (name_s, _) =
+                        score_text_with_synonyms(&col.name, &raw_tokens, &expanded_tokens);
+                    let mut cscore = (name_s as usize) * 2;
                     if let Some(c) = col.comment.as_deref() {
-                        cscore += score_text(&c.to_ascii_lowercase(), &tokens, 8);
+                        let (cs, _) = score_text_with_synonyms(c, &raw_tokens, &expanded_tokens);
+                        cscore += (cs as usize) * 2;
                     }
                     if col.primary_key {
                         cscore += 5;
@@ -1549,5 +1608,161 @@ impl<'a> McpServer<'a> {
             "sql": sql,
         });
         tool_result_ok(req_id, &payload)
+    }
+
+    pub(super) fn build_query_heat_json(&self, tier: &str, limit: usize) -> Value {
+        let project_root = self.context.project_root();
+        let Some(report) = load_query_heat(&project_root) else {
+            let templates: Vec<Value> = system_query_log_templates()
+                .into_iter()
+                .map(|(engine, sql)| json!({ "engine": engine, "sql": sql }))
+                .collect();
+            return json!({
+                "available": false,
+                "path": QUERY_HEAT_FILE,
+                "system_query_log_templates": templates,
+            });
+        };
+        let tier_lower = tier.trim().to_ascii_lowercase();
+        let filter_all = tier_lower.is_empty() || tier_lower == "all";
+        let tables: Vec<_> = report
+            .tables
+            .into_iter()
+            .filter(|t| filter_all || t.tier.eq_ignore_ascii_case(&tier_lower))
+            .take(limit)
+            .collect();
+        json!({
+            "available": true,
+            "path": QUERY_HEAT_FILE,
+            "generated_at": report.generated_at,
+            "source_format": report.source_format,
+            "total_queries_parsed": report.total_queries_parsed,
+            "hot_count": report.hot_count,
+            "warm_count": report.warm_count,
+            "cold_count": report.cold_count,
+            "zombie_count": report.zombie_count,
+            "tier_filter": if filter_all { "all".to_string() } else { tier_lower },
+            "tables": tables,
+            "frequent_joins": report.frequent_joins,
+            "inferred_lineage": report.inferred_lineage,
+            "zombie_tables": report.zombie_tables,
+            "warnings": report.warnings,
+        })
+    }
+
+    pub(super) fn call_get_table_heat_and_joins(
+        &self,
+        req_id: Value,
+        args: &Map<String, Value>,
+    ) -> Value {
+        let tier = match optional_string_arg(args, "tier") {
+            Ok(v) => v.unwrap_or_else(|| "all".to_string()),
+            Err(m) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, m),
+        };
+        let tier_lower = tier.to_ascii_lowercase();
+        if !matches!(
+            tier_lower.as_str(),
+            "hot" | "warm" | "cold" | "zombie" | "all"
+        ) {
+            return jsonrpc_error(
+                req_id,
+                ERR_INVALID_PARAMS,
+                format!("Invalid params: unsupported tier '{tier}'"),
+            );
+        }
+        let limit = match optional_positive_int_arg(args, "limit", MAX_HEAT_LIMIT as u64) {
+            Ok(v) => v.map(|n| n as usize).unwrap_or(DEFAULT_HEAT_LIMIT),
+            Err(m) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, m),
+        };
+        let payload = self.build_query_heat_json(&tier_lower, limit);
+        tool_result_ok(req_id, &payload)
+    }
+
+    pub(super) fn call_compile_metric_sql(
+        &self,
+        req_id: Value,
+        args: &Map<String, Value>,
+    ) -> Value {
+        let metric = match required_string_arg(args, "metric") {
+            Ok(v) => v,
+            Err(m) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, m),
+        };
+        let dimensions = match optional_string_array_arg(args, "dimensions") {
+            Ok(v) => v,
+            Err(m) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, m),
+        };
+        let date_from = match optional_string_arg(args, "date_from") {
+            Ok(v) => v,
+            Err(m) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, m),
+        };
+        let date_to = match optional_string_arg(args, "date_to") {
+            Ok(v) => v,
+            Err(m) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, m),
+        };
+        let time_column = match optional_string_arg(args, "time_column") {
+            Ok(v) => v,
+            Err(m) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, m),
+        };
+        let where_clauses = match optional_string_array_arg(args, "where_clauses") {
+            Ok(v) => v,
+            Err(m) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, m),
+        };
+        let limit = match optional_positive_int_arg(args, "limit", 100_000) {
+            Ok(v) => v.map(|n| n as usize),
+            Err(m) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, m),
+        };
+        let dialect = match optional_string_arg(args, "dialect") {
+            Ok(v) => v,
+            Err(m) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, m),
+        };
+        let req = MetricCompileRequest {
+            metric,
+            dimensions,
+            date_from,
+            date_to,
+            time_column,
+            where_clauses,
+            limit,
+            dialect,
+        };
+        let project_root = self.context.project_root();
+        match compile_metric_from_project(&project_root, &req) {
+            Ok(compiled) => tool_result_ok(req_id, &compiled),
+            Err(err) => tool_result_error(req_id, err),
+        }
+    }
+
+    pub(super) fn call_run_golden_sql_eval(
+        &self,
+        req_id: Value,
+        _args: &Map<String, Value>,
+    ) -> Value {
+        let project_root = self.context.project_root();
+        match run_golden_eval(&project_root) {
+            Ok(report) => tool_result_ok(req_id, &report),
+            Err(err) => tool_result_error(req_id, err),
+        }
+    }
+}
+
+fn optional_string_array_arg(args: &Map<String, Value>, key: &str) -> Result<Vec<String>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(arr)) => {
+            let mut out = Vec::new();
+            for item in arr {
+                let Some(s) = item.as_str() else {
+                    return Err(format!("Invalid params: '{key}' entries must be strings"));
+                };
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    out.push(trimmed.to_string());
+                }
+            }
+            Ok(out)
+        }
+        Some(_) => Err(format!(
+            "Invalid params: '{key}' must be an array of strings"
+        )),
     }
 }

@@ -32,7 +32,12 @@ import {
   type StudioSession,
   type YamlDiffCard,
 } from "./api/studio";
-import { annotationSave, tableNoteSave } from "./api/catalog";
+import {
+  annotationSave,
+  evalGoldenRun,
+  tableNoteSave,
+  type GoldenEvalReportView,
+} from "./api/catalog";
 import { tauriQueryBackend } from "../api/query-backend";
 import { useQueryPreset } from "./queryBus";
 import {
@@ -64,6 +69,30 @@ const activeSessionId = ref(
 );
 const sessionsOpen = ref(false);
 const contextOpen = ref(false);
+const evalBusy = ref(false);
+const evalReport = ref<GoldenEvalReportView | null>(null);
+const evalCasesOpen = ref(false);
+
+async function runGoldenEval(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || evalBusy.value) return;
+  evalBusy.value = true;
+  try {
+    const res = await evalGoldenRun({ project_root: root });
+    evalReport.value = res;
+    evalCasesOpen.value = false;
+    showToast(
+      state.lang === "en"
+        ? `KB eval done: ${res.overall_score}/100 (${res.passed_cases}/${res.total_cases} passed)`
+        : `知识库评测完成：${res.overall_score}/100（通过 ${res.passed_cases}/${res.total_cases} 题）`,
+      { tone: "success" },
+    );
+  } catch (reason) {
+    showToast(String(reason), { tone: "error" });
+  } finally {
+    evalBusy.value = false;
+  }
+}
 const sessionFilter = ref<"active" | "archived">("active");
 const sessionSearch = ref("");
 const renamingSessionId = ref("");
@@ -753,6 +782,15 @@ watch(
       <div class="studio-col-head">
         <span class="studio-col-title">{{ t("studioSessions") }}</span>
         <div class="studio-col-head-actions">
+          <button
+            type="button"
+            class="btn btn-sm"
+            :disabled="evalBusy || !projectRoot"
+            @click="runGoldenEval"
+          >
+            <Icon name="barChart" :size="12" />
+            <span>{{ evalBusy ? (state.lang === "en" ? "Evaluating..." : "评测中...") : (state.lang === "en" ? "Eval AI KB" : "评测 AI 知识库") }}</span>
+          </button>
           <button type="button" class="btn btn-sm" @click="createNewSession">
             <Icon name="plus" :size="12" />
             <span>{{ t("studioNewSession") }}</span>
@@ -929,6 +967,15 @@ watch(
               {{ t(persona.labelKey) }}
             </option>
           </select>
+          <button
+            type="button"
+            class="btn btn-sm"
+            :disabled="evalBusy || !projectRoot"
+            @click="runGoldenEval"
+          >
+            <Icon name="barChart" :size="12" />
+            <span>{{ evalBusy ? (state.lang === "en" ? "Evaluating..." : "评测中...") : (state.lang === "en" ? "Eval AI KB" : "评测 AI 知识库") }}</span>
+          </button>
           <button type="button" class="btn btn-sm" @click="createNewSession">
             <Icon name="plus" :size="12" />
             <span>{{ t("studioNewSession") }}</span>
@@ -945,6 +992,32 @@ watch(
           </button>
         </div>
       </header>
+
+      <div v-if="evalReport" class="card" style="margin: 8px 16px 0; padding: 8px 12px;">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;justify-content:space-between;">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;" class="tabular">
+            <span class="chip">{{ state.lang === "en" ? `Baseline ${(evalReport.baseline_avg_recall * 100).toFixed(0)}% → dbcanon ${(evalReport.dbcanon_avg_recall * 100).toFixed(0)}% (${evalReport.recall_gain_pct >= 0 ? "+" : ""}${evalReport.recall_gain_pct.toFixed(1)}%)` : `基线召回 ${(evalReport.baseline_avg_recall * 100).toFixed(0)}% → dbcanon ${(evalReport.dbcanon_avg_recall * 100).toFixed(0)}% (${evalReport.recall_gain_pct >= 0 ? "+" : ""}${evalReport.recall_gain_pct.toFixed(1)}%)` }}</span>
+            <span class="badge">{{ state.lang === "en" ? `Score ${evalReport.overall_score}/100` : `综合分 ${evalReport.overall_score}/100` }}</span>
+            <span class="badge">{{ state.lang === "en" ? `Passed ${evalReport.passed_cases}/${evalReport.total_cases}` : `通过 ${evalReport.passed_cases}/${evalReport.total_cases} 题` }}</span>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-sm btn-quiet" @click="evalCasesOpen = !evalCasesOpen">
+              {{ evalCasesOpen ? (state.lang === "en" ? "Hide cases" : "收起明细") : (state.lang === "en" ? "Show cases" : "展开明细") }}
+            </button>
+            <button type="button" class="btn btn-sm btn-quiet" @click="evalReport = null">
+              <Icon name="close" :size="12" />
+            </button>
+          </div>
+        </div>
+        <div v-if="evalCasesOpen" style="margin-top:8px;display:flex;flex-direction:column;gap:4px;max-height:180px;overflow:auto;">
+          <div v-for="c in evalReport.cases" :key="c.id" style="display:flex;align-items:center;gap:8px;font-size:12px;">
+            <span class="badge">{{ c.passed ? "PASS" : "FAIL" }}</span>
+            <span class="mono muted">{{ c.id }}</span>
+            <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ c.question }}</span>
+            <span class="muted tabular">{{ (c.baseline_recall * 100).toFixed(0) }}% → {{ (c.dbcanon_recall * 100).toFixed(0) }}%</span>
+          </div>
+        </div>
+      </div>
 
       <div v-if="storageSettings.airGappedMode || !isAiConfigured" class="studio-notice-banner">
         <span class="studio-notice-text">

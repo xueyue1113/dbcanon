@@ -88,6 +88,15 @@ pub enum PortalCommand {
         #[arg(long, default_value = "L4", value_name = "L1|L2|L3|L4")]
         max_level: String,
     },
+    #[command(
+        about = "Export a rich offline static data governance portal HTML with lineage, heat, glossary, and metrics."
+    )]
+    Export {
+        #[arg(long, default_value = ".", value_name = "DIR")]
+        project_dir: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -414,6 +423,9 @@ pub fn run_portal(command: PortalCommand) -> CliResult {
             fs::write(&out_path, html)?;
             println!("wrote static catalog portal: {}", out_path.display());
             Ok(())
+        }
+        PortalCommand::Export { project_dir, out } => {
+            crate::v0135_cmd::run_portal_export(&project_dir, out.as_deref())
         }
     }
 }

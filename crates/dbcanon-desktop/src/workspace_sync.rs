@@ -130,7 +130,7 @@ fn count_lineage_graphs(root: &Path) -> usize {
 }
 
 pub(crate) fn compute_workspace_fingerprint(root: &Path) -> WorkspaceFingerprintView {
-    let area_specs: [(&str, &[&str]); 9] = [
+    let area_specs: [(&str, &[&str]); 10] = [
         ("catalog", &["snapshot.json"]),
         ("annotations", &["annotations.yaml"]),
         ("governance", &["governance.yaml", "governance.d"]),
@@ -150,6 +150,7 @@ pub(crate) fn compute_workspace_fingerprint(root: &Path) -> WorkspaceFingerprint
             "waivers",
             &[".dbcanon/waivers.yaml", ".dbcanon/masking.yaml"],
         ),
+        ("heat", &[dbcanon_core::query_heat::QUERY_HEAT_FILE]),
     ];
 
     let mut areas = BTreeMap::new();
@@ -209,7 +210,7 @@ mod tests {
         fs::create_dir_all(dir.join(".dbcanon/lineage")).unwrap();
 
         let first = compute_workspace_fingerprint(&dir);
-        assert_eq!(first.areas.len(), 9);
+        assert_eq!(first.areas.len(), 10);
         assert_eq!(first.saved_sql_count, 0);
         assert_eq!(first.lineage_graph_count, 0);
         assert_eq!(first.open_ai_requests, 0);
@@ -217,11 +218,13 @@ mod tests {
         fs::write(dir.join("queries/daily.sql"), "SELECT 1;").unwrap();
         fs::write(dir.join(".dbcanon/lineage/lg-1.json"), "{}").unwrap();
         fs::write(dir.join(".dbcanon/lineage/index.json"), "[]").unwrap();
+        fs::write(dir.join(".dbcanon/query-heat.json"), "{}").unwrap();
 
         let second = compute_workspace_fingerprint(&dir);
         assert_ne!(first.fingerprint, second.fingerprint);
         assert_ne!(first.areas.get("queries"), second.areas.get("queries"));
         assert_ne!(first.areas.get("lineage"), second.areas.get("lineage"));
+        assert_ne!(first.areas.get("heat"), second.areas.get("heat"));
         assert_eq!(first.areas.get("catalog"), second.areas.get("catalog"));
         assert_eq!(second.saved_sql_count, 1);
         assert_eq!(second.lineage_graph_count, 1);

@@ -1192,8 +1192,8 @@ defineExpose({
       <p v-if="isBundledCli" class="section-note agent-bundled-note">
         {{
           aText(
-            "已随桌面端内置，无需单独下载。每次升级桌面版时 CLI 与 MCP 自动同步升级，并支持实时热加载表注释、血缘图、已保存 SQL、巡检历史等 50 项工具与原生 MCP Resources / Prompts。",
-            "Built into the desktop app with lockstep auto-upgrades. MCP live-reloads table notes, lineage graphs, saved SQL, patrol diffs, and exposes 50 tools plus native MCP Resources & Prompts.",
+            "已随桌面端内置，无需单独下载。每次升级桌面版时 CLI 与 MCP 自动同步升级，并支持实时热加载表注释、血缘图、已保存 SQL、巡检历史等 53 项工具与原生 MCP Resources / Prompts。",
+            "Built into the desktop app with lockstep auto-upgrades. MCP live-reloads table notes, lineage graphs, saved SQL, patrol diffs, and exposes 53 tools plus native MCP Resources & Prompts.",
           )
         }}
       </p>
