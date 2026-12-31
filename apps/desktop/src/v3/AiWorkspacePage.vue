@@ -33,8 +33,10 @@ import {
   type YamlDiffCard,
 } from "./api/studio";
 import { annotationSave, tableNoteSave } from "./api/catalog";
+import { tauriQueryBackend } from "../api/query-backend";
 import { useQueryPreset } from "./queryBus";
 import {
+  activeConnection,
   aiConfig,
   go,
   loadAiConfig,
@@ -337,6 +339,42 @@ function openSqlInQuery(sql: string): void {
   go("query");
 }
 
+async function saveSqlToQueries(sql: string): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) {
+    showToast(state.lang === "zh" ? "请先打开一个项目后再保存 SQL" : "Open a project before saving SQL", { tone: "warn" });
+    return;
+  }
+  try {
+    const conn = activeConnection.value;
+    const dbTarget = conn
+      ? {
+          db_type: conn.type_key,
+          connection_name: conn.name,
+          connection_id: conn.id,
+          database: conn.database ?? null,
+          sqlite_path: conn.sqlite_path ?? null,
+          host: conn.host ?? null,
+          port: conn.port ?? null,
+          username: conn.username ?? null,
+        }
+      : {
+          db_type: "sqlite",
+          connection_name: "",
+          connection_id: null,
+          database: null,
+          sqlite_path: null,
+          host: null,
+          port: null,
+          username: null,
+        };
+    await tauriQueryBackend.savedSave(root, dbTarget, sql, false, null);
+    showToast(state.lang === "zh" ? "已保存为常用 SQL（queries/）" : "Saved to common SQL (queries/)", { tone: "success" });
+  } catch (reason) {
+    showToast(String(reason), { tone: "error" });
+  }
+}
+
 function matchLocalTables(query: string): string[] {
   const tokens = query
     .toLowerCase()
@@ -549,15 +587,30 @@ function parseSimpleYamlField(text: string, keys: string[]): string {
   return "";
 }
 
-async function applyYamlDiffToProject(card: YamlDiffCard): Promise<boolean> {
+async function applyYamlDiffToProject(card: YamlDiffCard): Promise<{ applied: boolean; target?: string; reason?: string }> {
   const root = projectRoot.value;
-  if (!root) return false;
+  if (!root) {
+    return {
+      applied: false,
+      reason: state.lang === "zh" ? "当前未打开项目，无法写入字典" : "No active project root to write dictionary",
+    };
+  }
   const fromPathMatch = /^catalog\/tables\/(.+)\.ya?ml$/i.exec(card.filePath.trim());
   const table = parseSimpleYamlField(card.after, ["table"]) || (fromPathMatch ? fromPathMatch[1] : "");
-  if (!table) return false;
+  if (!table) {
+    return {
+      applied: false,
+      reason: state.lang === "zh" ? "无法从 YAML 中解析 table 名称，请点击编辑补全后重试" : "Could not parse table name from YAML; edit and retry",
+    };
+  }
   const column = parseSimpleYamlField(card.after, ["column", "field"]);
   const note = parseSimpleYamlField(card.after, ["note", "comment", "meaning", "description", "table_note"]);
-  if (!note) return false;
+  if (!note) {
+    return {
+      applied: false,
+      reason: state.lang === "zh" ? "无法从 YAML 中解析 note/comment/description 注释内容，请编辑补全" : "Could not parse note/comment/description from YAML; edit and retry",
+    };
+  }
   if (column) {
     await annotationSave({
       project_root: root,
@@ -576,7 +629,7 @@ async function applyYamlDiffToProject(card: YamlDiffCard): Promise<boolean> {
   }
   void loadOverview();
   void loadProjectStatus();
-  return true;
+  return { applied: true, target: column ? `${table}.${column}` : table };
 }
 
 async function setDiffDecision(card: YamlDiffCard, decision: "accepted" | "rejected"): Promise<void> {
@@ -584,11 +637,14 @@ async function setDiffDecision(card: YamlDiffCard, decision: "accepted" | "rejec
   persist();
   if (decision !== "accepted") return;
   try {
-    const applied = await applyYamlDiffToProject(card);
-    if (applied) {
-      showToast(state.lang === "zh" ? "已应用到项目字典" : "Applied to project dictionary", { tone: "success" });
+    const res = await applyYamlDiffToProject(card);
+    if (res.applied) {
+      showToast(
+        state.lang === "zh" ? `已写入字典：${res.target}` : `Written to dictionary: ${res.target}`,
+        { tone: "success" },
+      );
     } else {
-      showToast(state.lang === "zh" ? "已标记采纳（建议核对后手动同步）" : "Marked accepted (review and sync manually)", { tone: "info" });
+      showToast(res.reason || (state.lang === "zh" ? "未能解析 YAML 补丁" : "Could not parse YAML patch"), { tone: "error" });
     }
   } catch (reason) {
     showToast(String(reason), { tone: "error" });
@@ -606,11 +662,14 @@ async function saveDiffEdit(card: YamlDiffCard): Promise<void> {
   editingDiffId.value = "";
   persist();
   try {
-    const applied = await applyYamlDiffToProject(card);
-    if (applied) {
-      showToast(state.lang === "zh" ? "已应用到项目字典" : "Applied to project dictionary", { tone: "success" });
+    const res = await applyYamlDiffToProject(card);
+    if (res.applied) {
+      showToast(
+        state.lang === "zh" ? `已写入字典：${res.target}` : `Written to dictionary: ${res.target}`,
+        { tone: "success" },
+      );
     } else {
-      showToast(state.lang === "zh" ? "已标记采纳（建议核对后手动同步）" : "Marked accepted (review and sync manually)", { tone: "info" });
+      showToast(res.reason || (state.lang === "zh" ? "未能解析 YAML 补丁" : "Could not parse YAML patch"), { tone: "error" });
     }
   } catch (reason) {
     showToast(String(reason), { tone: "error" });
@@ -1029,6 +1088,9 @@ watch(
             <div class="studio-card-actions">
               <button type="button" class="btn btn-sm" @click="openSqlInQuery(msg.sqlCard.sql)">
                 {{ t("studioSqlOpenQuery") }}
+              </button>
+              <button type="button" class="btn btn-sm" @click="saveSqlToQueries(msg.sqlCard.sql)">
+                {{ state.lang === "zh" ? "保存为常用 SQL" : "Save SQL" }}
               </button>
             </div>
           </div>

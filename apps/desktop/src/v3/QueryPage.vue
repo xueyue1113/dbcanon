@@ -176,6 +176,7 @@ import {
   overview,
   prefs,
   projectRoot,
+  sendSqlToLineage,
   state,
   showToast,
   t,
@@ -1293,6 +1294,25 @@ async function saveSql(): Promise<void> {
     toast(t("savedToast"));
   } catch (reason) {
     tab.error = { message: String(reason), code: null, suggestion: null };
+  }
+}
+
+async function sendActiveSqlToLineage(): Promise<void> {
+  const sql = active.value.sql.trim();
+  if (!sql) return;
+  sendSqlToLineage({ title: active.value.title || "query.sql", sql });
+}
+
+async function sendSavedSqlToLineage(entry: SavedSqlEntry): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) return;
+  try {
+    const opened = await tauriQueryBackend.savedOpen(root, entry.path);
+    if (opened?.sql?.trim()) {
+      sendSqlToLineage({ title: entry.title || "saved.sql", sql: opened.sql });
+    }
+  } catch (reason) {
+    showToast(String(reason), { tone: "error" });
   }
 }
 
@@ -2950,6 +2970,16 @@ onActivated(() => {
             </button>
             <button
               type="button"
+              class="btn btn-sm btn-quiet"
+              :disabled="active.running || !active.sql.trim()"
+              :title="qText('将当前 SQL 送入血缘分析', 'Send active SQL to Lineage')"
+              @click="sendActiveSqlToLineage()"
+            >
+              <Icon name="link" :size="12" />
+              <span>{{ qText("送入血缘分析", "To Lineage") }}</span>
+            </button>
+            <button
+              type="button"
               class="btn btn-sm"
               :class="aiBarOpen ? 'btn-primary' : 'btn-quiet'"
               :aria-expanded="aiBarOpen"
@@ -3043,6 +3073,15 @@ onActivated(() => {
                     <span class="section-note query-saved-time">{{ formatStamp(entry.updated_at, state.lang) }}</span>
                   </button>
                   <div class="ql-saved-actions">
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-ghost"
+                      :title="qText('送入血缘分析', 'Send to Lineage')"
+                      :aria-label="`${qText('送入血缘分析', 'Send to Lineage')} ${entry.title}`"
+                      @click.stop="sendSavedSqlToLineage(entry)"
+                    >
+                      <Icon name="link" :size="11" />
+                    </button>
                     <button
                       type="button"
                       class="btn btn-sm btn-ghost"

@@ -2374,6 +2374,270 @@ fn build_lineage_workspace_context(
 }
 
 #[cfg(feature = "ai")]
+fn extract_asset_keywords(question: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw in question.split(|ch: char| {
+        !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' || is_cjk_char(ch))
+    }) {
+        let token = raw.trim().to_ascii_lowercase();
+        if token.chars().count() < 2 {
+            continue;
+        }
+        if seen.insert(token.clone()) {
+            out.push(token);
+        }
+        if out.len() >= 16 {
+            break;
+        }
+    }
+    out
+}
+
+#[cfg(feature = "ai")]
+fn build_project_assets_studio_context(
+    project_root: &str,
+    question: &str,
+    max_chars: usize,
+) -> String {
+    let root = Path::new(project_root.trim());
+    if project_root.trim().is_empty() || !root.exists() {
+        return String::new();
+    }
+    let keywords = extract_asset_keywords(question);
+    let q_lower = question.to_ascii_lowercase();
+
+    let mut saved_sql_files: Vec<(String, String)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(root.join("queries")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            if !path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("sql"))
+            {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_string();
+            let content = std::fs::read_to_string(&path).unwrap_or_default();
+            saved_sql_files.push((name, content));
+        }
+    }
+    let saved_sql_count = saved_sql_files.len();
+
+    let lineage_graph_count = dbcanon_core::lineage::list_graphs(root)
+        .map(|items| items.len())
+        .unwrap_or(0);
+
+    let cleaning_rules_store: Option<crate::lineage::LineageCleaningRulesStore> =
+        std::fs::read_to_string(root.join(".dbcanon").join("lineage-cleaning-rules.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok());
+    let cleaning_rule_count = cleaning_rules_store
+        .as_ref()
+        .map(|s| s.rules.len())
+        .unwrap_or(0);
+
+    let patrol_cfg: Option<crate::patrol::StoredPatrol> =
+        std::fs::read_to_string(root.join(crate::patrol::PATROL_FILE))
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok());
+    let archive_dir = patrol_cfg
+        .as_ref()
+        .and_then(|cfg| cfg.archive_dir.as_deref())
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| root.join(dbcanon_patrol::DEFAULT_ARCHIVE_DIR));
+    let patrol_entries = dbcanon_patrol::ArchiveStore::open(&archive_dir)
+        .map(|store| store.entries().to_vec())
+        .unwrap_or_default();
+    let patrol_run_count = patrol_entries.len();
+
+    let semantic_view = dbcanon_core::semantic_check::load_audit_view(root);
+    let semantic_open_mismatches = semantic_view
+        .as_ref()
+        .map(|v| v.report.open_mismatch_count())
+        .unwrap_or(0);
+
+    let waiver_spec = dbcanon_core::quality_loop::load_waiver_spec(root).ok();
+    let waiver_count = waiver_spec.as_ref().map(|s| s.waivers.len()).unwrap_or(0);
+
+    let open_ai_request_count = dbcanon_core::ai_requests::request_counts(root)
+        .map(|c| c.open)
+        .unwrap_or(0);
+
+    let mut sections = Vec::new();
+    sections.push(format!(
+        "Inventory: saved_sql={saved_sql_count}, lineage_graphs={lineage_graph_count}, cleaning_rules={cleaning_rule_count}, patrol_runs={patrol_run_count}, semantic_open_mismatches={semantic_open_mismatches}, waivers={waiver_count}, open_ai_requests={open_ai_request_count}"
+    ));
+
+    if !saved_sql_files.is_empty() {
+        let wants_sql_fallback =
+            q_lower.contains("sql") || question.contains("查询") || question.contains("报表");
+        let mut scored: Vec<(usize, &str, &str)> = saved_sql_files
+            .iter()
+            .map(|(name, content)| {
+                let hay = format!(
+                    "{}\n{}",
+                    name.to_ascii_lowercase(),
+                    content.to_ascii_lowercase()
+                );
+                let score = keywords
+                    .iter()
+                    .filter(|kw| hay.contains(kw.as_str()))
+                    .count();
+                (score, name.as_str(), content.as_str())
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+        let sql_lines: Vec<String> = scored
+            .into_iter()
+            .filter(|(score, _, _)| *score > 0 || wants_sql_fallback)
+            .take(3)
+            .map(|(_, name, content)| format!("- queries/{name}: {}", truncate_chars(content, 180)))
+            .collect();
+        if !sql_lines.is_empty() {
+            sections.push(format!("Saved SQL snippets:\n{}", sql_lines.join("\n")));
+        }
+    }
+
+    if patrol_cfg.is_some() || !patrol_entries.is_empty() {
+        let mut sorted = patrol_entries;
+        sorted.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        if let Some(latest) = sorted.first() {
+            let enabled = patrol_cfg.as_ref().is_some_and(|c| c.enabled);
+            sections.push(format!(
+                "Latest patrol: enabled={enabled}, latest_at={}, id={}, tables={}, issues={}, changes={}, delta_new={}, delta_resolved={}",
+                latest.created_at,
+                latest.id,
+                latest.table_count,
+                latest.issue_count,
+                latest.change_total,
+                latest.delta_new_issues,
+                latest.delta_resolved_issues
+            ));
+        } else if let Some(cfg) = patrol_cfg.as_ref() {
+            sections.push(format!(
+                "Latest patrol: enabled={}, interval_hours={}, runs=0",
+                cfg.enabled, cfg.interval_hours
+            ));
+        }
+    }
+
+    if let Some(view) = semantic_view {
+        let highlights: Vec<String> = view
+            .report
+            .suspicious()
+            .take(5)
+            .map(|row| {
+                let unexpected = if row.unexpected.is_empty() {
+                    "-".to_string()
+                } else {
+                    row.unexpected
+                        .iter()
+                        .take(3)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(",")
+                };
+                format!(
+                    "- {}.{}: status={}, unexpected=[{unexpected}], note={}",
+                    row.table,
+                    row.column,
+                    row.status,
+                    truncate_chars(row.note.as_deref().unwrap_or("-"), 80)
+                )
+            })
+            .collect();
+        if !highlights.is_empty() {
+            sections.push(format!(
+                "Semantic audit mismatches (top {}):\n{}",
+                highlights.len(),
+                highlights.join("\n")
+            ));
+        }
+    }
+
+    if let Some(spec) = waiver_spec {
+        if !spec.waivers.is_empty() {
+            let lines: Vec<String> = spec
+                .waivers
+                .iter()
+                .take(5)
+                .map(|w| {
+                    format!(
+                        "- [{}] {} (expires {}): {}",
+                        w.rule_id,
+                        w.target,
+                        w.expires_at,
+                        truncate_chars(&w.reason, 80)
+                    )
+                })
+                .collect();
+            sections.push(format!("Active waivers:\n{}", lines.join("\n")));
+        }
+    }
+
+    if open_ai_request_count > 0 {
+        if let Ok(reqs) = dbcanon_core::ai_requests::list_requests(
+            root,
+            &dbcanon_core::ai_requests::AiRequestFilter {
+                status: Some(dbcanon_core::ai_requests::AiRequestStatus::Open),
+                kind: None,
+                table: None,
+            },
+        ) {
+            let lines: Vec<String> = reqs
+                .iter()
+                .take(5)
+                .map(|r| {
+                    let target = match r.column.as_deref() {
+                        Some(col) if !col.trim().is_empty() => format!("{}.{col}", r.table),
+                        _ => r.table.clone(),
+                    };
+                    format!(
+                        "- {:?} {}: {}",
+                        r.priority,
+                        target,
+                        truncate_chars(&r.question, 90)
+                    )
+                })
+                .collect();
+            if !lines.is_empty() {
+                sections.push(format!("Open AI requests:\n{}", lines.join("\n")));
+            }
+        }
+    }
+
+    if let Some(store) = cleaning_rules_store {
+        if !store.rules.is_empty() {
+            let active = store
+                .active_rule_id
+                .as_deref()
+                .and_then(|id| store.rules.iter().find(|r| r.id == id))
+                .or_else(|| store.rules.first());
+            if let Some(rule) = active {
+                sections.push(format!(
+                    "Lineage cleaning rules (count={}): active={} ({})",
+                    store.rules.len(),
+                    rule.name,
+                    truncate_chars(&rule.hint, 120)
+                ));
+            }
+        }
+    }
+
+    truncate_block_chars(&sections.join("\n\n"), max_chars)
+}
+
+#[cfg(feature = "ai")]
 fn truncate_block_chars(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_string();
@@ -2512,6 +2776,7 @@ async fn run_studio_chat(input: AiStudioChatInput) -> Result<AiStudioChatView, A
         let mut schema_block = String::new();
         let mut issues_block = String::new();
         let mut lineage_block = String::new();
+        let mut assets_block = String::new();
         if !root_str.is_empty() {
             let paths = ProjectPaths::new(root_str);
             if let Ok(snapshot) = annotated_snapshot(Path::new(root_str)) {
@@ -2555,6 +2820,13 @@ async fn run_studio_chat(input: AiStudioChatInput) -> Result<AiStudioChatView, A
                 redactions_count += san_lineage.redactions_count;
                 lineage_block = san_lineage.text;
                 citations.extend(lineage_citations);
+            }
+            let raw_assets =
+                build_project_assets_studio_context(root_str, &sanitized_prompt, 2_800);
+            if !raw_assets.is_empty() {
+                let san_assets = sanitizer.sanitize(&raw_assets);
+                redactions_count += san_assets.redactions_count;
+                assets_block = san_assets.text;
             }
         }
 
@@ -2609,6 +2881,9 @@ async fn run_studio_chat(input: AiStudioChatInput) -> Result<AiStudioChatView, A
         }
         if !lineage_block.is_empty() {
             system_parts.push(format!("Saved lineage context:\n{lineage_block}"));
+        }
+        if !assets_block.is_empty() {
+            system_parts.push(format!("Project assets context:\n{assets_block}"));
         }
         if !kb_block.is_empty() {
             system_parts.push(format!("Knowledge base snippets:\n{kb_block}"));

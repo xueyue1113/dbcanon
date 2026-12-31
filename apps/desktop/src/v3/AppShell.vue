@@ -3,7 +3,7 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch 
 import TopBar from "./TopBar.vue";
 import SideRail from "./SideRail.vue";
 import StatusBar from "./StatusBar.vue";
-import { governanceAudit, type GovernanceAuditReport } from "./api";
+import { governanceAudit, workspaceFingerprint, type GovernanceAuditReport } from "./api";
 import UpdateNotice from "./UpdateNotice.vue";
 import AutoScan from "./AutoScan.vue";
 import Icon from "./Icon.vue";
@@ -42,7 +42,10 @@ import {
   toggleRailCollapsed,
   loadAiConfig,
   describe,
+  bumpAiRequests,
   loadOverview,
+  loadProjectStatus,
+  notifyWorkspaceSynced,
   openTable,
   projectRoot,
   showToast,
@@ -128,17 +131,69 @@ function onKey(event: KeyboardEvent): void {
   }
 }
 
+let lastSyncCheckAt = 0;
+let lastFingerprint = "";
+let lastFingerprintRoot = "";
+let syncChecking = false;
+
+async function checkWorkspaceSync(force = false): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || syncChecking) return;
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+  const now = Date.now();
+  if (!force && now - lastSyncCheckAt < 3000) return;
+  lastSyncCheckAt = now;
+  syncChecking = true;
+  try {
+    const snap = await workspaceFingerprint({ project_root: root });
+    if (projectRoot.value !== root) return;
+    if (lastFingerprintRoot !== root || !lastFingerprint) {
+      lastFingerprintRoot = root;
+      lastFingerprint = snap.fingerprint;
+      return;
+    }
+    if (snap.fingerprint !== lastFingerprint) {
+      lastFingerprint = snap.fingerprint;
+      await Promise.allSettled([loadOverview(), loadProjectStatus()]);
+      bumpAiRequests();
+      notifyWorkspaceSynced(Array.isArray(snap.areas) ? snap.areas : []);
+    }
+  } catch {
+    return;
+  } finally {
+    syncChecking = false;
+  }
+}
+
+function onWindowFocusOrVisible(): void {
+  if (document.visibilityState === "hidden") return;
+  void checkWorkspaceSync(false);
+}
+
+watch(projectRoot, (next) => {
+  if (next !== lastFingerprintRoot) {
+    lastFingerprintRoot = "";
+    lastFingerprint = "";
+    if (next) void checkWorkspaceSync(true);
+  }
+});
+
 onMounted(async () => {
   applyDocumentAttrs();
   applyPrefs();
   window.addEventListener("keydown", onKey);
+  window.addEventListener("focus", onWindowFocusOrVisible);
+  document.addEventListener("visibilitychange", onWindowFocusOrVisible);
   await refreshConnections();
   void loadAiConfig();
   await loadOverview();
+  if (projectRoot.value) void checkWorkspaceSync(true);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKey);
+  window.removeEventListener("focus", onWindowFocusOrVisible);
+  document.removeEventListener("visibilitychange", onWindowFocusOrVisible);
 });
 
 const globalPiiAudit = ref<GovernanceAuditReport | null>(null);

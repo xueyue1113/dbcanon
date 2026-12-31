@@ -28,6 +28,7 @@ mod studio_cmd;
 mod system_cmd;
 mod types_cmd;
 mod workspace_cmd;
+mod workspace_sync;
 
 use tauri::Manager;
 
@@ -36,7 +37,7 @@ use crate::active_cmd::{
     active_quality_recommend, active_quality_save_rules, active_security_audit, active_waiver_add,
     active_waiver_remove, active_waivers_list,
 };
-use crate::agent::{agent_config, agent_env, agent_install_cli_path};
+use crate::agent::{agent_config, agent_env, agent_install_cli_path, agent_verify_mcp};
 use crate::ai::{
     ai_config_get, ai_config_save, ai_draft_accept, ai_draft_accept_batch, ai_draft_comments,
     ai_draft_reject, ai_explain_issue, ai_lineage_analyze, ai_models, ai_models_draft, ai_probe,
@@ -127,6 +128,7 @@ use crate::workspace_cmd::{
     scan_progress, table_detail, undo_batch,
 };
 pub use crate::workspace_cmd::{registered_driver_factories, DesktopState};
+use crate::workspace_sync::workspace_fingerprint;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -238,6 +240,8 @@ pub fn run() {
             agent_env,
             agent_config,
             agent_install_cli_path,
+            agent_verify_mcp,
+            workspace_fingerprint,
             connection_meta_list,
             connection_meta_save,
             ai_config_get,

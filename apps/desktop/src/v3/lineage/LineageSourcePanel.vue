@@ -12,9 +12,12 @@ import type {
   LineageCatalogSqlSummary,
   LineageProgressEvent,
   LineageStaleInfo,
+  NormalizedLineageTaskView,
 } from "../api";
+import { tauriQueryBackend } from "../../api/query-backend";
+import type { SavedSqlEntry } from "../../types";
 import type { Lang } from "../i18n";
-import { state, t, toast, showToast } from "../state";
+import { projectRoot, state, t, toast, showToast } from "../state";
 import { formatStamp } from "../time";
 import type { CsvMappingConfig } from "./useLineageGraph";
 
@@ -38,6 +41,12 @@ const props = defineProps<{
   savedCleaningRules?: LineageCleaningRuleItem[];
   activeCleaningRuleId?: string | null;
   hasProjectRoot?: boolean;
+  aiCleaningSummary?: string | null;
+  normalizedTasks?: NormalizedLineageTaskView[];
+  aiBatchTotal?: number | null;
+  aiBatchSucceeded?: number | null;
+  aiBatchFallback?: number | null;
+  aiDroppedSegments?: number | null;
   providerReady: boolean;
   aiModelLabel?: string;
   aiError?: string;
@@ -63,6 +72,73 @@ const props = defineProps<{
   filteredHubTables: HubTableRank[];
   lang: Lang;
 }>();
+
+const showSavedSqlPicker = ref(false);
+const savedSqlItems = ref<SavedSqlEntry[]>([]);
+const savedSqlLoading = ref(false);
+const showNormalizedPreview = ref(false);
+
+async function toggleSavedSqlPicker(): Promise<void> {
+  showSavedSqlPicker.value = !showSavedSqlPicker.value;
+  if (!showSavedSqlPicker.value) return;
+  const root = projectRoot.value;
+  if (!root) {
+    savedSqlItems.value = [];
+    return;
+  }
+  savedSqlLoading.value = true;
+  try {
+    const list = await tauriQueryBackend.savedList(root);
+    savedSqlItems.value = Array.isArray(list) ? list : [];
+  } catch {
+    savedSqlItems.value = [];
+  } finally {
+    savedSqlLoading.value = false;
+  }
+}
+
+async function pickSavedSql(entry: SavedSqlEntry): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) return;
+  try {
+    const opened = await tauriQueryBackend.savedOpen(root, entry.path);
+    if (opened?.sql?.trim()) {
+      emit("addSavedSql", entry.title || "saved.sql", opened.sql);
+      showSavedSqlPicker.value = false;
+    }
+  } catch (reason) {
+    showToast(String(reason), { tone: "error" });
+  }
+}
+
+const suggestedCleaningRule = computed(() => {
+  const rules = props.savedCleaningRules ?? [];
+  if (!rules.length || !props.files.length) return null;
+  const names = props.files.map((f) => f.name.toLowerCase());
+  return (
+    rules.find((rule) => {
+      if (props.activeCleaningRuleId === rule.id) return false;
+      const key = rule.name.trim().toLowerCase();
+      if (!key) return false;
+      const tokens = key.split(/[\s_\-\/]+/).filter((tok) => tok.length >= 2);
+      return tokens.some((tok) => names.some((n) => n.includes(tok)));
+    }) ?? null
+  );
+});
+
+const hasAiQualitySummary = computed(
+  () =>
+    (props.aiBatchTotal != null && props.aiBatchTotal > 0) ||
+    Boolean(props.normalizedTasks && props.normalizedTasks.length > 0) ||
+    Boolean(props.aiCleaningSummary),
+);
+
+const hasFallbackOrWarnings = computed(
+  () =>
+    (props.aiBatchFallback != null && props.aiBatchFallback > 0) ||
+    (props.aiDroppedSegments != null && props.aiDroppedSegments > 0) ||
+    Boolean(props.aiError),
+);
 
 const emit = defineEmits<{
   "update:sideTab": [value: "sources" | "saved" | "catalog"];
@@ -93,6 +169,8 @@ const emit = defineEmits<{
   selectCleaningRule: [rule: LineageCleaningRuleItem];
   saveCleaningRule: [name: string];
   deleteCleaningRule: [id: string];
+  addSavedSql: [name: string, sql: string];
+  askAiDeepDive: [];
 }>();
 
 const picker = ref<HTMLInputElement | null>(null);
@@ -349,6 +427,48 @@ async function copySqlSnippet(file: LineageInputFile): Promise<void> {
             <p class="section-note">{{ t("lineageAutoExtractHint", catalogSqlSummary.view_count, catalogSqlSummary.routine_count) }}</p>
           </div>
         </div>
+        <div v-if="hasAiQualitySummary" class="agent-step-card">
+          <div class="lineage-saved-rules-list">
+            <span v-if="aiBatchTotal" class="chip mono">
+              {{ lang === "zh" ? `AI 清洗 ${aiBatchSucceeded ?? 0}/${aiBatchTotal} 批` : `AI ${aiBatchSucceeded ?? 0}/${aiBatchTotal} batches` }}
+            </span>
+            <span v-if="aiBatchFallback" class="chip mono">
+              {{ lang === "zh" ? `回退静态 ${aiBatchFallback} 批` : `Fallback ${aiBatchFallback}` }}
+            </span>
+            <span v-if="aiDroppedSegments" class="chip mono">
+              {{ lang === "zh" ? `丢弃片段 ${aiDroppedSegments}` : `Dropped ${aiDroppedSegments}` }}
+            </span>
+            <span v-if="normalizedTasks?.length" class="chip mono">
+              {{ lang === "zh" ? `产出 ${normalizedTasks.length} 条标准任务` : `${normalizedTasks.length} tasks` }}
+            </span>
+          </div>
+          <div v-if="normalizedTasks?.length || hasFallbackOrWarnings" class="lineage-paste-foot">
+            <button
+              v-if="normalizedTasks?.length"
+              type="button"
+              class="btn btn-sm btn-quiet"
+              @click="showNormalizedPreview = !showNormalizedPreview"
+            >
+              {{ showNormalizedPreview ? (lang === "zh" ? "收起标准任务" : "Hide tasks") : (lang === "zh" ? `预览标准任务 (${normalizedTasks.length})` : `Preview tasks (${normalizedTasks.length})`) }}
+            </button>
+            <button
+              v-if="hasFallbackOrWarnings"
+              type="button"
+              class="btn btn-sm"
+              @click="emit('askAiDeepDive')"
+            >
+              <Icon name="spark" :size="12" />
+              <span>{{ lang === "zh" ? "发给 AI 工作台深挖" : "Deep dive in AI" }}</span>
+            </button>
+          </div>
+          <div v-if="showNormalizedPreview && normalizedTasks?.length" class="lineage-saved-rules-list">
+            <div v-for="(task, idx) in normalizedTasks.slice(0, 12)" :key="idx" class="section-note mono">
+              {{ task.task_name }} → {{ task.target_table }} ← {{ task.source_tables.length }}{{ lang === "zh" ? " 源表" : " src" }}
+              <span v-if="task.confidence != null"> ({{ Math.round(task.confidence * 100) }}%)</span>
+            </div>
+          </div>
+        </div>
+
         <div class="lineage-run-bar">
           <span class="lineage-run-hint"></span>
           <button
@@ -550,6 +670,32 @@ async function copySqlSnippet(file: LineageInputFile): Promise<void> {
             <button class="btn btn-sm" type="button" :disabled="busy || !pasteContent.trim()" @click="emit('addPasted')">
               {{ t("lineageAddPaste") }}
             </button>
+            <button
+              v-if="hasProjectRoot"
+              class="btn btn-sm"
+              type="button"
+              :disabled="busy"
+              @click="toggleSavedSqlPicker"
+            >
+              <Icon name="file" :size="12" />
+              <span>{{ lang === "zh" ? "从已保存 SQL 选取" : "Pick Saved SQL" }}</span>
+            </button>
+          </div>
+          <div v-if="showSavedSqlPicker" class="agent-step-card">
+            <p v-if="savedSqlLoading" class="section-note">{{ lang === "zh" ? "正在读取常用 SQL…" : "Loading saved SQL..." }}</p>
+            <p v-else-if="!savedSqlItems.length" class="section-note">{{ lang === "zh" ? "暂无已保存 SQL（可在查询台或 AI 工作台保存）" : "No saved SQL yet" }}</p>
+            <div v-else class="lineage-saved-rules-list">
+              <button
+                v-for="item in savedSqlItems"
+                :key="item.path"
+                type="button"
+                class="lineage-history-chip mono"
+                :disabled="busy"
+                @click="pickSavedSql(item)"
+              >
+                {{ item.title }}
+              </button>
+            </div>
           </div>
         </div>
       </section>
@@ -619,6 +765,19 @@ async function copySqlSnippet(file: LineageInputFile): Promise<void> {
             </button>
             <button type="button" class="btn btn-sm btn-quiet" @click="cancelRuleSave">
               {{ lang === "zh" ? "取消" : "Cancel" }}
+            </button>
+          </div>
+          <div v-if="suggestedCleaningRule" class="lineage-saved-rules-head">
+            <span class="section-note">
+              {{ lang === "zh" ? `文件名匹配规则「${suggestedCleaningRule.name}」` : `Filename matches rule "${suggestedCleaningRule.name}"` }}
+            </span>
+            <button
+              type="button"
+              class="btn btn-sm btn-quiet"
+              :disabled="busy"
+              @click="emit('selectCleaningRule', suggestedCleaningRule)"
+            >
+              {{ lang === "zh" ? "应用规则" : "Apply" }}
             </button>
           </div>
           <div v-if="savedCleaningRules && savedCleaningRules.length > 0" class="lineage-saved-rules">
@@ -701,6 +860,48 @@ async function copySqlSnippet(file: LineageInputFile): Promise<void> {
             >
               {{ lang === "zh" ? "AI 设置" : "AI Settings" }}
             </button>
+          </div>
+        </div>
+
+        <div v-if="hasAiQualitySummary" class="agent-step-card">
+          <div class="lineage-saved-rules-list">
+            <span v-if="aiBatchTotal" class="chip mono">
+              {{ lang === "zh" ? `AI 清洗 ${aiBatchSucceeded ?? 0}/${aiBatchTotal} 批` : `AI ${aiBatchSucceeded ?? 0}/${aiBatchTotal} batches` }}
+            </span>
+            <span v-if="aiBatchFallback" class="chip mono">
+              {{ lang === "zh" ? `回退静态 ${aiBatchFallback} 批` : `Fallback ${aiBatchFallback}` }}
+            </span>
+            <span v-if="aiDroppedSegments" class="chip mono">
+              {{ lang === "zh" ? `丢弃片段 ${aiDroppedSegments}` : `Dropped ${aiDroppedSegments}` }}
+            </span>
+            <span v-if="normalizedTasks?.length" class="chip mono">
+              {{ lang === "zh" ? `产出 ${normalizedTasks.length} 条标准任务` : `${normalizedTasks.length} tasks` }}
+            </span>
+          </div>
+          <div v-if="normalizedTasks?.length || hasFallbackOrWarnings" class="lineage-paste-foot">
+            <button
+              v-if="normalizedTasks?.length"
+              type="button"
+              class="btn btn-sm btn-quiet"
+              @click="showNormalizedPreview = !showNormalizedPreview"
+            >
+              {{ showNormalizedPreview ? (lang === "zh" ? "收起标准任务" : "Hide tasks") : (lang === "zh" ? `预览标准任务 (${normalizedTasks.length})` : `Preview tasks (${normalizedTasks.length})`) }}
+            </button>
+            <button
+              v-if="hasFallbackOrWarnings"
+              type="button"
+              class="btn btn-sm"
+              @click="emit('askAiDeepDive')"
+            >
+              <Icon name="spark" :size="12" />
+              <span>{{ lang === "zh" ? "发给 AI 工作台深挖" : "Deep dive in AI" }}</span>
+            </button>
+          </div>
+          <div v-if="showNormalizedPreview && normalizedTasks?.length" class="lineage-saved-rules-list">
+            <div v-for="(task, idx) in normalizedTasks.slice(0, 12)" :key="idx" class="section-note mono">
+              {{ task.task_name }} → {{ task.target_table }} ← {{ task.source_tables.length }}{{ lang === "zh" ? " 源表" : " src" }}
+              <span v-if="task.confidence != null"> ({{ Math.round(task.confidence * 100) }}%)</span>
+            </div>
           </div>
         </div>
 

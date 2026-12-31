@@ -202,10 +202,10 @@ async function resolveCurrent(): Promise<void> {
       id: current.id,
       resolution,
       resolved_by: window.localStorage.getItem("dbcanon.v3.actor")?.trim() || null,
-      apply_note: Boolean(current.column && applyNote.value),
+      apply_note: Boolean(applyNote.value),
     });
     bumpAiRequests();
-    if (current.column && applyNote.value) {
+    if (applyNote.value) {
       void loadOverview();
       void loadProjectStatus();
     }
@@ -403,8 +403,15 @@ onMounted(() => {
             />
           </div>
 
-          <div v-if="selected.column" class="ai-req-checkbox">
-            <GovSwitch v-model="applyNote" :label="t('aiReqApplyNote')" />
+          <div class="ai-req-checkbox">
+            <GovSwitch
+              v-model="applyNote"
+              :label="
+                selected.column
+                  ? (state.lang === 'zh' ? '同步写入字段注释' : 'Write column note')
+                  : (state.lang === 'zh' ? '同步写入表备注' : 'Write table note')
+              "
+            />
           </div>
 
           <div class="ai-req-actions">

@@ -11,6 +11,8 @@ use super::*;
 
 const DEFAULT_SEARCH_LIMIT: usize = 20;
 const MAX_SEARCH_LIMIT: usize = 100;
+const DEFAULT_LIST_TABLES_LIMIT: usize = 200;
+const MAX_LIST_TABLES_LIMIT: usize = 1000;
 
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct McpTableSummary {
@@ -101,6 +103,9 @@ impl<'a> McpServer<'a> {
             "get_semantic_audit" => self.call_get_semantic_audit(req_id, args),
             "list_governance_waivers" => self.call_list_governance_waivers(req_id, args),
             "get_masking_view_sql" => self.call_get_masking_view_sql(req_id, args),
+            "save_sql_query" => self.call_save_sql_query(req_id, args),
+            "propose_annotation_note" => self.call_propose_annotation_note(req_id, args),
+            "save_lineage_cleaning_rule" => self.call_save_lineage_cleaning_rule(req_id, args),
             "query_readonly" => self.call_query_readonly(req_id, args),
             other => jsonrpc_error(
                 req_id,
@@ -123,9 +128,21 @@ impl<'a> McpServer<'a> {
             Ok(value) => value.unwrap_or(false),
             Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
         };
+        let limit = match optional_positive_int_arg(args, "limit", MAX_LIST_TABLES_LIMIT as u64) {
+            Ok(value) => value.unwrap_or(DEFAULT_LIST_TABLES_LIMIT as u64) as usize,
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let offset = match optional_non_negative_int_arg(args, "offset") {
+            Ok(value) => value.unwrap_or(0) as usize,
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
+        let compact = match optional_bool_arg(args, "compact") {
+            Ok(value) => value.unwrap_or(false),
+            Err(message) => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, message),
+        };
 
         let mut hidden_temporary = 0usize;
-        let mut tables = Vec::new();
+        let mut matched: Vec<(&SchemaTable, Option<String>)> = Vec::new();
         for table in &self.context.tables {
             if table.temporary && !include_temporary {
                 hidden_temporary += 1;
@@ -155,22 +172,64 @@ impl<'a> McpServer<'a> {
                     continue;
                 }
             }
-            tables.push(McpTableSummary {
-                name: table.name.clone(),
-                kind: table.kind.clone(),
-                comment: table.comment.clone(),
-                table_note,
-                temporary: table.temporary,
-                column_count: table.columns.len(),
-                primary_key: table.primary_key.clone(),
-                unique_columns: table.unique_columns.clone(),
-            });
+            matched.push((table, table_note));
         }
 
+        let total = matched.len();
+        let page_end = offset.saturating_add(limit).min(total);
+        let truncated = page_end < total;
+        let slice = if offset < total {
+            &matched[offset..page_end]
+        } else {
+            &[]
+        };
+
+        let tables_json: Value = if compact {
+            let bundle =
+                dbcanon_core::standards::load_standards_bundle(&self.context.project_root())
+                    .unwrap_or_default();
+            let layers = if bundle.layers.layers.is_empty() {
+                dbcanon_core::warehouse::default_layers_document()
+            } else {
+                bundle.layers
+            };
+            let rows: Vec<Value> = slice
+                .iter()
+                .map(|(table, _)| {
+                    let layer = dbcanon_core::warehouse::resolve_layer(&table.name, &layers);
+                    json!({
+                        "name": table.name,
+                        "kind": table.kind,
+                        "layer": layer,
+                        "column_count": table.columns.len(),
+                    })
+                })
+                .collect();
+            Value::Array(rows)
+        } else {
+            let rows: Vec<McpTableSummary> = slice
+                .iter()
+                .map(|(table, table_note)| McpTableSummary {
+                    name: table.name.clone(),
+                    kind: table.kind.clone(),
+                    comment: table.comment.clone(),
+                    table_note: table_note.clone(),
+                    temporary: table.temporary,
+                    column_count: table.columns.len(),
+                    primary_key: table.primary_key.clone(),
+                    unique_columns: table.unique_columns.clone(),
+                })
+                .collect();
+            serde_json::to_value(rows).unwrap_or_else(|_| Value::Array(Vec::new()))
+        };
+
         let payload = json!({
-            "total": tables.len(),
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "truncated": truncated,
             "hidden_temporary": hidden_temporary,
-            "tables": tables,
+            "tables": tables_json,
         });
         tool_result_ok(req_id, &payload)
     }
@@ -538,6 +597,26 @@ pub(super) fn optional_positive_int_arg(
         }
         Some(_) => Err(format!(
             "Invalid params: field '{key}' must be a positive integer"
+        )),
+    }
+}
+
+pub(super) fn optional_non_negative_int_arg(
+    args: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<u64>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(num)) => {
+            let Some(val) = num.as_u64() else {
+                return Err(format!(
+                    "Invalid params: field '{key}' must be a non-negative integer"
+                ));
+            };
+            Ok(Some(val))
+        }
+        Some(_) => Err(format!(
+            "Invalid params: field '{key}' must be a non-negative integer"
         )),
     }
 }

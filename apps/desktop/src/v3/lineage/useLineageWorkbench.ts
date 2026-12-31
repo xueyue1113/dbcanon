@@ -125,6 +125,10 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
   const detectedFormat = ref<string | null>(null);
   const aiCleaningSummary = ref<string | null>(null);
   const normalizedTasks = ref<NormalizedLineageTaskView[]>([]);
+  const aiBatchTotal = ref<number | null>(null);
+  const aiBatchSucceeded = ref<number | null>(null);
+  const aiBatchFallback = ref<number | null>(null);
+  const aiDroppedSegments = ref<number | null>(null);
   const normalizedJsonCopied = ref(false);
   const normalizedSqlCopied = ref(false);
   const currentId = ref("");
@@ -468,6 +472,10 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     detectedFormat.value = null;
     aiCleaningSummary.value = null;
     normalizedTasks.value = [];
+    aiBatchTotal.value = null;
+    aiBatchSucceeded.value = null;
+    aiBatchFallback.value = null;
+    aiDroppedSegments.value = null;
   }
 
   async function copyNormalizedJson(): Promise<void> {
@@ -613,6 +621,10 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
       detectedFormat.value = view.detected_format ?? null;
       aiCleaningSummary.value = view.ai_cleaning_summary ?? null;
       normalizedTasks.value = Array.isArray(view.normalized_tasks) ? view.normalized_tasks : [];
+      aiBatchTotal.value = view.ai_batch_total ?? null;
+      aiBatchSucceeded.value = view.ai_batch_succeeded ?? null;
+      aiBatchFallback.value = view.ai_batch_fallback ?? null;
+      aiDroppedSegments.value = view.ai_dropped_segments ?? null;
       activeEgo.value = null;
       preEgoSnapshot.value = null;
       const next = reuseId ? { ...view.graph, id: reuseId } : view.graph;
@@ -708,6 +720,10 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
       detectedFormat.value = view.detected_format ?? null;
       aiCleaningSummary.value = view.ai_cleaning_summary ?? null;
       normalizedTasks.value = Array.isArray(view.normalized_tasks) ? view.normalized_tasks : [];
+      aiBatchTotal.value = view.ai_batch_total ?? null;
+      aiBatchSucceeded.value = view.ai_batch_succeeded ?? null;
+      aiBatchFallback.value = view.ai_batch_fallback ?? null;
+      aiDroppedSegments.value = view.ai_dropped_segments ?? null;
       activeEgo.value = null;
       preEgoSnapshot.value = null;
       graphDirty.value = false;
@@ -1089,6 +1105,10 @@ export function useLineageWorkbench(options: UseLineageWorkbenchOptions) {
     detectedFormat,
     aiCleaningSummary,
     normalizedTasks,
+    aiBatchTotal,
+    aiBatchSucceeded,
+    aiBatchFallback,
+    aiDroppedSegments,
     normalizedJsonCopied,
     normalizedSqlCopied,
     currentId,

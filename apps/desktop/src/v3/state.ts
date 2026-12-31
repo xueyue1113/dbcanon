@@ -24,6 +24,35 @@ export type Surface = "overview" | "table" | "query" | "issues" | "semantic" | "
 export const aiConfig = ref<AiConfigView | null>(null);
 export const lineageEnabled = computed(() => aiConfig.value?.lineage_enabled === true);
 export const lineageFocusTable = ref("");
+export const workspaceSyncTick = ref(0);
+export const workspaceSyncNotice = ref<{ text: string; areas: string[] } | null>(null);
+export const pendingLineageSql = ref<{ title: string; sql: string } | null>(null);
+
+export function sendSqlToLineage(payload: { title?: string; sql: string }): void {
+  const sql = payload.sql.trim();
+  if (!sql) return;
+  pendingLineageSql.value = { title: (payload.title || "query.sql").trim() || "query.sql", sql };
+  go("lineage");
+}
+
+export function consumePendingLineageSql(): { title: string; sql: string } | null {
+  const current = pendingLineageSql.value;
+  pendingLineageSql.value = null;
+  return current;
+}
+
+let workspaceSyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function notifyWorkspaceSynced(areas: string[]): void {
+  workspaceSyncTick.value += 1;
+  const label = state.lang === "zh" ? "已同步外部变更" : "Synced external changes";
+  workspaceSyncNotice.value = { text: label, areas: areas.slice() };
+  if (workspaceSyncTimer) clearTimeout(workspaceSyncTimer);
+  workspaceSyncTimer = setTimeout(() => {
+    workspaceSyncNotice.value = null;
+    workspaceSyncTimer = null;
+  }, 4000);
+}
 
 export function openLineageForTable(tableName: string): void {
   const focus = tableName.trim();

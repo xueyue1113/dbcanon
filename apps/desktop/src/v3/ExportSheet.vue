@@ -17,6 +17,7 @@ import {
   exportStandardContract,
   exportStatus,
   tableDetail,
+  workspaceFingerprint,
   type ArtifactInfo,
   type CatalogColumn,
   type CatalogCounts,
@@ -28,6 +29,7 @@ import {
   type ExportPreset,
   type ExportStandardContractResult,
   type WikiLinkStyle,
+  type WorkspaceFingerprintView,
 } from "./api";
 import { gateStatus, type GateReportView } from "../api";
 import { exportWeeklyReport, type WeeklyReportExportResult } from "./api/ai";
@@ -51,6 +53,30 @@ const wikiLinkStyle = ref<WikiLinkStyle>("relative");
 const advancedOptionsOpen = ref(false);
 const standardsOpen = ref(false);
 const integrationsOpen = ref(false);
+const mcpSnapshot = ref<WorkspaceFingerprintView | null>(null);
+
+async function loadMcpSnapshot(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root) {
+    mcpSnapshot.value = null;
+    return;
+  }
+  try {
+    mcpSnapshot.value = await workspaceFingerprint({ project_root: root });
+  } catch {
+    mcpSnapshot.value = null;
+  }
+}
+
+function jumpToMcpVerify(): void {
+  state.exportOpen = false;
+  state.settingsSection = "agents";
+  state.settingsOpen = true;
+}
+
+watch(integrationsOpen, (open) => {
+  if (open && !mcpSnapshot.value) void loadMcpSnapshot();
+});
 const prefixFilterOpen = ref(true);
 
 function openAiWorkspace(): void {
@@ -1340,6 +1366,15 @@ onMounted(() => {
                   <Icon name="terminal" :size="12" />
                   <span>{{ t("exportCopyCli") }}</span>
                 </button>
+                <button type="button" class="btn btn-sm" @click="jumpToMcpVerify()">
+                  <Icon name="scan" :size="12" />
+                  <span>{{ state.lang === "zh" ? "前往 MCP 体检" : "Open MCP Check" }}</span>
+                </button>
+              </div>
+              <div v-if="mcpSnapshot" class="export-standards-actions">
+                <span class="chip mono">{{ state.lang === "zh" ? "血缘" : "Lineage" }} {{ mcpSnapshot.lineage_graph_count }}</span>
+                <span class="chip mono">{{ state.lang === "zh" ? "常用 SQL" : "Saved SQL" }} {{ mcpSnapshot.saved_sql_count }}</span>
+                <span class="chip mono">{{ state.lang === "zh" ? "待处理 AI 提问" : "Open AI Req" }} {{ mcpSnapshot.open_ai_requests }}</span>
               </div>
             </div>
           </div>

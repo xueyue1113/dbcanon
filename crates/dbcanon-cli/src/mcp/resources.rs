@@ -44,6 +44,36 @@ impl<'a> McpServer<'a> {
                 "description": "Latest patrol archive diff and issues markdown report.",
                 "mimeType": "text/markdown",
             }),
+            json!({
+                "uri": "dbcanon://ai-requests/open",
+                "name": "Open AI Review Requests",
+                "description": "Pending AI-to-human governance review requests from .dbcanon/ai-requests/index.json.",
+                "mimeType": "application/json",
+            }),
+            json!({
+                "uri": "dbcanon://semantic/audit",
+                "name": "Semantic Audit Findings",
+                "description": "Semantic audit findings and summary counts from semantic-check/semantic-audit.json.",
+                "mimeType": "application/json",
+            }),
+            json!({
+                "uri": "dbcanon://governance/waivers",
+                "name": "Governance Waivers",
+                "description": "Active governance waivers from .dbcanon/waivers.yaml.",
+                "mimeType": "application/json",
+            }),
+            json!({
+                "uri": "dbcanon://standards/glossary",
+                "name": "Standards Glossary",
+                "description": "Standard business terms and word roots from .dbcanon/glossary.yaml.",
+                "mimeType": "application/json",
+            }),
+            json!({
+                "uri": "dbcanon://lineage/rules",
+                "name": "Lineage Cleaning Rules",
+                "description": "Saved project lineage cleaning rules from .dbcanon/lineage-cleaning-rules.json.",
+                "mimeType": "application/json",
+            }),
         ];
 
         for table in self.context.tables.iter().take(MAX_LISTED_TABLE_RESOURCES) {
@@ -142,6 +172,57 @@ impl<'a> McpServer<'a> {
             }
             "dbcanon://queries/saved" => {
                 let payload = self.build_saved_sql_json(None, None, Some(true));
+                (
+                    "application/json",
+                    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
+                )
+            }
+            "dbcanon://ai-requests/open" => {
+                let project_root = self.context.project_root();
+                let payload = super::asset_tools::read_ai_requests_summary(&project_root);
+                (
+                    "application/json",
+                    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
+                )
+            }
+            "dbcanon://semantic/audit" => {
+                let payload = self.build_semantic_audit_json(Some("all"), None, 200);
+                (
+                    "application/json",
+                    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
+                )
+            }
+            "dbcanon://governance/waivers" => {
+                let project_root = self.context.project_root();
+                let (waiver_count, waivers) = super::asset_tools::read_waivers_json(&project_root);
+                let payload = json!({
+                    "waiver_count": waiver_count,
+                    "waivers": waivers,
+                });
+                (
+                    "application/json",
+                    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
+                )
+            }
+            "dbcanon://standards/glossary" => {
+                let project_root = self.context.project_root();
+                let bundle = dbcanon_core::standards::load_standards_bundle(&project_root)
+                    .unwrap_or_default();
+                let payload = json!({
+                    "exists": project_root.join(".dbcanon").join("glossary.yaml").is_file(),
+                    "root_count": bundle.glossary.roots.len(),
+                    "term_count": bundle.glossary.terms.len(),
+                    "roots": bundle.glossary.roots,
+                    "terms": bundle.glossary.terms,
+                });
+                (
+                    "application/json",
+                    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
+                )
+            }
+            "dbcanon://lineage/rules" => {
+                let project_root = self.context.project_root();
+                let payload = super::asset_tools::read_lineage_cleaning_rules(&project_root);
                 (
                     "application/json",
                     serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),

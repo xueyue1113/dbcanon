@@ -402,18 +402,73 @@ export interface AgentConfigView {
   note: string;
   writable: boolean;
   written_path: string | null;
+  merged?: boolean;
 }
 
 export function agentConfig(input: {
   project_root: string;
   target: string;
   allow_readonly_query: boolean;
+  write?: boolean;
 }): Promise<AgentConfigView> {
   return invoke<AgentConfigView>("agent_config", {
     input: {
       project_root: input.project_root,
       target: input.target,
       allow_readonly_query: input.allow_readonly_query,
+      write: input.write ?? false,
+    },
+  });
+}
+
+export interface AgentVerifyMcpView {
+  ok: boolean;
+  cli_path: string | null;
+  cli_version: string | null;
+  cli_source: string;
+  tool_count: number;
+  resource_count: number;
+  prompt_count: number;
+  table_count: number;
+  lineage_graph_count: number;
+  cleaning_rule_count: number;
+  saved_sql_count: number;
+  open_ai_request_count: number;
+  waiver_count: number;
+  patrol_run_count: number;
+  semantic_mismatch_count: number;
+  warnings: string[];
+  error: string | null;
+}
+
+export function agentVerifyMcp(input: {
+  project_root: string;
+  target?: string | null;
+  allow_readonly_query: boolean;
+}): Promise<AgentVerifyMcpView> {
+  return invoke<AgentVerifyMcpView>("agent_verify_mcp", {
+    input: {
+      project_root: input.project_root,
+      target: input.target ?? null,
+      allow_readonly_query: input.allow_readonly_query,
+    },
+  });
+}
+
+export interface WorkspaceFingerprintView {
+  fingerprint: string;
+  areas: string[];
+  open_ai_requests: number;
+  saved_sql_count: number;
+  lineage_graph_count: number;
+}
+
+export function workspaceFingerprint(input: {
+  project_root: string;
+}): Promise<WorkspaceFingerprintView> {
+  return invoke<WorkspaceFingerprintView>("workspace_fingerprint", {
+    input: {
+      project_root: input.project_root,
     },
   });
 }

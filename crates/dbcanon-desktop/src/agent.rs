@@ -86,6 +86,8 @@ pub struct AgentRootInput {
     pub target: Option<String>,
     #[serde(default)]
     pub allow_readonly_query: bool,
+    #[serde(default)]
+    pub write: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -126,6 +128,45 @@ pub struct AgentConfig {
     pub note: String,
     pub writable: bool,
     pub written_path: Option<String>,
+    #[serde(default)]
+    pub merged: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AgentVerifyMcpView {
+    pub ok: bool,
+    #[serde(default)]
+    pub cli_path: Option<String>,
+    #[serde(default)]
+    pub cli_version: Option<String>,
+    #[serde(default)]
+    pub cli_source: String,
+    #[serde(default)]
+    pub tool_count: usize,
+    #[serde(default)]
+    pub resource_count: usize,
+    #[serde(default)]
+    pub prompt_count: usize,
+    #[serde(default)]
+    pub table_count: usize,
+    #[serde(default)]
+    pub lineage_graph_count: usize,
+    #[serde(default)]
+    pub cleaning_rule_count: usize,
+    #[serde(default)]
+    pub saved_sql_count: usize,
+    #[serde(default)]
+    pub open_ai_request_count: usize,
+    #[serde(default)]
+    pub waiver_count: usize,
+    #[serde(default)]
+    pub patrol_run_count: usize,
+    #[serde(default)]
+    pub semantic_mismatch_count: usize,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -537,20 +578,158 @@ fn command_line(command: &str, project: &str, allow_readonly_query: bool) -> Str
     parts.join(" ")
 }
 
+fn user_home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let var = "USERPROFILE";
+    #[cfg(not(windows))]
+    let var = "HOME";
+    let value = std::env::var_os(var)?;
+    if value.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(value))
+}
+
+fn target_disk_path(root: &Path, target: AgentTarget) -> Option<PathBuf> {
+    let suggested = target.suggested_path();
+    if let Some(rel) = suggested.strip_prefix("~/") {
+        user_home_dir().map(|home| home.join(rel))
+    } else {
+        Some(root.join(suggested))
+    }
+}
+
+fn merge_json_mcp_config(
+    existing: &str,
+    command: &str,
+    project: &str,
+    allow_readonly_query: bool,
+) -> Result<String, DbCanonError> {
+    let mut doc: serde_json::Value = serde_json::from_str(existing).map_err(|error| {
+        DbCanonError::Parse(format!(
+            "现有 MCP 配置文件 JSON 无效，已中止写入以防止覆盖原有配置：{error}"
+        ))
+    })?;
+    let Some(root_obj) = doc.as_object_mut() else {
+        return Err(DbCanonError::Parse(
+            "现有 MCP 配置文件根节点不是 JSON 对象，已中止写入以防止覆盖原有配置".to_string(),
+        ));
+    };
+    let servers_val = root_obj
+        .entry("mcpServers".to_string())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    let Some(servers_obj) = servers_val.as_object_mut() else {
+        return Err(DbCanonError::Parse(
+            "现有 MCP 配置文件中的 mcpServers 不是 JSON 对象，已中止写入以防止覆盖原有配置"
+                .to_string(),
+        ));
+    };
+    let args = args_for(project, allow_readonly_query);
+    servers_obj.insert(
+        "dbcanon".to_string(),
+        serde_json::json!({
+            "command": command,
+            "args": args
+        }),
+    );
+    let mut formatted = serde_json::to_string_pretty(&doc)
+        .map_err(|error| DbCanonError::Parse(format!("序列化 MCP JSON 配置失败：{error}")))?;
+    formatted.push('\n');
+    Ok(formatted)
+}
+
+fn merge_toml_mcp_config(
+    existing: &str,
+    command: &str,
+    project: &str,
+    allow_readonly_query: bool,
+) -> String {
+    let block = toml_config(command, project, allow_readonly_query);
+    let block_trimmed = block.trim_end_matches('\n');
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut skipping = false;
+    let mut replaced = false;
+
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        if trimmed == "[mcp_servers.dbcanon]" {
+            if !replaced {
+                if let Some(last) = out_lines.last() {
+                    if !last.trim().is_empty() {
+                        out_lines.push(String::new());
+                    }
+                }
+                for bl in block_trimmed.lines() {
+                    out_lines.push(bl.to_string());
+                }
+                replaced = true;
+            }
+            skipping = true;
+            continue;
+        }
+        if skipping {
+            if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                skipping = false;
+                if let Some(last) = out_lines.last() {
+                    if !last.trim().is_empty() {
+                        out_lines.push(String::new());
+                    }
+                }
+                out_lines.push(line.to_string());
+            }
+            continue;
+        }
+        out_lines.push(line.to_string());
+    }
+
+    if !replaced {
+        while out_lines.last().is_some_and(|l| l.trim().is_empty()) {
+            out_lines.pop();
+        }
+        if !out_lines.is_empty() {
+            out_lines.push(String::new());
+        }
+        for bl in block_trimmed.lines() {
+            out_lines.push(bl.to_string());
+        }
+    }
+
+    let mut result = out_lines.join("\n");
+    result.push('\n');
+    result
+}
+
 fn write_target(
     root: &Path,
     target: AgentTarget,
-    content: &str,
-) -> Result<Option<String>, DbCanonError> {
-    if !matches!(target, AgentTarget::Claude | AgentTarget::Cursor) {
-        return Ok(None);
-    }
-    let path = root.join(target.suggested_path());
+    command: &str,
+    project: &str,
+    allow_readonly_query: bool,
+    snippet: &str,
+) -> Result<(Option<String>, bool), DbCanonError> {
+    let Some(path) = target_disk_path(root, target) else {
+        return Ok((None, false));
+    };
+    let (final_content, merged) = if path.is_file() {
+        let existing = std::fs::read_to_string(&path).map_err(|error| {
+            DbCanonError::Io(format!(
+                "读取现有 MCP 配置失败 ({}): {error}",
+                path.display()
+            ))
+        })?;
+        let merged_text = match target.format() {
+            "toml" => merge_toml_mcp_config(&existing, command, project, allow_readonly_query),
+            _ => merge_json_mcp_config(&existing, command, project, allow_readonly_query)?,
+        };
+        (merged_text, true)
+    } else {
+        (snippet.to_string(), false)
+    };
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| DbCanonError::Io(error.to_string()))?;
     }
-    std::fs::write(&path, content).map_err(|error| DbCanonError::Io(error.to_string()))?;
-    Ok(Some(path.to_string_lossy().into_owned()))
+    std::fs::write(&path, final_content).map_err(|error| DbCanonError::Io(error.to_string()))?;
+    Ok((Some(path.to_string_lossy().into_owned()), merged))
 }
 
 #[tauri::command]
@@ -575,7 +754,19 @@ pub fn agent_config(input: AgentRootInput) -> Result<AgentConfig, String> {
             "toml" => toml_config(&resolved_command, &project, input.allow_readonly_query),
             _ => json_config(&resolved_command, &project, input.allow_readonly_query),
         };
-        let written = write_target(&root, target, &content)?;
+        let writable = target_disk_path(&root, target).is_some();
+        let (written, merged) = if input.write {
+            write_target(
+                &root,
+                target,
+                &resolved_command,
+                &project,
+                input.allow_readonly_query,
+                &content,
+            )?
+        } else {
+            (None, false)
+        };
         Ok(AgentConfig {
             target: target.as_str().to_string(),
             format: target.format().to_string(),
@@ -583,9 +774,107 @@ pub fn agent_config(input: AgentRootInput) -> Result<AgentConfig, String> {
             content,
             command: command_line(&resolved_command, &project, input.allow_readonly_query),
             note: target.note().to_string(),
-            writable: written.is_some(),
+            writable,
             written_path: written,
+            merged,
         })
+    })
+}
+
+fn hide_console_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
+#[tauri::command]
+pub fn agent_verify_mcp(input: AgentRootInput) -> Result<AgentVerifyMcpView, String> {
+    command_result(|| {
+        let root = require_project(&input.project_root)?;
+        let info = resolve_cli_info();
+        let Some(cli_path) = info.path else {
+            return Ok(AgentVerifyMcpView {
+                ok: false,
+                cli_path: None,
+                cli_version: None,
+                cli_source: info.source.to_string(),
+                error: Some("未找到内置或外部 dbcanon CLI".to_string()),
+                ..AgentVerifyMcpView::default()
+            });
+        };
+        let cli_path_str = cli_path.to_string_lossy().into_owned();
+        let version = cli_version(&cli_path);
+        let mut cmd = Command::new(&cli_path);
+        cmd.arg(MCP_ARGS_PREFIX)
+            .arg(root.to_string_lossy().into_owned())
+            .arg("--verify");
+        if input.allow_readonly_query {
+            cmd.arg(READONLY_FLAG);
+        }
+        hide_console_window(&mut cmd);
+        let output = match cmd.output() {
+            Ok(output) => output,
+            Err(error) => {
+                return Ok(AgentVerifyMcpView {
+                    ok: false,
+                    cli_path: Some(cli_path_str),
+                    cli_version: version,
+                    cli_source: info.source.to_string(),
+                    error: Some(format!("执行 dbcanon mcp --verify 失败：{error}")),
+                    ..AgentVerifyMcpView::default()
+                });
+            }
+        };
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if !output.status.success() {
+            let reason = if !stderr.is_empty() {
+                stderr
+            } else if !stdout.is_empty() {
+                stdout
+            } else {
+                format!("CLI 退出码：{}", output.status)
+            };
+            return Ok(AgentVerifyMcpView {
+                ok: false,
+                cli_path: Some(cli_path_str),
+                cli_version: version,
+                cli_source: info.source.to_string(),
+                error: Some(reason),
+                ..AgentVerifyMcpView::default()
+            });
+        }
+        match serde_json::from_str::<AgentVerifyMcpView>(&stdout) {
+            Ok(mut parsed) => {
+                if parsed.cli_path.is_none() {
+                    parsed.cli_path = Some(cli_path_str);
+                }
+                if parsed.cli_version.is_none() {
+                    parsed.cli_version = version;
+                }
+                if parsed.cli_source.is_empty() {
+                    parsed.cli_source = info.source.to_string();
+                }
+                Ok(parsed)
+            }
+            Err(error) => Ok(AgentVerifyMcpView {
+                ok: false,
+                cli_path: Some(cli_path_str),
+                cli_version: version,
+                cli_source: info.source.to_string(),
+                error: Some(format!(
+                    "MCP 自检返回非 JSON 输出（{error}）：{}",
+                    stdout.chars().take(240).collect::<String>()
+                )),
+                ..AgentVerifyMcpView::default()
+            }),
+        }
     })
 }
 
@@ -647,6 +936,7 @@ mod tests {
             project_root: "E:/work/demo".to_string(),
             target: None,
             allow_readonly_query: false,
+            write: false,
         })
         .unwrap();
         assert_eq!(env.app_version, env!("CARGO_PKG_VERSION"));
@@ -698,48 +988,137 @@ mod tests {
     }
 
     #[test]
-    fn writing_a_target_creates_the_file() {
+    fn preview_never_writes_and_write_safely_merges_existing_configs() {
         let dir = std::env::temp_dir().join(format!("dbcanon-agent-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let config = agent_config(AgentRootInput {
+
+        let preview = agent_config(AgentRootInput {
             project_root: dir.to_string_lossy().into_owned(),
             target: Some("cursor".to_string()),
             allow_readonly_query: false,
+            write: false,
         })
         .unwrap();
-        assert!(config.writable);
-        let written = config.written_path.unwrap();
-        assert!(std::path::Path::new(&written).is_file());
+        assert!(preview.written_path.is_none());
+        assert!(!preview.merged);
+        assert!(!dir.join(".cursor/mcp.json").exists());
+
+        let cursor_path = dir.join(".cursor/mcp.json");
+        std::fs::create_dir_all(cursor_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &cursor_path,
+            "{\n  \"customFlag\": true,\n  \"mcpServers\": {\n    \"other\": { \"command\": \"npx\", \"args\": [\"foo\"] }\n  }\n}\n",
+        )
+        .unwrap();
+
+        let merged_cfg = agent_config(AgentRootInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            target: Some("cursor".to_string()),
+            allow_readonly_query: true,
+            write: true,
+        })
+        .unwrap();
+        assert!(merged_cfg.writable);
+        assert!(merged_cfg.merged);
+        let written = merged_cfg.written_path.unwrap();
+        let disk_text = std::fs::read_to_string(&written).unwrap();
+        let disk_json: serde_json::Value = serde_json::from_str(&disk_text).unwrap();
+        assert_eq!(disk_json["customFlag"], true);
+        assert_eq!(disk_json["mcpServers"]["other"]["command"], "npx");
+        assert!(disk_json["mcpServers"]["dbcanon"]["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == READONLY_FLAG));
+
         let codex = agent_config(AgentRootInput {
             project_root: dir.to_string_lossy().into_owned(),
             target: Some("codex".to_string()),
             allow_readonly_query: true,
+            write: false,
         })
         .unwrap();
-        assert!(!codex.writable);
+        assert!(codex.written_path.is_none());
         assert!(codex.content.contains(READONLY_FLAG));
+
         let workbuddy = agent_config(AgentRootInput {
             project_root: dir.to_string_lossy().into_owned(),
             target: Some("workbuddy".to_string()),
             allow_readonly_query: false,
+            write: false,
         })
         .unwrap();
-        assert!(!workbuddy.writable);
+        assert!(workbuddy.written_path.is_none());
         assert_eq!(workbuddy.format, "json");
         assert_eq!(workbuddy.suggested_path, "~/.workbuddy/mcp.json");
+
         let antigravity = agent_config(AgentRootInput {
             project_root: dir.to_string_lossy().into_owned(),
             target: Some("antigravity".to_string()),
             allow_readonly_query: false,
+            write: false,
         })
         .unwrap();
-        assert!(!antigravity.writable);
+        assert!(antigravity.written_path.is_none());
         assert_eq!(antigravity.format, "json");
         assert_eq!(
             antigravity.suggested_path,
             "~/.gemini/antigravity/mcp_config.json"
         );
+
+        std::fs::write(&cursor_path, "{ broken json").unwrap();
+        let err = agent_config(AgentRootInput {
+            project_root: dir.to_string_lossy().into_owned(),
+            target: Some("cursor".to_string()),
+            allow_readonly_query: false,
+            write: true,
+        })
+        .unwrap_err();
+        assert!(err.contains("JSON"));
+        assert_eq!(
+            std::fs::read_to_string(&cursor_path).unwrap(),
+            "{ broken json"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_json_and_toml_preserve_unrelated_entries() {
+        let json_out = merge_json_mcp_config(
+            "{\"theme\":\"dark\",\"mcpServers\":{\"fs\":{\"command\":\"node\"}}}",
+            CLI_NAME,
+            "E:/work/demo",
+            true,
+        )
+        .unwrap();
+        let val: serde_json::Value = serde_json::from_str(&json_out).unwrap();
+        assert_eq!(val["theme"], "dark");
+        assert_eq!(val["mcpServers"]["fs"]["command"], "node");
+        assert_eq!(val["mcpServers"]["dbcanon"]["command"], CLI_NAME);
+        assert!(merge_json_mcp_config("[1,2,3]", CLI_NAME, "E:/work/demo", false).is_err());
+
+        let appended = merge_toml_mcp_config(
+            "model = \"gpt-5\"\n\n[mcp_servers.other]\ncommand = \"npx\"\n",
+            CLI_NAME,
+            "E:/work/demo",
+            false,
+        );
+        assert!(appended.contains("model = \"gpt-5\""));
+        assert!(appended.contains("[mcp_servers.other]"));
+        assert!(appended.contains("[mcp_servers.dbcanon]"));
+
+        let replaced = merge_toml_mcp_config(
+            "model = \"gpt-5\"\n\n[mcp_servers.dbcanon]\ncommand = \"old\"\nargs = [\"mcp\", \"old\"]\n\n[mcp_servers.keep]\ncommand = \"keep\"\n",
+            CLI_NAME,
+            "E:/new",
+            true,
+        );
+        assert!(replaced.contains("model = \"gpt-5\""));
+        assert!(!replaced.contains("command = \"old\""));
+        assert!(replaced.contains("E:/new"));
+        assert!(replaced.contains(READONLY_FLAG));
+        assert!(replaced.contains("[mcp_servers.keep]\ncommand = \"keep\""));
     }
 }

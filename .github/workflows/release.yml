@@ -178,11 +178,11 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist-desktop
-          find target/release/bundle -maxdepth 3 -type f \( \
+          find target/release/bundle -maxdepth 3 -type f ! -name "linuxdeploy-*" \( \
             -name "*.exe" -o -name "*.exe.sig" -o \
             -name "*.nsis.zip" -o -name "*.nsis.zip.sig" -o \
             -name "*.dmg" -o -name "*.app.tar.gz" -o -name "*.app.tar.gz.sig" -o \
-            -name "*.deb" -o -name "*.AppImage" -o \
+            -name "*.deb" -o -name "dbcanon_*.AppImage" -o \
             -name "*.AppImage.tar.gz" -o -name "*.AppImage.tar.gz.sig" -o -name "*.AppImage.sig" \
             \) -exec cp {} dist-desktop/ \;
 

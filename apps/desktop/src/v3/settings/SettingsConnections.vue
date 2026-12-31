@@ -21,11 +21,13 @@ import {
   agentConfig,
   agentEnv,
   agentInstallCliPath,
+  agentVerifyMcp,
   openUrl,
   patrolConfigGet,
   patrolConfigSave,
   type AgentConfigView,
   type AgentEnvView,
+  type AgentVerifyMcpView,
   type PatrolView,
 } from "../api";
 import { CONNECTION_COLOR_SWATCH } from "../connUrl";
@@ -81,6 +83,10 @@ const agentReadonly = ref(false);
 const agentEnvView = ref<AgentEnvView | null>(null);
 const agentConfigView = ref<AgentConfigView | null>(null);
 const agentBusy = ref(false);
+const agentMergeBusy = ref(false);
+const agentVerifyBusy = ref(false);
+const agentVerifyView = ref<AgentVerifyMcpView | null>(null);
+const agentMergeMessage = ref("");
 const installingCliPath = ref(false);
 const agentError = ref("");
 const cliGuideExpanded = ref(true);
@@ -294,6 +300,7 @@ async function loadAgent(): Promise<void> {
       project_root: root,
       target: agentTarget.value,
       allow_readonly_query: agentReadonly.value,
+      write: false,
     });
     if (seq !== agentSeq) return;
     agentEnvView.value = envView;
@@ -303,6 +310,52 @@ async function loadAgent(): Promise<void> {
     agentError.value = String(reason);
   } finally {
     if (seq === agentSeq) agentBusy.value = false;
+  }
+}
+
+async function writeAndMergeAgentConfig(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || agentMergeBusy.value) return;
+  agentMergeBusy.value = true;
+  agentError.value = "";
+  agentMergeMessage.value = "";
+  try {
+    const cfgView = await agentConfig({
+      project_root: root,
+      target: agentTarget.value,
+      allow_readonly_query: agentReadonly.value,
+      write: true,
+    });
+    agentConfigView.value = cfgView;
+    const dest = cfgView.written_path || cfgView.suggested_path;
+    const msg = cfgView.merged
+      ? aText(`已安全合并到 ${dest}，保留其他 MCP 服务`, `Safely merged into ${dest}, preserving other MCP servers`)
+      : aText(`已写入配置文件：${dest}`, `Config written to ${dest}`);
+    agentMergeMessage.value = msg;
+    showToast(msg, { tone: "success" });
+  } catch (reason) {
+    agentError.value = String(reason);
+  } finally {
+    agentMergeBusy.value = false;
+  }
+}
+
+async function verifyAgentMcp(): Promise<void> {
+  const root = projectRoot.value;
+  if (!root || agentVerifyBusy.value) return;
+  agentVerifyBusy.value = true;
+  agentError.value = "";
+  try {
+    agentVerifyView.value = await agentVerifyMcp({
+      project_root: root,
+      target: agentTarget.value,
+      allow_readonly_query: agentReadonly.value,
+    });
+  } catch (reason) {
+    agentVerifyView.value = null;
+    agentError.value = String(reason);
+  } finally {
+    agentVerifyBusy.value = false;
   }
 }
 
@@ -475,6 +528,7 @@ const effectiveAgentConfig = computed(() => {
     content: backend?.content || fallbackContent,
     launchCommand,
     quickAddCommand,
+    writable: backend?.writable ?? false,
   };
 });
 
@@ -1138,8 +1192,8 @@ defineExpose({
       <p v-if="isBundledCli" class="section-note agent-bundled-note">
         {{
           aText(
-            "已随桌面端内置，无需单独下载。每次升级桌面版时 CLI 与 MCP 自动同步升级，并支持实时热加载表注释、血缘图、已保存 SQL、巡检历史等 47 项工具与原生 MCP Resources / Prompts。",
-            "Built into the desktop app with lockstep auto-upgrades. MCP live-reloads table notes, lineage graphs, saved SQL, patrol diffs, and exposes 47 tools plus native MCP Resources & Prompts.",
+            "已随桌面端内置，无需单独下载。每次升级桌面版时 CLI 与 MCP 自动同步升级，并支持实时热加载表注释、血缘图、已保存 SQL、巡检历史等 50 项工具与原生 MCP Resources / Prompts。",
+            "Built into the desktop app with lockstep auto-upgrades. MCP live-reloads table notes, lineage graphs, saved SQL, patrol diffs, and exposes 50 tools plus native MCP Resources & Prompts.",
           )
         }}
       </p>
@@ -1348,9 +1402,64 @@ defineExpose({
               <Icon name="copy" :size="12" />
               <span>{{ t("settingAgentCopyConfig") }}</span>
             </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :disabled="!projectRoot || agentMergeBusy || !effectiveAgentConfig.writable"
+              @click="writeAndMergeAgentConfig()"
+            >
+              <Icon name="check" :size="12" />
+              <span>{{ agentMergeBusy ? aText("写入中…", "Writing...") : aText("写入并合并配置", "Write & merge config") }}</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :disabled="!projectRoot || agentVerifyBusy"
+              @click="verifyAgentMcp()"
+            >
+              <Icon name="scan" :size="12" />
+              <span>{{ agentVerifyBusy ? aText("体检中…", "Verifying...") : aText("实时体检 MCP", "Verify MCP live") }}</span>
+            </button>
             <button class="btn btn-sm" :disabled="agentBusy" @click="loadAgent()">
               {{ aText("重新检测 / 刷新", "Re-detect / Refresh") }}
             </button>
+          </div>
+          <p v-if="agentMergeMessage" class="ai-status" role="status">
+            <Icon name="check" :size="12" />
+            <span>{{ agentMergeMessage }}</span>
+          </p>
+          <div v-if="agentVerifyView" class="agent-step-card">
+            <div class="agent-card-head">
+              <span
+                class="agent-status-badge"
+                :class="agentVerifyView.ok ? 'is-ready' : 'is-missing'"
+              >
+                <Icon :name="agentVerifyView.ok ? 'check' : 'alert'" :size="12" />
+                <span>{{ agentVerifyView.ok ? aText("MCP 握手正常", "MCP handshake OK") : aText("MCP 体检失败", "MCP check failed") }}</span>
+              </span>
+              <span v-if="agentVerifyView.cli_version" class="mono section-note">
+                {{ agentVerifyView.cli_version }} ({{ agentVerifyView.cli_source }})
+              </span>
+            </div>
+            <div class="agent-inline-copy">
+              <span class="chip mono">{{ aText("工具", "Tools") }} {{ agentVerifyView.tool_count }}</span>
+              <span class="chip mono">{{ aText("资源", "Resources") }} {{ agentVerifyView.resource_count }}</span>
+              <span class="chip mono">{{ aText("提示词", "Prompts") }} {{ agentVerifyView.prompt_count }}</span>
+              <span class="chip mono">{{ aText("表", "Tables") }} {{ agentVerifyView.table_count }}</span>
+              <span class="chip mono">{{ aText("血缘", "Lineage") }} {{ agentVerifyView.lineage_graph_count }}</span>
+              <span class="chip mono">{{ aText("清洗规则", "Rules") }} {{ agentVerifyView.cleaning_rule_count }}</span>
+              <span class="chip mono">{{ aText("常用 SQL", "Saved SQL") }} {{ agentVerifyView.saved_sql_count }}</span>
+              <span class="chip mono">{{ aText("待处理 AI 提问", "Open AI Req") }} {{ agentVerifyView.open_ai_request_count }}</span>
+              <span class="chip mono">{{ aText("豁免", "Waivers") }} {{ agentVerifyView.waiver_count }}</span>
+            </div>
+            <p v-if="agentVerifyView.error" class="setting-inline-error" role="alert">
+              <Icon name="alert" :size="12" />
+              <span>{{ agentVerifyView.error }}</span>
+            </p>
+            <p v-for="(warn, idx) in agentVerifyView.warnings" :key="idx" class="setting-inline-warn">
+              <Icon name="alert" :size="12" />
+              <span>{{ warn }}</span>
+            </p>
           </div>
         </div>
 

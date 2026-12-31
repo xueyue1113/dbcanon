@@ -24,10 +24,10 @@ const AI_FILES_TOTAL_MAX_CHARS: usize = 24_000;
 #[cfg(feature = "ai")]
 const AI_SINGLE_FILE_MAX_CHARS: usize = 6_000;
 
-#[cfg(feature = "ai")]
-const MAX_NORMALIZE_BATCHES: usize = 8;
+#[cfg(any(feature = "ai", test))]
+const MAX_NORMALIZE_BATCHES: usize = 40;
 
-#[cfg(feature = "ai")]
+#[cfg(any(feature = "ai", test))]
 const NORMALIZE_BATCH_MAX_CHARS: usize = 16_000;
 
 #[cfg(feature = "ai")]
@@ -252,6 +252,10 @@ pub(super) struct AiFirstOutcome {
     pub(super) detected_format: Option<String>,
     pub(super) cleaning_summary: Option<String>,
     pub(super) normalized_tasks: Vec<NormalizedLineageTaskView>,
+    pub(super) ai_batch_total: usize,
+    pub(super) ai_batch_succeeded: usize,
+    pub(super) ai_batch_fallback: usize,
+    pub(super) ai_dropped_segments: usize,
 }
 
 #[cfg(any(feature = "ai", test))]
@@ -777,7 +781,7 @@ fn clipped_digest(digest: String) -> String {
     clipped_digest_with_limit(digest, AI_DIGEST_MAX_CHARS)
 }
 
-#[cfg(feature = "ai")]
+#[cfg(any(feature = "ai", test))]
 fn split_text_by_lines(text: &str, max_chars: usize) -> Vec<String> {
     let mut chunks = Vec::new();
     let mut current = String::new();
@@ -804,20 +808,239 @@ fn split_text_by_lines(text: &str, max_chars: usize) -> Vec<String> {
     chunks
 }
 
-#[cfg(feature = "ai")]
-fn build_normalize_batches(
-    inputs: &[LineageInputFile],
-) -> Vec<Vec<dbcanon_ai::lineage::LineageFile>> {
-    let mut segments: Vec<dbcanon_ai::lineage::LineageFile> = Vec::new();
-    for input in inputs {
-        if input.content.trim().is_empty() {
+#[cfg(any(feature = "ai", test))]
+fn is_decorative_separator_line(trimmed: &str) -> bool {
+    let body = if let Some(rest) = trimmed.strip_prefix("--") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix("/*") {
+        rest.strip_suffix("*/").unwrap_or(rest)
+    } else if let Some(rest) = trimmed.strip_prefix('#') {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix('*') {
+        rest.strip_suffix("*/").unwrap_or(rest)
+    } else {
+        return false;
+    };
+    let mut decor_count = 0usize;
+    for ch in body.chars() {
+        match ch {
+            '-' | '*' | '=' | '_' | '#' => decor_count += 1,
+            ' ' | '\t' => {}
+            _ => return false,
+        }
+    }
+    decor_count >= 3
+}
+
+#[cfg(any(feature = "ai", test))]
+pub(crate) fn compact_script_for_ai_batch(text: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut blank_run = 0usize;
+    for line in text.lines() {
+        let trimmed_end = line.trim_end();
+        let trimmed = trimmed_end.trim();
+        if trimmed.is_empty() {
+            blank_run += 1;
+            if blank_run <= 1 && !out.is_empty() {
+                out.push("");
+            }
             continue;
         }
-        if input.content.chars().count() <= NORMALIZE_BATCH_MAX_CHARS {
-            segments.push(dbcanon_ai::lineage::LineageFile {
-                name: input.name.clone(),
-                content: input.content.clone(),
-            });
+        if is_decorative_separator_line(trimmed) {
+            continue;
+        }
+        blank_run = 0;
+        out.push(trimmed_end);
+    }
+    while out.last().is_some_and(|line| line.is_empty()) {
+        out.pop();
+    }
+    out.join("\n")
+}
+
+#[cfg(any(feature = "ai", test))]
+fn strip_part_suffix(name: &str) -> &str {
+    let trimmed = name.trim();
+    let Some(without_end) = trimmed.strip_suffix(']') else {
+        return trimmed;
+    };
+    let Some((prefix, tail)) = without_end.rsplit_once(" [part ") else {
+        return trimmed;
+    };
+    let Some((a, b)) = tail.split_once('/') else {
+        return trimmed;
+    };
+    if !a.is_empty()
+        && !b.is_empty()
+        && a.chars().all(|c| c.is_ascii_digit())
+        && b.chars().all(|c| c.is_ascii_digit())
+    {
+        prefix.trim()
+    } else {
+        trimmed
+    }
+}
+
+#[cfg(any(feature = "ai", test))]
+pub(crate) fn merge_normalized_tasks(
+    tasks: Vec<NormalizedLineageTaskView>,
+) -> Vec<NormalizedLineageTaskView> {
+    let mut merged: Vec<NormalizedLineageTaskView> = Vec::new();
+    let mut index_by_key: std::collections::HashMap<(String, String), usize> =
+        std::collections::HashMap::new();
+
+    for task in tasks {
+        let target_norm = task.target_table.trim().to_ascii_lowercase();
+        let name_norm = strip_part_suffix(&task.task_name).to_ascii_lowercase();
+        if target_norm.is_empty() && name_norm.is_empty() {
+            merged.push(task);
+            continue;
+        }
+        let key = (target_norm, name_norm);
+        if let Some(&idx) = index_by_key.get(&key) {
+            let slot = &mut merged[idx];
+            if slot.target_kind.trim().is_empty() && !task.target_kind.trim().is_empty() {
+                slot.target_kind = task.target_kind;
+            }
+            if slot.evidence_file.trim().is_empty() && !task.evidence_file.trim().is_empty() {
+                slot.evidence_file = task.evidence_file;
+            }
+            if slot.evidence_quote.trim().is_empty() && !task.evidence_quote.trim().is_empty() {
+                slot.evidence_quote = task.evidence_quote;
+            }
+            let incoming_sql = task
+                .cleaned_sql
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(inc) = incoming_sql {
+                let replace = slot
+                    .cleaned_sql
+                    .as_deref()
+                    .map(str::trim)
+                    .is_none_or(|cur| inc.chars().count() > cur.chars().count());
+                if replace {
+                    slot.cleaned_sql = Some(inc.to_string());
+                }
+            }
+            for src in task.source_tables {
+                let s = src.trim();
+                if s.is_empty() {
+                    continue;
+                }
+                if !slot
+                    .source_tables
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(s))
+                {
+                    slot.source_tables.push(s.to_string());
+                }
+            }
+            for cm in task.column_mappings {
+                let cm_key = (
+                    cm.source_table.trim().to_ascii_lowercase(),
+                    cm.source_column
+                        .as_deref()
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase(),
+                    cm.target_column
+                        .as_deref()
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase(),
+                    cm.transform_type
+                        .as_deref()
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase(),
+                    cm.expression
+                        .as_deref()
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase(),
+                );
+                let exists = slot.column_mappings.iter().any(|existing| {
+                    (
+                        existing.source_table.trim().to_ascii_lowercase(),
+                        existing
+                            .source_column
+                            .as_deref()
+                            .unwrap_or("")
+                            .trim()
+                            .to_ascii_lowercase(),
+                        existing
+                            .target_column
+                            .as_deref()
+                            .unwrap_or("")
+                            .trim()
+                            .to_ascii_lowercase(),
+                        existing
+                            .transform_type
+                            .as_deref()
+                            .unwrap_or("")
+                            .trim()
+                            .to_ascii_lowercase(),
+                        existing
+                            .expression
+                            .as_deref()
+                            .unwrap_or("")
+                            .trim()
+                            .to_ascii_lowercase(),
+                    ) == cm_key
+                });
+                if !exists {
+                    slot.column_mappings.push(cm);
+                }
+            }
+            match (slot.confidence, task.confidence) {
+                (Some(a), Some(b)) => slot.confidence = Some(a.max(b)),
+                (None, Some(b)) => slot.confidence = Some(b),
+                _ => {}
+            }
+            let new_note = task.notes.trim();
+            if !new_note.is_empty() {
+                let mut note_parts: Vec<String> = slot
+                    .notes
+                    .split('；')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                for piece in new_note
+                    .split('；')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if !note_parts.iter().any(|existing| existing == piece) {
+                        note_parts.push(piece.to_string());
+                    }
+                }
+                slot.notes = note_parts.join("；");
+            }
+        } else {
+            let mut normalized = task;
+            normalized.task_name = strip_part_suffix(&normalized.task_name).to_string();
+            index_by_key.insert(key, merged.len());
+            merged.push(normalized);
+        }
+    }
+
+    merged
+}
+
+#[cfg(any(feature = "ai", test))]
+pub(crate) fn build_normalize_batches(
+    inputs: &[LineageInputFile],
+) -> (Vec<Vec<LineageInputFile>>, usize) {
+    let mut segments: Vec<LineageInputFile> = Vec::new();
+    for input in inputs {
+        let compacted = compact_script_for_ai_batch(&input.content);
+        if compacted.trim().is_empty() {
+            continue;
+        }
+        if compacted.chars().count() <= NORMALIZE_BATCH_MAX_CHARS {
+            segments.push(LineageInputFile::new(input.name.clone(), compacted));
             continue;
         }
         let expanded = dbcanon_core::lineage::expand_input_files(std::slice::from_ref(input));
@@ -828,50 +1051,154 @@ fn build_normalize_batches(
         let candidates = if expanded_changed {
             expanded
         } else {
-            vec![input.clone()]
+            vec![LineageInputFile::new(input.name.clone(), compacted)]
         };
         for candidate in candidates {
-            if candidate.content.trim().is_empty() {
+            let candidate_compact = compact_script_for_ai_batch(&candidate.content);
+            if candidate_compact.trim().is_empty() {
                 continue;
             }
-            if candidate.content.chars().count() <= NORMALIZE_BATCH_MAX_CHARS {
-                segments.push(dbcanon_ai::lineage::LineageFile {
-                    name: candidate.name,
-                    content: candidate.content,
-                });
+            if candidate_compact.chars().count() <= NORMALIZE_BATCH_MAX_CHARS {
+                segments.push(LineageInputFile::new(candidate.name, candidate_compact));
             } else {
-                let parts = split_text_by_lines(&candidate.content, NORMALIZE_BATCH_MAX_CHARS);
+                let parts = split_text_by_lines(&candidate_compact, NORMALIZE_BATCH_MAX_CHARS);
                 let total = parts.len();
                 for (idx, part) in parts.into_iter().enumerate() {
-                    segments.push(dbcanon_ai::lineage::LineageFile {
-                        name: format!("{} [part {}/{}]", candidate.name, idx + 1, total),
-                        content: part,
-                    });
+                    segments.push(LineageInputFile::new(
+                        format!("{} [part {}/{}]", candidate.name, idx + 1, total),
+                        part,
+                    ));
                 }
             }
         }
     }
 
-    let mut batches: Vec<Vec<dbcanon_ai::lineage::LineageFile>> = Vec::new();
-    let mut current: Vec<dbcanon_ai::lineage::LineageFile> = Vec::new();
+    let mut batches: Vec<Vec<LineageInputFile>> = Vec::new();
+    let mut current: Vec<LineageInputFile> = Vec::new();
     let mut current_chars = 0usize;
+    let total_segments = segments.len();
+    let mut packed_segments = 0usize;
     for seg in segments {
         let seg_chars = seg.content.chars().count();
         if !current.is_empty() && current_chars + seg_chars > NORMALIZE_BATCH_MAX_CHARS {
             batches.push(current);
             if batches.len() >= MAX_NORMALIZE_BATCHES {
-                return batches;
+                return (batches, total_segments.saturating_sub(packed_segments));
             }
             current = Vec::new();
             current_chars = 0;
         }
         current_chars += seg_chars;
+        packed_segments += 1;
         current.push(seg);
     }
     if !current.is_empty() && batches.len() < MAX_NORMALIZE_BATCHES {
         batches.push(current);
     }
-    batches
+    (batches, total_segments.saturating_sub(packed_segments))
+}
+
+#[cfg(feature = "ai")]
+fn dedup_preserve_order(items: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for item in items {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+#[cfg(feature = "ai")]
+fn fallback_tasks_from_batch(batch_inputs: &[LineageInputFile]) -> Vec<NormalizedLineageTaskView> {
+    let expanded = dbcanon_core::lineage::expand_input_files(batch_inputs);
+    let parse_inputs = if expanded.is_empty() {
+        batch_inputs
+    } else {
+        expanded.as_slice()
+    };
+    let graph = dbcanon_core::lineage::analyze_files(parse_inputs);
+    let node_names: std::collections::BTreeMap<&str, &str> = graph
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.name.as_str()))
+        .collect();
+    let file_names: std::collections::BTreeMap<&str, &str> = graph
+        .files
+        .iter()
+        .map(|f| (f.file_id.as_str(), f.name.as_str()))
+        .collect();
+    let mut grouped: std::collections::BTreeMap<String, NormalizedLineageTaskView> =
+        std::collections::BTreeMap::new();
+    for edge in &graph.edges {
+        let src_table = node_names
+            .get(edge.source_node_id.as_str())
+            .copied()
+            .unwrap_or(edge.source_node_id.as_str())
+            .to_string();
+        let dst_table = node_names
+            .get(edge.target_node_id.as_str())
+            .copied()
+            .unwrap_or(edge.target_node_id.as_str())
+            .to_string();
+        let evidence_file = edge
+            .evidence_refs
+            .first()
+            .and_then(|ev| file_names.get(ev.file_id.as_str()).copied())
+            .unwrap_or_default()
+            .to_string();
+        let evidence_quote = edge
+            .evidence_refs
+            .first()
+            .map(|ev| ev.quote.clone())
+            .unwrap_or_default();
+        let entry = grouped
+            .entry(dst_table.clone())
+            .or_insert_with(|| NormalizedLineageTaskView {
+                task_name: dst_table.clone(),
+                target_table: dst_table.clone(),
+                target_kind: "table".to_string(),
+                cleaned_sql: None,
+                source_tables: Vec::new(),
+                column_mappings: Vec::new(),
+                evidence_file: evidence_file.clone(),
+                evidence_quote: evidence_quote.clone(),
+                notes: "静态 AST 回退提取".to_string(),
+                confidence: Some(0.6),
+            });
+        if !entry
+            .source_tables
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(&src_table))
+        {
+            entry.source_tables.push(src_table.clone());
+        }
+        let source_column = edge
+            .source_field_id
+            .as_deref()
+            .and_then(|id| id.rsplit('.').next())
+            .map(str::to_string);
+        let target_column = edge
+            .target_field_id
+            .as_deref()
+            .and_then(|id| id.rsplit('.').next())
+            .map(str::to_string);
+        if source_column.is_some() || target_column.is_some() {
+            entry.column_mappings.push(NormalizedColumnMappingView {
+                source_table: src_table,
+                source_column,
+                target_column,
+                transform_type: edge.transform_type.as_ref().map(|t| format!("{t:?}")),
+                expression: edge.expression.clone(),
+            });
+        }
+    }
+    grouped.into_values().collect()
 }
 
 #[cfg(feature = "ai")]
@@ -1163,7 +1490,7 @@ where
     ensure_ai_configured(&stored)?;
     let client = ai_client(&stored)?;
     let model_name = client.identity().model.clone();
-    let batches = build_normalize_batches(inputs);
+    let (batches, dropped_segments) = build_normalize_batches(inputs);
     if batches.is_empty() {
         return Err("输入文件内容为空，无法执行 AI 清洗".to_string());
     }
@@ -1209,10 +1536,13 @@ where
     let mut warnings: Vec<String> = Vec::new();
     let mut normalized_tasks: Vec<NormalizedLineageTaskView> = Vec::new();
     let mut processed_files = 0usize;
+    let mut ai_batch_succeeded = 0usize;
+    let mut ai_batch_fallback = 0usize;
+    let mut last_error: Option<String> = None;
 
-    for (idx, batch) in batches.into_iter().enumerate() {
+    for (idx, raw_batch) in batches.into_iter().enumerate() {
         let batch_num = idx + 1;
-        let batch_files = batch.len();
+        let batch_files = raw_batch.len();
         let start_percent = 10 + ((idx * 68) / total_batches) as u8;
         on_progress(LineageProgressEvent {
             phase: "ai_cleaning".to_string(),
@@ -1228,56 +1558,88 @@ where
                 normalized_tasks.len()
             ),
         });
-        let model = client.configured().model();
-        let digest_req = catalog_digest.clone();
-        let hint_req = custom_format_hint.to_string();
-        let result = call_model(LINEAGE_DEADLINE_SECS, async move {
-            dbcanon_ai::lineage::normalize_lineage_with_ai(
-                model.as_ref(),
-                &batch,
-                &digest_req,
-                &hint_req,
-            )
+        let ai_batch: Vec<dbcanon_ai::lineage::LineageFile> = raw_batch
+            .iter()
+            .map(|seg| dbcanon_ai::lineage::LineageFile {
+                name: seg.name.clone(),
+                content: seg.content.clone(),
+            })
+            .collect();
+        let mut batch_result = None;
+        let mut batch_err: Option<String> = None;
+        for _attempt in 0..2 {
+            let model = client.configured().model();
+            let digest_req = catalog_digest.clone();
+            let hint_req = custom_format_hint.to_string();
+            let req_batch = ai_batch.clone();
+            match call_model(LINEAGE_DEADLINE_SECS, async move {
+                dbcanon_ai::lineage::normalize_lineage_with_ai(
+                    model.as_ref(),
+                    &req_batch,
+                    &digest_req,
+                    &hint_req,
+                )
+                .await
+            })
             .await
-        })
-        .await?;
-        if detected_format.is_none() && !result.detected_format.trim().is_empty() {
-            detected_format = Some(result.detected_format.trim().to_string());
-        }
-        if prompt_version.is_empty() && !result.prompt_version.trim().is_empty() {
-            prompt_version = result.prompt_version.trim().to_string();
-        }
-        if !result.summary.trim().is_empty() {
-            summaries.push(result.summary.trim().to_string());
-        }
-        for w in result.warnings {
-            if !w.trim().is_empty() {
-                warnings.push(w.trim().to_string());
+            {
+                Ok(res) => {
+                    batch_result = Some(res);
+                    break;
+                }
+                Err(err) => {
+                    batch_err = Some(err);
+                }
             }
         }
-        for task in result.tasks {
-            normalized_tasks.push(NormalizedLineageTaskView {
-                task_name: task.task_name,
-                target_table: task.target_table,
-                target_kind: task.target_kind,
-                cleaned_sql: task.cleaned_sql,
-                source_tables: task.source_tables,
-                column_mappings: task
-                    .column_mappings
-                    .into_iter()
-                    .map(|m| NormalizedColumnMappingView {
-                        source_table: m.source_table,
-                        source_column: m.source_column,
-                        target_column: m.target_column,
-                        transform_type: m.transform_type,
-                        expression: m.expression,
-                    })
-                    .collect(),
-                evidence_file: task.evidence_file,
-                evidence_quote: task.evidence_quote,
-                notes: task.notes,
-                confidence: task.confidence,
-            });
+        if let Some(result) = batch_result {
+            ai_batch_succeeded += 1;
+            if detected_format.is_none() && !result.detected_format.trim().is_empty() {
+                detected_format = Some(result.detected_format.trim().to_string());
+            }
+            if prompt_version.is_empty() && !result.prompt_version.trim().is_empty() {
+                prompt_version = result.prompt_version.trim().to_string();
+            }
+            if !result.summary.trim().is_empty() {
+                summaries.push(result.summary.trim().to_string());
+            }
+            for w in result.warnings {
+                if !w.trim().is_empty() {
+                    warnings.push(w.trim().to_string());
+                }
+            }
+            for task in result.tasks {
+                normalized_tasks.push(NormalizedLineageTaskView {
+                    task_name: task.task_name,
+                    target_table: task.target_table,
+                    target_kind: task.target_kind,
+                    cleaned_sql: task.cleaned_sql,
+                    source_tables: task.source_tables,
+                    column_mappings: task
+                        .column_mappings
+                        .into_iter()
+                        .map(|m| NormalizedColumnMappingView {
+                            source_table: m.source_table,
+                            source_column: m.source_column,
+                            target_column: m.target_column,
+                            transform_type: m.transform_type,
+                            expression: m.expression,
+                        })
+                        .collect(),
+                    evidence_file: task.evidence_file,
+                    evidence_quote: task.evidence_quote,
+                    notes: task.notes,
+                    confidence: task.confidence,
+                });
+            }
+        } else {
+            ai_batch_fallback += 1;
+            let err_text = batch_err.unwrap_or_else(|| "未知错误".to_string());
+            last_error = Some(err_text.clone());
+            warnings.push(format!(
+                "第 {batch_num} 批 AI 清洗失败，已回退静态 AST 解析：{err_text}"
+            ));
+            normalized_tasks.extend(fallback_tasks_from_batch(&raw_batch));
         }
         processed_files = (processed_files + batch_files).min(total_files);
         let done_percent = 10 + ((batch_num * 68) / total_batches) as u8;
@@ -1296,6 +1658,18 @@ where
             ),
         });
     }
+
+    let normalized_tasks = merge_normalized_tasks(normalized_tasks);
+    if ai_batch_succeeded == 0 && normalized_tasks.is_empty() {
+        return Err(last_error.unwrap_or_else(|| "全部 AI 清洗批次均失败".to_string()));
+    }
+    if dropped_segments > 0 {
+        warnings.push(format!(
+            "超出单次 AI 清洗批次上限（{MAX_NORMALIZE_BATCHES} 批），已跳过 {dropped_segments} 个分段，建议分批上传"
+        ));
+    }
+    let summaries = dedup_preserve_order(summaries);
+    let warnings = dedup_preserve_order(warnings);
 
     on_progress(LineageProgressEvent {
         phase: "ast_merging".to_string(),
@@ -1351,6 +1725,10 @@ where
         detected_format,
         cleaning_summary,
         normalized_tasks,
+        ai_batch_total: total_batches,
+        ai_batch_succeeded,
+        ai_batch_fallback,
+        ai_dropped_segments: dropped_segments,
     })
 }
 

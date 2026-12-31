@@ -18,6 +18,7 @@ import {
   toggleRailCollapsed,
   t,
   toast,
+  workspaceSyncNotice,
 } from "./state";
 import { formatStamp } from "./time";
 
@@ -173,6 +174,15 @@ const scanPercent = computed(() => scanProgress.value?.percent ?? 0);
     </div>
 
     <div class="header-actions">
+      <span
+        v-if="workspaceSyncNotice"
+        class="chip mono"
+        role="status"
+        :title="workspaceSyncNotice.areas.length ? workspaceSyncNotice.areas.join(', ') : workspaceSyncNotice.text"
+      >
+        <Icon name="check" :size="12" />
+        <span>{{ workspaceSyncNotice.text }}</span>
+      </span>
       <button
         class="btn topbar-scan-btn"
         :disabled="state.busy !== ''"

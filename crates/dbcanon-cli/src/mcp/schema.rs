@@ -13,7 +13,10 @@ impl<'a> McpServer<'a> {
                     "properties": {
                         "pattern": { "type": "string", "description": "Optional case-insensitive substring filter on table name or comment." },
                         "kind": { "type": "string", "description": "Optional object kind filter, e.g. table or view." },
-                        "include_temporary": { "type": "boolean", "description": "Include temporary/backup objects (default false)." }
+                        "include_temporary": { "type": "boolean", "description": "Include temporary/backup objects (default false)." },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Maximum number of tables to return (default 200, max 1000)." },
+                        "offset": { "type": "integer", "minimum": 0, "description": "Zero-based pagination offset (default 0)." },
+                        "compact": { "type": "boolean", "description": "Return compact rows with name, kind, layer, and column_count only (default false)." }
                     },
                     "additionalProperties": false
                 }
@@ -583,6 +586,52 @@ impl<'a> McpServer<'a> {
                     "additionalProperties": false
                 }
             }),
+            json!({
+                "name": "save_sql_query",
+                "description": "Save a reusable SQL snippet into queries/<slug>.sql with sidecar metadata in queries/.saved/<slug>.json. Never touches any live database.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "title": { "type": "string", "description": "Human-readable query title." },
+                        "sql": { "type": "string", "description": "SQL query body to save." },
+                        "description": { "type": "string", "description": "Optional query description." },
+                        "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional list of tags." },
+                        "filename": { "type": "string", "description": "Optional safe filename slug (no path separators or '..')." }
+                    },
+                    "required": ["title", "sql"],
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "propose_annotation_note",
+                "description": "Write an unconfirmed AI annotation proposal into annotations.yaml for a column or table (__table__). Never overwrites an already-confirmed human annotation.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "table": { "type": "string", "description": "Target table name." },
+                        "column": { "type": "string", "description": "Optional column name; omit for table-level (__table__) note." },
+                        "note": { "type": "string", "description": "Proposed business meaning or note." },
+                        "reason": { "type": "string", "description": "Optional rationale or evidence source." }
+                    },
+                    "required": ["table", "note"],
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "save_lineage_cleaning_rule",
+                "description": "Upsert a project lineage cleaning rule in .dbcanon/lineage-cleaning-rules.json matching Desktop's LineageCleaningRulesStore schema (max 50 rules, deduplicated by id).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "Rule display name." },
+                        "hint": { "type": "string", "description": "Lineage cleaning instruction or prompt hint." },
+                        "id": { "type": "string", "description": "Optional rule id for updating an existing rule." },
+                        "set_active": { "type": "boolean", "description": "Whether to set this rule as active_rule_id (default true)." }
+                    },
+                    "required": ["name", "hint"],
+                    "additionalProperties": false
+                }
+            }),
         ];
         if self.readonly.is_some() {
             tools.push(json!({
@@ -599,6 +648,34 @@ impl<'a> McpServer<'a> {
                     "additionalProperties": false
                 }
             }));
+        }
+        for tool in &mut tools {
+            if let Some(obj) = tool.as_object_mut() {
+                let name = obj.get("name").and_then(Value::as_str).unwrap_or("");
+                let is_write = matches!(
+                    name,
+                    "request_human_review"
+                        | "save_sql_query"
+                        | "propose_annotation_note"
+                        | "save_lineage_cleaning_rule"
+                );
+                let annotations = if is_write {
+                    json!({
+                        "readOnlyHint": false,
+                        "destructiveHint": false,
+                        "idempotentHint": false,
+                        "openWorldHint": false
+                    })
+                } else {
+                    json!({
+                        "readOnlyHint": true,
+                        "destructiveHint": false,
+                        "idempotentHint": true,
+                        "openWorldHint": false
+                    })
+                };
+                obj.insert("annotations".to_string(), annotations);
+            }
         }
         tools
     }

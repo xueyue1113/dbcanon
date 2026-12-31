@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 
 use crate::cache::AppCache;
-use crate::catalog::{annotation_save, AnnotationSaveInput};
+use crate::catalog::{annotation_save, table_note_save, AnnotationSaveInput, TableNoteSaveInput};
 use crate::command_result;
 
 /// Filter payload for listing AI-to-human governance requests.
@@ -156,6 +156,10 @@ fn resolve_request_impl(
         .unwrap_or("human");
     let updated = command_result(|| resolve_request(&root, &input.id, &input.resolution, actor))?;
     if input.apply_note == Some(true) {
+        let note_text = updated
+            .resolution
+            .clone()
+            .unwrap_or_else(|| input.resolution.clone());
         if let Some(column) = updated
             .column
             .as_deref()
@@ -166,12 +170,14 @@ fn resolve_request_impl(
                 project_root: input.project_root.clone(),
                 table: updated.table.clone(),
                 column: column.to_string(),
-                note: Some(
-                    updated
-                        .resolution
-                        .clone()
-                        .unwrap_or_else(|| input.resolution.clone()),
-                ),
+                note: Some(note_text),
+                actor: input.resolved_by.clone(),
+            })?;
+        } else {
+            table_note_save(TableNoteSaveInput {
+                project_root: input.project_root.clone(),
+                table: updated.table.clone(),
+                note: Some(note_text),
                 actor: input.resolved_by.clone(),
             })?;
         }
@@ -532,6 +538,58 @@ mod tests {
             Some("Primary business order identifier")
         );
         assert_eq!(entry.updated_by.as_deref(), Some("alice"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_request_applies_table_level_note_when_column_absent() {
+        let root = make_temp_project("resolve_table_note");
+        let root_str = root.to_string_lossy().into_owned();
+        let cache = AppCache::default();
+
+        let submitted = submit_request(
+            &root,
+            AiRequestInput {
+                kind: AiRequestKind::MissingMeaning,
+                priority: AiRequestPriority::High,
+                table: "orders".to_string(),
+                column: None,
+                question: "What does the orders table represent?".to_string(),
+                context: None,
+                candidates: vec![],
+                requested_by: "agent".to_string(),
+            },
+        )
+        .unwrap();
+
+        let _ = cache.get_or_load_annotated_snapshot(&root).unwrap();
+        let resolved = resolve_request_impl(
+            AiRequestResolveInput {
+                project_root: root_str,
+                id: submitted.request.id.clone(),
+                resolution: "Core customer order header table".to_string(),
+                resolved_by: Some("bob".to_string()),
+                apply_note: Some(true),
+            },
+            &cache,
+        )
+        .unwrap();
+
+        assert_eq!(resolved.status, AiRequestStatus::Resolved);
+        let annotations = dbcanon_core::annotations::load_annotations_if_present(
+            &ProjectPaths::new(&root).annotations_path(),
+        )
+        .unwrap();
+        let entry = annotations
+            .iter()
+            .find(|item| item.table == "orders" && item.column.as_deref() == Some("__table__"))
+            .expect("table note should be written");
+        assert_eq!(
+            entry.comment.as_deref(),
+            Some("Core customer order header table")
+        );
+        assert_eq!(entry.updated_by.as_deref(), Some("bob"));
 
         let _ = fs::remove_dir_all(&root);
     }

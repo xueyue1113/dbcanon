@@ -9,6 +9,9 @@ use crate::CliResult;
 pub(super) const PROTOCOL_VERSION: &str = "2024-11-05";
 pub(super) const SERVER_NAME: &str = "dbcanon";
 pub(super) const JSONRPC_VERSION: &str = "2.0";
+pub(super) const MAX_TOOL_PAYLOAD_BYTES: usize = 96 * 1024;
+const MAX_TRUNCATION_PREVIEW_BYTES: usize = 1024;
+const SERVER_INSTRUCTIONS: &str = "Recommended workflow: start with assemble_task_context or get_project_assets to map tables, lineage, notes, saved SQL, waivers, and open requests; inspect details with describe_table and get_table_lineage; verify SQL before returning or running it with lint_sql_governance or validate_ai_generated_sql; save reusable SQL via save_sql_query; propose unconfirmed notes via propose_annotation_note (never overwrites confirmed human notes); save lineage cleaning rules via save_lineage_cleaning_rule; escalate ambiguities to humans via request_human_review.";
 const MAX_MCP_LINE_BYTES: u64 = 4 * 1024 * 1024;
 
 pub(super) const ERR_PARSE_ERROR: i64 = -32700;
@@ -35,8 +38,35 @@ pub(super) fn jsonrpc_error(id: Value, code: i64, message: String) -> Value {
     })
 }
 
+fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn cap_tool_payload(text: String) -> String {
+    if text.len() <= MAX_TOOL_PAYLOAD_BYTES {
+        return text;
+    }
+    let preview = truncate_utf8_prefix(&text, MAX_TRUNCATION_PREVIEW_BYTES);
+    serde_json::to_string(&json!({
+        "truncated": true,
+        "original_bytes": text.len(),
+        "max_bytes": MAX_TOOL_PAYLOAD_BYTES,
+        "message": "Tool payload exceeded 96 KiB cap. Narrow your query with filters, limit, offset, or compact=true.",
+        "preview": preview,
+    }))
+    .unwrap_or_else(|_| "{\"truncated\":true}".to_string())
+}
+
 pub(super) fn tool_result_ok<T: Serialize + ?Sized>(id: Value, payload: &T) -> Value {
-    let text = serde_json::to_string_pretty(payload).unwrap_or_else(|_| "{}".to_string());
+    let raw = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string());
+    let text = cap_tool_payload(raw);
     jsonrpc_ok(
         id,
         json!({
@@ -47,6 +77,37 @@ pub(super) fn tool_result_ok<T: Serialize + ?Sized>(id: Value, payload: &T) -> V
             "isError": false,
         }),
     )
+}
+
+fn maybe_prettify_tool_response(mut response: Value) -> Value {
+    let Some(result) = response.get_mut("result").and_then(Value::as_object_mut) else {
+        return response;
+    };
+    if result.get("isError").and_then(Value::as_bool) != Some(false) {
+        return response;
+    }
+    let Some(first) = result
+        .get_mut("content")
+        .and_then(Value::as_array_mut)
+        .and_then(|arr| arr.first_mut())
+        .and_then(Value::as_object_mut)
+    else {
+        return response;
+    };
+    let Some(text) = first.get("text").and_then(Value::as_str) else {
+        return response;
+    };
+    if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+        let is_cap_wrapper = parsed.get("truncated").and_then(Value::as_bool) == Some(true)
+            && parsed.get("max_bytes").is_some()
+            && parsed.get("original_bytes").is_some();
+        if !is_cap_wrapper {
+            if let Ok(pretty) = serde_json::to_string_pretty(&parsed) {
+                first.insert("text".to_string(), Value::String(pretty));
+            }
+        }
+    }
+    response
 }
 
 pub(super) fn tool_result_error(id: Value, message: String) -> Value {
@@ -183,7 +244,8 @@ impl<'a> McpServer<'a> {
                     "serverInfo": {
                         "name": SERVER_NAME,
                         "version": env!("CARGO_PKG_VERSION")
-                    }
+                    },
+                    "instructions": SERVER_INSTRUCTIONS
                 }),
             )),
             "ping" => Some(jsonrpc_ok(req_id, json!({}))),
@@ -195,7 +257,13 @@ impl<'a> McpServer<'a> {
             )),
             "tools/call" => {
                 self.context.refresh_if_changed();
-                Some(self.handle_tools_call(req_id, params))
+                let resp = self.handle_tools_call(req_id, params);
+                self.context.refresh_if_changed();
+                if self.pretty {
+                    Some(maybe_prettify_tool_response(resp))
+                } else {
+                    Some(resp)
+                }
             }
             "resources/list" => {
                 self.context.refresh_if_changed();

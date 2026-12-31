@@ -157,6 +157,14 @@ pub struct LineageAnalyzeView {
     pub ai_cleaning_summary: Option<String>,
     #[serde(default)]
     pub normalized_tasks: Vec<NormalizedLineageTaskView>,
+    #[serde(default)]
+    pub ai_batch_total: usize,
+    #[serde(default)]
+    pub ai_batch_succeeded: usize,
+    #[serde(default)]
+    pub ai_batch_fallback: usize,
+    #[serde(default)]
+    pub ai_dropped_segments: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]

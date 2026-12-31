@@ -28,6 +28,29 @@ import { federationDiffEnvs, type FederationEnvDiffView } from "./api/ai";
 import { activeBloatDiagnostics, type BloatDiagnosticsPayloadView } from "./api/active";
 import { activeConnection, connections, go, loadLedger, loadOverview, loadProjectStatus, openLineageForTable, openTable, projectRoot, showToast, state, t, toast } from "./state";
 import { useQueryPreset } from "./queryBus";
+import { askAiWithContext } from "./aiBus";
+
+function askAiAboutImpactGroup(source: string, items: DownstreamImpactView[]): void {
+  const affected = items.map((item) => `${item.affected_table} (${item.layer}, ${item.hops}跳)`).join(", ");
+  askAiWithContext({
+    table: source,
+    prompt:
+      state.lang === "zh"
+        ? `请解读巡检发现的表 ${source} 变更对下游的影响范围与治理建议。受影响表：${affected}`
+        : `Explain the downstream impact and governance recommendations for changes on ${source}. Affected tables: ${affected}`,
+  });
+}
+
+function askAiAboutDiff(): void {
+  if (!diffText.value.trim()) return;
+  askAiWithContext({
+    prompt:
+      state.lang === "zh"
+        ? "请解读以下巡检快照差异，指出高风险结构变更、可能受影响的报表口径与修复建议。"
+        : "Explain the following patrol snapshot diff, highlighting high-risk schema changes and remediation advice.",
+    snippet: diffText.value.slice(0, 4000),
+  });
+}
 import { patrolDecisionLabel, patrolGitLabel } from "./i18n";
 import { formatStamp } from "./time";
 
@@ -1200,6 +1223,10 @@ onMounted(() => {
               <button type="button" class="patrol-impact-source-btn mono" @click="openTable(group.source)">
                 {{ t("patrolImpactSource", group.source, group.items.length) }}
               </button>
+              <button type="button" class="btn btn-sm" @click="askAiAboutImpactGroup(group.source, group.items)">
+                <Icon name="spark" :size="12" />
+                <span>{{ state.lang === "zh" ? "问 AI 解读变更" : "Ask AI" }}</span>
+              </button>
             </div>
             <ul class="patrol-impact-list">
               <li v-for="item in group.items" :key="`${item.source_table}-${item.affected_table}`" class="patrol-impact-row">
@@ -1290,6 +1317,10 @@ onMounted(() => {
           <button v-if="diffText" type="button" class="btn btn-sm" @click="copyDiffText()">
             <Icon name="copy" :size="12" />
             <span>{{ t("patrolCopyDiff") }}</span>
+          </button>
+          <button v-if="diffText" type="button" class="btn btn-sm" @click="askAiAboutDiff()">
+            <Icon name="spark" :size="12" />
+            <span>{{ state.lang === "zh" ? "问 AI 解读变更" : "Ask AI" }}</span>
           </button>
         </div>
         <div v-if="runDelta" class="patrol-delta-metrics tabular">

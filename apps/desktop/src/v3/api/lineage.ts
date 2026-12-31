@@ -228,6 +228,10 @@ export interface LineageAnalyzeView {
   detected_format?: string | null;
   ai_cleaning_summary?: string | null;
   normalized_tasks?: NormalizedLineageTaskView[];
+  ai_batch_total?: number | null;
+  ai_batch_succeeded?: number | null;
+  ai_batch_fallback?: number | null;
+  ai_dropped_segments?: number | null;
 }
 
 export interface LineageSaveInput {

@@ -39,6 +39,10 @@ where
                     detected_format: outcome.detected_format,
                     ai_cleaning_summary: outcome.cleaning_summary,
                     normalized_tasks: outcome.normalized_tasks,
+                    ai_batch_total: outcome.ai_batch_total,
+                    ai_batch_succeeded: outcome.ai_batch_succeeded,
+                    ai_batch_fallback: outcome.ai_batch_fallback,
+                    ai_dropped_segments: outcome.ai_dropped_segments,
                 });
             }
             Err(message) => {
@@ -81,6 +85,10 @@ where
                     detected_format: None,
                     ai_cleaning_summary: None,
                     normalized_tasks: Vec::new(),
+                    ai_batch_total: 0,
+                    ai_batch_succeeded: 0,
+                    ai_batch_fallback: 0,
+                    ai_dropped_segments: 0,
                 });
             }
         }
@@ -145,6 +153,10 @@ where
         detected_format: None,
         ai_cleaning_summary: None,
         normalized_tasks: Vec::new(),
+        ai_batch_total: 0,
+        ai_batch_succeeded: 0,
+        ai_batch_fallback: 0,
+        ai_dropped_segments: 0,
     })
 }
 

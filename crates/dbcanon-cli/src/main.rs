@@ -19,6 +19,7 @@ mod scan_cmd;
 mod serve_cmd;
 mod standards_cmd;
 mod storage_cmd;
+mod workspace_cmd;
 
 use clap::{Parser, Subcommand};
 
@@ -42,6 +43,7 @@ use policy_cmd::PolicyCommand;
 use serve_cmd::ServeArgs;
 use standards_cmd::{CiCommand, ModelCommand, OwnersCommand, StandardCommand, WarehouseCommand};
 use storage_cmd::{DoctorBloatArgs, KbSourceCommand, StorageCommand};
+use workspace_cmd::{AiRequestsCommand, QueriesCommand};
 
 pub type CliResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -437,6 +439,16 @@ enum Command {
     Migrate(MigrateArgs),
     #[command(about = "Run automated security self-checks across SQL, plugins, KB, and storage.")]
     RedTeamCheck,
+    #[command(about = "List, resolve, or dismiss AI-to-human governance review requests.")]
+    AiRequests {
+        #[command(subcommand)]
+        command: AiRequestsCommand,
+    },
+    #[command(about = "List or save reusable SQL snippets under queries/.")]
+    Queries {
+        #[command(subcommand)]
+        command: QueriesCommand,
+    },
 }
 
 fn main() -> std::process::ExitCode {
@@ -595,6 +607,8 @@ fn run() -> CliResult {
         Some(Command::Benchmark(args)) => eval_plugin_cmd::run_benchmark(args)?,
         Some(Command::Migrate(args)) => eval_plugin_cmd::run_migrate(args)?,
         Some(Command::RedTeamCheck) => eval_plugin_cmd::run_red_team_check()?,
+        Some(Command::AiRequests { command }) => workspace_cmd::run_ai_requests(command)?,
+        Some(Command::Queries { command }) => workspace_cmd::run_queries(command)?,
     }
     Ok(())
 }
@@ -895,6 +909,111 @@ mod tests {
             .command,
             Some(Command::Policy {
                 command: PolicyCommand::Diff { .. }
+            })
+        ));
+    }
+
+    #[test]
+    fn cli_parses_v0134_mcp_verify_pretty_ai_requests_and_queries() {
+        let mcp = Cli::try_parse_from(["dbcanon", "mcp", "proj", "--verify", "--pretty"]).unwrap();
+        match mcp.command {
+            Some(Command::Mcp(args)) => {
+                assert!(args.verify);
+                assert!(args.pretty);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        assert!(matches!(
+            Cli::try_parse_from([
+                "dbcanon",
+                "ai-requests",
+                "list",
+                "--project-dir",
+                "proj",
+                "--status",
+                "open",
+                "--json"
+            ])
+            .unwrap()
+            .command,
+            Some(Command::AiRequests {
+                command: AiRequestsCommand::List { json: true, .. }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "dbcanon",
+                "ai-requests",
+                "resolve",
+                "--project-dir",
+                "proj",
+                "--id",
+                "r1",
+                "--answer",
+                "ok",
+                "--apply-note"
+            ])
+            .unwrap()
+            .command,
+            Some(Command::AiRequests {
+                command: AiRequestsCommand::Resolve {
+                    apply_note: true,
+                    ..
+                }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "dbcanon",
+                "ai-requests",
+                "dismiss",
+                "--project-dir",
+                "proj",
+                "--id",
+                "r1",
+                "--reason",
+                "dup"
+            ])
+            .unwrap()
+            .command,
+            Some(Command::AiRequests {
+                command: AiRequestsCommand::Dismiss { .. }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "dbcanon",
+                "queries",
+                "list",
+                "--project-dir",
+                "proj",
+                "--json"
+            ])
+            .unwrap()
+            .command,
+            Some(Command::Queries {
+                command: QueriesCommand::List { json: true, .. }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "dbcanon",
+                "queries",
+                "save",
+                "--project-dir",
+                "proj",
+                "--title",
+                "Top Orders",
+                "--sql",
+                "SELECT 1",
+                "--description",
+                "demo"
+            ])
+            .unwrap()
+            .command,
+            Some(Command::Queries {
+                command: QueriesCommand::Save { .. }
             })
         ));
     }

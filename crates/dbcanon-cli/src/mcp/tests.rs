@@ -50,6 +50,8 @@ fn default_args(dir: &Path) -> McpArgs {
         port: None,
         username: None,
         list_tools: false,
+        pretty: false,
+        verify: false,
     }
 }
 
@@ -338,7 +340,10 @@ fn mcp_stdio_lifecycle_and_five_readonly_tools_work_without_credentials() {
             "get_patrol_history",
             "get_semantic_audit",
             "list_governance_waivers",
-            "get_masking_view_sql"
+            "get_masking_view_sql",
+            "save_sql_query",
+            "propose_annotation_note",
+            "save_lineage_cleaning_rule"
         ]
     );
 
@@ -1329,8 +1334,11 @@ fn mcp_diff_environments_detects_table_and_column_drift() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(tool_names.len(), 46);
+    assert_eq!(tool_names.len(), 49);
     assert!(tool_names.contains(&"diff_environments"));
+    assert!(tool_names.contains(&"save_sql_query"));
+    assert!(tool_names.contains(&"propose_annotation_note"));
+    assert!(tool_names.contains(&"save_lineage_cleaning_rule"));
     assert!(tool_names.contains(&"lookup_glossary_and_metrics"));
     assert!(tool_names.contains(&"get_warehouse_architecture"));
     assert!(tool_names.contains(&"get_governance_scorecard"));
@@ -1728,7 +1736,7 @@ fn mcp_enterprise_tools_work_end_to_end() {
             "params": {}
         }))
         .unwrap();
-    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 46);
+    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 49);
 
     let validate = server
         .handle_value(json!({
@@ -2491,6 +2499,378 @@ waivers:
     let inv = super::asset_tools::collect_project_assets(&dir);
     assert_eq!(inv["saved_sql"]["count"], 1);
     assert_eq!(inv["catalog"]["table_notes_count"], 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_v0134_protocol_polish_pagination_writes_resources_and_verify() {
+    let dir = temp_dir("v0134-upgrade");
+    fs::create_dir_all(dir.join(".dbcanon")).unwrap();
+
+    let mut snap = sample_snapshot();
+    snap.catalog.tables.push(TableMeta {
+        name: "dwd_customers".to_string(),
+        kind: "table".to_string(),
+        comment: Some("Customer dimension".to_string()),
+        columns: vec![ColumnMeta {
+            name: "id".to_string(),
+            data_type: "BIGINT".to_string(),
+            nullable: false,
+            comment: Some("Customer id".to_string()),
+            primary_key: true,
+            unique: true,
+            comment_source: None,
+        }],
+    });
+    let paths = ProjectPaths::new(&dir);
+    paths
+        .save_scan_inputs(
+            &ProjectMeta::new(DriverKind::Sqlite),
+            &snap,
+            &StoredSqlDocuments::default(),
+        )
+        .unwrap();
+
+    fs::write(
+        dir.join("annotations.yaml"),
+        "tables:\n  orders:\n    columns:\n      __table__:\n        comment: \"Confirmed orders table\"\n        source: human\n        confirmed: true\n      amount:\n        comment: \"Confirmed order amount\"\n        source: human\n        confirmed: true\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join(".dbcanon").join("glossary.yaml"),
+        "version: 1\nroots:\n  - root: amt\n    cn_name: 金额\n    en_name: amount\nterms:\n  - term: gmv\n    cn_name: 成交额\n    en_name: gmv\n    domain: trade\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join(".dbcanon").join("waivers.yaml"),
+        "schema_version: 1\nwaivers:\n  - id: w-1\n    rule_id: no_select_star\n    target: orders\n    reason: legacy\n    approved_by: alice\n    expires_at: \"2099-01-01\"\n    created_at: \"2026-01-01\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join("semantic-check")).unwrap();
+    fs::write(
+        dir.join("semantic-check").join("semantic-audit.json"),
+        serde_json::to_string(&json!({
+            "updated_at": "2026-01-01T00:00:00Z",
+            "findings": [{ "table": "orders", "issue_key": "orders.status", "status": "mismatch" }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let runtime = test_runtime();
+    let mut server = McpServer::from_args(&runtime, &default_args(&dir)).unwrap();
+
+    let init = server
+        .handle_value(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }))
+        .unwrap();
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("assemble_task_context"));
+    assert!(instructions.contains("propose_annotation_note"));
+    assert!(instructions.contains("request_human_review"));
+
+    let tools_resp = server
+        .handle_value(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }))
+        .unwrap();
+    let tools = tools_resp["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 49);
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        let ann = tool["annotations"].as_object().unwrap();
+        let expected_ro = !matches!(
+            name,
+            "request_human_review"
+                | "save_sql_query"
+                | "propose_annotation_note"
+                | "save_lineage_cleaning_rule"
+        );
+        assert_eq!(ann["readOnlyHint"].as_bool(), Some(expected_ro), "{name}");
+        assert_eq!(ann["destructiveHint"].as_bool(), Some(false), "{name}");
+        assert_eq!(ann["idempotentHint"].as_bool(), Some(expected_ro), "{name}");
+        assert_eq!(ann["openWorldHint"].as_bool(), Some(false), "{name}");
+    }
+
+    let list_compact = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "list_tables",
+                "arguments": { "limit": 1, "offset": 0, "compact": true }
+            }
+        }))
+        .unwrap();
+    let raw_text = list_compact["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(!raw_text.contains('\n'));
+    let paged = parse_tool_json(&list_compact);
+    assert_eq!(paged["limit"], 1);
+    assert_eq!(paged["offset"], 0);
+    assert!(paged["total"].as_u64().unwrap() >= 2);
+    assert_eq!(paged["truncated"], true);
+    let first_row = paged["tables"][0].as_object().unwrap();
+    assert_eq!(first_row["name"], "dwd_customers");
+    assert_eq!(first_row["layer"], "DWD");
+    assert!(first_row.contains_key("kind"));
+    assert!(first_row.contains_key("column_count"));
+    assert!(!first_row.contains_key("primary_key"));
+
+    let list_page2 = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 31,
+            "method": "tools/call",
+            "params": {
+                "name": "list_tables",
+                "arguments": { "limit": 1, "offset": 1, "compact": true }
+            }
+        }))
+        .unwrap();
+    let paged2 = parse_tool_json(&list_page2);
+    assert_eq!(paged2["offset"], 1);
+    assert_eq!(paged2["tables"][0]["name"], "orders");
+
+    let mut pretty_args = default_args(&dir);
+    pretty_args.pretty = true;
+    let mut pretty_server = McpServer::from_args(&runtime, &pretty_args).unwrap();
+    let pretty_resp = pretty_server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "list_tables",
+                "arguments": { "limit": 1, "compact": true }
+            }
+        }))
+        .unwrap();
+    let pretty_text = pretty_resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(pretty_text.contains('\n'));
+
+    let big_payload = "x".repeat(super::protocol::MAX_TOOL_PAYLOAD_BYTES + 2048);
+    let capped = super::protocol::tool_result_ok(json!(99), &json!({ "blob": big_payload }));
+    let capped_parsed: Value =
+        serde_json::from_str(capped["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(capped_parsed["truncated"], true);
+    assert!(
+        capped_parsed["original_bytes"].as_u64().unwrap()
+            > super::protocol::MAX_TOOL_PAYLOAD_BYTES as u64
+    );
+
+    let bad_sql = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "save_sql_query",
+                "arguments": { "title": "bad", "sql": "SELECT 1", "filename": "../escape" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(bad_sql["error"]["code"], ERR_INVALID_PARAMS);
+
+    let saved = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "save_sql_query",
+                "arguments": {
+                    "title": "Daily Revenue",
+                    "sql": "SELECT COUNT(*) FROM orders",
+                    "description": "Count all orders",
+                    "tags": ["kpi", "orders"]
+                }
+            }
+        }))
+        .unwrap();
+    let saved_json = parse_tool_json(&saved);
+    assert_eq!(saved_json["status"], "saved");
+    assert!(dir.join("queries").join("daily-revenue.sql").is_file());
+    assert!(dir
+        .join("queries")
+        .join(".saved")
+        .join("daily-revenue.json")
+        .is_file());
+
+    let skip_col = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "propose_annotation_note",
+                "arguments": { "table": "orders", "column": "amount", "note": "AI overwrite try" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(parse_tool_json(&skip_col)["status"], "skipped_confirmed");
+
+    let skip_tbl = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "propose_annotation_note",
+                "arguments": { "table": "orders", "note": "AI table overwrite try" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(parse_tool_json(&skip_tbl)["status"], "skipped_confirmed");
+
+    let propose_tbl = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {
+                "name": "propose_annotation_note",
+                "arguments": {
+                    "table": "customers",
+                    "note": "Master customer profile table",
+                    "reason": "inferred from FK"
+                }
+            }
+        }))
+        .unwrap();
+    let propose_json = parse_tool_json(&propose_tbl);
+    assert_eq!(propose_json["status"], "proposed");
+    assert_eq!(propose_json["column"], "__table__");
+    assert_eq!(propose_json["confirmed"], false);
+    assert_eq!(propose_json["source"], "ai");
+
+    let ann_text = fs::read_to_string(dir.join("annotations.yaml")).unwrap();
+    assert!(ann_text.contains("Confirmed order amount"));
+    assert!(ann_text.contains("Master customer profile table"));
+
+    let save_rule = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "save_lineage_cleaning_rule",
+                "arguments": {
+                    "name": "Strip Temp Suffix",
+                    "hint": "Remove _tmp suffixes before matching table lineage"
+                }
+            }
+        }))
+        .unwrap();
+    let rule_json = parse_tool_json(&save_rule);
+    assert_eq!(rule_json["status"], "created");
+    assert_eq!(rule_json["rule_count"], 1);
+    assert_eq!(rule_json["active_rule_id"], "strip-temp-suffix");
+
+    let req_resp = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "request_human_review",
+                "arguments": {
+                    "kind": "missing_meaning",
+                    "table": "customers",
+                    "question": "What is the grain of customers?"
+                }
+            }
+        }))
+        .unwrap();
+    let req_id_str = parse_tool_json(&req_resp)["request"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let res_list = server
+        .handle_value(
+            json!({ "jsonrpc": "2.0", "id": 12, "method": "resources/list", "params": {} }),
+        )
+        .unwrap();
+    let uris: Vec<&str> = res_list["result"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["uri"].as_str().unwrap())
+        .collect();
+    for expected in [
+        "dbcanon://ai-requests/open",
+        "dbcanon://semantic/audit",
+        "dbcanon://governance/waivers",
+        "dbcanon://standards/glossary",
+        "dbcanon://lineage/rules",
+    ] {
+        assert!(uris.contains(&expected), "missing resource {expected}");
+        let read = server
+            .handle_value(json!({
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "resources/read",
+                "params": { "uri": expected }
+            }))
+            .unwrap();
+        let txt = read["result"]["contents"][0]["text"].as_str().unwrap();
+        let _: Value = serde_json::from_str(txt).unwrap();
+    }
+
+    let rules_res = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "resources/read",
+            "params": { "uri": "dbcanon://lineage/rules" }
+        }))
+        .unwrap();
+    let rules_val: Value =
+        serde_json::from_str(rules_res["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(rules_val["rule_count"], 1);
+
+    let verify = server.verify_json();
+    assert_eq!(verify["ok"], true);
+    for key in [
+        "ok",
+        "cli_version",
+        "project_dir",
+        "tool_count",
+        "resource_count",
+        "prompt_count",
+        "table_count",
+        "lineage_graph_count",
+        "cleaning_rule_count",
+        "saved_sql_count",
+        "open_ai_request_count",
+        "waiver_count",
+        "patrol_run_count",
+        "semantic_mismatch_count",
+        "warnings",
+    ] {
+        assert!(verify.get(key).is_some(), "missing verify key {key}");
+    }
+    assert_eq!(verify["tool_count"], 49);
+    assert_eq!(verify["cleaning_rule_count"], 1);
+    assert_eq!(verify["saved_sql_count"], 1);
+    assert_eq!(verify["open_ai_request_count"], 1);
+    assert_eq!(verify["waiver_count"], 1);
+    assert_eq!(verify["semantic_mismatch_count"], 1);
+
+    let resolved = crate::workspace_cmd::run_ai_requests_resolve(
+        &dir,
+        &req_id_str,
+        "One row per unique customer account",
+        true,
+    )
+    .unwrap();
+    assert_eq!(resolved["applied_note"], true);
+    assert_eq!(resolved["note_column"], "__table__");
+    let ann_after = fs::read_to_string(dir.join("annotations.yaml")).unwrap();
+    assert!(ann_after.contains("One row per unique customer account"));
 
     let _ = fs::remove_dir_all(&dir);
 }

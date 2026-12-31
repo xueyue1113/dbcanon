@@ -23,7 +23,21 @@ import { downloadBlob, tryCopyText } from "./clipboard";
 import { hasOpenModal } from "./useModal";
 import { useQueryPreset } from "./queryBus";
 import { askAiWithContext } from "./aiBus";
-import { activeConnection, go, lineageEnabled, lineageFocusTable, loadOverview, openTable, overview, showToast, state, t, toast } from "./state";
+import {
+  activeConnection,
+  consumePendingLineageSql,
+  go,
+  lineageEnabled,
+  lineageFocusTable,
+  loadOverview,
+  openTable,
+  overview,
+  pendingLineageSql,
+  showToast,
+  state,
+  t,
+  toast,
+} from "./state";
 import LineageSourcePanel from "./lineage/LineageSourcePanel.vue";
 import LineageBranchTable from "./lineage/LineageBranchTable.vue";
 import LineageGraphCanvas from "./lineage/LineageGraphCanvas.vue";
@@ -871,6 +885,7 @@ const focusBreadcrumbs = computed(() => {
 const {
   files, csvMappings, busy, error, useAi, customFormatHint, analyzeProgress, analyzeElapsedSec,
   savedCleaningRules, activeCleaningRuleId, detectedFormat, aiCleaningSummary, normalizedTasks,
+  aiBatchTotal, aiBatchSucceeded, aiBatchFallback, aiDroppedSegments,
   normalizedJsonCopied, normalizedSqlCopied, currentId, saveName, saved, staleInfo, savedQuery,
   actor, catalogOverview, catalogBusy, catalogSqlSummary, catalogExtractBusy, egoFocusQuery, egoHistory, egoDirection, egoDepth,
   egoMaxNodes, activeDomainFilter, activeEgo, aiQuestion, mermaidCopied, aiPromptCopied,
@@ -1335,16 +1350,63 @@ function unbindLineageKey(): void {
   lineageKeyBound = false;
 }
 
+function applyIncomingLineageSql(): void {
+  const payload = consumePendingLineageSql();
+  if (!payload) return;
+  pasteName.value = payload.title;
+  pasteContent.value = payload.sql;
+  addPasted();
+  sideTab.value = "sources";
+  showToast(
+    state.lang === "zh" ? `已载入 SQL：${payload.title}` : `Loaded SQL: ${payload.title}`,
+    { tone: "info" },
+  );
+}
+
+function addSavedSqlToLineage(name: string, sql: string): void {
+  pasteName.value = name;
+  pasteContent.value = sql;
+  addPasted();
+  showToast(
+    state.lang === "zh" ? `已添加常用 SQL：${name}` : `Added saved SQL: ${name}`,
+    { tone: "success" },
+  );
+}
+
+function askAiDeepDiveLineage(): void {
+  const lines = [
+    `AI batches: ${aiBatchSucceeded.value ?? 0}/${aiBatchTotal.value ?? 0}`,
+    `Fallback static: ${aiBatchFallback.value ?? 0}`,
+    `Dropped segments: ${aiDroppedSegments.value ?? 0}`,
+    `Normalized tasks: ${normalizedTasks.value.length}`,
+  ];
+  if (aiError.value) lines.push(`Error: ${aiError.value}`);
+  if (aiCleaningSummary.value) lines.push(aiCleaningSummary.value);
+  askAiWithContext({
+    prompt:
+      state.lang === "zh"
+        ? "血缘 AI 清洗存在回退批次或警告，请帮我分析原因并给出自定义清洗规则建议。"
+        : "Lineage AI cleaning had fallback batches or warnings. Help diagnose and suggest a custom cleaning rule.",
+    snippet: lines.join("\n"),
+  });
+}
+
+watch(pendingLineageSql, (val) => {
+  if (val) applyIncomingLineageSql();
+});
+
 onMounted(() => {
   window.addEventListener("click", onDocClick);
   bindLineageKey();
   window.addEventListener("dbcanon:bookmarks-changed", onBookmarksChanged);
   loadBookmarks();
+  applyIncomingLineageSql();
   void initProjectLineage();
 });
 
 onActivated(() => {
   bindLineageKey();
+  applyIncomingLineageSql();
 });
 
 onDeactivated(() => {
@@ -1529,6 +1591,9 @@ onBeforeUnmount(() => {
           :analyze-progress="analyzeProgress" :analyze-elapsed-sec="analyzeElapsedSec"
           :saved-cleaning-rules="savedCleaningRules" :active-cleaning-rule-id="activeCleaningRuleId"
           :has-project-root="Boolean(root)"
+          :ai-cleaning-summary="aiCleaningSummary" :normalized-tasks="normalizedTasks"
+          :ai-batch-total="aiBatchTotal" :ai-batch-succeeded="aiBatchSucceeded"
+          :ai-batch-fallback="aiBatchFallback" :ai-dropped-segments="aiDroppedSegments"
           :ai-model-label="aiModelLabel" :ai-error="aiError"
           :run-hint="runHint" :saved="saved" :visible-saved="visibleSaved" :current-id="currentId" :stale-info="staleInfo"
           :catalog-overview="catalogOverview" :catalog-busy="catalogBusy"
@@ -1544,6 +1609,8 @@ onBeforeUnmount(() => {
           @select-cleaning-rule="selectCleaningRule"
           @save-cleaning-rule="(name) => void saveCleaningRule(name)"
           @delete-cleaning-rule="(id) => void deleteCleaningRule(id)"
+          @add-saved-sql="addSavedSqlToLineage"
+          @ask-ai-deep-dive="askAiDeepDiveLineage"
         />
 
         <section class="lineage-main">

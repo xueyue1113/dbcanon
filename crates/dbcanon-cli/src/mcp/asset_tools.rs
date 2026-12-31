@@ -203,7 +203,7 @@ pub(super) fn read_lineage_cleaning_rules(project_root: &Path) -> Value {
     }
 }
 
-fn read_saved_sql_entries(project_root: &Path) -> Vec<Value> {
+pub(crate) fn read_saved_sql_entries(project_root: &Path) -> Vec<Value> {
     let queries_dir = project_root.join("queries");
     if !queries_dir.is_dir() {
         return Vec::new();
@@ -279,7 +279,7 @@ fn read_saved_sql_entries(project_root: &Path) -> Vec<Value> {
     items
 }
 
-fn read_ai_requests_summary(project_root: &Path) -> Value {
+pub(super) fn read_ai_requests_summary(project_root: &Path) -> Value {
     let path = project_root
         .join(".dbcanon")
         .join("ai-requests")
@@ -294,12 +294,15 @@ fn read_ai_requests_summary(project_root: &Path) -> Value {
             "open_items": [],
         });
     };
-    let requests = val
+    let requests: Vec<Value> = val
         .get("requests")
         .or_else(|| val.get("items"))
-        .and_then(Value::as_array)
-        .or_else(|| val.as_array())
-        .cloned()
+        .and_then(|node| match node {
+            Value::Array(arr) => Some(arr.clone()),
+            Value::Object(map) => Some(map.values().cloned().collect()),
+            _ => None,
+        })
+        .or_else(|| val.as_array().cloned())
         .unwrap_or_default();
     let mut open_count = 0usize;
     let mut resolved_count = 0usize;
@@ -330,7 +333,7 @@ fn read_ai_requests_summary(project_root: &Path) -> Value {
     })
 }
 
-fn read_waivers_json(project_root: &Path) -> (usize, Value) {
+pub(super) fn read_waivers_json(project_root: &Path) -> (usize, Value) {
     let path = project_root.join(".dbcanon").join("waivers.yaml");
     if !path.is_file() {
         return (0, Value::Array(Vec::new()));

@@ -1073,5 +1073,104 @@ mod tests {
         let last = events.last().expect("has last event");
         assert_eq!(last.phase, "done");
         assert_eq!(last.percent, 100);
+        assert_eq!(view.ai_batch_total, 0);
+        assert_eq!(view.ai_batch_succeeded, 0);
+        assert_eq!(view.ai_batch_fallback, 0);
+        assert_eq!(view.ai_dropped_segments, 0);
+    }
+
+    #[test]
+    fn compact_script_strips_decorative_lines_and_collapses_blanks() {
+        let raw = "\
+-- ==============================\n\
+-- 业务注释：订单日汇总任务\n\
+\n\
+\n\
+\n\
+/* ****************** */\n\
+INSERT INTO dw.dwd_order\n\
+SELECT id FROM ods_order;\n\
+-- ------------------------------\n\
+\n\
+\n\
+";
+        let compacted = ai_repair::compact_script_for_ai_batch(raw);
+        assert!(compacted.contains("业务注释：订单日汇总任务"));
+        assert!(compacted.contains("INSERT INTO dw.dwd_order"));
+        assert!(!compacted.contains("====="));
+        assert!(!compacted.contains("*****"));
+        assert!(!compacted.contains("-----"));
+        assert!(!compacted.contains("\n\n\n"));
+    }
+
+    #[test]
+    fn build_normalize_batches_tracks_dropped_segments_beyond_cap() {
+        let mut inputs = Vec::new();
+        let big = format!("SELECT '{}';\n", "a".repeat(15_500));
+        for i in 0..45 {
+            inputs.push(LineageInputFile::new(format!("job_{i}.sql"), big.clone()));
+        }
+        let (batches, dropped) = ai_repair::build_normalize_batches(&inputs);
+        assert_eq!(batches.len(), 40);
+        assert_eq!(dropped, 5);
+    }
+
+    #[test]
+    fn merge_normalized_tasks_unions_sources_mappings_and_dedups_notes() {
+        let merged = ai_repair::merge_normalized_tasks(vec![
+            NormalizedLineageTaskView {
+                task_name: "dwd_order_job [part 1/2]".to_string(),
+                target_table: "dw.dwd_order".to_string(),
+                target_kind: "table".to_string(),
+                cleaned_sql: Some("SELECT a FROM ods_a".to_string()),
+                source_tables: vec!["ods_a".to_string()],
+                column_mappings: vec![NormalizedColumnMappingView {
+                    source_table: "ods_a".to_string(),
+                    source_column: Some("id".to_string()),
+                    target_column: Some("order_id".to_string()),
+                    transform_type: Some("Direct".to_string()),
+                    expression: None,
+                }],
+                evidence_file: "job.sql".to_string(),
+                evidence_quote: "SELECT a FROM ods_a".to_string(),
+                notes: "分段1；需要核对金额".to_string(),
+                confidence: Some(0.7),
+            },
+            NormalizedLineageTaskView {
+                task_name: "dwd_order_job [part 2/2]".to_string(),
+                target_table: "DW.DWD_ORDER".to_string(),
+                target_kind: String::new(),
+                cleaned_sql: Some("INSERT INTO dw.dwd_order SELECT a.id, b.amt FROM ods_a a JOIN ods_b b ON a.id = b.id".to_string()),
+                source_tables: vec!["ODS_A".to_string(), "ods_b".to_string()],
+                column_mappings: vec![
+                    NormalizedColumnMappingView {
+                        source_table: "ods_a".to_string(),
+                        source_column: Some("id".to_string()),
+                        target_column: Some("order_id".to_string()),
+                        transform_type: Some("Direct".to_string()),
+                        expression: None,
+                    },
+                    NormalizedColumnMappingView {
+                        source_table: "ods_b".to_string(),
+                        source_column: Some("amt".to_string()),
+                        target_column: Some("amount".to_string()),
+                        transform_type: Some("Direct".to_string()),
+                        expression: None,
+                    },
+                ],
+                evidence_file: String::new(),
+                evidence_quote: String::new(),
+                notes: "需要核对金额；分段2".to_string(),
+                confidence: Some(0.92),
+            },
+        ]);
+        assert_eq!(merged.len(), 1);
+        let task = &merged[0];
+        assert_eq!(task.task_name, "dwd_order_job");
+        assert_eq!(task.source_tables.len(), 2);
+        assert_eq!(task.column_mappings.len(), 2);
+        assert!(task.cleaned_sql.as_deref().unwrap().contains("JOIN ods_b"));
+        assert_eq!(task.confidence, Some(0.92));
+        assert_eq!(task.notes, "分段1；需要核对金额；分段2");
     }
 }
