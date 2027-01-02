@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onActivated, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onActivated, onMounted, onUnmounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import { consumePendingAiContext, formatContextPrompt, pendingAiContext } from "./aiBus";
 import {
   SLASH_COMMANDS,
   STUDIO_PERSONAS,
+  aiCancelRequest,
   aiStudioChat,
   archiveStudioSession,
   clearStudioSessionMessages,
@@ -17,6 +18,7 @@ import {
   filterMentionCandidates,
   forkStudioSession,
   hasTauriIpc,
+  listenAiStudioStream,
   loadStorageSettings,
   loadStudioSessions,
   renameStudioSession,
@@ -100,12 +102,17 @@ const renamingTitle = ref("");
 const confirmDeleteId = ref("");
 const draft = ref("");
 const composerRef = ref<HTMLTextAreaElement | null>(null);
+const streamRef = ref<HTMLElement | null>(null);
 const providerErrorIds = ref<Record<string, boolean>>({});
 const sending = ref(false);
 const editingDiffId = ref("");
 const editingDiffText = ref("");
 const storageSettings = ref(loadStorageSettings());
 let requestSeq = 0;
+let activeRequestId = "";
+let activeStreamMsgId = "";
+let activeStreamSessionId = "";
+let activeStreamUnlisten: (() => void) | null = null;
 
 const activeSessionCount = computed(() => sessions.value.filter((s) => !s.archived).length);
 const archivedSessionCount = computed(() => sessions.value.filter((s) => Boolean(s.archived)).length);
@@ -352,9 +359,59 @@ function removePin(id: string): void {
   persist();
 }
 
+function clearStreamListener(): void {
+  if (activeStreamUnlisten) {
+    const fn = activeStreamUnlisten;
+    activeStreamUnlisten = null;
+    fn();
+  }
+}
+
+function findActiveStreamMessage(): StudioMessage | null {
+  if (!activeStreamMsgId || !activeStreamSessionId) return null;
+  const targetSession = sessions.value.find((s) => s.id === activeStreamSessionId);
+  if (!targetSession) return null;
+  return targetSession.messages.find((m) => m.id === activeStreamMsgId) ?? null;
+}
+
+function scrollStreamToBottom(): void {
+  void nextTick(() => {
+    const el = streamRef.value;
+    if (!el) return;
+    if (typeof el.scrollTo === "function") {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+  });
+}
+
+function isCanceledError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return lower.includes("canceled") || lower.includes("cancelled");
+}
+
+function finalizeStoppedMessage(): void {
+  const msg = findActiveStreamMessage();
+  if (msg) {
+    msg.streaming = false;
+    msg.stopped = true;
+  }
+  activeStreamMsgId = "";
+  activeStreamSessionId = "";
+}
+
 function stopGeneration(): void {
   requestSeq += 1;
+  const reqId = activeRequestId;
+  activeRequestId = "";
+  clearStreamListener();
+  if (reqId) {
+    void aiCancelRequest(reqId).catch(() => undefined);
+  }
+  finalizeStoppedMessage();
   sending.value = false;
+  persist();
 }
 
 function openAiSettings(): void {
@@ -516,6 +573,52 @@ async function sendPrompt(): Promise<void> {
     return;
   }
 
+  const reqId = `studio-${Date.now().toString(36)}-${seq}`;
+  const placeholderId = `a-${reqId}`;
+  const placeholder: StudioMessage = {
+    id: placeholderId,
+    role: "assistant",
+    content: "",
+    createdAt: new Date().toISOString(),
+    persona: session.persona,
+    traces: [],
+    citations: [],
+    diffCard: null,
+    sqlCard: null,
+    council: [],
+    arena: null,
+    redactionCount: 0,
+    streaming: true,
+    stopped: false,
+    sqlWarning: null,
+  };
+  session.messages.push(placeholder);
+  activeRequestId = reqId;
+  activeStreamMsgId = placeholderId;
+  activeStreamSessionId = session.id;
+  scrollStreamToBottom();
+
+  const unlisten = await listenAiStudioStream((ev) => {
+    if (seq !== requestSeq || ev.request_id !== reqId) return;
+    if (ev.kind === "delta" && ev.delta) {
+      placeholder.content += ev.delta;
+      scrollStreamToBottom();
+      return;
+    }
+    if (ev.kind === "cancelled") {
+      activeRequestId = "";
+      clearStreamListener();
+      finalizeStoppedMessage();
+      sending.value = false;
+      persist();
+    }
+  });
+  if (seq !== requestSeq) {
+    unlisten();
+    return;
+  }
+  activeStreamUnlisten = unlisten;
+
   try {
     const res = await aiStudioChat({
       project_root: projectRoot.value,
@@ -524,8 +627,14 @@ async function sendPrompt(): Promise<void> {
       history,
       pinned_tables: pinnedTables,
       allow_kb_search: true,
+      request_id: reqId,
+      stream: true,
     });
     if (seq !== requestSeq) return;
+    activeRequestId = "";
+    activeStreamMsgId = "";
+    activeStreamSessionId = "";
+    clearStreamListener();
     const citations: StudioCitation[] = res.citations.map((c, idx) => ({
       id: `cit-${Date.now().toString(36)}-${idx}`,
       label: c.label,
@@ -533,58 +642,56 @@ async function sendPrompt(): Promise<void> {
       ref: c.ref_id,
     }));
     const sqlDraft = res.sql_draft ? res.sql_draft.trim() : "";
-    session.messages.push({
-      id: `a-${Date.now().toString(36)}`,
-      role: "assistant",
-      content: res.reply,
-      createdAt: new Date().toISOString(),
-      persona: session.persona,
-      traces: [],
-      citations,
-      diffCard: null,
-      sqlCard: sqlDraft
-        ? {
-            id: `sql-${Date.now().toString(36)}`,
-            sql: sqlDraft,
-            readonlyVerified: true,
-            note: "",
-          }
-        : null,
-      council: [],
-      arena: null,
-      redactionCount: res.redactions_count,
-      provider: res.provider,
-      model: res.model,
-      elapsedMs: res.elapsed_ms,
-      kbHits: res.kb_hits,
-    });
+    const sqlWarning = res.sql_warning ?? null;
+    placeholder.content = res.reply;
+    placeholder.citations = citations;
+    placeholder.sqlCard = sqlDraft
+      ? {
+          id: `sql-${Date.now().toString(36)}`,
+          sql: sqlDraft,
+          readonlyVerified: Boolean(res.readonly_verified),
+          note: "",
+          warning: sqlWarning,
+        }
+      : null;
+    placeholder.sqlWarning = sqlWarning;
+    placeholder.redactionCount = res.redactions_count;
+    placeholder.provider = res.provider;
+    placeholder.model = res.model;
+    placeholder.elapsedMs = res.elapsed_ms;
+    placeholder.kbHits = res.kb_hits;
+    placeholder.streaming = false;
+    placeholder.stopped = false;
     session.plan = session.plan.map((step) => ({ ...step, status: "done" }));
     sending.value = false;
     persist();
+    scrollStreamToBottom();
   } catch (err) {
     if (seq !== requestSeq) return;
+    activeRequestId = "";
+    clearStreamListener();
     const message = err instanceof Error ? err.message : String(err);
+    if (isCanceledError(message)) {
+      finalizeStoppedMessage();
+      sending.value = false;
+      persist();
+      return;
+    }
     const lowerMessage = message.toLowerCase();
     if (lowerMessage.includes("not_configured") || lowerMessage.includes("feature_disabled")) {
+      const idx = session.messages.findIndex((m) => m.id === placeholderId);
+      if (idx >= 0) session.messages.splice(idx, 1);
+      activeStreamMsgId = "";
+      activeStreamSessionId = "";
       await runLocalFallbackSearch(session, sanitized.sanitized, seq, t("studioConfigBannerUnconfigured"));
       return;
     }
-    const errMsgId = `a-${Date.now().toString(36)}`;
-    providerErrorIds.value = { ...providerErrorIds.value, [errMsgId]: true };
-    session.messages.push({
-      id: errMsgId,
-      role: "assistant",
-      content: `${t("studioProviderErrorPrefix")}${message}`,
-      createdAt: new Date().toISOString(),
-      persona: session.persona,
-      traces: [],
-      citations: [],
-      diffCard: null,
-      sqlCard: null,
-      council: [],
-      arena: null,
-      redactionCount: 0,
-    });
+    activeStreamMsgId = "";
+    activeStreamSessionId = "";
+    placeholder.streaming = false;
+    placeholder.stopped = false;
+    placeholder.content = `${t("studioProviderErrorPrefix")}${message}`;
+    providerErrorIds.value = { ...providerErrorIds.value, [placeholderId]: true };
     sending.value = false;
     persist();
   }
@@ -715,6 +822,11 @@ function diffStatusLabel(card: YamlDiffCard): string {
 function applyIncomingContext(): void {
   const payload = consumePendingAiContext();
   if (!payload) return;
+  let dirty = false;
+  if (payload.persona && STUDIO_PERSONAS.some((p) => p.id === payload.persona)) {
+    activeSession.value.persona = payload.persona as StudioPersonaId;
+    dirty = true;
+  }
   draft.value = formatContextPrompt(payload);
   if (payload.table && !activeSession.value.pins.some((p) => p.kind === "table" && p.value === payload.table)) {
     activeSession.value.pins.push({
@@ -723,14 +835,25 @@ function applyIncomingContext(): void {
       label: `@table:${payload.table}`,
       value: payload.table,
     });
-    persist();
+    dirty = true;
   }
+  if (dirty) persist();
   if (payload.autoSend && isAiConfigured.value && !storageSettings.value.airGappedMode) {
     void sendPrompt();
   } else {
     composerRef.value?.focus();
   }
 }
+
+onUnmounted(() => {
+  requestSeq += 1;
+  const reqId = activeRequestId;
+  activeRequestId = "";
+  clearStreamListener();
+  if (reqId) {
+    void aiCancelRequest(reqId).catch(() => undefined);
+  }
+});
 
 onMounted(() => {
   storageSettings.value = loadStorageSettings();
@@ -1028,7 +1151,7 @@ watch(
         </button>
       </div>
 
-      <div class="studio-stream">
+      <div ref="streamRef" class="studio-stream">
         <div v-if="!activeSession.messages.length" class="studio-empty">
           <div class="studio-empty-title">{{ t("studioEmptyTitle") }}</div>
           <div class="studio-empty-desc">{{ t("studioEmptyDesc") }}</div>
@@ -1055,6 +1178,8 @@ watch(
           <div class="studio-msg-head">
             <span>{{ msg.role === "user" ? t("studioRoleUser") : t("studioTitle") }} · {{ msg.persona }}</span>
             <div class="studio-badges">
+              <span v-if="msg.streaming" class="studio-badge ai">{{ t("studioStreamingStatus") }}</span>
+              <span v-else-if="msg.stopped" class="studio-badge">{{ t("studioStoppedNotice") }}</span>
               <span v-if="msg.provider || msg.model" class="studio-badge ai mono">
                 {{ [msg.provider, msg.model].filter(Boolean).join(" / ") }}
               </span>
@@ -1062,7 +1187,7 @@ watch(
               <span v-if="msg.redactionCount > 0">{{ t("studioPrivacyRedacted", msg.redactionCount) }}</span>
             </div>
           </div>
-          <div class="studio-msg-body">{{ msg.content }}</div>
+          <div class="studio-msg-body">{{ msg.content }}<span v-if="msg.streaming" class="ai-stream-cursor" aria-hidden="true"></span><span v-else-if="msg.stopped && !msg.content" class="studio-popup-detail">{{ t("studioStoppedNotice") }}</span></div>
           <div v-if="isProviderErrorMessage(msg)" class="studio-card-actions" style="margin-top:6px;">
             <button type="button" class="btn btn-sm btn-primary" @click="openAiSettings">
               <Icon name="settings" :size="12" />
@@ -1152,11 +1277,22 @@ watch(
             </div>
           </div>
 
+          <div v-if="msg.sqlWarning && !msg.sqlCard" class="studio-card">
+            <div class="studio-card-head">
+              <span>{{ t("studioSqlBlockedHint") }}</span>
+              <span class="studio-badge">{{ t("studioSqlUnverified") }}</span>
+            </div>
+            <div class="studio-popup-detail">{{ msg.sqlWarning }}</div>
+          </div>
+
           <div v-if="msg.sqlCard" class="studio-card">
             <div class="studio-card-head">
               <span>{{ t("studioSqlTitle") }}</span>
-              <span class="studio-badge ok">{{ t("readonly") }}</span>
+              <span class="studio-badge" :class="{ ok: msg.sqlCard.readonlyVerified }">
+                {{ msg.sqlCard.readonlyVerified ? t("readonly") : t("studioSqlUnverified") }}
+              </span>
             </div>
+            <div v-if="msg.sqlCard.warning" class="studio-popup-detail">{{ msg.sqlCard.warning }}</div>
             <pre class="studio-pre">{{ msg.sqlCard.sql }}</pre>
             <div class="studio-card-actions">
               <button type="button" class="btn btn-sm" @click="openSqlInQuery(msg.sqlCard.sql)">
@@ -1335,3 +1471,22 @@ watch(
     </aside>
   </section>
 </template>
+
+<style scoped>
+.ai-stream-cursor {
+  display: inline-block;
+  width: 6px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: currentColor;
+  opacity: 0.75;
+  animation: ai-stream-blink 1s steps(1, end) infinite;
+}
+
+@keyframes ai-stream-blink {
+  50% {
+    opacity: 0.15;
+  }
+}
+</style>

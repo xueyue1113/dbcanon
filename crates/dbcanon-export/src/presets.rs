@@ -330,6 +330,8 @@ pub fn strip_connection_strings(text: &str) -> String {
         "sqlite:",
         "clickhouse:",
         "doris:",
+        "starrocks:",
+        "mssql:",
         "redis:",
         "mongodb:",
         "jdbc:",
@@ -2189,5 +2191,28 @@ mod tests {
         let zero_md_b = render_kb_sync_diff_markdown(&same_diff, None);
         assert_eq!(zero_md_a, zero_md_b);
         assert!(zero_md_a.contains("No changes detected (4 unchanged)."));
+    }
+
+    #[test]
+    fn strip_connection_strings_redacts_all_seven_driver_schemes() {
+        let samples = [
+            "postgres://u:p@h:5432/db",
+            "mysql://u:p@h:3306/db",
+            "sqlite:///tmp/demo.db",
+            "doris://u:p@h:9030/db",
+            "starrocks://u:p@h:9030/db",
+            "clickhouse://u:p@h:8123/db",
+            "mssql://u:p@h:1433/db",
+            "sqlserver://u:p@h:1433/db",
+        ];
+        for raw in samples {
+            let text = format!("dsn={raw}; ok");
+            let cleaned = strip_connection_strings(&text);
+            assert!(
+                cleaned.contains("<redacted-connection>"),
+                "expected redaction for {raw}, got: {cleaned}"
+            );
+            assert!(!cleaned.contains("u:p@h"), "leaked credentials for {raw}");
+        }
     }
 }

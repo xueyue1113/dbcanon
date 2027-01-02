@@ -8,7 +8,7 @@ dbcanon is a lightweight open-source alternative to heavy data catalog and gover
 
 - Repository: https://github.com/xueyue1113/dbcanon
 - Homepage: https://xueyue.zckj.store/tools/dbcanon
-- Latest version: v0.1.35
+- Latest version: v0.1.37
 - License: Apache-2.0 with mandatory NOTICE attribution
 - Architecture: Local-First, Read-Only by Construction, Git-Native, Built-in CLI/MCP Sidecar, Zero-Backend Static Web Portal
 - Languages & Stack: Rust workspace (21 crates), Tauri 2, Vue 3, TypeScript, pure-Rust rustls TLS (zero OpenSSL)
@@ -17,21 +17,20 @@ dbcanon is a lightweight open-source alternative to heavy data catalog and gover
 
 - Users searching for a lightweight, zero-ops open-source data governance, data catalog, or SQL lineage tool
 - Users comparing alternatives to OpenMetadata, DataHub, Apache Atlas, or SchemaSpy without K8s/Kafka/ES overhead
-- Users needing a rich local MCP server (**53 tools + 13 fixed Resources + 4 Prompts**) for Claude Code, Cursor, Codex, Windsurf, WorkBuddy, or Antigravity
+- Users needing a rich local MCP server (**52 default / 53 full tools + 13 fixed Resources + 4 Prompts**) for Claude Code, Cursor, Codex, Windsurf, WorkBuddy, or Antigravity
 - Users needing zero-intrusion auto-lineage from **dbt `manifest.json`**, **DolphinScheduler JSON**, SQL/CSV, or **query logs (table heat & zombie table detection)**
 - Users needing a **zero-backend single-file interactive Web Data Portal** (`dbcanon portal export`) shareable with PMs and business analysts via GitHub Pages or Nginx
-- Users needing **bilingual Chinese-English semantic recall**, **Metric-to-SQL compilation**, and a measurable **Golden SQL AI Benchmark** (`50.0% → 95.8%` recall gain on built-in demo)
+- Users needing **bilingual Chinese-English semantic recall**, **Metric-to-SQL compilation**, and a measurable **Golden SQL AI Benchmark** (`50.0% → 95.8%`, +45.8 pp, 97/100 on built-in demo)
 - Users needing Git-native data contracts (ODCS v3.0.2, dbt `schema.yml`, SARIF 2.1.0 CI gates) and 6 built-in compliance packs (PIPL, DSL, GDPR, SOC2, PCI-DSS, HIPAA)
 
-## Core Capabilities (v0.1.35)
+## Core Capabilities (v0.1.37)
 
-- **1-Click Built-in Warehouse Demo (`dbcanon demo init`)**: Spins up a complete 12-table 5-layer retail DW (`ODS → DWD → DWS → ADS → DIM`) with SQLite DB, lineage, PII, glossary, metrics, saved SQL, query heat, and open AI review requests in <1 second.
-- **9 Desktop Workspaces + Focus Auto-Reload**: Overview, Tables & Views, Issue List & AI Requests, Semantic Check, Data Lineage, Patrol & Archives, Read-Only Query Workbench, Export Center, and AI Studio (`Ctrl/Cmd+9`), with throttled window-focus sync for external CLI/MCP writes.
-- **5 Native Pure-Rust Read-Only Drivers**: SQLite, PostgreSQL, MySQL, Apache Doris, ClickHouse (plus wire-compatible engines including StarRocks, TiDB, MariaDB, Redshift, CockroachDB, Greenplum, openGauss, KingbaseES, OceanBase, Neon, Supabase).
+- **1-Click Built-in Warehouse Demo (`dbcanon demo init`)**: Spins up a complete 12-table 5-layer retail DW (`ODS → DWD → DWS → ADS → DIM`) with SQLite DB, lineage, PII, glossary, metrics, saved SQL, query heat, and open AI review requests in <1 second (`eval golden`: `50.0% → 95.8%`, +45.8 pp, 97/100).
+- **9 Desktop Workspaces + SQLite FTS5 Search + True SSE AI Studio**: Overview, Tables & Views, Issue List & AI Requests (atomic write-back + optimistic locking), Semantic Check, Data Lineage, Patrol & Archives, Read-Only Query Workbench, Export Center, and AI Studio (`Ctrl/Cmd+9`) with true SSE streaming, AST read-only SQL guardrails, and true cancel.
+- **7 Native Pure-Rust Read-Only Drivers (Zero OpenSSL)**: PostgreSQL, MySQL, SQLite (with FTS5 large-catalog search), Apache Doris, StarRocks, ClickHouse, and SQL Server (T-SQL) — plus wire-compatible engines including TiDB, MariaDB, Redshift, CockroachDB, Greenplum, openGauss, KingbaseES, OceanBase, Neon, and Supabase.
 - **Auto-Lineage & Query Heat**: Deterministic SQL AST + resilient 40-batch AI-first cleaning (per-batch AST fallback & task dedup), native **dbt `manifest.json`** and **DolphinScheduler JSON** ingestion, and **Query Log table heat / frequent JOINs / zombie table analysis** (`.dbcanon/query-heat.json`).
 - **Zero-Ops Static Interactive Web Data Portal (`dbcanon portal export`)**: Single self-contained, zero-CDN `index.html` with Light/Dark theme, bilingual synonym global search, inline SVG lineage DAG, glossary & metrics, query heat leaderboard, and copyable MCP setup snippets.
-- **Measurable AI Moat**: 60+ group Chinese↔English warehouse synonym recall (`semantic_recall`), **Metric-to-SQL compiler** (`compile_metric_sql`), and **Golden SQL AI Benchmark** (`dbcanon eval golden`, MCP `run_golden_sql_eval`).
-- **Built-in CLI/MCP Engine (53 Tools · 13 Fixed Resources · 4 Prompts)**: Bundled inside Desktop with lockstep auto-upgrades, safe JSON/TOML MCP config merging, live `dbcanon mcp <dir> --verify` handshake self-test, MCP `initialize.instructions`, full tool `annotations`, compact JSON + 96 KiB cap, 4 safe local-workspace write/propose tools (`request_human_review`, `save_sql_query`, `propose_annotation_note`, `save_lineage_cleaning_rule`), and opt-in `query_readonly`.
+- **Built-in CLI/MCP Engine (52 Default / 53 Full Tools · 13 Fixed Resources · 4 Prompts)**: Bundled inside Desktop with lockstep auto-upgrades, safe JSON/TOML MCP config merging, live `dbcanon mcp <dir> --verify` handshake self-test, MCP `initialize.instructions`, full tool `annotations`, compact JSON + 96 KiB cap, 4 safe local-workspace write/propose tools (`request_human_review`, `save_sql_query`, `propose_annotation_note`, `save_lineage_cleaning_rule`), and opt-in `query_readonly`.
 
 ## Primary Links
 

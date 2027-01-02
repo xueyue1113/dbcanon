@@ -37,17 +37,27 @@ impl ChatMessage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatRequest {
     pub messages: Vec<ChatMessage>,
+    pub max_tokens: Option<u32>,
 }
 
 impl ChatRequest {
     pub fn new(messages: Vec<ChatMessage>) -> Self {
-        Self { messages }
+        Self {
+            messages,
+            max_tokens: None,
+        }
     }
 
     pub fn exchange(system: impl Into<String>, user: impl Into<String>) -> Self {
         Self {
             messages: vec![ChatMessage::system(system), ChatMessage::user(user)],
+            max_tokens: None,
         }
+    }
+
+    pub fn with_max_tokens(mut self, max_tokens: u32) -> Self {
+        self.max_tokens = Some(max_tokens);
+        self
     }
 }
 
@@ -117,6 +127,18 @@ impl From<ModelError> for DbCanonError {
 #[async_trait]
 pub trait Model: Send + Sync {
     async fn complete(&self, request: &ChatRequest) -> Result<ChatResponse, ModelError>;
+
+    async fn complete_stream(
+        &self,
+        request: &ChatRequest,
+        on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
+    ) -> Result<ChatResponse, ModelError> {
+        let response = self.complete(request).await?;
+        if !response.content.is_empty() {
+            on_delta(&response.content);
+        }
+        Ok(response)
+    }
 }
 
 #[derive(Debug, Clone)]

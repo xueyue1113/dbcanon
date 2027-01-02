@@ -5,6 +5,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::chat::{ChatMessage, ChatRequest, ChatResponse, Model, ModelError, ModelNotConfigured};
+use crate::retry::{is_json_content_type, is_sse_content_type, send_with_retry, Utf8LineBuffer};
 
 pub const BASE_URL_ENV: &str = "DBCANON_MODEL_BASE_URL";
 pub const API_KEY_ENV: &str = "DBCANON_MODEL_API_KEY";
@@ -109,6 +110,10 @@ pub fn openai_chat_endpoint(base_url: &str) -> String {
 struct WireRequest<'a> {
     model: &'a str,
     messages: &'a [ChatMessage],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -142,10 +147,52 @@ pub fn parse_openai_body(text: &str) -> Result<String, ModelError> {
     Ok(content)
 }
 
+#[derive(Debug, Deserialize)]
+struct WireStreamResponse {
+    #[serde(default)]
+    choices: Vec<WireStreamChoice>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WireStreamChoice {
+    #[serde(default)]
+    delta: Option<WireDelta>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WireDelta {
+    #[serde(default)]
+    content: Option<String>,
+}
+
+pub fn parse_openai_sse_line(line: &str) -> Option<String> {
+    let data = line.trim_start().strip_prefix("data:")?.trim();
+    if data.is_empty() || data == "[DONE]" {
+        return None;
+    }
+    let wire: WireStreamResponse = serde_json::from_str(data).ok()?;
+    wire.choices
+        .into_iter()
+        .next()
+        .and_then(|choice| choice.delta)
+        .and_then(|delta| delta.content)
+        .filter(|content| !content.is_empty())
+}
+
 pub fn build_openai_request_body(model: &str, request: &ChatRequest) -> serde_json::Value {
+    build_openai_request_body_with_stream(model, request, false)
+}
+
+pub fn build_openai_request_body_with_stream(
+    model: &str,
+    request: &ChatRequest,
+    stream: bool,
+) -> serde_json::Value {
     serde_json::to_value(WireRequest {
         model,
         messages: &request.messages,
+        max_tokens: request.max_tokens,
+        stream: if stream { Some(true) } else { None },
     })
     .unwrap_or(serde_json::Value::Null)
 }
@@ -153,18 +200,16 @@ pub fn build_openai_request_body(model: &str, request: &ChatRequest) -> serde_js
 #[async_trait]
 impl Model for OpenAICompatibleModel {
     async fn complete(&self, request: &ChatRequest) -> Result<ChatResponse, ModelError> {
-        let body = WireRequest {
-            model: &self.config.model,
-            messages: &request.messages,
-        };
-        let mut builder = self.client.post(self.endpoint()).json(&body);
-        if !self.config.api_key.trim().is_empty() {
-            builder = builder.bearer_auth(&self.config.api_key);
-        }
-        let response = builder
-            .send()
-            .await
-            .map_err(|error| ModelError::Request(error.to_string()))?;
+        let body = build_openai_request_body(&self.config.model, request);
+        let endpoint = self.endpoint();
+        let response = send_with_retry("", || {
+            let mut builder = self.client.post(&endpoint).json(&body);
+            if !self.config.api_key.trim().is_empty() {
+                builder = builder.bearer_auth(&self.config.api_key);
+            }
+            builder.send()
+        })
+        .await?;
         let status = response.status();
         let text = response
             .text()
@@ -179,6 +224,88 @@ impl Model for OpenAICompatibleModel {
         }
         Ok(ChatResponse {
             content: parse_openai_body(&text)?,
+        })
+    }
+
+    async fn complete_stream(
+        &self,
+        request: &ChatRequest,
+        on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
+    ) -> Result<ChatResponse, ModelError> {
+        let body = build_openai_request_body_with_stream(&self.config.model, request, true);
+        let endpoint = self.endpoint();
+        let mut response = send_with_retry("", || {
+            let mut builder = self.client.post(&endpoint).json(&body);
+            if !self.config.api_key.trim().is_empty() {
+                builder = builder.bearer_auth(&self.config.api_key);
+            }
+            builder.send()
+        })
+        .await?;
+        let status = response.status();
+        if !status.is_success() {
+            let text = response
+                .text()
+                .await
+                .map_err(|error| ModelError::Response(error.to_string()))?;
+            return Err(ModelError::Request(format!(
+                "HTTP {}: {}",
+                status.as_u16(),
+                redact_text(&text)
+            )));
+        }
+        if is_json_content_type(response.headers()) && !is_sse_content_type(response.headers()) {
+            let text = response
+                .text()
+                .await
+                .map_err(|error| ModelError::Response(error.to_string()))?;
+            let content = parse_openai_body(&text)?;
+            on_delta(&content);
+            return Ok(ChatResponse { content });
+        }
+        let mut line_buf = Utf8LineBuffer::new();
+        let mut full_content = String::new();
+        let mut raw_fallback = String::new();
+        let mut saw_sse = false;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| ModelError::Response(error.to_string()))?
+        {
+            for line in line_buf.push(&chunk) {
+                if line.trim_start().starts_with("data:") {
+                    saw_sse = true;
+                    if let Some(delta) = parse_openai_sse_line(&line) {
+                        on_delta(&delta);
+                        full_content.push_str(&delta);
+                    }
+                } else if !saw_sse && !line.trim().is_empty() {
+                    raw_fallback.push_str(&line);
+                    raw_fallback.push('\n');
+                }
+            }
+        }
+        if let Some(tail) = line_buf.finish() {
+            if tail.trim_start().starts_with("data:") {
+                saw_sse = true;
+                if let Some(delta) = parse_openai_sse_line(&tail) {
+                    on_delta(&delta);
+                    full_content.push_str(&delta);
+                }
+            } else if !saw_sse && !tail.trim().is_empty() {
+                raw_fallback.push_str(&tail);
+            }
+        }
+        if !saw_sse && !raw_fallback.trim().is_empty() {
+            let content = parse_openai_body(&raw_fallback)?;
+            on_delta(&content);
+            return Ok(ChatResponse { content });
+        }
+        if full_content.trim().is_empty() {
+            return Err(ModelError::Response("empty content returned".to_string()));
+        }
+        Ok(ChatResponse {
+            content: full_content,
         })
     }
 }
@@ -405,5 +532,77 @@ mod tests {
         let mut keys: Vec<&String> = body.as_object().unwrap().keys().collect();
         keys.sort();
         assert_eq!(keys, vec!["messages", "model"]);
+
+        let body_with_max =
+            build_openai_request_body("m", &ChatRequest::exchange("s", "u").with_max_tokens(2048));
+        assert_eq!(body_with_max["max_tokens"], 2048);
+    }
+
+    #[tokio::test]
+    async fn streams_multibyte_sse_and_falls_back_to_json() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let sse_body = concat!(
+            ": heartbeat\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"数据\"}}]}\r\n\r\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"治理\"}}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let header =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            socket.write_all(header.as_bytes()).await.unwrap();
+            for chunk in sse_body.as_bytes().chunks(5) {
+                socket.write_all(chunk).await.unwrap();
+                socket.flush().await.unwrap();
+            }
+            let _ = socket.shutdown().await;
+        });
+        let config =
+            ModelConfig::from_values(format!("http://{addr}/v1"), "sk-test", "gpt-test").unwrap();
+        let model = OpenAICompatibleModel::with_client(config, Client::new());
+        let mut deltas = Vec::new();
+        let res = model
+            .complete_stream(&ChatRequest::exchange("s", "u"), &mut |d| {
+                deltas.push(d.to_string());
+            })
+            .await
+            .unwrap();
+        assert_eq!(deltas, vec!["数据", "治理"]);
+        assert_eq!(res.content, "数据治理");
+
+        let json_body = r#"{"choices":[{"message":{"role":"assistant","content":"普通回退"}}]}"#;
+        let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener2.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                json_body.len(),
+                json_body
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+            let _ = socket.shutdown().await;
+        });
+        let config2 =
+            ModelConfig::from_values(format!("http://{addr2}/v1"), "sk-test", "gpt-test").unwrap();
+        let model2 = OpenAICompatibleModel::with_client(config2, Client::new());
+        let mut deltas2 = Vec::new();
+        let res2 = model2
+            .complete_stream(&ChatRequest::exchange("s", "u"), &mut |d| {
+                deltas2.push(d.to_string());
+            })
+            .await
+            .unwrap();
+        assert_eq!(deltas2, vec!["普通回退"]);
+        assert_eq!(res2.content, "普通回退");
     }
 }

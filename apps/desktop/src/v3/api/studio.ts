@@ -73,6 +73,7 @@ export interface SqlSandboxCard {
   sql: string;
   readonlyVerified: boolean;
   note: string;
+  warning?: string | null;
 }
 
 export interface PlanStep {
@@ -110,6 +111,9 @@ export interface StudioMessage {
   model?: string;
   elapsedMs?: number;
   kbHits?: AiStudioKbHit[];
+  streaming?: boolean;
+  stopped?: boolean;
+  sqlWarning?: string | null;
 }
 
 export interface ContextPin {
@@ -898,6 +902,8 @@ export interface AiStudioChatInput {
   history: AiStudioHistoryItem[];
   pinned_tables: string[];
   allow_kb_search: boolean;
+  request_id?: string;
+  stream?: boolean;
 }
 
 export interface AiStudioChatOutput {
@@ -909,6 +915,20 @@ export interface AiStudioChatOutput {
   kb_hits: AiStudioKbHit[];
   sql_draft: string | null;
   elapsed_ms: number;
+  readonly_verified?: boolean;
+  sql_warning?: string | null;
+}
+
+export interface AiStudioStreamEvent {
+  request_id: string;
+  kind: "delta" | "done" | "cancelled" | "error";
+  delta?: string;
+  message?: string;
+}
+
+export interface AiCancelView {
+  cancelled: boolean;
+  request_id: string;
 }
 
 export interface StudioStorageMountInput {
@@ -966,6 +986,55 @@ export function mapKbKindToBackend(kind: KbSourceKind): string {
 
 export function aiStudioChat(input: AiStudioChatInput): Promise<AiStudioChatOutput> {
   return invoke<AiStudioChatOutput>("ai_studio_chat", { input });
+}
+
+export function aiCancelRequest(requestId: string): Promise<AiCancelView> {
+  return invoke<AiCancelView>("ai_cancel_request", { requestId });
+}
+
+export async function listenAiStudioStream(
+  handler: (ev: AiStudioStreamEvent) => void,
+): Promise<() => void> {
+  if (typeof window === "undefined") return () => {};
+  type TauriEventInternals = {
+    invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+    transformCallback?: (
+      callback: (event: { payload?: AiStudioStreamEvent }) => void,
+      once?: boolean,
+    ) => number;
+    unregisterCallback?: (id: number) => void;
+  };
+  const internals = (window as unknown as { __TAURI_INTERNALS__?: TauriEventInternals }).__TAURI_INTERNALS__;
+  if (!internals?.invoke || !internals.transformCallback) return () => {};
+  try {
+    const handlerId = internals.transformCallback((event) => {
+      if (event?.payload) handler(event.payload);
+    });
+    const eventId = await internals.invoke<number>("plugin:event|listen", {
+      event: "ai-studio-stream",
+      target: { kind: "Any" },
+      handler: handlerId,
+    });
+    return () => {
+      try {
+        void internals
+          .invoke?.("plugin:event|unlisten", {
+            event: "ai-studio-stream",
+            eventId,
+          })
+          .catch(() => undefined);
+      } catch {
+        undefined;
+      }
+      try {
+        internals.unregisterCallback?.(handlerId);
+      } catch {
+        undefined;
+      }
+    };
+  } catch {
+    return () => {};
+  }
 }
 
 export function studioStorageSave(

@@ -89,6 +89,14 @@ impl AiClient {
         self.configured.complete(request).await
     }
 
+    pub async fn complete_stream(
+        &self,
+        request: &ChatRequest,
+        on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
+    ) -> Result<ChatResponse, ModelError> {
+        self.configured.complete_stream(request, on_delta).await
+    }
+
     pub async fn probe(&self) -> Result<ProbeReport, ModelError> {
         let started = Instant::now();
         let response = self

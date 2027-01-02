@@ -13,6 +13,7 @@ pub mod orchestrator;
 pub mod parse;
 pub mod privacy;
 pub mod provider;
+pub mod retry;
 pub mod secret;
 pub mod studio;
 

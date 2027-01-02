@@ -1,5 +1,3 @@
-use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use dbcanon_core::project::ProjectPaths;
@@ -10,19 +8,26 @@ use dbcanon_types::{AssetStatus, ColumnRef, FieldMapping};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-use crate::command_result;
-use crate::connections::app_data_dir;
-
-pub const AI_CONFIG_FILE: &str = "ai.json";
 #[cfg(test)]
-pub const AI_CONFIG_BACKUP_FILE: &str = "ai.json.bak";
-pub const AI_KEY_ACCOUNT: &str = "dbcanon-desktop";
+pub use crate::ai_runtime::AI_CONFIG_BACKUP_FILE;
+#[cfg(test)]
+pub use crate::ai_runtime::AI_CONFIG_FILE;
+use crate::ai_runtime::{
+    delete_key, load_config, read_config, read_key, restore_key, store_key, write_config,
+    StoredConfig,
+};
+#[cfg(test)]
+use crate::ai_runtime::{load_config_from, write_config_to};
+use crate::command_result;
+
 pub const AI_DRAFT_STATE: &str = "suggestion";
+#[cfg_attr(not(feature = "ai"), allow(dead_code))]
+pub const AI_STUDIO_STREAM_EVENT: &str = "ai-studio-stream";
 
 const KEY_HINT_MIN_CHARS: usize = 16;
 
 #[cfg(feature = "ai")]
-const AI_DRAFT_KEY_ACCOUNT: &str = "dbcanon-desktop-draft";
+use crate::ai_runtime::{AI_DRAFT_KEY_ACCOUNT, AI_KEY_ACCOUNT};
 
 #[cfg(feature = "ai")]
 const PROBE_DEADLINE_SECS: u64 = 30;
@@ -37,126 +42,15 @@ const SQL_ASSIST_DEADLINE_SECS: u64 = 60;
 #[cfg(feature = "ai")]
 const STUDIO_CHAT_DEADLINE_SECS: u64 = 120;
 #[cfg(feature = "ai")]
+const STUDIO_CHAT_MAX_TOKENS: u32 = 4096;
+#[cfg(feature = "ai")]
+const SQL_ASSIST_MAX_TOKENS: u32 = 4096;
+#[cfg(feature = "ai")]
+const BATCH_MAX_TOKENS: u32 = 8192;
+#[cfg(feature = "ai")]
 const STUDIO_CONTEXT_MAX_CHARS: usize = 14_000;
 #[cfg(feature = "ai")]
 const LINEAGE_DEADLINE_SECS: u64 = 120;
-
-fn config_path() -> PathBuf {
-    app_data_dir().join(AI_CONFIG_FILE)
-}
-
-fn backup_path_for(path: &Path) -> PathBuf {
-    path.with_extension("json.bak")
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct StoredConfig {
-    kind: String,
-    base_url: Option<String>,
-    model: Option<String>,
-    #[serde(default)]
-    lineage_enabled: bool,
-}
-
-impl Default for StoredConfig {
-    fn default() -> Self {
-        Self {
-            kind: "disabled".to_string(),
-            base_url: None,
-            model: None,
-            lineage_enabled: false,
-        }
-    }
-}
-
-struct ConfigLoad {
-    config: StoredConfig,
-    warning: Option<String>,
-}
-
-fn load_config_from(path: &Path) -> ConfigLoad {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(_) => {
-            return ConfigLoad {
-                config: StoredConfig::default(),
-                warning: None,
-            }
-        }
-    };
-    match serde_json::from_str::<StoredConfig>(&text) {
-        Ok(config) => ConfigLoad {
-            config,
-            warning: None,
-        },
-        Err(error) => {
-            let backup = backup_path_for(path);
-            let warning = match backup_broken_config(path, &backup, &text) {
-                Ok(()) => format!(
-                    "{AI_CONFIG_FILE} 解析失败（{error}），已备份为 {} 并使用默认配置",
-                    backup.display()
-                ),
-                Err(copy_error) => format!(
-                    "{AI_CONFIG_FILE} 解析失败（{error}），备份为 {} 也失败：{copy_error}",
-                    backup.display()
-                ),
-            };
-            eprintln!("dbcanon: {warning}");
-            ConfigLoad {
-                config: StoredConfig::default(),
-                warning: Some(warning),
-            }
-        }
-    }
-}
-
-fn load_config() -> ConfigLoad {
-    load_config_from(&config_path())
-}
-
-fn read_config() -> StoredConfig {
-    load_config().config
-}
-
-fn backup_broken_config(path: &Path, backup: &Path, text: &str) -> Result<(), String> {
-    if let Ok(existing) = fs::read(backup) {
-        if existing == text.as_bytes() {
-            return Ok(());
-        }
-    }
-    fs::copy(path, backup)
-        .map(|_| ())
-        .map_err(|error| error.to_string())
-}
-
-fn write_config_to(path: &Path, config: &StoredConfig) -> Result<(), DbCanonError> {
-    let text = serde_json::to_string_pretty(config)
-        .map_err(|error| DbCanonError::Parse(format!("ai config serialize failed: {error}")))?;
-    let name = path
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or(AI_CONFIG_FILE);
-    let mut tmp = path.to_path_buf();
-    tmp.set_file_name(format!("{name}.tmp"));
-    {
-        let mut file =
-            fs::File::create(&tmp).map_err(|error| DbCanonError::Io(error.to_string()))?;
-        file.write_all(text.as_bytes())
-            .map_err(|error| DbCanonError::Io(error.to_string()))?;
-        file.sync_all()
-            .map_err(|error| DbCanonError::Io(error.to_string()))?;
-    }
-    fs::rename(&tmp, path).map_err(|error| {
-        let _ = fs::remove_file(&tmp);
-        DbCanonError::Io(error.to_string())
-    })
-}
-
-fn write_config(config: &StoredConfig) -> Result<(), DbCanonError> {
-    let dir = app_data_dir();
-    fs::create_dir_all(&dir).map_err(|error| DbCanonError::Io(error.to_string()))?;
-    write_config_to(&config_path(), config)
-}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AiConfigView {
@@ -469,25 +363,6 @@ fn canceled_payload() -> AiErrorPayload {
     AiErrorPayload::new(error_code::CANCELED, "request canceled", hint_key::CANCELED)
 }
 
-fn read_key() -> Result<Option<String>, DbCanonError> {
-    #[cfg(feature = "ai")]
-    {
-        use dbcanon_ai::secret::{KeyringSecretStore, SecretStore, DEFAULT_KEYRING_SERVICE};
-        let store = KeyringSecretStore::new(DEFAULT_KEYRING_SERVICE);
-        store
-            .get_api_key(AI_KEY_ACCOUNT)
-            .map_err(|error| DbCanonError::Io(format!("读取钥匙串失败: {error}")))
-    }
-    #[cfg(not(feature = "ai"))]
-    {
-        keyring_entry().and_then(|entry| match entry.get_password() {
-            Ok(value) => Ok(Some(value)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(DbCanonError::Io(format!("读取钥匙串失败: {error}"))),
-        })
-    }
-}
-
 fn feature_view(config: &StoredConfig, key: &KeyStatus, warning: Option<String>) -> AiConfigView {
     AiConfigView {
         feature_enabled: cfg!(feature = "ai"),
@@ -539,7 +414,7 @@ pub fn ai_config_save(input: AiConfigInput) -> Result<AiConfigView, String> {
             lineage_enabled,
         };
         let key_change = match input.api_key.as_deref().map(str::trim) {
-            Some(value) if value.is_empty() => Some(KeyChange::Delete),
+            Some("") => Some(KeyChange::Delete),
             Some(value) => Some(KeyChange::Store(value.to_string())),
             None => None,
         };
@@ -600,54 +475,6 @@ fn validate_base_url(url: &str) -> Result<(), DbCanonError> {
     )))
 }
 
-fn restore_key(previous: Option<&str>) {
-    let result = match previous.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(value) => store_key(value),
-        None => delete_key(),
-    };
-    if let Err(error) = result {
-        eprintln!("dbcanon: 钥匙串回滚失败: {error}");
-    }
-}
-
-#[cfg(not(feature = "ai"))]
-fn keyring_entry() -> Result<keyring::Entry, DbCanonError> {
-    keyring::Entry::new("dbcanon.ai", AI_KEY_ACCOUNT)
-        .map_err(|error| DbCanonError::Io(format!("系统钥匙串不可用: {error}")))
-}
-
-fn store_key(key: &str) -> Result<(), DbCanonError> {
-    #[cfg(feature = "ai")]
-    {
-        use dbcanon_ai::secret::{KeyringSecretStore, SecretStore};
-        let store = KeyringSecretStore::new(dbcanon_ai::secret::DEFAULT_KEYRING_SERVICE);
-        store
-            .set_api_key(AI_KEY_ACCOUNT, key)
-            .map_err(|error| DbCanonError::Io(format!("写入钥匙串失败: {error}")))
-    }
-    #[cfg(not(feature = "ai"))]
-    {
-        let _ = key;
-        Err(DbCanonError::Unsupported(feature_disabled_text()))
-    }
-}
-
-fn delete_key() -> Result<(), DbCanonError> {
-    #[cfg(feature = "ai")]
-    {
-        use dbcanon_ai::secret::{KeyringSecretStore, SecretStore};
-        let store = KeyringSecretStore::new(dbcanon_ai::secret::DEFAULT_KEYRING_SERVICE);
-        store
-            .delete_api_key(AI_KEY_ACCOUNT)
-            .map_err(|error| DbCanonError::Io(format!("删除钥匙串条目失败: {error}")))
-    }
-    #[cfg(not(feature = "ai"))]
-    {
-        let _ = keyring_entry()?.delete_credential();
-        Ok(())
-    }
-}
-
 #[cfg(not(feature = "ai"))]
 fn feature_disabled_text() -> String {
     "AI 协作未包含在当前构建中，请更新或重新安装桌面端后再试".to_string()
@@ -663,135 +490,47 @@ fn feature_disabled() -> AiErrorPayload {
 }
 
 #[cfg(feature = "ai")]
-fn provider_config_from(
-    stored: &StoredConfig,
-) -> Result<dbcanon_ai::provider::ProviderConfig, AiErrorPayload> {
-    use dbcanon_ai::provider::{ProviderConfig, ProviderKind};
-
-    let kind = ProviderKind::parse(&stored.kind).ok_or_else(|| {
-        AiErrorPayload::new(
+fn map_build_error(error: crate::ai_runtime::ClientBuildError) -> AiErrorPayload {
+    match error {
+        crate::ai_runtime::ClientBuildError::NotConfigured(message) => AiErrorPayload::new(
             error_code::NOT_CONFIGURED,
-            format!("未知的 AI 提供方: {}", stored.kind),
+            message,
             hint_key::CHECK_SETTINGS,
-        )
-    })?;
-    let config = ProviderConfig {
-        kind,
-        base_url: stored.base_url.clone(),
-        model: stored.model.clone(),
-        api_key_account: Some(AI_KEY_ACCOUNT.to_string()),
-    };
-    config.validate().map_err(|error| {
-        AiErrorPayload::new(
-            error_code::NOT_CONFIGURED,
-            error.to_string(),
-            hint_key::CHECK_SETTINGS,
-        )
-    })?;
-    Ok(config)
+        ),
+        crate::ai_runtime::ClientBuildError::Model(error) => classify_model_error(&error),
+    }
 }
 
 #[cfg(feature = "ai")]
 fn stored_client() -> Result<dbcanon_ai::client::AiClient, AiErrorPayload> {
-    use dbcanon_ai::secret::{KeyringSecretStore, DEFAULT_KEYRING_SERVICE};
-
-    let config = provider_config_from(&read_config())?;
-    let store = KeyringSecretStore::new(DEFAULT_KEYRING_SERVICE);
-    dbcanon_ai::client::AiClient::from_config(&config, &store)
-        .map_err(|error| classify_model_error(&error))
+    crate::ai_runtime::build_ai_client(&read_config()).map_err(map_build_error)
 }
 
 #[cfg(feature = "ai")]
-mod deadline {
-    use std::future::Future;
-    use std::pin::Pin;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-    use std::sync::{Arc, Mutex};
-    use std::task::{Context, Poll, Waker};
-    use std::time::Duration;
+fn stored_client_with_max_tokens(
+    max_tokens: u32,
+) -> Result<dbcanon_ai::client::AiClient, AiErrorPayload> {
+    stored_client()
+        .map(|client| crate::ai_runtime::client_with_default_max_tokens(client, max_tokens))
+}
 
-    pub enum Outcome<T> {
-        Done(T),
-        TimedOut,
-        Canceled,
-    }
-
-    struct Timer {
-        expired: AtomicBool,
-        waker: Mutex<Option<Waker>>,
-    }
-
-    struct Timed<T> {
-        inner: Pin<Box<dyn Future<Output = tauri::Result<T>> + Send + 'static>>,
-        timer: Arc<Timer>,
-        _guard: Sender<()>,
-    }
-
-    impl<T> Future for Timed<T> {
-        type Output = Outcome<T>;
-
-        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-            let this = &mut *self;
-            match this.inner.as_mut().poll(cx) {
-                Poll::Ready(Ok(value)) => return Poll::Ready(Outcome::Done(value)),
-                Poll::Ready(Err(_)) => return Poll::Ready(Outcome::Canceled),
-                Poll::Pending => {}
-            }
-            if this.timer.expired.load(Ordering::SeqCst) {
-                return Poll::Ready(Outcome::TimedOut);
-            }
-            if let Ok(mut guard) = this.timer.waker.lock() {
-                *guard = Some(cx.waker().clone());
-            }
-            if this.timer.expired.load(Ordering::SeqCst) {
-                return Poll::Ready(Outcome::TimedOut);
-            }
-            Poll::Pending
-        }
-    }
-
-    pub async fn run<T: Send + 'static>(
-        secs: u64,
-        future: impl Future<Output = T> + Send + 'static,
-    ) -> Outcome<T> {
-        let handle = tauri::async_runtime::spawn(future);
-        let timer = Arc::new(Timer {
-            expired: AtomicBool::new(false),
-            waker: Mutex::new(None),
-        });
-        let (sender, receiver) = channel::<()>();
-        let armed = Arc::clone(&timer);
-        std::thread::spawn(move || {
-            if receiver.recv_timeout(Duration::from_secs(secs)) == Err(RecvTimeoutError::Timeout) {
-                armed.expired.store(true, Ordering::SeqCst);
-                let waker = armed.waker.lock().ok().and_then(|mut guard| guard.take());
-                if let Some(waker) = waker {
-                    waker.wake();
-                }
-            }
-        });
-        let inner: Pin<Box<dyn Future<Output = tauri::Result<T>> + Send + 'static>> =
-            Box::pin(handle);
-        Timed {
-            inner,
-            timer,
-            _guard: sender,
-        }
-        .await
+#[cfg(feature = "ai")]
+fn map_runtime_error(error: crate::ai_runtime::RuntimeError) -> AiErrorPayload {
+    match error {
+        crate::ai_runtime::RuntimeError::TimedOut(secs) => timeout_payload(secs),
+        crate::ai_runtime::RuntimeError::Canceled => canceled_payload(),
     }
 }
 
 #[cfg(feature = "ai")]
-async fn model_call<T: Send + 'static>(
+async fn model_call<T>(
     secs: u64,
-    future: impl std::future::Future<Output = Result<T, dbcanon_ai::ModelError>> + Send + 'static,
+    future: impl std::future::Future<Output = Result<T, dbcanon_ai::ModelError>>,
 ) -> Result<T, AiErrorPayload> {
-    match deadline::run(secs, future).await {
-        deadline::Outcome::Done(Ok(value)) => Ok(value),
-        deadline::Outcome::Done(Err(error)) => Err(classify_model_error(&error)),
-        deadline::Outcome::TimedOut => Err(timeout_payload(secs)),
-        deadline::Outcome::Canceled => Err(canceled_payload()),
+    match crate::ai_runtime::run_with_deadline(secs, None, future).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => Err(classify_model_error(&error)),
+        Err(runtime_error) => Err(map_runtime_error(runtime_error)),
     }
 }
 
@@ -886,7 +625,7 @@ async fn run_lineage(input: AiLineageInput) -> Result<AiLineageView, AiErrorPayl
     }
     #[cfg(feature = "ai")]
     {
-        let client = stored_client()?;
+        let client = stored_client_with_max_tokens(BATCH_MAX_TOKENS)?;
         let identity = client.identity().clone();
         let files: Vec<dbcanon_ai::lineage::LineageFile> = input
             .files
@@ -1371,7 +1110,7 @@ async fn run_draft_comments(
                 requested: 0,
             });
         }
-        let client = stored_client()?;
+        let client = stored_client_with_max_tokens(BATCH_MAX_TOKENS)?;
         let batch = model_call(DRAFT_DEADLINE_SECS, async move {
             client
                 .draft_comments(&DraftCommentsInput::new(targets), &DraftOptions::default())
@@ -1638,6 +1377,60 @@ pub struct AiStudioChatInput {
     pub pinned_tables: Vec<String>,
     #[serde(default)]
     pub allow_kb_search: bool,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub stream: Option<bool>,
+}
+
+#[cfg_attr(not(feature = "ai"), allow(dead_code))]
+#[derive(Debug, Clone, Serialize)]
+pub struct AiStudioStreamEvent {
+    pub request_id: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delta: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[cfg(feature = "ai")]
+impl AiStudioStreamEvent {
+    fn delta(request_id: &str, text: &str) -> Self {
+        Self {
+            request_id: request_id.to_string(),
+            kind: "delta".to_string(),
+            delta: Some(text.to_string()),
+            message: None,
+        }
+    }
+
+    fn done(request_id: &str) -> Self {
+        Self {
+            request_id: request_id.to_string(),
+            kind: "done".to_string(),
+            delta: None,
+            message: None,
+        }
+    }
+
+    fn cancelled(request_id: &str, message: &str) -> Self {
+        Self {
+            request_id: request_id.to_string(),
+            kind: "cancelled".to_string(),
+            delta: None,
+            message: Some(message.to_string()),
+        }
+    }
+
+    fn error(request_id: &str, message: &str) -> Self {
+        Self {
+            request_id: request_id.to_string(),
+            kind: "error".to_string(),
+            delta: None,
+            message: Some(message.to_string()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1664,6 +1457,8 @@ pub struct AiStudioChatView {
     pub citations: Vec<AiStudioCitation>,
     pub kb_hits: Vec<AiStudioKbHit>,
     pub sql_draft: Option<String>,
+    pub readonly_verified: bool,
+    pub sql_warning: Option<String>,
     pub elapsed_ms: u64,
 }
 
@@ -1687,6 +1482,8 @@ pub struct AiSqlAssistInput {
 pub struct AiSqlAssistView {
     pub sql: String,
     pub explanation: String,
+    pub readonly_verified: bool,
+    pub readonly_warning: Option<String>,
     pub provider: String,
     pub model: String,
 }
@@ -2796,100 +2593,33 @@ fn truncate_block_chars(text: &str, max_chars: usize) -> String {
 }
 
 #[cfg(feature = "ai")]
-fn extract_fenced_sql(text: &str) -> Option<(String, String)> {
-    let mut search_from = 0usize;
-    let mut first_generic: Option<(usize, usize, String)> = None;
-    while let Some(rel_start) = text[search_from..].find("```") {
-        let fence_start = search_from + rel_start;
-        let after_ticks = fence_start + 3;
-        let line_end_rel = text[after_ticks..]
-            .find('\n')
-            .unwrap_or(text.len() - after_ticks);
-        let info = text[after_ticks..after_ticks + line_end_rel]
-            .trim()
-            .to_ascii_lowercase();
-        let content_start = (after_ticks + line_end_rel + 1).min(text.len());
-        let Some(rel_close) = text[content_start..].find("```") else {
-            break;
-        };
-        let content_end = content_start + rel_close;
-        let fence_end = content_end + 3;
-        let body = text[content_start..content_end].trim().to_string();
-        if info == "sql" {
-            let mut rest = String::new();
-            rest.push_str(text[..fence_start].trim());
-            let tail = text[fence_end..].trim();
-            if !tail.is_empty() {
-                if !rest.is_empty() {
-                    rest.push('\n');
-                }
-                rest.push_str(tail);
-            }
-            return Some((body, rest));
-        }
-        if first_generic.is_none() && !body.is_empty() {
-            first_generic = Some((fence_start, fence_end, body));
-        }
-        search_from = fence_end;
+fn project_sql_dialect(project_root: &str) -> dbcanon_sql::dialect::SqlDialect {
+    let trimmed = project_root.trim();
+    if trimmed.is_empty() {
+        return dbcanon_sql::dialect::SqlDialect::Generic;
     }
-    first_generic.map(|(fence_start, fence_end, body)| {
-        let mut rest = String::new();
-        rest.push_str(text[..fence_start].trim());
-        let tail = text[fence_end..].trim();
-        if !tail.is_empty() {
-            if !rest.is_empty() {
-                rest.push('\n');
-            }
-            rest.push_str(tail);
-        }
-        (body, rest)
-    })
-}
-
-#[cfg(feature = "ai")]
-fn is_readonly_select_or_with(sql: &str) -> bool {
-    let first = sql
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    matches!(first.as_str(), "select" | "with")
-}
-
-#[cfg(feature = "ai")]
-fn extract_sql_draft(text: &str) -> Option<String> {
-    extract_fenced_sql(text)
-        .map(|(sql, _)| sql)
-        .filter(|sql| is_readonly_select_or_with(sql))
-}
-
-#[cfg(feature = "ai")]
-fn split_sql_and_explanation(text: &str) -> (String, String) {
-    if let Some((sql, rest)) = extract_fenced_sql(text) {
-        return (sql, rest);
+    let paths = ProjectPaths::new(trimmed);
+    if let Ok(conn) = paths.load_connection() {
+        return conn.dialect();
     }
-    let trimmed = text.trim();
-    let first = trimmed
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if matches!(
-        first.as_str(),
-        "select" | "with" | "show" | "explain" | "describe" | "pragma"
-    ) {
-        (trimmed.to_string(), String::new())
-    } else {
-        (String::new(), trimmed.to_string())
+    if let Ok(meta) = paths.load_meta() {
+        return meta.dialect();
     }
+    dbcanon_sql::dialect::SqlDialect::Generic
 }
 
 #[tauri::command]
-pub async fn ai_studio_chat(input: AiStudioChatInput) -> Result<AiStudioChatView, String> {
-    payload_result(run_studio_chat(input).await)
+pub async fn ai_studio_chat(
+    app: tauri::AppHandle,
+    input: AiStudioChatInput,
+) -> Result<AiStudioChatView, String> {
+    payload_result(run_studio_chat(input, Some(&app)).await)
 }
 
-async fn run_studio_chat(input: AiStudioChatInput) -> Result<AiStudioChatView, AiErrorPayload> {
+async fn run_studio_chat(
+    input: AiStudioChatInput,
+    app: Option<&tauri::AppHandle>,
+) -> Result<AiStudioChatView, AiErrorPayload> {
     let prompt = input.prompt.trim();
     if prompt.is_empty() {
         return Err(AiErrorPayload::new(
@@ -3062,13 +2792,89 @@ async fn run_studio_chat(input: AiStudioChatInput) -> Result<AiStudioChatView, A
         let identity = client.identity().clone();
         let provider = identity.kind.code().to_string();
         let model = identity.model;
-        let request = ChatRequest::new(messages);
-        let response = model_call(STUDIO_CHAT_DEADLINE_SECS, async move {
-            client.complete(&request).await
-        })
-        .await?;
+        let req_id = input
+            .request_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let stream_enabled = input.stream == Some(true);
+        let request = ChatRequest::new(messages).with_max_tokens(STUDIO_CHAT_MAX_TOKENS);
+        let response = if stream_enabled {
+            use tauri::Emitter;
+            let app_for_delta = app.cloned();
+            let req_id_for_delta = req_id.clone();
+            let mut on_delta = |delta: &str| {
+                if let Some(handle) = app_for_delta.as_ref() {
+                    let _ = handle.emit(
+                        AI_STUDIO_STREAM_EVENT,
+                        AiStudioStreamEvent::delta(&req_id_for_delta, delta),
+                    );
+                }
+            };
+            let outcome = crate::ai_runtime::run_with_deadline(
+                STUDIO_CHAT_DEADLINE_SECS,
+                Some(&req_id),
+                client.complete_stream(&request, &mut on_delta),
+            )
+            .await;
+            match outcome {
+                Ok(Ok(resp)) => {
+                    if let Some(handle) = app {
+                        let _ =
+                            handle.emit(AI_STUDIO_STREAM_EVENT, AiStudioStreamEvent::done(&req_id));
+                    }
+                    resp
+                }
+                Ok(Err(error)) => {
+                    let payload = classify_model_error(&error);
+                    if let Some(handle) = app {
+                        let _ = handle.emit(
+                            AI_STUDIO_STREAM_EVENT,
+                            AiStudioStreamEvent::error(&req_id, &payload.message),
+                        );
+                    }
+                    return Err(payload);
+                }
+                Err(crate::ai_runtime::RuntimeError::Canceled) => {
+                    let payload = canceled_payload();
+                    if let Some(handle) = app {
+                        let _ = handle.emit(
+                            AI_STUDIO_STREAM_EVENT,
+                            AiStudioStreamEvent::cancelled(&req_id, &payload.message),
+                        );
+                    }
+                    return Err(payload);
+                }
+                Err(crate::ai_runtime::RuntimeError::TimedOut(secs)) => {
+                    let payload = timeout_payload(secs);
+                    if let Some(handle) = app {
+                        let _ = handle.emit(
+                            AI_STUDIO_STREAM_EVENT,
+                            AiStudioStreamEvent::error(&req_id, &payload.message),
+                        );
+                    }
+                    return Err(payload);
+                }
+            }
+        } else {
+            match crate::ai_runtime::run_with_deadline(
+                STUDIO_CHAT_DEADLINE_SECS,
+                Some(&req_id),
+                client.complete(&request),
+            )
+            .await
+            {
+                Ok(Ok(resp)) => resp,
+                Ok(Err(error)) => return Err(classify_model_error(&error)),
+                Err(runtime_error) => return Err(map_runtime_error(runtime_error)),
+            }
+        };
         let reply = response.content.trim().to_string();
-        let sql_draft = extract_sql_draft(&reply);
+        let dialect = project_sql_dialect(root_str);
+        let (sql_draft, readonly_verified, sql_warning) =
+            crate::ai_sql::extract_verified_sql_draft(&reply, dialect);
         let elapsed_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
         Ok(AiStudioChatView {
             reply,
@@ -3078,17 +2884,22 @@ async fn run_studio_chat(input: AiStudioChatInput) -> Result<AiStudioChatView, A
             citations,
             kb_hits,
             sql_draft,
+            readonly_verified,
+            sql_warning,
             elapsed_ms,
         })
     }
     #[cfg(not(feature = "ai"))]
     {
         let _ = (
+            app,
             &input.project_root,
             &input.persona,
             &input.history,
             &input.pinned_tables,
             input.allow_kb_search,
+            &input.request_id,
+            input.stream,
         );
         Err(feature_disabled())
     }
@@ -3173,15 +2984,24 @@ async fn run_sql_assist(input: AiSqlAssistInput) -> Result<AiSqlAssistView, AiEr
         let identity = client.identity().clone();
         let provider = identity.kind.code().to_string();
         let model = identity.model;
-        let request = ChatRequest::exchange(system, user_parts.join("\n\n"));
+        let sql_dialect = if !input.dialect.trim().is_empty() {
+            crate::ai_sql::dialect_for_driver(input.dialect.trim())
+        } else {
+            project_sql_dialect(root_str)
+        };
+        let request = ChatRequest::exchange(system, user_parts.join("\n\n"))
+            .with_max_tokens(SQL_ASSIST_MAX_TOKENS);
         let response = model_call(SQL_ASSIST_DEADLINE_SECS, async move {
             client.complete(&request).await
         })
         .await?;
-        let (sql, explanation) = split_sql_and_explanation(&response.content);
+        let (sql, explanation, readonly_verified, readonly_warning) =
+            crate::ai_sql::split_and_verify_sql_assist(&response.content, sql_dialect);
         Ok(AiSqlAssistView {
             sql,
             explanation,
+            readonly_verified,
+            readonly_warning,
             provider,
             model,
         })
@@ -3201,6 +3021,7 @@ async fn run_sql_assist(input: AiSqlAssistInput) -> Result<AiSqlAssistView, AiEr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn config_round_trips_without_storing_the_key() {
@@ -3619,11 +3440,12 @@ mod tests {
     #[test]
     fn deadline_stops_waiting_for_a_stuck_call() {
         let started = std::time::Instant::now();
-        let outcome = tauri::async_runtime::block_on(deadline::run(1, async {
-            std::thread::sleep(std::time::Duration::from_secs(30));
-            1u32
-        }));
-        assert!(matches!(outcome, deadline::Outcome::TimedOut));
+        let outcome =
+            tauri::async_runtime::block_on(crate::ai_runtime::run_with_deadline(1, None, async {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                1u32
+            }));
+        assert_eq!(outcome, Err(crate::ai_runtime::RuntimeError::TimedOut(1)));
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 

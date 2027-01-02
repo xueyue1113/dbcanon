@@ -301,6 +301,14 @@ impl ConfiguredModel {
     pub async fn complete(&self, request: &ChatRequest) -> Result<ChatResponse, ModelError> {
         self.model.complete(request).await
     }
+
+    pub async fn complete_stream(
+        &self,
+        request: &ChatRequest,
+        on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
+    ) -> Result<ChatResponse, ModelError> {
+        self.model.complete_stream(request, on_delta).await
+    }
 }
 
 fn config_error(error: ProviderConfigError) -> ModelError {

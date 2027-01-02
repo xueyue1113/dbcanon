@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use dbcanon_core::ai_requests::{
-    dismiss_request, list_requests, request_counts, resolve_request, AiGovernanceRequest,
-    AiRequestCounts, AiRequestFilter, AiRequestKind, AiRequestStatus,
+    dismiss_request, list_requests, load_request_store, request_counts, resolve_request,
+    AiGovernanceRequest, AiRequestCounts, AiRequestFilter, AiRequestKind, AiRequestStatus,
 };
 use dbcanon_core::custom_rules::{
     evaluate_rulepacks, load_rulepack_path, render_rule_eval_markdown, RuleViolation,
@@ -49,6 +49,8 @@ pub struct AiRequestResolveInput {
     pub resolved_by: Option<String>,
     #[serde(default)]
     pub apply_note: Option<bool>,
+    #[serde(default)]
+    pub expected_updated_at: Option<String>,
 }
 
 /// Payload for dismissing an AI governance request.
@@ -148,40 +150,92 @@ fn resolve_request_impl(
     cache: &AppCache,
 ) -> Result<AiGovernanceRequest, String> {
     let root = command_result(|| require_project_root(&input.project_root))?;
+    let trimmed_id = input.id.trim();
+    if trimmed_id.is_empty() {
+        return Err("ai request id must not be empty".to_string());
+    }
+    let trimmed_resolution = input.resolution.trim();
+    if trimmed_resolution.is_empty() {
+        return Err("ai request resolution must not be empty".to_string());
+    }
     let actor = input
         .resolved_by
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or("human");
-    let updated = command_result(|| resolve_request(&root, &input.id, &input.resolution, actor))?;
+    let store = command_result(|| load_request_store(&root))?;
+    let current = store
+        .requests
+        .get(trimmed_id)
+        .ok_or_else(|| format!("ai request not found: {trimmed_id}"))?
+        .clone();
+    if let Some(expected) = input
+        .expected_updated_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if current.last_seen_at != expected {
+            return Err(format!(
+                "ai request conflict: expected updated_at '{expected}', actual '{}'",
+                current.last_seen_at
+            ));
+        }
+    }
     if input.apply_note == Some(true) {
-        let note_text = updated
-            .resolution
-            .clone()
-            .unwrap_or_else(|| input.resolution.clone());
-        if let Some(column) = updated
+        let snapshot = command_result(|| cache.get_or_load_annotated_snapshot(&root))?;
+        let table_meta = snapshot
+            .catalog
+            .tables
+            .iter()
+            .find(|t| t.name.eq_ignore_ascii_case(&current.table))
+            .ok_or_else(|| {
+                format!(
+                    "target table '{}' does not exist in latest snapshot; refusing to resolve with apply_note",
+                    current.table
+                )
+            })?;
+        let target_column = current
             .column
             .as_deref()
             .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
+            .filter(|value| !value.is_empty());
+        if let Some(column) = target_column {
+            let exists = table_meta
+                .columns
+                .iter()
+                .any(|c| c.name.eq_ignore_ascii_case(column));
+            if !exists {
+                return Err(format!(
+                    "target column '{}.{}' does not exist in latest snapshot; refusing to resolve with apply_note",
+                    table_meta.name, column
+                ));
+            }
             annotation_save(AnnotationSaveInput {
                 project_root: input.project_root.clone(),
-                table: updated.table.clone(),
+                table: table_meta.name.clone(),
                 column: column.to_string(),
-                note: Some(note_text),
+                note: Some(trimmed_resolution.to_string()),
                 actor: input.resolved_by.clone(),
             })?;
         } else {
             table_note_save(TableNoteSaveInput {
                 project_root: input.project_root.clone(),
-                table: updated.table.clone(),
-                note: Some(note_text),
+                table: table_meta.name.clone(),
+                note: Some(trimmed_resolution.to_string()),
                 actor: input.resolved_by.clone(),
             })?;
         }
+        let updated = resolve_request(&root, trimmed_id, trimmed_resolution, actor).map_err(|err| {
+            format!(
+                "note was saved to disk, but failed to mark ai request '{trimmed_id}' as resolved: {err}"
+            )
+        })?;
+        cache.invalidate_project(&root);
+        return Ok(updated);
     }
+    let updated = command_result(|| resolve_request(&root, trimmed_id, trimmed_resolution, actor))?;
     cache.invalidate_project(&root);
     Ok(updated)
 }
@@ -513,6 +567,7 @@ mod tests {
                 resolution: "Primary business order identifier".to_string(),
                 resolved_by: Some("alice".to_string()),
                 apply_note: Some(true),
+                expected_updated_at: Some(submitted.request.last_seen_at.clone()),
             },
             &cache,
         )
@@ -571,6 +626,7 @@ mod tests {
                 resolution: "Core customer order header table".to_string(),
                 resolved_by: Some("bob".to_string()),
                 apply_note: Some(true),
+                expected_updated_at: None,
             },
             &cache,
         )
@@ -590,6 +646,64 @@ mod tests {
             Some("Core customer order header table")
         );
         assert_eq!(entry.updated_by.as_deref(), Some("bob"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_request_rejects_missing_target_and_optimistic_lock_conflict() {
+        let root = make_temp_project("resolve_guards");
+        let root_str = root.to_string_lossy().into_owned();
+        let cache = AppCache::default();
+
+        let missing_col = submit_request(
+            &root,
+            AiRequestInput {
+                kind: AiRequestKind::MissingMeaning,
+                priority: AiRequestPriority::High,
+                table: "orders".to_string(),
+                column: Some("no_such_col".to_string()),
+                question: "Missing column test".to_string(),
+                context: None,
+                candidates: vec![],
+                requested_by: "agent".to_string(),
+            },
+        )
+        .unwrap();
+
+        let err = resolve_request_impl(
+            AiRequestResolveInput {
+                project_root: root_str.clone(),
+                id: missing_col.request.id.clone(),
+                resolution: "Should not apply".to_string(),
+                resolved_by: Some("carol".to_string()),
+                apply_note: Some(true),
+                expected_updated_at: None,
+            },
+            &cache,
+        )
+        .unwrap_err();
+        assert!(err.contains("does not exist"));
+
+        let store = load_request_store(&root).unwrap();
+        assert_eq!(
+            store.requests.get(&missing_col.request.id).unwrap().status,
+            AiRequestStatus::Open
+        );
+
+        let conflict_err = resolve_request_impl(
+            AiRequestResolveInput {
+                project_root: root_str,
+                id: missing_col.request.id.clone(),
+                resolution: "Should conflict".to_string(),
+                resolved_by: Some("carol".to_string()),
+                apply_note: Some(false),
+                expected_updated_at: Some("1999-01-01T00:00:00Z".to_string()),
+            },
+            &cache,
+        )
+        .unwrap_err();
+        assert!(conflict_err.contains("conflict"));
 
         let _ = fs::remove_dir_all(&root);
     }

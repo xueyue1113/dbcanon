@@ -619,9 +619,12 @@ pub fn generate_masking_view_sql(
         d_low.as_str(),
         "mysql" | "mariadb" | "doris" | "starrocks" | "clickhouse"
     );
+    let is_mssql = matches!(d_low.as_str(), "mssql" | "sqlserver" | "tsql");
     let quote = |ident: &str| {
         if backtick {
             format!("`{}`", ident.replace('`', "``"))
+        } else if is_mssql {
+            format!("[{}]", ident.replace(']', "]]"))
         } else {
             format!("\"{}\"", ident.replace('"', "\"\""))
         }
@@ -652,6 +655,10 @@ pub fn generate_masking_view_sql(
                 MaskAlgorithm::SaltedHash => {
                     if backtick {
                         format!("SHA2(CONCAT('salt:', {qcol}), 256)")
+                    } else if is_mssql {
+                        format!(
+                            "CONVERT(VARCHAR(64), HASHBYTES('SHA2_256', CONCAT('salt:', {qcol})), 2)"
+                        )
                     } else if d_low.contains("postgres") {
                         format!(
                             "ENCODE(SHA256(CONVERT_TO(CONCAT('salt:', {qcol}), 'UTF8')), 'hex')"
@@ -661,10 +668,16 @@ pub fn generate_masking_view_sql(
                     }
                 }
                 MaskAlgorithm::PartialMask => {
-                    format!("CONCAT(SUBSTR({qcol}, 1, 3), '****', SUBSTR({qcol}, -2))")
+                    if is_mssql {
+                        format!("CONCAT(LEFT({qcol}, 3), '****', RIGHT({qcol}, 2))")
+                    } else {
+                        format!("CONCAT(SUBSTR({qcol}, 1, 3), '****', SUBSTR({qcol}, -2))")
+                    }
                 }
                 MaskAlgorithm::DateTruncate => {
-                    if d_low.contains("postgres") {
+                    if is_mssql {
+                        format!("CONVERT(VARCHAR(7), {qcol}, 120)")
+                    } else if d_low.contains("postgres") {
                         format!("DATE_TRUNC('month', {qcol})")
                     } else {
                         format!("SUBSTR({qcol}, 1, 7)")
@@ -672,7 +685,15 @@ pub fn generate_masking_view_sql(
                 }
                 MaskAlgorithm::RangeBucket => format!("FLOOR({qcol} / 100) * 100"),
                 MaskAlgorithm::NumericJitter => format!("ROUND({qcol}, 1)"),
-                MaskAlgorithm::Pseudonym => format!("CONCAT('P-', SUBSTR(MD5({qcol}), 1, 8))"),
+                MaskAlgorithm::Pseudonym => {
+                    if is_mssql {
+                        format!(
+                            "CONCAT('P-', LEFT(CONVERT(VARCHAR(32), HASHBYTES('MD5', {qcol}), 2), 8))"
+                        )
+                    } else {
+                        format!("CONCAT('P-', SUBSTR(MD5({qcol}), 1, 8))")
+                    }
+                }
             };
             format!("{expr} AS {qcol}")
         })
@@ -934,5 +955,113 @@ mod tests {
         assert_eq!(report.unsanitized_leaks.len(), 1);
         assert_eq!(report.unsanitized_leaks[0].table, "stg_users");
         assert_eq!(report.blast_radius.get("users.phone"), Some(&2));
+    }
+
+    #[test]
+    fn masking_view_sql_covers_all_seven_drivers_and_tsql_syntax() {
+        let table = TableMeta {
+            name: "users".to_string(),
+            kind: "table".to_string(),
+            comment: None,
+            columns: vec![
+                ColumnMeta {
+                    name: "id".to_string(),
+                    data_type: "bigint".to_string(),
+                    nullable: false,
+                    comment: None,
+                    primary_key: true,
+                    unique: true,
+                    comment_source: None,
+                },
+                ColumnMeta {
+                    name: "phone".to_string(),
+                    data_type: "varchar(32)".to_string(),
+                    nullable: true,
+                    comment: None,
+                    primary_key: false,
+                    unique: false,
+                    comment_source: None,
+                },
+                ColumnMeta {
+                    name: "email".to_string(),
+                    data_type: "varchar(64)".to_string(),
+                    nullable: true,
+                    comment: None,
+                    primary_key: false,
+                    unique: false,
+                    comment_source: None,
+                },
+                ColumnMeta {
+                    name: "birth_date".to_string(),
+                    data_type: "date".to_string(),
+                    nullable: true,
+                    comment: None,
+                    primary_key: false,
+                    unique: false,
+                    comment_source: None,
+                },
+            ],
+        };
+        let bindings = vec![
+            ColumnMaskBinding {
+                table: "users".to_string(),
+                column: "phone".to_string(),
+                rule: None,
+                algorithm: MaskAlgorithm::PartialMask,
+                enabled: true,
+                note: None,
+            },
+            ColumnMaskBinding {
+                table: "users".to_string(),
+                column: "email".to_string(),
+                rule: None,
+                algorithm: MaskAlgorithm::SaltedHash,
+                enabled: true,
+                note: None,
+            },
+            ColumnMaskBinding {
+                table: "users".to_string(),
+                column: "birth_date".to_string(),
+                rule: None,
+                algorithm: MaskAlgorithm::DateTruncate,
+                enabled: true,
+                note: None,
+            },
+        ];
+
+        for dialect in [
+            "mysql",
+            "doris",
+            "starrocks",
+            "clickhouse",
+            "postgres",
+            "sqlite",
+            "mssql",
+            "sqlserver",
+        ] {
+            let sql = generate_masking_view_sql(&table, &bindings, dialect);
+            assert!(
+                sql.contains("CREATE VIEW"),
+                "missing CREATE VIEW for {dialect}"
+            );
+            assert!(
+                sql.contains("v_masked_users"),
+                "missing view name for {dialect}"
+            );
+        }
+
+        let sr = generate_masking_view_sql(&table, &bindings, "starrocks");
+        let doris = generate_masking_view_sql(&table, &bindings, "doris");
+        assert_eq!(sr, doris);
+
+        let mssql = generate_masking_view_sql(&table, &bindings, "mssql");
+        let sqlserver = generate_masking_view_sql(&table, &bindings, "sqlserver");
+        assert_eq!(mssql, sqlserver);
+        assert!(mssql.contains("CREATE VIEW [v_masked_users]"));
+        assert!(mssql.contains("FROM [users]"));
+        assert!(mssql.contains("LEFT([phone], 3)"));
+        assert!(mssql.contains("RIGHT([phone], 2)"));
+        assert!(mssql.contains("HASHBYTES('SHA2_256'"));
+        assert!(mssql.contains("CONVERT(VARCHAR(7), [birth_date], 120)"));
     }
 }

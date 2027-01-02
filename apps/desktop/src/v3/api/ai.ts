@@ -560,6 +560,8 @@ export interface AiSqlAssistView {
   explanation: string;
   provider: string;
   model: string;
+  readonly_verified?: boolean;
+  readonly_warning?: string | null;
 }
 
 export function aiSqlAssist(input: AiSqlAssistInput): Promise<AiSqlAssistView> {

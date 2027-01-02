@@ -406,7 +406,10 @@ pub fn extract_fenced_sql_blocks(content: &str) -> Vec<ExtractedSqlTask> {
                         | "postgres"
                         | "postgresql"
                         | "tsql"
+                        | "mssql"
+                        | "sqlserver"
                         | "doris"
+                        | "starrocks"
                         | "clickhouse"
                 ) {
                     in_sql = true;
@@ -671,5 +674,15 @@ mod tests {
         let js_tasks = extract_json_sql_tasks(js);
         assert_eq!(js_tasks.len(), 1);
         assert_eq!(js_tasks[0].task_name, "job_a");
+    }
+
+    #[test]
+    fn markdown_fenced_sql_supports_starrocks_mssql_and_sqlserver() {
+        let md = "```starrocks\nINSERT INTO dws_a SELECT * FROM dwd_a;\n```\n```mssql\nINSERT INTO dws_b SELECT * FROM dwd_b;\n```\n```sqlserver\nINSERT INTO dws_c SELECT * FROM dwd_c;\n```\n";
+        let tasks = extract_fenced_sql_blocks(md);
+        assert_eq!(tasks.len(), 3);
+        assert!(tasks[0].sql.contains("dws_a"));
+        assert!(tasks[1].sql.contains("dws_b"));
+        assert!(tasks[2].sql.contains("dws_c"));
     }
 }

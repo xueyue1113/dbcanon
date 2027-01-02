@@ -6,11 +6,11 @@
 
 **轻量化、本地优先、构造级只读、Git 原生的开源数据治理、自动血缘、静态 Web 门户与 AI Agent MCP 工作台。**
 
-单个纯 Rust 二进制 + ~13 MB 桌面端（零 OpenSSL、内置 CLI/MCP 随桌面端自动同步升级）即可替代笨重的 Kafka / Elasticsearch 数据目录架构——内置 **dbt / DolphinScheduler / 查询日志自动血缘与表热度**、**零运维单文件交互式 Web 数据门户**、**中英双语语义召回 + 指标编译标准 SQL + Golden SQL 评测台（实测召回 `50% → 95.8%`）**、**一键体验内置零售数仓 Demo**，以及 **53 项本地 MCP 工具 + 13 项固定 Resources + 4 项 Prompts**。
+单个纯 Rust 二进制 + ~13 MB 桌面端（零 OpenSSL、**7 大原生只读驱动**、内置 CLI/MCP 随桌面端自动同步升级）即可替代笨重的 Kafka / Elasticsearch 数据目录架构——内置 **SQLite FTS5 大库检索**、**真 SSE 流式 AI 工作台 + AST 只读 SQL 护栏 + 真取消**、**dbt / DolphinScheduler / 查询日志自动血缘与表热度**、**零运维单文件交互式 Web 数据门户**、**Golden SQL 评测台（实测召回 `50.0% → 95.8%`，+45.8 pp，97/100）**、**一键体验内置零售数仓 Demo**，以及 **52 默认 / 53 完整本地 MCP 工具 + 13 项固定 Resources + 4 项 Prompts**。
 
-![Release](https://img.shields.io/badge/release-v0.1.35-10b981?style=flat-square)
+![Release](https://img.shields.io/badge/release-v0.1.37-10b981?style=flat-square)
 ![License](https://img.shields.io/badge/license-Apache--2.0%20%2B%20NOTICE-2563eb?style=flat-square)
-![MCP](https://img.shields.io/badge/MCP-53%20tools%20%7C%2013%20resources-7c3aed?style=flat-square)
+![MCP](https://img.shields.io/badge/MCP-52%20%E9%BB%98%E8%AE%A4%20%2F%2053%20%E5%AE%8C%E6%95%B4%20%7C%2013%20resources-7c3aed?style=flat-square)
 ![TLS](https://img.shields.io/badge/TLS-pure%20Rust%20(zero%20OpenSSL)-0f172a?style=flat-square)
 ![CI](https://img.shields.io/github/actions/workflow/status/xueyue1113/dbcanon/ci.yml?branch=main&style=flat-square&label=CI)
 
@@ -34,28 +34,32 @@
 
 **dbcanon** 坚持第一性原理：**单个原生 Rust 二进制 + 轻量 Tauri 2 桌面端（内置 CLI/MCP 零手动下载）**，默认只读元数据（绝不碰生产业务行），把全部治理资产沉淀为 Git 友好 YAML，一键导出**零后端静态交互式 Web 门户**给业务/产品经理直接使用，并为 Claude Code、Cursor、Codex、Windsurf、WorkBuddy、Antigravity 提供 **53 项本地 MCP 工具 + 13 项固定资源 + 4 项 Prompts**。
 
-| 维度 | **dbcanon (v0.1.35)** | OpenMetadata | DataHub | dbt Docs | SchemaSpy |
+| 维度 | **dbcanon (v0.1.37)** | OpenMetadata | DataHub | dbt Docs | SchemaSpy |
 | --- | --- | --- | --- | --- | --- |
 | **部署与体量** | **单 Rust 二进制 + ~13 MB 桌面端（内置 CLI/MCP，零运维）** | JVM + 搜索 + DB + Airflow（4–8+ GB） | Kafka + ES + GMS（8–16+ GB） | Python CLI / Cloud | JVM + JDBC JAR |
 | **第一分钟体验** | **一键启动内置 12 表五层零售数仓 Demo 沙箱** | 需多组件部署 | 需多组件部署 | 需已有 dbt 项目 | 需直连数据库 |
 | **只读安全保障** | **三层防线**：AST 白名单 + 只读会话 + 超时保护 | 依赖连接器权限 | 依赖采集器权限 | 读写转换工具 | JDBC 读取 |
 | **自动血缘与热度** | **AST + 40 批韧性 AI 清洗 + dbt `manifest.json` + DolphinScheduler JSON + 查询日志表热度/僵尸表** | 服务端采集 | 服务端采集 | 仅 dbt 模型 | 无 |
 | **业务方可达性** | **零后端单文件交互式 Web 数据门户（`dbcanon portal export`）** | 需独立 Web 服务 | 需独立 Web 服务 | 静态文档 | 静态 HTML |
-| **AI 与 MCP 深度** | **53 工具（带标准 annotations 与紧凑 JSON）+ 13 资源 + 中英语义召回 + 指标编译 SQL + 黄金 SQL 评测台** | 需部署服务端 MCP | 需部署服务端 MCP | 无内置 | 无 |
+| **AI 与 MCP 深度** | **52 默认 / 53 完整工具（annotations + 紧凑 JSON）+ 13 资源 + 真 SSE 流式 AI 工作台 + 黄金 SQL 评测台** | 需部署服务端 MCP | 需部署服务端 MCP | 无内置 | 无 |
 | **桌面 ↔ Agent 联动** | **窗口焦点自动热刷新 + JSON/TOML 安全合并配置 + 一键 `mcp --verify` 实时体检** | Web 页面 | Web 页面 | 手动重建 | 手动重建 |
 | **法规合规与开放标准** | **内置 6 套合规包（PIPL/数据安全法/GDPR/SOC2/PCI-DSS/HIPAA）** + ODCS v3.0.2、dbt、SARIF 2.1.0、DBML、`llms.txt` | 商业插件 | 商业插件 | `manifest.json` | HTML / XML |
 
-## v0.1.32 – v0.1.35 核心演进
+## v0.1.35 – v0.1.37 核心演进
 
+- **v0.1.37（7 驱动方言一致性、AI 工单原子回写与 DSN 脱敏补齐）**：
+  - **7 原生驱动方言补齐**：完整覆盖 PostgreSQL、MySQL、SQLite、Apache Doris、StarRocks、ClickHouse 与 SQL Server（T-SQL 脱敏视图 SQL `[ident]` / `HASHBYTES` / `LEFT` / `RIGHT` / `CONCAT`、血缘与知识库 SQL 代码块方言识别、建模 DDL 字段类型映射）。
+  - **AI 找人治理工单原子回写与乐观锁**：`apply_note` 先校验目标表/列存在于最新快照，先落盘写入注释并确认成功后才标记 `resolved`，支持可选 `expected_updated_at` 防并发覆盖冲突。
+  - **DSN 脱敏全覆盖**：在 AI 工作台出站脱敏与对外导出预设中补齐 `starrocks://`、`mssql://`、`sqlserver://` 与 `doris://` 脱敏。
+- **v0.1.36（原生纯 Rust StarRocks / SQL Server 驱动、FTS5 大库检索与真 SSE AI 工作台）**：
+  - **7 大零 OpenSSL 原生只读驱动**：新增 **StarRocks** 与 **SQL Server** 原生纯 Rust 只读驱动，与 PostgreSQL、MySQL、SQLite、Apache Doris、ClickHouse 并列一等公民。
+  - **SQLite FTS5 大库检索**：支持超大规模数据目录的毫秒级全文检索。
+  - **真 SSE 流式 AI 工作台**：真流式输出、AST 只读 SQL 护栏与真请求取消。
 - **v0.1.35（自动血缘、静态 Web 门户、可量化 AI 护城河与一键 Demo）**：
   - **零入侵自动血缘与表热度**：原生解析 **dbt `manifest.json`**（支持 Jinja `ref()`/`source()` 与 `depends_on`）与 **DolphinScheduler / 调度 JSON**；内置查询日志分析引擎（支持 JSONL / CSV / SQL 及 PG / MySQL / ClickHouse / Doris 只读系统查询表模板），自动识别 **热/温/冷/僵尸表、高频 JOIN 组合与日志血缘**。
   - **零运维单文件交互式 Web 数据门户**：`dbcanon portal export` 与桌面端导出中心一键生成单个零 CDN `index.html`（浅/深色切换、中英同义词全局检索、纯 SVG 血缘图、术语与指标手册、表热度与 MCP 接入配置），扔进内网 Nginx 或 GitHub Pages 即可让业务方秒查。
   - **可量化的 AI 知识库护城河**：60+ 组中英数仓同义词语义召回全面接入 MCP 与应用内 AI；**Metric-to-SQL 指标编译器**一键把 `metrics.yaml` 编译为标准只读 SQL；**Golden SQL 评测台**实测将内置零售数仓召回率从 **50.0% 提升至 95.8%（+45.8 pp，综合 97/100）**。
   - **一键内置数仓 Demo & macOS 并行加速发布**：无需连生产库，1 秒体验完整 12 表五层零售数仓全流程；重构 `release-macos.yml` 双架构并行并复用 CLI 产物。
-- **v0.1.34（Desktop ↔ CLI ↔ MCP 双向实时闭环 & 韧性 AI 血缘）**：
-  - 窗口焦点自动热刷新（外部 Agent/CLI 改盘秒同步）；安全合并 `.mcp.json` / `.cursor/mcp.json` / Codex `config.toml`（绝不覆盖其他 MCP 服务）；一键 `mcp --verify` 实时握手与资产体检；MCP 补齐 `instructions`、全量 `annotations`、紧凑 JSON + 96 KiB 防爆窗、3 个本地安全写回工具（`save_sql_query`、`propose_annotation_note`、`save_lineage_cleaning_rule`）；AI 血缘升级至 40 批 + 单批失败自动回退 AST + 分片去重合并。
-- **v0.1.32 – v0.1.33（免下载内置 CLI/MCP & 全量资产引擎）**：
-  - 桌面安装包内置 `dbcanon` CLI/MCP sidecar，随版本自动同步升级并支持一键写入终端 PATH；MCP 热加载桌面端全部资产（表备注、拆分治理、双目录血缘、常用 SQL、巡检历史、语义审计、豁免、脱敏视图）并开放原生 Resources / Prompts。
 
 ## 9 大桌面端工作区
 
@@ -69,7 +73,7 @@
 8. **导出中心**：**单文件交互式 Web 数据门户**、离线 HTML 字典、Obsidian/Wiki 双链库、Dify/RAG 分块、Excel CSV、ODCS v3.0.2、dbt `schema.yml`、Great Expectations 与 SodaCL。
 9. **AI 工作台（`Ctrl/Cmd+9`）**：轻量可折叠工作台，与外部 MCP 共享全量项目资产和双语语义召回上下文，支持 **Golden SQL 评测台**、一键保存常用 SQL 与 YAML 提案落盘。
 
-## 53 项本地 MCP 工具 · 13 项固定资源 · 4 项 Prompts
+## 52 默认 / 53 完整本地 MCP 工具 · 13 项固定资源 · 4 项 Prompts
 
 已随桌面端内置（无需单独下载），也可通过命令行直接启动或体检：
 

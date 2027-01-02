@@ -112,8 +112,11 @@ fn redact_db_urls(input: &str) -> (String, usize) {
         "mongodb://",
         "mongodb+srv://",
         "sqlserver://",
+        "mssql://",
         "oracle://",
         "clickhouse://",
+        "starrocks://",
+        "doris://",
     ];
     let mut out = String::with_capacity(input.len());
     let mut count = 0;
@@ -762,6 +765,21 @@ mod tests {
         assert!(!result.text.contains("13812345678"));
         assert!(!result.text.contains("110101199001011234"));
         assert!(!result.text.contains("MIIEowIBAAK"));
+    }
+
+    #[test]
+    fn outbound_sanitizer_redacts_all_seven_driver_dsn_schemes() {
+        let raw = "a starrocks://root:sr_pass@10.0.0.1:9030/db \
+                   b mssql://sa:ms_pass@10.0.0.2:1433/db \
+                   c sqlserver://sa:ss_pass@10.0.0.3:1433/db \
+                   d doris://admin:dr_pass@10.0.0.4:9030/db";
+        let result = OutboundSanitizer::new().sanitize(raw);
+        assert!(result.verified_zero_leak, "sanitized: {}", result.text);
+        assert!(!result.text.contains("sr_pass"));
+        assert!(!result.text.contains("ms_pass"));
+        assert!(!result.text.contains("ss_pass"));
+        assert!(!result.text.contains("dr_pass"));
+        assert_eq!(result.text.matches("[REDACTED_DB_URL]").count(), 4);
     }
 
     #[test]

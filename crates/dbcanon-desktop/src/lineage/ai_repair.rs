@@ -6,11 +6,12 @@ use dbcanon_core::lineage::{AiCandidateEdge as VerifyCandidateEdge, LineageEdge}
 use dbcanon_core::lineage::{LineageGraph, LineageInputFile};
 #[cfg(feature = "ai")]
 use dbcanon_core::project::ProjectPaths;
-#[cfg(feature = "ai")]
-use serde::Deserialize;
 
 #[cfg(feature = "ai")]
 const LINEAGE_DEADLINE_SECS: u64 = 120;
+
+#[cfg(feature = "ai")]
+const LINEAGE_MAX_TOKENS: u32 = 8192;
 
 #[cfg(feature = "ai")]
 const AI_DIGEST_MAX_CHARS: usize = 24_000;
@@ -127,8 +128,8 @@ pub(super) async fn lineage_ai_repair_script_impl(
     if input.sql_text.trim().is_empty() {
         return Err("SQL 脚本内容为空，无法执行 AI 补全".to_string());
     }
-    let stored = read_ai_config()?;
-    ensure_ai_configured(&stored)?;
+    let stored = crate::ai_runtime::read_config_strict()?;
+    crate::ai_runtime::ensure_configured(&stored)?;
     let existing_graph =
         if !input.project_root.trim().is_empty() && !input.graph_id.trim().is_empty() {
             dbcanon_core::lineage::load_graph(
@@ -558,7 +559,7 @@ pub(super) fn build_graph_from_normalized_tasks(
         .collect();
 
     let mut builder = GraphBuilder::new(&mut graph, &run_id, &created_at);
-    for (task, ev) in tasks.iter().zip(task_evidence_refs.into_iter()) {
+    for (task, ev) in tasks.iter().zip(task_evidence_refs) {
         let target_raw = task.target_table.trim();
         if target_raw.is_empty() || is_forbidden_csv_node_ref(target_raw) {
             continue;
@@ -1202,52 +1203,6 @@ fn fallback_tasks_from_batch(batch_inputs: &[LineageInputFile]) -> Vec<Normalize
 }
 
 #[cfg(feature = "ai")]
-fn read_ai_config() -> Result<AiStoredConfig, String> {
-    let path = crate::connections::app_data_dir().join(crate::ai::AI_CONFIG_FILE);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(_) => return Ok(AiStoredConfig::default()),
-    };
-    serde_json::from_str::<AiStoredConfig>(&text)
-        .map_err(|error| format!("AI 配置解析失败：{error}"))
-}
-
-#[cfg(feature = "ai")]
-#[derive(Debug, Clone, Deserialize)]
-struct AiStoredConfig {
-    #[serde(default)]
-    kind: String,
-    #[serde(default)]
-    base_url: Option<String>,
-    #[serde(default)]
-    model: Option<String>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    lineage_enabled: bool,
-}
-
-#[cfg(feature = "ai")]
-impl Default for AiStoredConfig {
-    fn default() -> Self {
-        Self {
-            kind: "disabled".to_string(),
-            base_url: None,
-            model: None,
-            lineage_enabled: false,
-        }
-    }
-}
-
-#[cfg(feature = "ai")]
-fn ensure_ai_configured(stored: &AiStoredConfig) -> Result<(), String> {
-    let kind = stored.kind.trim();
-    if kind.is_empty() || kind.eq_ignore_ascii_case("disabled") {
-        return Err("AI 尚未配置，请在「设置 → AI 协作」中连接模型后再试".to_string());
-    }
-    Ok(())
-}
-
-#[cfg(feature = "ai")]
 fn truncate_prompt_text(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_string();
@@ -1346,49 +1301,26 @@ fn select_ai_files(expanded: &[LineageInputFile], graph: &LineageGraph) -> Vec<L
 }
 
 #[cfg(feature = "ai")]
-fn ai_client(stored: &AiStoredConfig) -> Result<dbcanon_ai::client::AiClient, String> {
-    use dbcanon_ai::provider::{ProviderConfig, ProviderKind};
-    use dbcanon_ai::secret::{KeyringSecretStore, DEFAULT_KEYRING_SERVICE};
-
-    let kind = ProviderKind::parse(&stored.kind)
-        .ok_or_else(|| format!("未知的 AI 提供方：{}", stored.kind))?;
-    let config = ProviderConfig {
-        kind,
-        base_url: stored.base_url.clone(),
-        model: stored.model.clone(),
-        api_key_account: Some(crate::ai::AI_KEY_ACCOUNT.to_string()),
-    };
-    config
-        .validate()
-        .map_err(|error| format!("AI 未配置或配置不完整：{error}"))?;
-    let store = KeyringSecretStore::new(DEFAULT_KEYRING_SERVICE);
-    dbcanon_ai::client::AiClient::from_config(&config, &store)
-        .map_err(|error| format!("AI 客户端不可用：{error}"))
+fn ai_client(
+    stored: &crate::ai_runtime::StoredConfig,
+) -> Result<dbcanon_ai::client::AiClient, String> {
+    crate::ai_runtime::build_ai_client(stored)
+        .map(|client| crate::ai_runtime::client_with_default_max_tokens(client, LINEAGE_MAX_TOKENS))
+        .map_err(|error| error.into_zh_message())
 }
 
 #[cfg(feature = "ai")]
-async fn call_model<T: Send + 'static>(
+async fn call_model<T>(
     secs: u64,
-    future: impl std::future::Future<Output = Result<T, dbcanon_ai::ModelError>> + Send + 'static,
+    future: impl std::future::Future<Output = Result<T, dbcanon_ai::ModelError>>,
 ) -> Result<T, String> {
-    use std::sync::mpsc::{channel, RecvTimeoutError};
-    use std::time::Duration;
-
-    let (sender, receiver) = channel();
-    std::thread::spawn(move || {
-        let outcome = tauri::async_runtime::block_on(future);
-        let _ = sender.send(outcome);
-    });
-    let waited = tauri::async_runtime::spawn_blocking(move || {
-        receiver.recv_timeout(Duration::from_secs(secs))
-    })
-    .await;
-    match waited {
-        Ok(Ok(Ok(value))) => Ok(value),
-        Ok(Ok(Err(error))) => Err(format!("AI 分析失败：{error}")),
-        Ok(Err(RecvTimeoutError::Timeout)) => Err(format!("AI 分析超时（{secs} 秒）")),
-        Ok(Err(RecvTimeoutError::Disconnected)) => Err("AI 分析已取消".to_string()),
-        Err(_) => Err("AI 分析已取消".to_string()),
+    match crate::ai_runtime::run_with_deadline(secs, None, future).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => Err(format!("AI 分析失败：{error}")),
+        Err(crate::ai_runtime::RuntimeError::TimedOut(timeout)) => {
+            Err(format!("AI 分析超时（{timeout} 秒）"))
+        }
+        Err(crate::ai_runtime::RuntimeError::Canceled) => Err("AI 分析已取消".to_string()),
     }
 }
 
@@ -1398,8 +1330,8 @@ pub(super) async fn analyze_with_ai(
     inputs: &[LineageInputFile],
     graph: &mut LineageGraph,
 ) -> Result<LineageAiOutcome, String> {
-    let stored = read_ai_config()?;
-    ensure_ai_configured(&stored)?;
+    let stored = crate::ai_runtime::read_config_strict()?;
+    crate::ai_runtime::ensure_configured(&stored)?;
     let client = ai_client(&stored)?;
     let model_name = client.identity().model.clone();
     let expanded = dbcanon_core::lineage::expand_input_files(inputs);
@@ -1486,8 +1418,8 @@ where
 {
     let started = std::time::Instant::now();
     let total_files = inputs.len();
-    let stored = read_ai_config()?;
-    ensure_ai_configured(&stored)?;
+    let stored = crate::ai_runtime::read_config_strict()?;
+    crate::ai_runtime::ensure_configured(&stored)?;
     let client = ai_client(&stored)?;
     let model_name = client.identity().model.clone();
     let (batches, dropped_segments) = build_normalize_batches(inputs);
@@ -1752,16 +1684,16 @@ mod tests {
 
     #[test]
     fn ensure_ai_configured_does_not_require_lineage_enabled() {
-        let configured = AiStoredConfig {
+        let configured = crate::ai_runtime::StoredConfig {
             kind: "openai_compatible".to_string(),
             base_url: Some("http://127.0.0.1:11434/v1".to_string()),
             model: Some("deepseek-r1".to_string()),
             lineage_enabled: false,
         };
-        assert!(ensure_ai_configured(&configured).is_ok());
+        assert!(crate::ai_runtime::ensure_configured(&configured).is_ok());
 
-        let disabled = AiStoredConfig::default();
-        assert!(ensure_ai_configured(&disabled).is_err());
+        let disabled = crate::ai_runtime::StoredConfig::default();
+        assert!(crate::ai_runtime::ensure_configured(&disabled).is_err());
     }
 
     #[test]

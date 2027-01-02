@@ -465,6 +465,10 @@ pub fn propose_table_model(
         }
         "clickhouse" | "ch" => ("Int64", "String", "DateTime", "Decimal(18,2)"),
         "sqlite" => ("INTEGER", "TEXT", "TEXT", "REAL"),
+        "starrocks" | "doris" | "mysql" | "mariadb" => {
+            ("BIGINT", "VARCHAR(128)", "DATETIME", "DECIMAL(18,2)")
+        }
+        "mssql" | "sqlserver" | "tsql" => ("BIGINT", "NVARCHAR(128)", "DATETIME2", "DECIMAL(18,2)"),
         _ => ("BIGINT", "VARCHAR(128)", "DATETIME", "DECIMAL(18,2)"),
     };
 
@@ -1077,6 +1081,18 @@ mod tests {
         let model = propose_table_model("Order Item", "trade", "dwd", "postgres", None);
         assert_eq!(model.table_name, "dwd_trade_order_item");
         assert!(model.ddl.contains("CREATE TABLE dwd_trade_order_item"));
+
+        let sr_model = propose_table_model("Customer", "crm", "dim", "starrocks", None);
+        let doris_model = propose_table_model("Customer", "crm", "dim", "doris", None);
+        assert_eq!(sr_model.ddl, doris_model.ddl);
+        assert!(sr_model.ddl.contains("VARCHAR(128)"));
+        assert!(sr_model.ddl.contains("DATETIME"));
+
+        let mssql_model = propose_table_model("Customer", "crm", "dim", "mssql", None);
+        let sqlserver_model = propose_table_model("Customer", "crm", "dim", "sqlserver", None);
+        assert_eq!(mssql_model.ddl, sqlserver_model.ddl);
+        assert!(mssql_model.ddl.contains("NVARCHAR(128)"));
+        assert!(mssql_model.ddl.contains("DATETIME2"));
     }
 
     #[test]

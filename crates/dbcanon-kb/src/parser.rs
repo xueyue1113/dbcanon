@@ -240,12 +240,19 @@ pub fn parse_markdown(source_path: &str, content: &str) -> ParsedDocument {
             }
             let fence_end = i + 1;
             let code = code_lines.join("\n");
-            let is_sql = lang == "sql"
-                || lang == "mysql"
-                || lang == "postgres"
-                || lang == "postgresql"
-                || lang == "sqlite"
-                || lang == "clickhouse";
+            let is_sql = matches!(
+                lang.as_str(),
+                "sql"
+                    | "mysql"
+                    | "postgres"
+                    | "postgresql"
+                    | "sqlite"
+                    | "clickhouse"
+                    | "doris"
+                    | "starrocks"
+                    | "mssql"
+                    | "tsql"
+            );
             if is_sql {
                 sql_fences.push(CodeFence {
                     language: lang.clone(),
@@ -522,4 +529,35 @@ fn default_title(source_path: &str) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or(source_path)
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_markdown_recognizes_doris_starrocks_mssql_and_tsql_fences() {
+        let md = "\
+# SQL Notes
+
+```doris
+SELECT 1 FROM dwd_a;
+```
+
+```starrocks
+SELECT 2 FROM dwd_b;
+```
+
+```mssql
+SELECT TOP 1 * FROM dbo.orders;
+```
+
+```tsql
+SELECT TOP 1 * FROM dbo.users;
+```
+";
+        let doc = parse_markdown("notes.md", md);
+        let langs: Vec<&str> = doc.sql_fences.iter().map(|f| f.language.as_str()).collect();
+        assert_eq!(langs, vec!["doris", "starrocks", "mssql", "tsql"]);
+    }
 }

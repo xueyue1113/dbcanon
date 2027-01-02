@@ -2,6 +2,8 @@ mod active_cmd;
 mod agent;
 mod ai;
 mod ai_requests_cmd;
+mod ai_runtime;
+mod ai_sql;
 mod cache;
 mod catalog;
 mod catalog_index;
@@ -49,6 +51,7 @@ use crate::ai_requests_cmd::{
     ai_request_dismiss, ai_request_resolve, ai_requests_list, field_standards_audit,
     policy_check_rules,
 };
+use crate::ai_runtime::ai_cancel_request;
 use crate::catalog::{
     catalog_fields, export_inventory, gate_status, project_status, relation_mark, table_note_save,
 };
@@ -287,6 +290,7 @@ pub fn run() {
             ai_draft_reject,
             ai_studio_chat,
             ai_sql_assist,
+            ai_cancel_request,
             patrol_config_get,
             patrol_config_save,
             patrol_run_now,

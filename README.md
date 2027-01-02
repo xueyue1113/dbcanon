@@ -6,11 +6,11 @@
 
 **Lightweight, local-first, read-only, Git-native open-source data governance, auto-lineage, static Web data portal, and AI Agent MCP workbench.**
 
-A single pure-Rust binary + ~13 MB desktop app (zero OpenSSL, built-in CLI/MCP with lockstep auto-upgrades) that replaces heavy Kafka/Elasticsearch data catalog stacks—featuring **dbt / DolphinScheduler / query-log auto-lineage & table heat**, **single-file interactive Web Data Portal**, **bilingual semantic recall + Metric-to-SQL + Golden SQL benchmark (`50% → 95.8%` recall)**, **1-click built-in warehouse Demo**, and **53 local MCP tools + 13 Resources + 4 Prompts**.
+A single pure-Rust binary + ~13 MB desktop app (zero OpenSSL, **7 native read-only drivers**, built-in CLI/MCP with lockstep auto-upgrades) that replaces heavy Kafka/Elasticsearch data catalog stacks—featuring **SQLite FTS5 large-catalog search**, **true SSE streaming AI Studio + AST read-only SQL guard + true cancel**, **dbt / DolphinScheduler / query-log auto-lineage & table heat**, **single-file interactive Web Data Portal**, **Golden SQL benchmark (`50.0% → 95.8%`, +45.8 pp, 97/100)**, **1-click built-in warehouse Demo**, and **52 default / 53 full local MCP tools + 13 Resources + 4 Prompts**.
 
-![Release](https://img.shields.io/badge/release-v0.1.35-10b981?style=flat-square)
+![Release](https://img.shields.io/badge/release-v0.1.37-10b981?style=flat-square)
 ![License](https://img.shields.io/badge/license-Apache--2.0%20%2B%20NOTICE-2563eb?style=flat-square)
-![MCP](https://img.shields.io/badge/MCP-53%20tools%20%7C%2013%20resources-7c3aed?style=flat-square)
+![MCP](https://img.shields.io/badge/MCP-52%20default%20%2F%2053%20full%20tools%20%7C%2013%20resources-7c3aed?style=flat-square)
 ![TLS](https://img.shields.io/badge/TLS-pure%20Rust%20(zero%20OpenSSL)-0f172a?style=flat-square)
 ![CI](https://img.shields.io/github/actions/workflow/status/xueyue1113/dbcanon/ci.yml?branch=main&style=flat-square&label=CI)
 
@@ -34,28 +34,32 @@ Most open-source data governance platforms (OpenMetadata, DataHub, Apache Atlas)
 
 **dbcanon** solves both with first-principles engineering: **one native Rust binary + compact Tauri 2 desktop app with bundled CLI/MCP** that reads metadata only (never business rows), commits every standard, classification, and review to deterministic Git YAML, exports a **zero-backend interactive Web portal** for business teams, and serves **53 local MCP tools + 13 Resources + 4 Prompts** directly to Claude Code, Cursor, Codex, Windsurf, WorkBuddy, and Antigravity.
 
-| Capability | **dbcanon (v0.1.35)** | OpenMetadata | DataHub | dbt Docs | SchemaSpy |
+| Capability | **dbcanon (v0.1.37)** | OpenMetadata | DataHub | dbt Docs | SchemaSpy |
 | --- | --- | --- | --- | --- | --- |
 | **Deployment & Footprint** | **Single Rust binary + ~13 MB desktop app (built-in CLI/MCP, zero ops)** | JVM + Search + DB + Airflow (4–8+ GB) | Kafka + ES + GMS (8–16+ GB) | Python CLI / Cloud | JVM + JDBC JAR |
 | **First-Minute Experience** | **1-Click Built-in 12-Table Retail DW Demo Sandbox** | Multi-service install | Multi-service install | Existing dbt repo | Live DB required |
 | **Read-Only Safety** | **3-layer**: SQL AST whitelist + read-only session + timeout | Connector-dependent | Ingestion-dependent | Read/Write transforms | JDBC metadata read |
 | **Auto-Lineage & Table Heat** | **AST + AI 40-batch cleaning + dbt `manifest.json` + DolphinScheduler JSON + Query Log heat/zombie tables** | Server ingestion | Server ingestion | dbt models only | None |
 | **Business Team Portal** | **Zero-backend single-file interactive Web Data Portal (`dbcanon portal export`)** | Requires web server | Requires web server | Static docs | Static HTML |
-| **AI & MCP Integration** | **53 MCP tools (annotations + compact JSON) + 13 Resources + 4 Prompts + Bilingual Semantic Recall + Metric-to-SQL + Golden SQL Eval** | Hosted MCP server | Hosted MCP server | None built-in | None |
+| **AI & MCP Integration** | **52 default / 53 full MCP tools (annotations + compact JSON) + 13 Resources + 4 Prompts + True SSE AI Studio + Golden SQL Eval** | Hosted MCP server | Hosted MCP server | None built-in | None |
 | **Desktop ↔ Agent Sync** | **Live focus auto-reload + safe JSON/TOML MCP merge + 1-click `mcp --verify` self-test** | Web UI | Web UI | Manual rebuild | Manual rebuild |
 | **Compliance & Open Standards** | **6 compliance packs (PIPL/DSL/GDPR/SOC2/PCI-DSS/HIPAA)** + ODCS v3.0.2, dbt, SARIF 2.1.0, DBML, `llms.txt` | Enterprise addons | Enterprise addons | `manifest.json` | HTML / XML |
 
-## What's New in v0.1.32 – v0.1.35
+## What's New in v0.1.35 – v0.1.37
 
+- **v0.1.37 — 7-Driver Parity, Atomic AI Request Write-Back & DSN Redaction Hardening**:
+  - **7-Driver Dialect Consistency**: Complete dialect parity across PostgreSQL, MySQL, SQLite, Apache Doris, StarRocks, ClickHouse, and SQL Server (T-SQL masking view SQL with `[ident]` / `HASHBYTES` / `LEFT` / `RIGHT` / `CONCAT`, SQL fence recognition in lineage & KB parser, and OLAP/T-SQL table modeling DDL types).
+  - **Atomic AI Request Write-Back & Optimistic Locking**: `apply_note` validates target table/column existence against the latest snapshot, persists notes first before marking requests `resolved`, and supports optional `expected_updated_at` conflict detection.
+  - **DSN Redaction Coverage**: Full redaction for `starrocks://`, `mssql://`, `sqlserver://`, and `doris://` in both Studio outbound sanitizer and business-safe export presets.
+- **v0.1.36 — Native Pure-Rust StarRocks & SQL Server Drivers, FTS5 Search & True SSE AI Studio**:
+  - **7 Native Zero-OpenSSL Drivers**: Promoted **StarRocks** and **SQL Server (T-SQL)** to first-class native pure-Rust read-only drivers alongside PostgreSQL, MySQL, SQLite, Apache Doris, and ClickHouse.
+  - **SQLite FTS5 Large-Catalog Search**: Fast full-text search scaling cleanly to large enterprise catalogs.
+  - **True SSE Streaming AI Studio**: Real token streaming with AST read-only SQL guardrails and true request cancellation.
 - **v0.1.35 — Auto-Lineage, Static Web Portal, Measurable AI Moat & 1-Click Demo**:
   - **Zero-Intrusion Auto-Lineage & Table Heat**: Native parsers for **dbt `manifest.json`** (with Jinja `ref()`/`source()` normalization) and **DolphinScheduler / workflow JSON**; Query Log analyzer (`JSONL`/`CSV`/`SQL` + read-only PG/MySQL/ClickHouse/Doris templates) computing Hot/Warm/Cold/Zombie tiers, real frequent JOIN pairs, and inferred lineage (`dbcanon lineage import-query-log`, MCP `get_table_heat_and_joins`).
   - **Zero-Ops Interactive Web Data Portal**: `dbcanon portal export` & 1-click Desktop export generate a **single self-contained, zero-CDN `index.html`** with Light/Dark mode, bilingual synonym search, inline SVG lineage DAG, glossary & metrics, query heat, and copyable MCP config—deploy to GitHub Pages / Nginx or open offline.
-  - **Measurable AI Knowledge Base**: 60+ group Chinese↔English warehouse synonym recall across MCP & in-app AI; **Metric-to-SQL compiler** (`dbcanon standard compile-metric`, MCP `compile_metric_sql`, 1-click compile to Query Workbench); **Golden SQL AI Benchmark** (`dbcanon eval golden`, MCP `run_golden_sql_eval`) proving **`50.0% → 95.8% (+45.8 pp)`** table recall on the built-in retail warehouse.
+  - **Measurable AI Knowledge Base**: 60+ group Chinese↔English warehouse synonym recall across MCP & in-app AI; **Metric-to-SQL compiler** (`dbcanon standard compile-metric`, MCP `compile_metric_sql`, 1-click compile to Query Workbench); **Golden SQL AI Benchmark** (`dbcanon eval golden`, MCP `run_golden_sql_eval`) proving **`50.0% → 95.8% (+45.8 pp, 97/100)`** table recall on the built-in retail warehouse.
   - **1-Click Built-in Demo Sandbox & Parallel macOS Release**: Launch a full 12-table 5-layer retail DW sandbox (`ODS → DWD → DWS → ADS → DIM`) in 1 click (`dbcanon demo init` or Desktop welcome CTA); parallelized macOS matrix release builds reusing prebuilt CLI artifacts.
-- **v0.1.34 — Bidirectional Desktop ↔ CLI ↔ MCP Loop & Resilient AI Lineage**:
-  - Desktop focus auto-reload for external Agent/CLI changes; safe JSON/TOML MCP config merging (never clobbers other MCP servers); live `dbcanon mcp <dir> --verify` & Desktop self-test card; MCP `initialize.instructions`, full tool `annotations`, compact JSON + 96 KiB cap, 3 safe local workspace write tools (`save_sql_query`, `propose_annotation_note`, `save_lineage_cleaning_rule`), `dbcanon ai-requests` & `dbcanon queries` CLI; AI lineage upgraded to 40 batches with per-batch AST fallback and cross-chunk deduplication.
-- **v0.1.32 – v0.1.33 — Zero-Download Built-in CLI/MCP & Full Desktop Asset Engine**:
-  - `dbcanon` CLI/MCP sidecar bundled inside the desktop installer with lockstep auto-upgrades and 1-click PATH registration; MCP live hot-reload over all Desktop-generated assets (table notes, split governance, unified lineage, saved SQL, patrol history, semantic audits, waivers, masking views) + native MCP Resources & Prompts.
 
 ## 9 Integrated Desktop Workspaces
 
@@ -69,17 +73,19 @@ Most open-source data governance platforms (OpenMetadata, DataHub, Apache Atlas)
 8. **Export Center**: **Single-file Interactive Web Data Portal**, offline HTML dictionary, Obsidian/Wiki vault, Dify/RAG chunks, Excel CSV, ODCS v3.0.2, dbt `schema.yml`, Great Expectations, and SodaCL.
 9. **AI Studio (`Ctrl/Cmd+9`)**: Lightweight collapsible AI workbench sharing the same full project-asset & semantic-recall context as MCP, plus **Golden SQL AI Benchmark** and 1-click "Save as Saved SQL" / YAML apply.
 
-## Supported Databases (Pure Rust, Zero OpenSSL)
+## 7 Native Supported Databases (Pure Rust, Zero OpenSSL)
 
 | Native Driver | Cargo Feature | Default Port | Compatible Wire-Protocol Engines |
 | --- | --- | --- | --- |
-| **SQLite** | `sqlite` (default) | Local file | SQLite 3 |
+| **SQLite** | `sqlite` (default) | Local file | SQLite 3 (with FTS5 large-catalog search) |
 | **PostgreSQL** | `postgres` | `5432` | Redshift, CockroachDB, Greenplum, KingbaseES, openGauss, Neon, Supabase |
 | **MySQL** | `mysql` | `3306` | MariaDB, TiDB, OceanBase (MySQL mode), PolarDB, PlanetScale |
-| **Apache Doris** | `doris` | `9030` | StarRocks |
+| **Apache Doris** | `doris` | `9030` | Doris 2.x / 3.x |
+| **StarRocks** | `starrocks` | `9030` | StarRocks 3.x |
 | **ClickHouse** | `clickhouse` | `8123` / `8443` | ClickHouse Cloud, self-hosted ClickHouse |
+| **SQL Server** | `sqlserver` | `1433` | Microsoft SQL Server / Azure SQL (T-SQL) |
 
-## 53 Local MCP Tools · 13 Fixed Resources · 4 Prompts
+## 52 Default / 53 Full Local MCP Tools · 13 Fixed Resources · 4 Prompts
 
 Built right into the desktop app (no separate download) or run standalone via CLI:
 
